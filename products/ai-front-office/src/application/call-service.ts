@@ -75,6 +75,9 @@ export class ToolWriteInProgressError extends Error {
  */
 const LIVE_ALERT_PREFIX = "human-handoff";
 
+/** One owner copy of a call text (a text, a push or an email): its words, and whether it follows an earlier alert. */
+type OwnerCopy = { body: string; update: boolean } | null;
+
 /** The most pressing alert already sent for a call; "routine" when none was. Keys from before kinds count as "owner". */
 function liveAlertKind(alerts: ReadonlyArray<Pick<OutboxNotification, "idempotencyKey">>): OwnerAlertKind {
   let strongest: OwnerAlertKind = "routine";
@@ -762,7 +765,7 @@ export class CallService {
         wants: this.wantsLine(call.fields.requestedStart, config.timezone),
         link: await this.ownerCallLink(call),
       });
-      await this.enqueueOwnerCopies(call, handoffBody, true, keyBase, true);
+      await this.enqueueOwnerCopies(call, async () => ({ body: handoffBody, update: false }), true, keyBase, true);
       for (const destinationRef of config.ownerNotificationRefs) {
         await this.store.enqueueNotification({
           id: randomUUID(),
@@ -1177,23 +1180,28 @@ export class CallService {
     // A verified booking reads "Booked - Maria, tomorrow 10am"; anything else says what the caller wants.
     const booked = call.outcome === "booked" && when && !Number.isNaN(Date.parse(when)) ? shortWhen(when, this.clock.now(), config.timezone) : null;
     const wants = this.wantsLine(when, config.timezone);
-    // One call, one text: after an urgent alert during the call, the end of it texts only what's new, or nothing.
-    // A call that turned out more pressing than its alert (the transcript shows a gas smell) gets the full text.
+    // One call, one text: a phone, inbox or device that got an urgent alert during the call gets only what's new at
+    // its end, or nothing; one that didn't (its copy failed, or it was added since) gets the full text. A call that
+    // turned out more pressing than its alert (the transcript shows a gas smell) gets the full text everywhere.
     const alerts = await this.liveAlerts(call.id);
     const toldKind = liveAlertKind(alerts);
-    const news = alerts.length > 0 && OWNER_ALERT_RANK[ownerAlertKind(call)] <= OWNER_ALERT_RANK[toldKind]
-      ? ownerCallNews({ call, booked, wants, told: alerts.map((alert) => alert.body).join("\n") })
-      : undefined;
-    if (news === null) return;
-    const link = await this.ownerCallLink(call);
-    const body = news ? ownerCallUpdateSms({ call, news, toldKind, link }) : ownerCallSms({ call, booked, wants, link });
+    const escalated = OWNER_ALERT_RANK[ownerAlertKind(call)] > OWNER_ALERT_RANK[toldKind];
+    const news = alerts.length > 0 && !escalated ? ownerCallNews({ call, booked, wants, told: alerts.map((alert) => alert.body).join("\n") }) : null;
+    let link: Promise<string> | null = null;
+    const copyFor = async (keySuffix: string): Promise<OwnerCopy> => {
+      if (escalated || !alerts.some((alert) => alert.idempotencyKey.endsWith(keySuffix))) return { body: ownerCallSms({ call, booked, wants, link: await (link ??= this.ownerCallLink(call)) }), update: false };
+      return news ? { body: ownerCallUpdateSms({ call, news, toldKind, link: await (link ??= this.ownerCallLink(call)) }), update: true } : null;
+    };
     // An emergency's follow-up (where it is, say) is as pressing as its alert.
     const high = call.emergency?.emergency === true;
     // Phones with call alerts on hear about every lead; email and texts follow the instant-alerts switch for routine ones.
     const routineAllowed = safetyAlert || config.ownerRealtimeSmsEnabled;
-    await this.enqueueOwnerCopies(call, body, high, `${keyPrefix}:${call.id}`, routineAllowed, Boolean(news));
+    await this.enqueueOwnerCopies(call, copyFor, high, `${keyPrefix}:${call.id}`, routineAllowed);
     if (!routineAllowed) return;
     for (const destinationRef of config.ownerNotificationRefs) {
+      const copy = await copyFor(`:sms:${destinationRef}`);
+      if (!copy) continue;
+      const body = copy.body;
       const notification: OutboxNotification = {
         id: randomUUID(),
         tenantId: call.tenantId,
@@ -1219,7 +1227,7 @@ export class CallService {
    * The owner text's words, by email too: texts can't reach an owner before carrier approval (or one who never
    * opted in), so email is how every lead still reaches them. Only for owner-app shops with email configured.
    */
-  private async enqueueOwnerCopies(call: CallRecord, smsBody: string, high: boolean, keyBase: string, emailAllowed: boolean, update = false): Promise<void> {
+  private async enqueueOwnerCopies(call: CallRecord, copyFor: (keySuffix: string) => Promise<OwnerCopy>, high: boolean, keyBase: string, emailAllowed: boolean): Promise<void> {
     const now = this.clock.now().toISOString();
     // Urgent or life-safety: ring the owner's mobile too, once per call (the handoff alert and the summary share it).
     if (this.#urgentCallAvailable && call.emergency?.emergency === true
@@ -1230,16 +1238,18 @@ export class CallService {
       const speech = urgentCallSpeech(call, this.wantsLine(call.fields.requestedStart, config.timezone));
       await this.store.enqueueNotification(urgentOwnerCallNotification({ tenantId: call.tenantId, callId: call.id, speech, now }));
     }
-    if (this.#pushAvailable && (await listPushSubscriptions(this.store, call.tenantId)).length > 0) {
+    const push = this.#pushAvailable && (await listPushSubscriptions(this.store, call.tenantId)).length > 0 ? await copyFor(":push") : null;
+    if (push) {
       // A follow-up sits beside the urgent alert on the lock screen instead of replacing it.
-      const message = ownerCallPushMessage(smsBody, call.id, high, update ? `call-update:${call.id}` : undefined);
+      const message = ownerCallPushMessage(push.body, call.id, high, push.update ? `call-update:${call.id}` : undefined);
       await this.store.enqueueNotification(ownerPushNotification({ tenantId: call.tenantId, callId: call.id, message, keyBase, now }));
     }
     if (!this.#ownerEmailAvailable || !emailAllowed) return;
     const account = await this.store.getOwnerAccountByTenant(call.tenantId);
-    if (!account?.email) return;
+    const email = account?.email ? await copyFor(":email") : null;
+    if (!account?.email || !email) return;
     await this.store.enqueueNotification(ownerCallEmailNotification({
-      tenantId: call.tenantId, callId: call.id, email: account.email, smsBody,
+      tenantId: call.tenantId, callId: call.id, email: account.email, smsBody: email.body,
       settingsUrl: `${this.publicBaseUrl.replace(/\/$/, "")}/app/settings`, high, keyBase, now,
       extraAnswers: call.fields.extraAnswers,
     }));

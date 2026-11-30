@@ -323,7 +323,7 @@ function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null
 function askLine(problem: string, callerQuote: string | null | undefined): string | null {
   const quote = callerQuote?.trim() ?? "";
   const rest = beyondTheAsk(problem, quote ? [quote] : []);
-  if (rest) return clean(rest, 50) || null;
+  if (rest) return clean(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`, 50) || null;
   const said = clip(withoutPhoneNumbers(gsm7(quote || problem)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
   return said ? `"${said}"` : null;
 }
@@ -337,15 +337,21 @@ function clauses(text: string): string[] {
 const GREETING = /^(?:hi|hello|hey|thanks|thank you|please|yes|yeah|ok|okay)$|^(?:it s|its|this is|i m|im|i am|my name is)(?: [a-z]+){1,2}$/;
 
 /**
- * What a problem says beyond the caller asking for the owner: the parts that ask for a person, repeat the caller's
- * quoted words, or only greet are dropped ("Can I talk to the owner? No hot water" is "No hot water"). The problem
- * as written when nothing is dropped; "" when nothing is left.
+ * What a problem says beyond the caller asking for the owner: the parts that ask for a person (all but what the ask
+ * is about), repeat the caller's quoted words, or only greet are dropped ("Can I talk to the owner? No hot water" is
+ * "No hot water"). The problem as written when nothing is dropped; "" when nothing is left.
  */
 function beyondTheAsk(problem: string, quotes: readonly string[]): string {
   const said = new Set(quotes.flatMap(clauses).map(plainWords));
   const parts = clauses(problem);
-  const kept = parts.filter((part) => !isExplicitHumanRequest(part) && !said.has(plainWords(part)) && !GREETING.test(plainWords(part)));
-  return kept.length === parts.length ? problem.trim() : kept.join(", ");
+  const kept = parts.flatMap((part) => {
+    if (said.has(plainWords(part)) || GREETING.test(plainWords(part))) return [];
+    if (!isExplicitHumanRequest(part)) return [part];
+    // "Can I talk to the owner about a leaking water heater": the ask goes, what it's about stays.
+    const about = /\b(?:about|regarding|because|since)\s+\S.*$/i.exec(part)?.[0];
+    return about ? [about] : [];
+  });
+  return kept.length === parts.length && kept.every((part, index) => part === parts[index]) ? problem.trim() : kept.join(", ");
 }
 
 /** Emergency evidence in a headline's few words: "possible gas leak" is "gas leak", "loss of heat" is "no heat". */

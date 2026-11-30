@@ -135,6 +135,11 @@ describe("owner texts, exactly as they read", () => {
     // The ask said again with something new: only the new part is news (review: a quote request was dropped).
     expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "I want to talk to the owner; I need a water-heater quote" }, emergency: null }, told })?.problem).toBe("I need a water-heater quote");
     expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "May I please speak to Brock? I need a quote for a water heater" }, emergency: null }, told })?.problem).toBe("I need a quote for a water heater");
+    // What the ask is about stays (second review).
+    const about = { ...asked, problemDescription: "Can I talk to the owner about a leaking water heater?" };
+    expect(ownerCallSms({ call: { fields: about, emergency: null }, link: LINK }).split("\n")[1]).toBe("About a leaking water heater");
+    const aboutNews = ownerCallNews({ call: { fields: about, emergency: null }, told })!;
+    expect(ownerCallUpdateSms({ call: { fields: about }, news: aboutNews, toldKind: "owner", link: LINK }).split("\n")[0]).toBe("Otto: Claire's call ended - about a leaking water heater");
     // A problem the alert already showed, past the ask, is not news.
     const toldProblem = ownerCallSms({ call: { fields: { ...asked, problemDescription: "Can I talk to the owner? AC out. Water leaking" }, emergency: null }, link: LINK });
     expect(toldProblem.split("\n")[1]).toBe("AC out, Water leaking");
@@ -353,6 +358,25 @@ describe("one call, one text", () => {
     expect([...shop.store.notifications.values()].filter((item) => item.callId === call.id && item.channel === "email")).toHaveLength(1);
     await shop.service.queueHumanHandoff(ask);
     expect(shop.texts(call.id)).toHaveLength(1);
+  });
+
+  it("a phone whose alert copy never got queued gets the full text at the end; the one that got it, only what's new", async () => {
+    const shop = await ownerShop();
+    await shop.store.saveConfig({ ...(await shop.store.getConfig(shop.tenantId)), ownerNotificationRefs: ["owner-primary", "owner-second"] });
+    const enqueue = shop.store.enqueueNotification.bind(shop.store);
+    shop.store.enqueueNotification = async (notification) => {
+      if (notification.destinationRef === "owner-second") throw new Error("outbox unavailable");
+      return enqueue(notification);
+    };
+    await expect(shop.service.queueHumanHandoff({ tenantId: shop.tenantId, providerCallId: "split", fromNumber: "+15555550142", callerName: "Claire", callerQuote: "May I please speak to Brock?", reason: "explicit_request" })).rejects.toThrow();
+    shop.store.enqueueNotification = enqueue;
+    const ended = await shop.finish("split", asked);
+    const sms = [...shop.store.notifications.values()].filter((item) => item.channel === "sms" && item.callId === ended.id);
+    expect(sms.map((item) => [item.destinationRef, item.body.split("\n")[0]])).toEqual([
+      ["owner-primary", "Otto: URGENT - Claire wants you"],
+      ["owner-second", "Otto: URGENT - Claire wants you"],
+    ]);
+    expect(sms[1]!.idempotencyKey).toMatch(/^call-summary:/);
   });
 
   it("a routine call still gets one full text at its end", async () => {
