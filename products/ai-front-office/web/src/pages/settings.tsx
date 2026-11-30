@@ -113,6 +113,8 @@ export function SettingsArea() {
   const loaded = useRef(false)
   // What the server last saved, for a field saved on its own (saveField).
   const latestSaved = useRef<SettingsValues | null>(null)
+  // saveField calls run one after another (see saveField).
+  const fieldSaves = useRef<Promise<unknown>>(Promise.resolve())
   useEffect(() => { latestSaved.current = settings.data?.values ?? null }, [settings.data?.values])
   useEffect(() => {
     if (!settings.data) return
@@ -165,19 +167,25 @@ export function SettingsArea() {
       toggleUrgentCalls,
       // Functional updates: a patch that lands late (a clip saving) never puts back older settings.
       patchSettings: (patch) => settings.setData((current) => (current ? patch(current) : current)),
-      saveField: async (name, value) => {
-        try {
-          // The newest saved values, not this render's: two quick saves in a row each keep the other's change.
-          const base = latestSaved.current ?? saved
-          const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...base, [name]: value } })
-          latestSaved.current = next.values
-          keepEdits.current = true
-          settings.setData(next)
-          set(name, typeof value === "boolean" ? next.values[name] === true : String(next.values[name] ?? ""))
-          return null
-        } catch (error) {
-          return error instanceof Error ? error.message : "That didn’t save. Please try again."
+      saveField: (name, value) => {
+        // One at a time, in order: two switches flipped at once each send the whole form, so the second waits for
+        // the first and builds on what it saved (never putting the first one's old value back).
+        const run = async (): Promise<string | null> => {
+          try {
+            const base = latestSaved.current ?? saved
+            const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...base, [name]: value } })
+            latestSaved.current = next.values
+            keepEdits.current = true
+            settings.setData(next)
+            set(name, typeof value === "boolean" ? next.values[name] === true : String(next.values[name] ?? ""))
+            return null
+          } catch (error) {
+            return error instanceof Error ? error.message : "That didn’t save. Please try again."
+          }
         }
+        const result = fieldSaves.current.then(run, run)
+        fieldSaves.current = result
+        return result
       },
       markSaved: (name, savedValue, local, patch) => {
         keepEdits.current = true

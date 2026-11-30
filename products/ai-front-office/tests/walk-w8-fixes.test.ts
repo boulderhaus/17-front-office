@@ -112,6 +112,18 @@ describe("2. How calls are answered: one save model, and unsaved edits survive a
     expect(card).not.toMatch(/\bset\(node\.row\.field/);
   });
 
+  it("saves one field at a time, in order, so two switches flipped together both stick", () => {
+    const area = web("pages/settings.tsx");
+    expect(area).toContain("const result = fieldSaves.current.then(run, run)");
+    expect(area).toContain("const base = latestSaved.current ?? saved");
+  });
+
+  it("keeps every hook on the Team invite card above its early return", () => {
+    const page = web("pages/team.tsx");
+    const invite = page.slice(page.indexOf("function Invite("));
+    expect(invite.slice(invite.indexOf("if (!data.emailConfirmed) {"))).not.toMatch(/\buse(State|Effect|Ref|Memo)\(/);
+  });
+
   it("keeps only what changed, and brings it back after a reload unless the saved value moved since", () => {
     const saved = { greeting: "Hi", serviceState: "active", recordingNotice: false };
     expect(draftOf(saved, saved)).toBeNull();

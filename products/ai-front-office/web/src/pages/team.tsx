@@ -227,6 +227,8 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
   const [sentTo, setSentTo] = useState<{ email: string; emailed: boolean } | null>(null)
   const [copied, setCopied] = useState(false)
   const [sent, setSent] = useState(false)
+  // One waiting invitation being resent or cancelled at a time. (Every hook sits above the early return below.)
+  const [rowBusy, setRowBusy] = useState<string | null>(null)
   if (!data.emailConfirmed) {
     const confirm = async () => {
       setBusy(true)
@@ -258,8 +260,6 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
       </Section>
     )
   }
-  // One waiting invitation being resent or cancelled at a time.
-  const [rowBusy, setRowBusy] = useState<string | null>(null)
   // Resend is the same send as a new invite to that email (a fresh link, the same limits).
   const sendInvite = async (to = email, again = false) => {
     if (again) setRowBusy(to); else setBusy(true)
