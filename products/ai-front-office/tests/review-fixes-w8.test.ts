@@ -276,6 +276,7 @@ describe("finding 6: invitations, and everything else that emails, calls or spen
   it("caps opt-in confirmation texts per shop per day, so Settings can't text a list of numbers", async () => {
     const app = await start({ ...STRIPE_ENV, TELNYX_MESSAGING_APPROVED: "true" });
     const owner = await signUp(app);
+    await app.store.saveSubscription(subscription(owner.account.tenantId, "trialing"));
     const texts = (phone: string) => fetch(`${app.baseUrl}/api/app/alerts/texts`, { method: "POST", headers: { cookie: owner.session, "content-type": "application/json", "x-csrf-token": owner.csrf }, body: JSON.stringify({ on: true, phone }) });
     const results: number[] = [];
     for (const phone of ["(941) 555-0101", "(941) 555-0102", "(941) 555-0103", "(941) 555-0104", "(941) 555-0105"]) {
@@ -326,6 +327,109 @@ describe("finding 7: smaller fixes", () => {
     const shown = withOwnerBookings(calls, tasks);
     expect(shown.map((item) => [item.id, item.outcome, item.fields.requestedStart])).toEqual([["a", "booked", "2026-12-02T15:00:00.000Z"], ["b", "booked", "2026-12-02T18:00:00.000Z"], ["c", "handoff_queued", "2026-12-03T15:00:00.000Z"]]);
     expect(withOwnerBookings(calls, [])).toBe(calls);
+  });
+});
+
+describe("second review: numbers in any grouping, addresses kept, look-alike domains, unpaid texts", () => {
+  it("removes ten digits however they are grouped or separated, and seven said one at a time", () => {
+    const shapes = [
+      "9415 550 123", "94155 50123", "94 15 55 01 23", "94-15-55-01-23", "941 55 50 123", "94 1555 0123", "941-5 5 5-0123",
+      "941*555*0123", "941:555:0123", "941|555|0123", "941~555~0123", "941#555#0123", "941\\555\\0123", "941·555·0123", "941•555•0123",
+      "941​555​0123", "941x555x0123", "９４１-５５５-０１２３", "９４１５５５０１２３", "٩٤١٥٥٥٠١٢٣", "5 5 5 0 1 2 3", "941 5550 123", "001 941 555 0123",
+      "941$555$0123", "941=555=0123", "941 . 555 . 0123", "9:41 5:55 01:23", "941\n555\n0123", "(941)\n555-0123",
+    ];
+    for (const shape of shapes) {
+      expect(withoutPhoneNumbers(shape), JSON.stringify(shape)).toBe("(number)");
+      expect(withoutPhoneNumbers(`Call me at ${shape} after five`), JSON.stringify(shape)).not.toMatch(/\d/);
+    }
+    expect(withoutPhoneNumbers("Joe's AC 941*555*0123")).toBe("Joe's AC (number)");
+    expect(withoutPhoneNumbers("my number 555 0123")).toBe("my number (number)");
+    expect(withoutPhoneNumbers("# 555-0123")).toBe("# (number)");
+    expect(withoutPhoneNumbers("555 0123 call me on the way")).toBe("(number) call me on the way");
+  });
+
+  it("keeps addresses, date and time windows and prices, with a dash or without", () => {
+    const kept = [
+      "Suite 300 - 2100 Main St", "Suite 300-2100 Main St", "Apt 204-1500 Ocean Blvd", "300 2100 Broadway", "300 2100 Martin Luther King Jr Blvd",
+      "300-2100 N Tamiami Trail", "1200 2100 34th St", "quote was 450-1200", "$450-1200", "between 800-1200", "450-1200 dollars",
+      "11/30/2026 9:00 - 11:00", "2026-11-30 09:00-11:00", "12/01 9:00-11:00, 12/02 1:00-3:00", "$1,200.00 - $1,500.00", "$1,200 - $1,500 on 12/01/2026",
+      "Otto: New call: Maria\n- AC out\n- 2100 Main St, Sarasota\n- Booked 11/30 9:00\n\nCall back: https://callotto.example/c/x",
+    ];
+    for (const text of kept) expect(withoutPhoneNumbers(text, { keepLinks: ["https://callotto.example"] }), text).toBe(text);
+    // An address and a number together: only the number goes.
+    expect(withoutPhoneNumbers("Suite 300 - 2100 Main St, call 94 15 55 01 23")).toBe("Suite 300 - 2100 Main St, call (number)");
+  });
+
+  it("the same holds at send time, for a text to a caller from a shop with its number in its name", async () => {
+    const texts: string[] = [];
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      texts.push((JSON.parse(String(init!.body)) as { text: string }).text);
+      return new Response(JSON.stringify({ data: { id: `message-${texts.length}` } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const adapter = new TelnyxSmsAdapter({ apiKey: "synthetic-key", fromNumber: "+15555550199", founderFromNumber: "+15555550198", textingApproved: true, resolveDestination: async () => "+15555550100", keepLinks: ["https://callotto.example"], fetcher });
+    const base: OutboxNotification = { id: "8a8a3d6a-fb2e-4c37-b5a3-95117a9f9036", tenantId: "demo", callId: null, channel: "sms", destinationRef: "tel:+15555550142", body: "", priority: "normal", state: "pending", attempts: 1, nextAttemptAt: NOW, idempotencyKey: "k", providerReceipt: null, lastError: null, createdAt: NOW, sentAt: null };
+    await adapter.send({ ...base, body: "Joe's AC 941*555*0123: Your service visit at Suite 300 - 2100 Main St is confirmed for Tue, Dec 1, 10:00 AM EST. Reply STOP to opt out." });
+    await adapter.send({ ...base, id: "8a8a3d6a-fb2e-4c37-b5a3-95117a9f9037", destinationRef: "owner-primary", body: "Otto: New call: Maria\n- wants 94 15 55 01 23 called\n- 300 2100 Broadway" });
+    expect(texts).toEqual([
+      "Joe's AC (number): Your service visit at Suite 300 - 2100 Main St is confirmed for Tue, Dec 1, 10:00 AM EST. Reply STOP to opt out.",
+      "Otto: New call: Maria\n- wants (number) called\n- 300 2100 Broadway",
+    ]);
+  });
+
+  it("a name in an invitation email loses look-alike domains and IP addresses, and keeps ordinary dotted names", () => {
+    expect(emailSafeName("Big prizé.xyz café.com 192.168.0.1 evil。com")).toBe("Big");
+    for (const link of ["ｅｖｉｌ.ｃｏｍ", "ｅｖｉｌ．ｃｏｍ", "evil․com", "evil｡com", "http:evil", "https:evil.test", "10.0.0.7", "10.0.0.7:8080", "ev​il.com", "münchen.de", "пример.рф"]) {
+      expect(emailSafeName(`Gulf Air ${link} now`), link).toBe("Gulf Air now");
+    }
+    expect(inviteEmailSubject("Big prizé.xyz café.com 192.168.0.1 evil。com")).toBe("Join Big on Call Otto");
+    expect(emailSafeName("Mr.Rooter Plumbing")).toBe("Mr. Rooter Plumbing");
+    expect(emailSafeName("St.Pete Air")).toBe("St. Pete Air");
+    for (const name of ["Gulf Air & Heat", "A.J. Plumbing", "St. Pete Air Co.", "A.B.C. Cooling", "J.R.'s Heating", "H.V.A.C. Pros", "Joe's A/C Repair", "Café Aire 24/7", "Version 2.0 Air"]) expect(emailSafeName(name), name).toBe(name);
+  });
+
+  it("an unpaid signup can't make us text a number from Alerts or Settings; turning texts off always works", async () => {
+    const app = await start({ ...STRIPE_ENV, TELNYX_MESSAGING_APPROVED: "true" });
+    const owner = await signUp(app);
+    const before = [...app.store.notifications.values()].filter((item) => item.channel === "sms").length;
+    const savedPhone = await app.store.getIntegrationSecret(owner.account.tenantId, "notifications", "owner-primary");
+    const texts = (body: unknown) => fetch(`${app.baseUrl}/api/app/alerts/texts`, { method: "POST", headers: { cookie: owner.session, "content-type": "application/json", "x-csrf-token": owner.csrf }, body: JSON.stringify(body) });
+    const refused = await texts({ on: true, phone: "(941) 555-0177" });
+    expect(refused.status).toBe(402);
+    expect(((await refused.json()) as { error: string }).error).toBe("This turns on once your plan is active. Add or update your card in Plan and billing.");
+    // Settings: a different mobile while texts are on (with the yes on file) is the same text, so the same answer.
+    await app.store.saveIntegrationSecret(owner.account.tenantId, "notifications", "owner_sms_consent", JSON.stringify({ at: NOW, source: "signup", wording: "v", ip: null }));
+    await app.store.saveConfig({ ...(await app.store.getConfig(owner.account.tenantId)), ownerNotificationRefs: ["owner-primary"] });
+    const settings = await fetch(`${app.baseUrl}/app/config`, { method: "POST", redirect: "manual", headers: { cookie: owner.session, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({
+      csrf: owner.csrf, ownerPhone: "(941) 555-0178", businessName: "Gulf Air & Heat", timezone: "America/New_York", greeting: "Thanks for calling. I am the owner's AI assistant.", serviceState: "active",
+      bookingMode: "confirm", operationMode: "after_hours", answerAfterRings: "5", flatMonthlyPrice: "49", dataRetentionDays: "30", supportEmail: "owner@example.test", defaultServiceDurationMinutes: "90",
+      emergencyThreshold: "0.7", maxCallsPerCallerPerDay: "5", serviceAreaTerms: "Sarasota FL, 34236", emergencyKeywords: "gas smell, no heat", serviceCategories: "HVAC repair, maintenance",
+      weekdayStart: "17:30", weekdayEnd: "07:30", bookableWeekdayStart: "08:30", bookableWeekdayEnd: "16:30", minimumLeadTimeMinutes: "120", weekends: "on", recordingDisclosure: "This call may be recorded and handled by an AI assistant.",
+    }) });
+    expect(settings.status).toBe(402);
+    expect([...app.store.notifications.values()].filter((item) => item.channel === "sms")).toHaveLength(before);
+    expect(await app.store.getIntegrationSecret(owner.account.tenantId, "notifications", "owner-primary")).toBe(savedPhone);
+    // Opting out is never gated.
+    expect((await texts({ on: false })).status).toBe(200);
+    // On a plan, the same change goes through and sends the one registered confirmation.
+    await app.store.saveSubscription(subscription(owner.account.tenantId, "trialing"));
+    expect((await texts({ on: true, phone: "(941) 555-0177" })).status).toBe(200);
+    const sent = [...app.store.notifications.values()].filter((item) => item.channel === "sms").slice(before);
+    expect(sent.map((item) => item.body)).toEqual([OWNER_SMS_OPT_IN_CONFIRMATION]);
+  });
+
+  it("a refused invitation does not use up the day's allowance", async () => {
+    const app = await start({ ...STRIPE_ENV, ...EMAIL_ENV });
+    const owner = await signUp(app);
+    await app.store.markOwnerEmailVerified(owner.account.id, NOW, null);
+    await app.store.saveSubscription(subscription(owner.account.tenantId, "active"));
+    const invite = (email: string) => fetch(`${app.baseUrl}/api/app/team/invite`, { method: "POST", headers: { cookie: owner.session, "content-type": "application/json", "x-csrf-token": owner.csrf }, body: JSON.stringify({ email }) });
+    // Three refused (that email already has an account): none is counted.
+    for (let tries = 0; tries < 3; tries += 1) expect((await invite(owner.account.email)).status).toBe(409);
+    expect(JSON.parse((await app.store.getIntegrationSecret(owner.account.tenantId, "allowance", "team-invite")) ?? "[]")).toEqual([]);
+    // So the whole day's ten are still there: nine counted in the store, the tenth sent, the eleventh refused.
+    for (let sent = 0; sent < TEAM_INVITES_PER_DAY - 1; sent += 1) expect(await claimDailyAllowance(app.store, app.clock, owner.account.tenantId, "team-invite", TEAM_INVITES_PER_DAY)).toBe(true);
+    expect((await invite("crew-a@example.test")).status).toBe(200);
+    expect((await invite("crew-b@example.test")).status).toBe(429);
   });
 });
 

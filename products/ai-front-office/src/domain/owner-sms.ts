@@ -7,51 +7,122 @@ import type { CallRecord } from "./models.js";
  * the caller said, in the problem, a name or a shop name) becomes "(number)". Every text passes through this once
  * more as it is sent (TelnyxSmsAdapter), whoever wrote it.
  *
- * What counts as a phone number:
- *   - "+" and 8 to 15 digits, however they are spaced;
- *   - ten digits (or eleven starting with 1) written the way phone numbers are: all together, or grouped 3-3-4,
- *     3-7, 6-4 or 3-3-2-2, with any mix of spaces, brackets, dots, commas, slashes, underscores and dashes
- *     (hyphen, non-breaking hyphen, en dash, em dash) between the groups;
- *   - ten or eleven single digits said one at a time ("9 4 1 5 5 5 0 1 2 3");
- *   - seven digits as 3-4 with a dash, dot or space between them ("555-0123", "555 0142"), and any run of seven
- *     or more digits.
- * What does not: street and suite numbers ("Suite 300 2100 Main St", "300 2100 Main St"), ZIP codes and ZIP+4,
- * prices, times, dates, and forwarding codes like *73. Links under keepLinks (our own site) are left exactly as they are.
+ * How it reads the text: every digit (full-width and other scripts' digits count as digits) is gathered with its
+ * neighbours into one run when only punctuation, spaces, symbols, invisible characters or a lone "x" sit between
+ * them, so the grouping and the separators do not matter. Then, by how many digits the run holds:
+ *   - ten or more: a phone number, however it is grouped ("941 555 0123", "94 15 55 01 23", "941*555*0123",
+ *     "001 941 555 0123"), unless the run is plainly a date, a time window or a price ("11/30/2026 9:00 - 11:00");
+ *   - eight or more after a "+": a phone number;
+ *   - seven or more digits run together: a phone number (no street, suite or ZIP is that long);
+ *   - seven as 3-4 ("555-0123", "555 0142"): a phone number, unless it is plainly an address (a unit before it, or a
+ *     street after it: "Suite 300 - 2100 Main St", "300 2100 Broadway") or a price ("$450-1200", "quote was 450-1200");
+ *   - seven to nine said one digit at a time ("5 5 5 0 1 2 3"): a phone number.
+ * A number broken over two or more lines is read as one run too.
+ * What it leaves alone: street and suite numbers, ZIP codes and ZIP+4, prices, times, dates, and forwarding codes
+ * like *73. Links under keepLinks (our own site) are left exactly as they are.
  */
 export function withoutPhoneNumbers(text: string, options: { keepLinks?: readonly string[] } = {}): string {
   const keep = (options.keepLinks ?? []).map((base) => base.replace(/\/+$/, "")).filter(Boolean);
   return text.split(/(https?:\/\/[^\s]+)/).map((part, index) => {
     // Odd parts are links. Ours stay whole (a signed token must never be touched); anyone else's is plain text.
     if (index % 2 === 1 && keep.some((base) => part === base || part.startsWith(`${base}/`))) return part;
-    const scrubbed = PHONE_SHAPES.reduce((value, shape) => value.replace(shape, "(number)"), part);
-    // Seven digits with only a space between ("555 0142") read as a phone number too, unless they are plainly an
-    // address: a unit number before a street number ("Suite 300 2100 Main St").
-    return scrubbed.replace(SPACED_SEVEN, (match: string, offset: number, whole: string) =>
-      UNIT_BEFORE.test(whole.slice(0, offset)) || STREET_AFTER.test(whole.slice(offset + match.length)) ? match : "(number)");
+    return scrubRuns(scrubDigitLines(asciiDigits(part)));
   }).join("");
 }
 
-/** Between the groups of a phone number: spaces (non-breaking too), brackets, dot, comma, slash, underscore, dashes. */
-const SEP = String.raw`[\s().,/_\-\u2010-\u2015\u2212]`;
-/** A dash or dot, alone or with spaces around it: what makes seven digits read as a phone number. */
-const DASH = String.raw`\s*[.\-\u2010-\u2015\u2212]\s*`;
-const PHONE_SHAPES: RegExp[] = [
-  // Ten digits the way phone numbers are grouped, with or without a leading 1 or +1.
-  new RegExp(String.raw`(?<!\d)(?:\+?\(?1\)?${SEP}{0,3})?\(?\d{3}\)?${SEP}{0,5}\d{3}${SEP}{0,5}(?:\d{4}|\d{2}${SEP}{1,5}\d{2})(?!\d)`, "g"),
-  // Said one digit at a time.
-  new RegExp(String.raw`(?<!\d)\+?\(?\d(?:${SEP}{1,3}\d){9,10}(?!\d)`, "g"),
-  // Any other number written with a +.
-  new RegExp(String.raw`\+\d(?:${SEP}{0,3}\d){7,14}`, "g"),
-  // Seven digits with a dash or dot.
-  new RegExp(String.raw`(?<!\d)\d{3}${DASH}\d{4}(?!\d)`, "g"),
-  // Seven or more digits run together: no street, suite or ZIP is that long.
-  /(?<!\d)\d{7,}(?!\d)/g,
-];
-const SPACED_SEVEN = /(?<!\d)\d{3}\s{1,3}\d{4}(?!\d)/g;
-/** "Suite", "Apt", "Unit", "#" and the like, right before the digits. */
-const UNIT_BEFORE = /(?:\b(?:suite|ste|apt|apartment|unit|bldg|building|lot|box|room|rm|floor|fl|no|number)\.?|#)\s*$/i;
-/** A street right after the digits: "Main St", "N Tamiami Trail", "34th Ave". */
-const STREET_AFTER = /^\s+(?:[NSEW]{1,2}\.?\s+)?(?:\d+(?:st|nd|rd|th)|[A-Za-z][A-Za-z.']*)(?:\s+[A-Za-z][A-Za-z.']*){0,2}\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|pl|place|pkwy|parkway|hwy|highway|cir|circle|trl|trail|ter|terrace|loop|run)\b/i;
+/** Every Unicode decimal digit as 0-9 (full-width, Arabic-Indic and the rest), so they are counted as digits. */
+function asciiDigits(text: string): string {
+  return text.replace(/[^\x00-\x7f]/gu, (char) => {
+    if (!/\p{Nd}/u.test(char)) return char;
+    // Unicode's decimal digits come in runs of ten, zero first.
+    let zero = char.codePointAt(0)!;
+    while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero -= 1;
+    return String((char.codePointAt(0)! - zero) % 10);
+  });
+}
+
+/** Two or more lines in a row holding only digits and punctuation: one number written down the page. */
+function scrubDigitLines(text: string): string {
+  if (!text.includes("\n")) return text;
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (let at = 0; at < lines.length;) {
+    let end = at;
+    while (end < lines.length && /^[^\p{L}]*\d[^\p{L}]*$/u.test(lines[end]!)) end += 1;
+    const digits = lines.slice(at, end).join("").replace(/\D/g, "").length;
+    if (end - at >= 2 && digits >= 7) { out.push("(number)"); at = end; } else { out.push(lines[at]!); at += 1; }
+  }
+  return out.join("\n");
+}
+
+/** Between the groups of one number: up to five characters that are not letters, digits or a line break, or a lone "x". */
+const BETWEEN = String.raw`(?:[^\p{L}\p{N}\n]{1,5}|[xX](?=\d))`;
+/** One group of digits. An ordinal ("34th" in "2100 34th St") is a street's name, never part of a number. */
+const GROUP = String.raw`(?!\d+(?:st|nd|rd|th|ST|ND|RD|TH)\b)\d+`;
+const DIGIT_RUN = new RegExp(String.raw`[+(]{0,2}${GROUP}(?:${BETWEEN}${GROUP})*`, "gu");
+
+/** Runs on neighbouring lines, with nothing but punctuation between them. */
+const RUN_ON_LINES = new RegExp(String.raw`[+(]{0,2}${GROUP}(?:${BETWEEN}${GROUP})*(?:[^\p{L}\p{N}\n]{0,3}\n[^\p{L}\p{N}\n]{0,3}${GROUP}(?:${BETWEEN}${GROUP})*)+`, "gu");
+
+function scrubRuns(text: string): string {
+  // A number broken over lines ("941\n555\n0123"): ten or more digits, each line a group or two, none a time or a date.
+  const joined = text.replace(RUN_ON_LINES, (run: string) =>
+    run.replace(/\D/g, "").length >= 10 && run.split("\n").every((line) => (line.match(/\d+/g) ?? []).length <= 2 && !/[:/$]/.test(line)) ? "(number)" : run);
+  return joined.replace(DIGIT_RUN, (run: string, offset: number, whole: string) => {
+    const groups = run.match(/\d+/g) ?? [];
+    const total = groups.reduce((sum, group) => sum + group.length, 0);
+    if (total < 7) return run;
+    const before = whole.slice(0, offset);
+    const after = whole.slice(offset + run.length);
+    if (groups.some((group) => group.length >= 7)) return "(number)";
+    if (total >= 10 || (run.includes("+") && total >= 8)) return datesTimesAndPrices(run, before) || boxAndZip(run, before) ? run : "(number)";
+    if (groups.every((group) => group.length === 1)) return "(number)";
+    if (total === 7 && groups.length === 2 && groups[0]!.length === 3 && groups[1]!.length === 4) {
+      if (UNIT_BEFORE.test(before) || STREET_AFTER.test(after) || PRICE_BEFORE.test(before) || PRICE_AFTER.test(after)) return run;
+      return "(number)";
+    }
+    return run;
+  });
+}
+
+const DATE = String.raw`(?:(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?:/(?:\d{2}|(?:19|20)\d{2}))?|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))`;
+const TIME = String.raw`(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?`;
+const PRICE = String.raw`\$\s?(?:\d{1,3}(?:,\d{3}){0,2}|\d{1,6})(?:\.\d{2})?`;
+const GAP = String.raw`[\s\-‐-―,.()]*`;
+const DATED = new RegExp(String.raw`^${GAP}(?:(?<date>${DATE})|(?<time>${TIME})|(?<price>${PRICE}))(?!\d)`);
+/**
+ * True when a long run of digits is only dates, times and prices: at most two of each, as in a visit window
+ * ("11/30/2026 9:00 - 11:00") or a price range ("$1,200.00 - $1,500.00"). Anything else in the run makes it a number,
+ * and so do three bare times in a row ("9:41 5:55 01:23").
+ */
+function datesTimesAndPrices(run: string, before: string): boolean {
+  let rest = before.endsWith("$") ? `$${run}` : run;
+  const seen = { date: 0, time: 0, price: 0 };
+  while (/\d/.test(rest)) {
+    const match = DATED.exec(rest);
+    if (!match) return false;
+    const kind = match.groups?.date ? "date" : match.groups?.time ? "time" : "price";
+    seen[kind] += 1;
+    rest = rest.slice(match[0].length);
+  }
+  // Two times make a window; more than that needs a date for each pair ("12/01 9:00-11:00, 12/02 1:00-3:00").
+  return seen.date <= 2 && seen.price <= 2 && seen.time <= Math.max(2, seen.date * 2) && new RegExp(`^${GAP}$`).test(rest);
+}
+
+/** "PO Box 12000 34236": a box number and its ZIP (or ZIP+4), nothing else. */
+function boxAndZip(run: string, before: string): boolean {
+  return /\bbox\s*#?\s*$/i.test(before) && /^\d{1,6}[\s,]{1,3}\d{5}(?:-\d{4})?$/.test(run);
+}
+
+/** "Suite", "Apt", "Unit" and the like, right before the digits. Not "#", "no" or "number": those introduce phone numbers too. */
+const UNIT_BEFORE = /\b(?:suite|ste|apt|apartment|unit|bldg|building|lot|room|rm|floor|fl)\.?[\s#]*$/i;
+/** Words that are never a street's name: "555 0123 call me on the way" is not an address. */
+const NOT_A_STREET = String.raw`(?!(?:call|me|my|us|on|the|is|at|to|a|an|and|or|for|in|it|its|this|that|please|back|text|now|today|tomorrow|by|of|if|so|i|you|your|our|we|they|them|was|will|can|number|phone|cell|mobile)\b)`;
+/** A street right after the digits: "Main St", "N Tamiami Trail", "34th Ave", "Martin Luther King Jr Blvd", "Broadway". */
+const STREET_AFTER = new RegExp(String.raw`^\s+(?:[NSEW]{1,2}\.?\s+)?(?:broadway\b|(?:\d+(?:st|nd|rd|th)|${NOT_A_STREET}[A-Za-z][A-Za-z.']*)(?:\s+${NOT_A_STREET}[A-Za-z][A-Za-z.']*){0,4}\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|pl|place|pkwy|parkway|hwy|highway|cir|circle|trl|trail|ter|terrace|loop|run)\b)`, "i");
+/** A price range, not a number: "$450-1200", "quote was 450-1200", "450-1200 dollars". */
+const PRICE_BEFORE = /(?:\$\s?|\b(?:quote|quoted|price|priced|cost|costs|estimate|estimated|budget|between|around|about|roughly)\s+(?:(?:is|was|of|at|for|from)\s+)?)$/i;
+const PRICE_AFTER = /^\s*(?:dollars|bucks|usd|sq\.?\s?ft|sqft|square\s+feet|btu)\b/i;
 
 /**
  * The owner's new-call text. It names the sender first ("Otto: "), then short "- " lines that wrap well on a phone,

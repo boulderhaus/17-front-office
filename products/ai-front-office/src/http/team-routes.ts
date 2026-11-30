@@ -6,7 +6,7 @@ import type { Environment } from "../config/environment.js";
 import type { OwnerAccount } from "../domain/models.js";
 import type { Clock, Store } from "../ports.js";
 import { EmailNotProvedError, TeamService } from "../application/team-service.js";
-import { claimDailyAllowance } from "../application/daily-allowance.js";
+import { claimDailyAllowance, returnDailyAllowance } from "../application/daily-allowance.js";
 import { renderJoinPage } from "../admin/team.js";
 import { PASSWORD_MIN_LENGTH } from "../admin/render.js";
 import { createPasswordResetToken, mintOwnerSession, ownerSessionCookie, type OwnerSession } from "../security/owner-auth.js";
@@ -34,17 +34,24 @@ const CONFIRM_FIRST = "Confirm your email first: tap Confirm my email on the Tea
 /** Invitation emails one shop may send in any 24 hours, counted in the database (restarts and replicas included). */
 export const TEAM_INVITES_PER_DAY = 10;
 
-// A scheme or www, an email address, anything shaped like name.tld (two or more letters after a dot), or a dotted word with a path.
-const LINK_WORD = /(?:https?:\/\/|www\.)\S*|\S*@\S*|\S*[a-z0-9]\.[a-z]{2,}\S*|\S+\.\S*\/\S*/gi;
+// A scheme (with or without the slashes) or www, an email address, anything shaped like name.tld (two or more
+// letters after a dot, in any alphabet), a dotted IP address, or a dotted word with a path.
+const LINK_WORD = /\S*(?:https?:|ftp:|:\/\/)\S*|www\.\S*|\S*@\S*|\S*[\p{L}\p{N}]\.\p{L}{2,}\S*|\S*\d{1,3}(?:\.\d{1,3}){3}\S*|\S+\.\S*\/\S*/giu;
+// Characters mail apps and browsers read as the dot of a domain: ideographic and half-width full stops, the one-dot leader.
+const DOT_LIKE = /[。．｡․﹒]/g;
+// "Mr.Rooter", "St.Pete": a title or abbreviation typed without its space is a name, not a web address.
+const TITLE_DOT = /(?<![\p{L}\p{N}.])(mr|mrs|ms|dr|st|mt|ft|jr|sr)\.(?=\p{L})/giu;
 
 /**
- * A shop or person name as it may appear in an invitation email (subject and body): no web address, domain, email
- * address or link of any kind, one line, 60 characters at most. The name is whatever the owner typed at signup,
- * and this email goes to an address they chose, so it must never carry someone's link ("Join WIN A PRIZE at
- * evil.example/claim on Call Otto"). When nothing is left, it says "a shop".
+ * A shop or person name as it may appear in an invitation email (subject and body): no web address, domain, IP
+ * address, email address or link of any kind, one line, 60 characters at most. The name is whatever the owner typed
+ * at signup, and this email goes to an address they chose, so it must never carry someone's link ("Join WIN A PRIZE
+ * at evil.example/claim on Call Otto"). Look-alike letters and dots (full-width "ｅｖｉｌ．ｃｏｍ", "evil。com") are
+ * read as what they look like first. When nothing is left, it says "a shop".
  */
 export function emailSafeName(name: string, fallback = "a shop"): string {
-  const cleaned = name.replace(/[\r\n\t]+/g, " ").replace(LINK_WORD, " ").replace(/[<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim();
+  const plain = name.normalize("NFKC").replace(DOT_LIKE, ".").replace(/[​-‏⁠﻿­]/g, "").replace(/[\r\n\t]+/g, " ").replace(TITLE_DOT, "$1. ");
+  const cleaned = plain.replace(LINK_WORD, " ").replace(/[<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim();
   return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : fallback;
 }
 
@@ -131,7 +138,9 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
     if (!email.success) throw new HttpError(400, "Enter their email, like name@yourshop.com.");
     // A cap that survives restarts and replicas: one shop can't use invitations to send mail in bulk.
     if (!await claimDailyAllowance(store, context.clock, account.tenantId, "team-invite", TEAM_INVITES_PER_DAY)) throw new HttpError(429, "That’s a lot of invitations for one day. Try again tomorrow.");
-    const token = await teams.invite(account, email.data).catch((error: unknown) => {
+    const token = await teams.invite(account, email.data).catch(async (error: unknown) => {
+      // A refused invitation sent nothing, so it does not use up one of the day's ten.
+      await returnDailyAllowance(store, account.tenantId, "team-invite");
       if (error instanceof EmailNotProvedError) throw new HttpError(403, CONFIRM_FIRST);
       throw new HttpError(409, "That email already has an account, or the team is full.");
     });

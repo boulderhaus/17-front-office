@@ -21,3 +21,18 @@ export async function claimDailyAllowance(store: Store, clock: Clock, tenantId: 
     return true;
   });
 }
+
+/**
+ * Hands back the allowance just claimed, when the thing it was claimed for never happened (an invitation that was
+ * refused before any email was queued). Only the newest claim is returned, and never more than was taken.
+ */
+export async function returnDailyAllowance(store: Store, tenantId: string, what: string): Promise<void> {
+  await store.withLock(`allowance:${tenantId}:${what}`, async () => {
+    const saved = await store.getIntegrationSecret(tenantId, "allowance", what);
+    try {
+      const parsed = saved ? JSON.parse(saved) as unknown : [];
+      if (!Array.isArray(parsed) || parsed.length === 0) return;
+      await store.saveIntegrationSecret(tenantId, "allowance", what, JSON.stringify(parsed.slice(0, -1)));
+    } catch { /* an unreadable counter is rebuilt by the next claim */ }
+  });
+}

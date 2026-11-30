@@ -1704,6 +1704,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (body.on && (current.ownerNotificationRefs.length === 0 || (phone && phone !== previousPhone))) optedInPhone = phone ?? previousPhone;
         // Each new opt-in texts that number once. Capped per shop per day in the database, before anything is saved,
         // so Settings can't be used to text a list of numbers (review 11-30).
+        // A new opt-in sends a text to a number the owner typed, so it needs a shop on a plan, like everything else
+        // that reaches someone (review 11-30). Turning texts off never does: opting out always works.
+        if (optedInPhone && stripeClient && !maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status)) throw new HttpError(402, PLAN_NEEDED);
         if (optedInPhone && dependencies.env.TELNYX_MESSAGING_APPROVED && !await claimDailyAllowance(dependencies.store, dependencies.clock, account.tenantId, "optin-text", OPT_IN_TEXTS_PER_DAY)) {
           throw new HttpError(429, "You’ve changed this a few times today. Try again tomorrow.");
         }
@@ -2346,6 +2349,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ]);
       const textsNewNumber = textsOn(current, Boolean(consent)) && ownerPhone !== previousPhone;
       // The same per-shop daily cap as Settings › Alerts, before the number is saved: each new number is texted once.
+      // A different mobile while texts are on gets a confirmation text, which needs a shop on a plan (same rule as Alerts).
+      if (textsNewNumber && stripeClient && !maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status)) {
+        throw new HttpError(402, "You can change the mobile for texts once your plan is active. Add or update your card in Plan and billing.");
+      }
       if (textsNewNumber && dependencies.env.TELNYX_MESSAGING_APPROVED && !await claimDailyAllowance(dependencies.store, dependencies.clock, account.tenantId, "optin-text", OPT_IN_TEXTS_PER_DAY)) {
         throw new HttpError(429, "You’ve changed your mobile a few times today. Try again tomorrow.");
       }
