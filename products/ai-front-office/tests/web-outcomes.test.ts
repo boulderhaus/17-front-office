@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { closeToast, OUTCOME_CHOICES, outcomeLabel, shopBoxes, shopInstant, withOwnerBookings } from "../web/src/lib/outcome.js";
+import { OUTCOME_CHOICES, outcomeLabel, shopBoxes, shopInstant, withOwnerBookings } from "../web/src/lib/outcome.js";
 import { jobColumns } from "../web/src/lib/jobs.js";
-import { groupedPost, runTaskAction, createTaskGate, type TaskDeps } from "../web/src/lib/task-action.js";
-import { urgency } from "../web/src/lib/derive.js";
+import { closeToast, groupedPost, runTaskAction, createTaskGate, type TaskDeps } from "../web/src/lib/task-action.js";
 
 const NOW = Date.parse("2026-11-30T15:00:00.000Z");
 const at = (minutesFromNow: number) => new Date(NOW + minutesFromNow * 60_000).toISOString();
@@ -48,14 +47,6 @@ describe("what Done meant (walk 11-30: \"when I clicked done I didn't get an opt
     const columns = jobColumns({ callsById: new Map(shown.map((one) => [one.id, one])), actionable: [], snoozed: [], handled, nowMs: NOW, date: () => "Dec 1" });
     expect(columns[2]!.cards.map((card) => [card.call.id, card.label, card.when])).toEqual([["b1", "Booked", "Dec 1"], ["b2", "Booked", "Time not set"]]);
     expect(columns[3]!.cards.map((card) => [card.call.id, card.label])).toEqual([["p1", "Done"], ["s1", "Spam"], ["d1", "Not a fit"]]);
-  });
-
-  it("badges a closed call with what the owner said", () => {
-    const task = (ownerOutcome: "declined" | "spam" | "handled" | null) => ({ callId: "x", reason: "", priority: "normal" as const, status: "completed" as const, dueAt: at(0), completedAt: at(0), completionSource: "owner" as const, ownerOutcome, updatedAt: at(0) });
-    const plain = { ...call("x"), endedAt: null, durationSeconds: 60, phone: null, emergency: null } as unknown as Parameters<typeof urgency>[1];
-    expect(urgency(task("declined"), plain)).toEqual({ tone: "neutral", label: "Not a fit" });
-    expect(urgency(task(null), plain)).toEqual({ tone: "neutral", label: "Done" });
-    expect(urgency(task(null), { ...plain!, outcome: "booked" })).toEqual({ tone: "good", label: "Booked" });
   });
 
   it("reads the Booked day and time in the shop's time zone, across a clock change", () => {

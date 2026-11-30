@@ -3,8 +3,6 @@
  * Pure (no React, no fetch): the page hands in how to post, reload and toast, so the order is tested with fakes.
  */
 
-import { closeToast, type CloseOutcome } from "./outcome"
-
 export type TaskAction = "complete" | "reopen" | "snooze"
 
 /**
@@ -12,6 +10,16 @@ export type TaskAction = "complete" | "reopen" | "snooze"
  * `minutes` (a quick pick) or `until` (a time the owner chose). None: a plain Done, as before.
  */
 export interface TaskOptions { outcome?: CloseOutcome; bookedFor?: string; until?: string }
+
+/** What closes a follow-up (the same ids as lib/outcome; this file stays import-free so tests load it directly). */
+export type CloseOutcome = "booked" | "handled" | "declined" | "spam"
+
+const CLOSE_TOAST: Record<CloseOutcome, string> = { booked: "Marked booked.", handled: "Marked handled.", declined: "Marked not a fit.", spam: "Marked spam." }
+
+/** The toast after Done: what was saved, or "Marked done." for a plain Done. */
+export function closeToast(outcome: CloseOutcome | undefined): string {
+  return outcome ? CLOSE_TOAST[outcome] : "Marked done."
+}
 
 /**
  * Where the open call goes when a follow-up changes: `leave` runs once Done or Later saves (the panel moves on

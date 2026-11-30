@@ -129,7 +129,7 @@ export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItPr
               </div>
               {clip && (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-2">
-                  <span className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-emerald-800"><CheckCircle2 className="size-5 shrink-0" />Your recording</span>
+                  <span className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-emerald-800"><CheckCircle2 className="size-5 shrink-0" />Recorded</span>
                   <button type="button" className="inline-flex min-h-11 items-center gap-1.5 text-[15px] font-semibold underline underline-offset-4" onClick={() => play(clip)}><Play className="size-4" />Play</button>
                   <button type="button" className="inline-flex min-h-11 items-center text-[15px] text-muted-foreground underline underline-offset-4" onClick={() => void removeRecording(clip.term)}>Remove recording</button>
                 </div>

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useSearchParams } from "react-router-dom"
-import { BellRing, Check, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, MessageCircleQuestion, Mic, Pencil, PhoneIncoming, Plus, X } from "lucide-react"
+import { BellRing, Check, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Pencil, PhoneIncoming, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -334,10 +334,12 @@ function CallStepsCard() {
       <ol className="grid">
         {flow.map((node, index) => {
           const last = index === flow.length - 1
+          // Steps between pickup and wrap-up are numbered in call order; the two ends get an icon.
+          const number = <span className="tabular text-xs font-bold">{index}</span>
           if (node.kind === "switch") {
             const state = stepState(node.row, flag)
             return (
-              <FlowStep key={node.key} last={last} skipped={!state.checked} icon={<span className="tabular text-xs font-bold">{index}</span>}>
+              <FlowStep key={node.key} last={last} skipped={!state.checked} icon={number}>
                 <ToggleRow id={node.row.field} label={node.row.label} hint={state.hint} checked={state.checked} disabled={state.disabled} onChange={(value) => set(node.row.field, value)}
                   saved={!state.checked ? <span className="text-xs font-semibold text-muted-foreground uppercase">Skipped</span> : undefined} />
               </FlowStep>
@@ -345,13 +347,13 @@ function CallStepsCard() {
           }
           if (node.kind === "locked") {
             return (
-              <FlowStep key={node.key} last={last} icon={<Lock className="size-3.5" />}>
+              <FlowStep key={node.key} last={last} icon={number}>
                 <div className="flex items-start justify-between gap-4">
                   <span className="grid min-w-0 gap-0.5">
                     <span className="text-[15px] font-medium text-balance">{node.label}</span>
                     <span className="text-sm text-muted-foreground text-pretty">{node.line}</span>
                   </span>
-                  <span className="mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-muted-foreground">Always on</span>
+                  <span className="mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-muted-foreground"><Lock aria-hidden className="size-4" />Always on</span>
                 </div>
               </FlowStep>
             )
@@ -359,18 +361,18 @@ function CallStepsCard() {
           if (node.kind === "questions") {
             const count = savedQuestions(text("customQuestions")).length
             return (
-              <FlowStep key={node.key} last={last} skipped={count === 0} icon={<MessageCircleQuestion className="size-3.5" />}>
+              <FlowStep key={node.key} last={last} skipped={count === 0} icon={number}>
                 <CallQuestions />
               </FlowStep>
             )
           }
           const start = node.key === "ring"
           return (
-            <FlowStep key={node.key} last={last} tone={start || last ? "ends" : undefined} icon={start ? <PhoneIncoming className="size-3.5" /> : last ? <BellRing className="size-3.5" /> : <Mic className="size-3.5" />}>
+            <FlowStep key={node.key} last={last} tone={start || last ? "ends" : undefined} icon={start ? <PhoneIncoming className="size-3.5" /> : last ? <BellRing className="size-3.5" /> : number}>
               <span className="grid min-w-0 gap-0.5">
                 <span className="text-[15px] font-medium">{node.label}</span>
                 {node.key === "greeting" && greeting
-                  ? <span className="text-sm text-muted-foreground text-pretty">“{greeting}” <Link to="/app/settings/business" className="inline-flex min-h-11 items-center font-semibold text-brand-ink underline underline-offset-4 sm:min-h-0">Change</Link></span>
+                  ? <span className="grid justify-items-start text-sm text-muted-foreground text-pretty">“{greeting}”<Link to="/app/settings/business" className="inline-flex min-h-11 items-center font-semibold text-brand-ink underline underline-offset-4">Change greeting</Link></span>
                   : <span className="text-sm text-muted-foreground text-pretty">{node.line}</span>}
               </span>
             </FlowStep>

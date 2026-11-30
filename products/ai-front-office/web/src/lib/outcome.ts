@@ -7,15 +7,15 @@ export type OwnerOutcome = "booked" | "callback_later" | "handled" | "declined" 
 /** What closes the follow-up (Call back later puts it off instead). */
 export type CloseOutcome = Exclude<OwnerOutcome, "callback_later">
 
-export interface OutcomeChoice { id: OwnerOutcome; label: string; line: string; toast: string }
+export interface OutcomeChoice { id: OwnerOutcome; label: string; line: string }
 
 /** In the order a busy owner most often picks them. */
 export const OUTCOME_CHOICES: OutcomeChoice[] = [
-  { id: "booked", label: "Booked", line: "You set a time to do the job.", toast: "Marked booked." },
-  { id: "callback_later", label: "Call back later", line: "It moves to Waiting until the time you pick.", toast: "Moved to Waiting." },
-  { id: "handled", label: "Handled, no visit", line: "You sorted it out on the phone.", toast: "Marked handled." },
-  { id: "declined", label: "Not a fit", line: "You turned the job down or can’t do it.", toast: "Marked not a fit." },
-  { id: "spam", label: "Spam", line: "A sales call, robocall or wrong number.", toast: "Marked spam." },
+  { id: "booked", label: "Booked", line: "You set a time to do the job." },
+  { id: "callback_later", label: "Call back later", line: "It moves to Waiting until the time you pick." },
+  { id: "handled", label: "Handled, no visit", line: "You sorted it out on the phone." },
+  { id: "declined", label: "Not a fit", line: "You turned the job down or can’t do it." },
+  { id: "spam", label: "Spam", line: "A sales call, robocall or wrong number." },
 ]
 
 /** The word on a closed call's badge, card and detail page. A plain Done (older app) stays "Done". */
@@ -23,10 +23,6 @@ export const OUTCOME_LABEL: Record<OwnerOutcome, string> = { booked: "Booked", c
 
 export function outcomeLabel(outcome: OwnerOutcome | null | undefined): string {
   return outcome ? OUTCOME_LABEL[outcome] : "Done"
-}
-
-export function closeToast(outcome: CloseOutcome | undefined): string {
-  return OUTCOME_CHOICES.find((choice) => choice.id === outcome)?.toast ?? "Marked done."
 }
 
 interface OutcomeCall { id: string; outcome: string; fields: { requestedStart: string | null } }

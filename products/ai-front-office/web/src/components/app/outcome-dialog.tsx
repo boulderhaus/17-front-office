@@ -111,7 +111,7 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
               {expanded && choice.id === "booked" && (
                 <div className="grid gap-3 border-t px-3.5 pt-3 pb-3.5">
                   <p className="text-sm text-muted-foreground">{askedFor ? `${who === "this caller" ? "They" : who} asked for this time. Change it if you set another.` : "When is the visit? Leave it blank if you don’t have a time yet."}</p>
-                  <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <label className="grid gap-1"><span className="text-sm font-medium">Day</span><DateInput className="h-12 bg-card" value={date} onChange={(event) => { setDate(event.target.value); setProblem(null) }} /></label>
                     <label className="grid gap-1"><span className="text-sm font-medium">Time</span><Input type="time" className="h-12 bg-card" value={time} onChange={(event) => setTime(event.target.value)} /></label>
                   </div>
@@ -128,7 +128,7 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
                     ))}
                   </div>
                   <p className="text-sm font-medium">Or pick a time</p>
-                  <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <label className="grid gap-1"><span className="sr-only">Day to call back</span><DateInput className="h-12 bg-card" value={laterDate} onChange={(event) => { setLaterDate(event.target.value); setProblem(null) }} /></label>
                     <label className="grid gap-1"><span className="sr-only">Time to call back</span><Input type="time" className="h-12 bg-card" value={laterTime} onChange={(event) => { setLaterTime(event.target.value); setProblem(null) }} /></label>
                   </div>
