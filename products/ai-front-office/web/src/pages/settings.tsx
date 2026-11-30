@@ -32,7 +32,7 @@ const MODE_WORDS: Record<string, string> = { always: "Otto answers every call", 
 export const SECTIONS: SectionDef[] = [
   { ...settingsPage("business"), form: true, description: "Name, greeting, where you work and what you fix.", summary: ({ text }) => text("businessName"), render: () => <BusinessSection /> },
   { ...settingsPage("answering"), form: true, description: "Which calls Otto answers, and what counts as an emergency.", summary: ({ text }) => (text("serviceState") === "paused" ? "Paused" : MODE_WORDS[text("operationMode")] ?? "On"), render: () => <AnsweringSection /> },
-  { ...settingsPage("answers"), form: true, description: "What Otto tells callers. It never quotes anything else.", summary: ({ text }) => { const count = [text("priceSnippets"), text("approvedKnowledge")].join("\n").split("\n").filter((line) => line.trim()).length; return count ? `${count} saved` : "None yet" }, render: () => <AnswersSection /> },
+  { ...settingsPage("answers"), form: false, description: "What Otto tells callers. It never quotes anything else.", summary: ({ text }) => { const count = [text("priceSnippets"), text("approvedKnowledge")].join("\n").split("\n").filter((line) => line.trim()).length; return count ? `${count} saved` : "None yet" }, render: () => <AnswersSection /> },
   { ...settingsPage("alerts"), form: true, description: "How we let you know about new calls.", summary: ({ settings }) => (settings.integrations.ownerPhoneConfigured ? "Mobile saved" : "No mobile yet"), render: () => <AlertsSection /> },
   { ...settingsPage("calendar"), form: true, description: "Google Calendar, appointment hours and booking.", summary: ({ settings }) => (settings.integrations.googleConnected ? "Connected" : settings.integrations.googleAvailable ? "Not connected" : "Not available yet"), render: () => <CalendarSection /> },
   { ...settingsPage("plan"), form: false, description: "Your plan, your card, invoices, cancel.", summary: ({ settings }) => settings.plan.label, render: () => <PlanSection /> },
@@ -63,6 +63,12 @@ export interface SettingsContextValue {
   patchSettings: (patch: (current: ApiSettings) => ApiSettings) => void
   /** One field the server already saved on its own ("Say it"): it shows as saved, and every other unsaved edit stays. */
   markSaved: (name: string, saved: string, local: string, patch?: (current: ApiSettings) => ApiSettings) => void
+  /**
+   * Saves one field right away (a question, a price, an answer: walk 11-30), with every other field as it was last
+   * saved, so an unsaved edit elsewhere on the page is neither sent nor lost. Resolves null once saved, else the
+   * server's one-line reason.
+   */
+  saveField: (name: string, value: string) => Promise<string | null>
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -99,6 +105,9 @@ export function SettingsArea() {
   // Only a new set of saved values resets the form: a patch (consent, the mobile) never throws away an unsaved edit.
   // markSaved changes one saved value and keeps the rest of the form as it is.
   const keepEdits = useRef(false)
+  // What the server last saved, for a field saved on its own (saveField).
+  const latestSaved = useRef<SettingsValues | null>(null)
+  useEffect(() => { latestSaved.current = settings.data?.values ?? null }, [settings.data?.values])
   useEffect(() => {
     if (!settings.data) return
     if (keepEdits.current) { keepEdits.current = false; return }
@@ -142,6 +151,20 @@ export function SettingsArea() {
       toggleUrgentCalls,
       // Functional updates: a patch that lands late (a clip saving) never puts back older settings.
       patchSettings: (patch) => settings.setData((current) => (current ? patch(current) : current)),
+      saveField: async (name, value) => {
+        try {
+          // The newest saved values, not this render's: two quick saves in a row each keep the other's change.
+          const base = latestSaved.current ?? saved
+          const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...base, [name]: value } })
+          latestSaved.current = next.values
+          keepEdits.current = true
+          settings.setData(next)
+          set(name, String(next.values[name] ?? ""))
+          return null
+        } catch (error) {
+          return error instanceof Error ? error.message : "That didn’t save. Please try again."
+        }
+      },
       markSaved: (name, savedValue, local, patch) => {
         keepEdits.current = true
         settings.setData((current) => {

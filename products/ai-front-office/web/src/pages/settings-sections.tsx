@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useSearchParams } from "react-router-dom"
-import { Check, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Plus, X } from "lucide-react"
+import { BellRing, Check, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, MessageCircleQuestion, Mic, Pencil, PhoneIncoming, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -23,7 +23,7 @@ import { recordingHint } from "@/lib/recording-hint"
 import { emergencyChoicesFor, joinEmergencies, joinServices, otherServicesProblem, splitEmergencies, splitServices, type Picks } from "@/lib/settings-picks"
 import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVACY, SMS_CONSENT_TERMS } from "@/lib/sms-consent"
 import { forwardingOn } from "@/lib/line-status"
-import { joinQuestions, LOCKED_STEPS, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionRows, questionsLine, STEP_ROWS, stepState, TRANSFER_ROW } from "@/lib/call-steps"
+import { callFlow, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
@@ -319,72 +319,171 @@ export function AnsweringSection() {
 }
 
 /**
- * What Otto does on a call: each step of a call the owner can switch off, the two that are always on, and the
- * owner's own questions. Saved with the page's Save button, like every other row here.
+ * What Otto does on a call, drawn as the call itself (walk 11-30: "make it visually look like a call flow coming
+ * through"): every step in call order on one line, from pickup to your alert. Each step the owner can switch off
+ * has its switch; a step switched off shows as skipped. The switches save with the page's Save button, as before;
+ * the questions save on their own.
  */
 function CallStepsCard() {
-  const { flag, set, settings } = useSettings()
+  const { flag, set, settings, text } = useSettings()
   // Live transfer shows only where it is turned on: never a switch that does nothing.
-  const rows = settings.integrations.warmTransferAvailable ? [...STEP_ROWS, TRANSFER_ROW] : STEP_ROWS
+  const flow = callFlow(Boolean(settings.integrations.warmTransferAvailable))
+  const greeting = text("greeting").trim()
   return (
-    <SettingsCard id="call-steps" title="What Otto does on a call" description="Switch a step off and Otto skips it on every call.">
-      <ul className="grid gap-4">
-        {LOCKED_STEPS.map((step) => (
-          <li key={step.key} className="flex items-start justify-between gap-4">
-            <span className="grid min-w-0 gap-0.5">
-              <span className="text-[15px] font-medium text-balance">{step.label}</span>
-              <span className="text-sm text-muted-foreground text-pretty">{step.line}</span>
-            </span>
-            <span className="mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-muted-foreground"><Lock aria-hidden className="size-4" />Always on</span>
-          </li>
-        ))}
-        {rows.map((row) => {
-          const state = stepState(row, flag)
-          return <li key={row.field}><ToggleRow id={row.field} label={row.label} hint={state.hint} checked={state.checked} disabled={state.disabled} onChange={(value) => set(row.field, value)} /></li>
+    <SettingsCard id="call-steps" title="What Otto does on a call" description="Each call goes top to bottom. Switch a step off and Otto skips it.">
+      <ol className="grid">
+        {flow.map((node, index) => {
+          const last = index === flow.length - 1
+          if (node.kind === "switch") {
+            const state = stepState(node.row, flag)
+            return (
+              <FlowStep key={node.key} last={last} skipped={!state.checked} icon={<span className="tabular text-xs font-bold">{index}</span>}>
+                <ToggleRow id={node.row.field} label={node.row.label} hint={state.hint} checked={state.checked} disabled={state.disabled} onChange={(value) => set(node.row.field, value)}
+                  saved={!state.checked ? <span className="text-xs font-semibold text-muted-foreground uppercase">Skipped</span> : undefined} />
+              </FlowStep>
+            )
+          }
+          if (node.kind === "locked") {
+            return (
+              <FlowStep key={node.key} last={last} icon={<Lock className="size-3.5" />}>
+                <div className="flex items-start justify-between gap-4">
+                  <span className="grid min-w-0 gap-0.5">
+                    <span className="text-[15px] font-medium text-balance">{node.label}</span>
+                    <span className="text-sm text-muted-foreground text-pretty">{node.line}</span>
+                  </span>
+                  <span className="mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-sm font-medium text-muted-foreground">Always on</span>
+                </div>
+              </FlowStep>
+            )
+          }
+          if (node.kind === "questions") {
+            const count = savedQuestions(text("customQuestions")).length
+            return (
+              <FlowStep key={node.key} last={last} skipped={count === 0} icon={<MessageCircleQuestion className="size-3.5" />}>
+                <CallQuestions />
+              </FlowStep>
+            )
+          }
+          const start = node.key === "ring"
+          return (
+            <FlowStep key={node.key} last={last} tone={start || last ? "ends" : undefined} icon={start ? <PhoneIncoming className="size-3.5" /> : last ? <BellRing className="size-3.5" /> : <Mic className="size-3.5" />}>
+              <span className="grid min-w-0 gap-0.5">
+                <span className="text-[15px] font-medium">{node.label}</span>
+                {node.key === "greeting" && greeting
+                  ? <span className="text-sm text-muted-foreground text-pretty">“{greeting}” <Link to="/app/settings/business" className="inline-flex min-h-11 items-center font-semibold text-brand-ink underline underline-offset-4 sm:min-h-0">Change</Link></span>
+                  : <span className="text-sm text-muted-foreground text-pretty">{node.line}</span>}
+              </span>
+            </FlowStep>
+          )
         })}
-      </ul>
-      <CallQuestions />
+      </ol>
     </SettingsCard>
   )
 }
 
-/** "Ask every caller": up to three short questions, one box each, with Add and Remove and the limit under each box. */
+/**
+ * One step on the call line: a dot on the left joined to the next step by a line, the step on the right. A skipped
+ * step has a hollow, dashed dot, a dashed line on to the next, and grey text, so it reads as passed over.
+ */
+function FlowStep({ icon, children, last, skipped, tone }: { icon: ReactNode; children: ReactNode; last: boolean; skipped?: boolean; tone?: "ends" }) {
+  return (
+    <li className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3">
+      <span aria-hidden className="relative flex justify-center">
+        {!last && <span className={cn("absolute top-8 bottom-0 left-1/2 -translate-x-1/2 border-l-2", skipped ? "border-dashed border-muted-foreground/40" : "border-brand-ink/30")} />}
+        <span className={cn("relative z-[1] mt-0.5 grid size-7 place-items-center rounded-full",
+          skipped ? "border-2 border-dashed border-muted-foreground/50 bg-card text-muted-foreground"
+            : tone === "ends" ? "bg-brand-yellow text-brand-ink" : "bg-brand-ink text-white")}>{icon}</span>
+      </span>
+      <div className={cn("min-w-0 pb-5", last && "pb-0", skipped && "[&_label>span:first-child]:text-muted-foreground")}>{children}</div>
+    </li>
+  )
+}
+
+/**
+ * "Your questions" (walk 11-30: "question one still looks like an editable field"): each saved question is a line of
+ * text with a pencil and a remove button. Add a question opens one box with Save and Cancel, and Save saves it right
+ * away ("Saved"), not with the page's Save button. The server keeps its limits (3 questions, 80 characters each).
+ */
 function CallQuestions() {
-  const { text, set, flag, settings } = useSettings()
+  const { text, flag, settings, saveField } = useSettings()
   const max = settings.callSteps?.maxQuestions ?? MAX_QUESTIONS
   const maxLength = settings.callSteps?.maxQuestionLength ?? MAX_QUESTION_LENGTH
-  const stored = text("customQuestions")
-  // Empty boxes are kept while editing; only filled ones are saved.
-  const [rows, setRows] = useState<string[]>(() => questionRows(stored))
-  // Saved or discarded from outside: show what's stored.
-  useEffect(() => { if (joinQuestions(rows) !== stored) setRows(questionRows(stored)) }, [stored]) // eslint-disable-line react-hooks/exhaustive-deps
-  const update = (next: string[]) => { setRows(next); set("customQuestions", joinQuestions(next)) }
+  const saved = savedQuestions(text("customQuestions"))
+  // The row being typed: an index into the saved list (editing), or saved.length (adding). One at a time.
+  const [editing, setEditing] = useState<number | null>(null)
+  const [draft, setDraft] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [mark, flash] = useSavedMark()
+  const open = (index: number) => { setEditing(index); setDraft(saved[index] ?? ""); setError(null) }
+  const cancel = () => { setEditing(null); setDraft(""); setError(null) }
+  const commit = async (next: string[], message: string) => {
+    setBusy(true)
+    const problem = await saveField("customQuestions", joinQuestions(next))
+    setBusy(false)
+    if (problem) { setError(problem); return false }
+    flash()
+    toast.success(message)
+    return true
+  }
+  const saveDraft = async () => {
+    if (editing === null || busy) return
+    if (!draft.trim()) { setError("Type a question, or tap Cancel."); return }
+    const tooLong = questionProblem(draft, maxLength)
+    if (tooLong) { setError(tooLong); return }
+    if (await commit(withQuestion(saved, editing, draft), editing >= saved.length ? "Question saved." : "Question changed.")) cancel()
+  }
+  const remove = async (index: number) => {
+    if (busy) return
+    if (await commit(saved.filter((_, at) => at !== index), "Question removed.") && editing !== null) cancel()
+  }
+  const editor = (index: number) => {
+    const problem = error ?? questionProblem(draft, maxLength)
+    return (
+      <div className="grid gap-2">
+        <label htmlFor="question-edit" className="text-[15px] font-medium">Question {index + 1}</label>
+        <QuestionBox id="question-edit" value={draft} placeholder={index === 0 ? "Do you own or rent the home?" : "Is there a gate code?"} invalid={Boolean(problem)} describedBy="question-edit-help"
+          onChange={(value) => { setDraft(value); setError(null) }} onEnter={() => void saveDraft()} />
+        {problem
+          ? <p id="question-edit-help" role="alert" className="text-sm font-medium text-red-700">{problem}</p>
+          : <p id="question-edit-help" className="text-sm text-muted-foreground tabular-nums">{questionLength(draft)} of {maxLength} characters</p>}
+        <div className="flex gap-2">
+          <Button type="button" size="tap" className="min-w-28" disabled={busy} onClick={() => void saveDraft()}>{busy ? <Loader2 className="animate-spin" /> : <Check />}Save</Button>
+          <Button type="button" size="tap" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
+        </div>
+      </div>
+    )
+  }
   return (
-    <div className="border-t pt-4"><fieldset className="grid gap-3">
-      <legend className="mb-1.5 grid gap-0.5">
-        <span className="text-[15px] font-medium">Ask every caller</span>
-        <span className="text-sm text-muted-foreground text-pretty">{questionsLine(max, flag("stepAskAddress"), flag("stepOfferTimes"))}</span>
-      </legend>
-      {rows.map((row, index) => {
-        const problem = questionProblem(row, maxLength)
-        // One empty box has nothing to remove, so it takes the full width.
-        const removable = rows.length > 1 || row.trim() !== ""
-        return (
-          <div key={index} className="grid grid-cols-[minmax(0,1fr)_2.75rem] gap-x-3 gap-y-1.5">
-            <label htmlFor={`question-${index}`} className="col-span-2 text-[15px] font-medium">Question {index + 1}</label>
-            <QuestionBox id={`question-${index}`} className={cn(!removable && "col-span-2")} value={row} placeholder={index === 0 ? "Do you own or rent the home?" : undefined} invalid={Boolean(problem)} describedBy={`question-${index}-help`}
-              onChange={(value) => update(rows.map((item, at) => (at === index ? value : item)))} />
-            {removable && <Button type="button" variant="ghost" size="icon" aria-label={`Remove question ${index + 1}`} className="size-11 text-muted-foreground" onClick={() => update(rows.length > 1 ? rows.filter((_, at) => at !== index) : [""])}><X className="size-5" /></Button>}
-            {problem
-              ? <p id={`question-${index}-help`} role="alert" className="col-span-2 text-sm font-medium text-red-700">{problem}</p>
-              : <p id={`question-${index}-help`} className="col-span-2 text-sm text-muted-foreground tabular-nums">{questionLength(row)} of {maxLength} characters</p>}
-          </div>
-        )
-      })}
-      {rows.length < max
-        ? <Button type="button" variant="outline" size="tap" className={actionClass} onClick={() => setRows([...rows, ""])}><Plus />Add a question</Button>
-        : <p className="text-sm text-muted-foreground">That’s all {max}. Remove one to add another.</p>}
-    </fieldset></div>
+    <div className="grid gap-3">
+      <div className="flex items-start justify-between gap-3">
+        <span className="grid min-w-0 gap-0.5">
+          <span className="text-[15px] font-medium">Your questions</span>
+          <span className="text-sm text-muted-foreground text-pretty">{saved.length ? questionsLine(max, flag("stepAskAddress"), flag("stepOfferTimes")) : `None yet. ${questionsLine(max, flag("stepAskAddress"), flag("stepOfferTimes"))}`}</span>
+        </span>
+        <span className="shrink-0 pt-0.5">{mark}</span>
+      </div>
+      {saved.length > 0 && (
+        <ol className="grid divide-y rounded-lg border bg-card">
+          {saved.map((question, index) => (
+            <li key={`${index}-${question}`} className="px-3 py-2">
+              {editing === index ? editor(index) : (
+                <div className="flex items-center gap-2">
+                  <span className="tabular w-5 shrink-0 text-sm font-semibold text-muted-foreground">{index + 1}.</span>
+                  <span className="min-w-0 flex-1 text-[15px] break-words">{question}</span>
+                  <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label={`Edit question ${index + 1}`} disabled={busy || editing !== null} onClick={() => open(index)}><Pencil className="size-4.5" /></Button>
+                  <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label={`Remove question ${index + 1}`} disabled={busy || editing !== null} onClick={() => void remove(index)}><X className="size-5" /></Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {editing !== null && editing >= saved.length && <div className="rounded-lg border bg-card px-3 py-3">{editor(saved.length)}</div>}
+      {editing === null && (saved.length < max
+        ? <Button type="button" variant="outline" size="tap" className={actionClass} disabled={busy} onClick={() => open(saved.length)}><Plus />Add a question</Button>
+        : <p className="text-sm text-muted-foreground">That’s all {max}. Remove one to add another.</p>)}
+    </div>
   )
 }
 
@@ -393,7 +492,7 @@ function CallQuestions() {
  * one on a computer). Styled like the page's other fields. A question is one line: Enter adds no line break, and a
  * pasted one becomes a space.
  */
-function QuestionBox({ id, value, onChange, placeholder, invalid, describedBy, className }: { id: string; value: string; onChange: (value: string) => void; placeholder?: string | undefined; invalid: boolean; describedBy: string; className?: string }) {
+function QuestionBox({ id, value, onChange, placeholder, invalid, describedBy, className, onEnter }: { id: string; value: string; onChange: (value: string) => void; placeholder?: string | undefined; invalid: boolean; describedBy: string; className?: string; onEnter?: () => void }) {
   const box = useRef<HTMLTextAreaElement>(null)
   // Fit the height to the text on every change and when the box's width changes (not every browser sizes a text box to its content).
   useLayoutEffect(() => {
@@ -413,7 +512,7 @@ function QuestionBox({ id, value, onChange, placeholder, invalid, describedBy, c
   return (
     <Textarea ref={box} id={id} rows={1} value={value} placeholder={placeholder} enterKeyHint="done" aria-invalid={invalid ? true : undefined} aria-describedby={describedBy}
       className={cn(areaClass, "min-h-[4.5rem] resize-none overflow-hidden py-2.5 sm:min-h-12", className)}
-      onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault() }}
+      onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); onEnter?.() } }}
       onChange={(event) => onChange(event.target.value.replace(/[\r\n]+/g, " "))} />
   )
 }
@@ -486,47 +585,146 @@ function RingFirstField({ rings, onChange, family, confirmed }: { rings: number;
 
 /* ---------------------------------------------------------------- Your prices and answers */
 
-/** Lines of "Name: words" as rows of two boxes, with Add and Remove. Empty rows are kept while editing. */
-function PairList({ name, columns, placeholders, addLabel }: { name: string; columns: [string, string]; placeholders: [string, string]; addLabel: string }) {
-  const { text, set } = useSettings()
-  const parse = (value: string): Array<[string, string]> => value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
-    const [first = "", ...rest] = line.split(":")
-    return [first.trim(), rest.join(":").trim()]
-  })
-  const stored = text(name)
-  const [rows, setRows] = useState<Array<[string, string]>>(() => { const list = parse(stored); return list.length ? list : [["", ""]] })
-  const serialize = (list: Array<[string, string]>) => list.filter(([left, right]) => left.trim() || right.trim()).map(([left, right]) => `${left.trim()}: ${right.trim()}`).join("\n")
-  // Saved or discarded from outside: show what's stored.
-  useEffect(() => { if (serialize(rows) !== stored) { const list = parse(stored); setRows(list.length ? list : [["", ""]]) } }, [stored]) // eslint-disable-line react-hooks/exhaustive-deps
-  const update = (next: Array<[string, string]>) => { setRows(next); set(name, serialize(next)) }
+interface PairWords {
+  name: string
+  /** What each half is called, for the boxes and screen readers. */
+  columns: [string, string]
+  /** A filled-in example: shown when the list is empty, and as the boxes' placeholders. */
+  example: [string, string]
+  addLabel: string
+  /** "Price saved." */
+  savedToast: string
+  empty: string
+}
+
+const parsePairs = (value: string): Array<[string, string]> => value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+  const [first = "", ...rest] = line.split(":")
+  return [first.trim(), rest.join(":").trim()]
+})
+const joinPairs = (list: Array<[string, string]>) => list.filter(([left, right]) => left.trim() && right.trim()).map(([left, right]) => `${left.trim()}: ${right.trim()}`).join("\n")
+
+/**
+ * Prices and answers (walk 11-30: "I need it to either tell me that it was saved... or I need a save button there"):
+ * each saved line is text with a pencil and a remove button. Add opens two boxes with Save and Cancel, and Save saves
+ * that line right away ("Saved"), not with the page's Save button. An empty list shows an example to start from.
+ */
+function SavedPairs({ name, columns, example, addLabel, savedToast, empty }: PairWords) {
+  const { text, saveField } = useSettings()
+  const saved = parsePairs(text(name))
+  const [editing, setEditing] = useState<number | null>(null)
+  const [draft, setDraft] = useState<[string, string]>(["", ""])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [mark, flash] = useSavedMark()
+  const open = (index: number, start?: [string, string]) => { setEditing(index); setDraft(start ?? saved[index] ?? ["", ""]); setError(null) }
+  const cancel = () => { setEditing(null); setDraft(["", ""]); setError(null) }
+  const commit = async (next: Array<[string, string]>, message: string) => {
+    setBusy(true)
+    const problem = await saveField(name, joinPairs(next))
+    setBusy(false)
+    if (problem) { setError(problem); toast.error(problem); return false }
+    flash()
+    toast.success(message)
+    return true
+  }
+  const saveDraft = async () => {
+    if (editing === null || busy) return
+    if (!draft[0].trim() || !draft[1].trim()) { setError(`Fill in both: ${columns[0].toLowerCase()} and ${columns[1].toLowerCase()}.`); return }
+    const next = [...saved]
+    if (editing >= next.length) next.push(draft)
+    else next[editing] = draft
+    if (await commit(next, savedToast)) cancel()
+  }
+  const remove = async (index: number) => {
+    if (busy) return
+    await commit(saved.filter((_, at) => at !== index), "Removed.")
+  }
+  const editor = () => (
+    <div className="grid gap-3">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <Field label={columns[0]}><Input className={fieldClass} placeholder={example[0]} value={draft[0]} autoFocus onChange={(event) => { setDraft([event.target.value.replace(/:/g, ""), draft[1]]); setError(null) }} /></Field>
+        <Field label={columns[1]}><Input className={fieldClass} placeholder={example[1]} value={draft[1]} onChange={(event) => { setDraft([draft[0], event.target.value]); setError(null) }}
+          onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void saveDraft() } }} /></Field>
+      </div>
+      {error && <p role="alert" className="text-sm font-medium text-red-700">{error}</p>}
+      <div className="flex gap-2">
+        <Button type="button" size="tap" className="min-w-28" disabled={busy} onClick={() => void saveDraft()}>{busy ? <Loader2 className="animate-spin" /> : <Check />}Save</Button>
+        <Button type="button" size="tap" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
+      </div>
+    </div>
+  )
   return (
     <div className="grid gap-3">
-      <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,3fr)_2.75rem] gap-3 text-[15px] font-medium sm:grid">
-        <span>{columns[0]}</span><span>{columns[1]}</span><span />
-      </div>
-      {rows.map(([left, right], index) => (
-        <div key={index} className="grid grid-cols-[minmax(0,1fr)_2.75rem] gap-x-3 gap-y-2 border-b pb-3 last:border-b-0 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_2.75rem] sm:border-b-0 sm:pb-0">
-          {Boolean(left.trim()) !== Boolean(right.trim()) && <p role="alert" className="col-span-2 row-start-3 text-sm text-amber-900 sm:col-span-3 sm:row-start-2">Fill in both boxes, or remove this row.</p>}
-          <Input aria-label={columns[0]} className={cn(fieldClass, "col-start-1 row-start-1")} placeholder={index === 0 ? placeholders[0] : undefined} value={left} onChange={(event) => update(rows.map((row, at) => (at === index ? [event.target.value.replace(/:/g, ""), row[1]] : row)))} />
-          <Input aria-label={columns[1]} className={cn(fieldClass, "col-span-2 col-start-1 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1")} placeholder={index === 0 ? placeholders[1] : undefined} value={right} onChange={(event) => update(rows.map((row, at) => (at === index ? [row[0], event.target.value] : row)))} />
-          <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${left || "this row"}`} className="col-start-2 row-start-1 size-11 text-muted-foreground sm:col-start-3" onClick={() => update(rows.length > 1 ? rows.filter((_, at) => at !== index) : [["", ""]])}><X className="size-5" /></Button>
+      {saved.length > 0 ? (
+        <ul className="grid divide-y rounded-lg border bg-card">
+          {saved.map(([left, right], index) => (
+            <li key={`${index}-${left}`} className="px-3 py-2">
+              {editing === index ? <div className="py-1">{editor()}</div> : (
+                <div className="flex items-center gap-2">
+                  <span className="grid min-w-0 flex-1 gap-0.5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-3">
+                    <span className="text-[15px] font-semibold break-words">{left}</span>
+                    <span className="text-[15px] break-words text-foreground/85">{right}</span>
+                  </span>
+                  <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label={`Edit ${left}`} disabled={busy || editing !== null} onClick={() => open(index)}><Pencil className="size-4.5" /></Button>
+                  <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label={`Remove ${left}`} disabled={busy || editing !== null} onClick={() => void remove(index)}><X className="size-5" /></Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : editing === null && (
+        <div className="grid gap-2 rounded-lg border border-dashed bg-card/60 px-3 py-3">
+          <p className="text-[15px] text-muted-foreground">{empty}</p>
+          <p className="grid gap-0.5 rounded-md bg-secondary px-3 py-2 text-[15px] sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-3">
+            <span className="font-semibold">{example[0]}</span><span>{example[1]}</span>
+          </p>
+          <Button type="button" size="tap" variant="outline" className={cn(actionClass, "bg-card")} onClick={() => open(0, example)}>Start from this example</Button>
         </div>
-      ))}
-      <Button type="button" variant="outline" size="tap" className={actionClass} onClick={() => setRows([...rows, ["", ""]])}><Plus />{addLabel}</Button>
+      )}
+      {editing !== null && editing >= saved.length && <div className="rounded-lg border bg-card px-3 py-3">{editor()}</div>}
+      <div className="flex flex-wrap items-center gap-3">
+        {editing === null && <Button type="button" variant="outline" size="tap" className={actionClass} disabled={busy} onClick={() => open(saved.length)}><Plus />{addLabel}</Button>}
+        {mark}
+      </div>
     </div>
   )
 }
 
+/** One line of what a caller says and what Otto says back, so the owner sees when a row comes into play. */
+function CallerExample({ caller, otto }: { caller: string; otto: string }) {
+  return (
+    <p className="grid gap-1 rounded-lg bg-secondary/70 px-3 py-2.5 text-[15px]">
+      <span><span className="font-semibold">Caller:</span> “{caller}”</span>
+      <span><span className="font-semibold">Otto:</span> “{otto}”</span>
+    </p>
+  )
+}
+
 export function AnswersSection() {
+  const { flag } = useSettings()
   return (
     <>
-      <SettingsCard title="Your prices" description="What you charge your customers. Otto says these word for word.">
-        <PairList name="priceSnippets" columns={["Service", "Price"]} placeholders={["Service call", "$89"]} addLabel="Add a price" />
+      <SettingsCard title="Your prices" description="Otto reads these word for word when a caller asks about price. It never makes one up.">
+        <CallerExample caller="How much to come out?" otto="$89, and it goes toward the repair." />
+        {!flag("stepQuotePrices") && <OffNote>Otto isn’t giving prices right now.</OffNote>}
+        <SavedPairs name="priceSnippets" columns={["Service", "Price"]} example={["Service call", "$89, and it goes toward the repair."]} addLabel="Add a price" savedToast="Price saved." empty="No prices yet. Without one, Otto takes a message. For example:" />
       </SettingsCard>
-      <SettingsCard title="Your answers" description="Questions callers ask, and what Otto should say. Anything not here, Otto takes a message.">
-        <PairList name="approvedKnowledge" columns={["Question", "Answer"]} placeholders={["Brands", "We service all major brands."]} addLabel="Add an answer" />
+      <SettingsCard title="Your answers" description="When a caller asks about one of these topics, Otto says your answer. Anything else, Otto takes a message.">
+        <CallerExample caller="Do you work on Trane?" otto="We service all major brands." />
+        {!flag("stepAnswerQuestions") && <OffNote>Otto isn’t answering questions right now.</OffNote>}
+        <SavedPairs name="approvedKnowledge" columns={["Topic", "What Otto says"]} example={["Brands", "We service all major brands."]} addLabel="Add an answer" savedToast="Answer saved." empty="No answers yet. Add the questions callers ask most, like brands, warranty or payment. For example:" />
       </SettingsCard>
     </>
+  )
+}
+
+/** The call step that uses this list is switched off: say so, with the way back to it. */
+function OffNote({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+      <span>{children}</span>
+      <Link to="/app/settings/answering#call-steps" className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">Turn it on</Link>
+    </p>
   )
 }
 

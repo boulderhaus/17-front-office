@@ -1,0 +1,58 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { callFlow, joinQuestions, savedQuestions, STEP_ROWS, TRANSFER_ROW, withQuestion } from "../web/src/lib/call-steps.js";
+
+const source = (file: string): string => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
+
+describe("What Otto does on a call, as a call flow (walk 11-30)", () => {
+  it("lists every step in call order, from pickup to your alert, with the same switches as before", () => {
+    const flow = callFlow(false);
+    expect(flow.map((node) => (node.kind === "switch" ? node.row.label : node.label))).toEqual([
+      "A call comes in", "Greeting", "End sales calls", "Safety check", "Name, number and problem", "Ask for the address",
+      "Check your service area", "Your questions", "Offer appointment times", "Give your prices", "Answer common questions", "Wrap-up and your alert",
+    ]);
+    // Every switch on the card is in the flow, once; live transfer only where it is turned on, just before the wrap-up.
+    expect(flow.filter((node) => node.kind === "switch").map((node) => node.key).sort()).toEqual(STEP_ROWS.map((row) => row.field).sort());
+    const withTransfer = callFlow(true);
+    expect(withTransfer.at(-2)).toMatchObject({ kind: "switch", key: TRANSFER_ROW.field });
+    expect(flow.filter((node) => node.kind === "locked").map((node) => node.key)).toEqual(["safety", "caller"]);
+  });
+});
+
+describe("Your questions save one at a time (walk 11-30: \"I expected it to save when it didn't\")", () => {
+  it("adds, changes and removes one question in the saved list, in the server's format", () => {
+    expect(savedQuestions("")).toEqual([]);
+    expect(savedQuestions("Own or rent?\n\n Gate code? ")).toEqual(["Own or rent?", "Gate code?"]);
+    expect(joinQuestions(withQuestion([], 0, "  Own   or rent? "))).toBe("Own or rent?");
+    expect(withQuestion(["Own or rent?"], 1, "Gate code?")).toEqual(["Own or rent?", "Gate code?"]);
+    expect(withQuestion(["Own or rent?", "Gate code?"], 0, "Do you own the home?")).toEqual(["Do you own the home?", "Gate code?"]);
+    expect(withQuestion(["Own or rent?", "Gate code?"], 0, "  ")).toEqual(["Gate code?"]);
+  });
+
+  it("shows a saved question as text with a pencil, saves Add right away with Saved, and never through the page's Save", () => {
+    const sections = source("pages/settings-sections.tsx");
+    const questions = sections.slice(sections.indexOf("function CallQuestions()"), sections.indexOf("function QuestionBox("));
+    expect(questions).toContain("aria-label={`Edit question ${index + 1}`}");
+    expect(questions).toContain("<Pencil");
+    expect(questions).toContain("saveField(\"customQuestions\"");
+    expect(questions).toContain("flash()");
+    expect(questions).not.toContain("set(\"customQuestions\"");
+    // Prices and answers: the same saved rows, a Save on each, an example when empty, and the page has no Save button.
+    const pairs = sections.slice(sections.indexOf("function SavedPairs("), sections.indexOf("export function AnswersSection()"));
+    expect(pairs).toContain("saveField(name");
+    expect(pairs).toContain("Start from this example");
+    expect(source("pages/settings.tsx")).toContain('{ ...settingsPage("answers"), form: false,');
+  });
+});
+
+describe("Names and words: type it or record it (walk 11-30)", () => {
+  it("lets Record work before the word is typed, and fills the respelling the server made", () => {
+    const sayIt = source("components/app/say-it.tsx");
+    expect(sayIt).not.toContain("Type the word first.");
+    expect(sayIt).not.toContain("onEmpty");
+    expect(sayIt).toContain("result.soundsLike ?? result.heard");
+    expect(sayIt).toContain("How Otto says it");
+    expect(sayIt).toContain("Play");
+    expect(sayIt).toContain("Remove recording");
+  });
+});
