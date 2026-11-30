@@ -359,3 +359,27 @@ describe("a step the voice skipped", () => {
     expect(tracker.next()?.id).toBe("recap");
   });
 });
+
+describe("a step skipped before the caller is done", () => {
+  it("is done before the goodbye", async () => {
+    const { conductor, messenger, say } = conductorFor(shop({ callSteps: { askAddress: false } }));
+    await say("assistant", "Can I get your name?");
+    await say("user", "Sam.");
+    await say("assistant", "Is the number you're calling from the best callback number?");
+    await say("user", "Yes.");
+    await say("assistant", "Do you have pets?");
+    await say("user", "One small dog.");
+    await say("assistant", "Got it, one small dog. Anything else?");
+    await say("user", "No, that's all.");
+    expect(conductor.phase).toBe("intake");
+    expect(messenger.last("caller")!.content).toContain("before the call ends, check the schedule");
+    await say("assistant", "", ["check_availability"]);
+    await say("tool", JSON.stringify({ status: "pending", slots: [], spokenSummary: null }));
+    await say("assistant", "Nothing is open right now. What day and time suits you?");
+    await say("user", "Tomorrow morning.");
+    await say("assistant", "So Sam, tomorrow morning, the owner will confirm. Anything else?");
+    await say("user", "No, that's all.");
+    expect(conductor.phase).toBe("goodbye");
+    expect(messenger.last("caller")!.content).toBe(CALLER_GOODBYE_CUE);
+  });
+});

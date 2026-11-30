@@ -154,6 +154,17 @@ export class CallConductor {
       }
       if (this.#phase === "closing") { this.#arm(CLOSING_MS, "closing"); return; }
       if (this.#phase === "goodbye" && this.#goodbyeSaid) { this.#arm(2_500, "caller_after_goodbye"); return; }
+      const missing = wasRecap && this.tracker.callerDone ? this.tracker.next() : null;
+      if (missing && missing.kind !== "recap" && this.#phase === "intake" && this.#nudges < MAX_NUDGES) {
+        // "Nothing else", but the voice skipped one of the shop's steps (open times, the owner's question): that
+        // comes first, then the recap again.
+        this.tracker.callerDone = false;
+        this.tracker.done.delete("recap");
+        this.#nudges += 1;
+        void this.#send("nudge", { step: missing.id, why: "before_goodbye" }, () => this.input.messenger.addCallerNote(this.input.callControlId, serverNote(`before the call ends, ${missing.action}.`), this.#commandId("nudge")));
+        this.#arm(STALL_MS, "after_nudge");
+        return;
+      }
       if (wasRecap && this.tracker.callerDone && this.#phase === "intake") {
         // The voice answered "nothing else" with "Okay, sounds good." on every lab call and never said goodbye, so
         // the goodbye is asked for right away, in the caller's role, while its reply is starting.
