@@ -92,13 +92,13 @@ describe("web push call alerts", () => {
       return new Response(null, { status: 201 });
     }) as unknown as typeof fetch;
     const sender = new WebPushSender({ store, clock, fetcher, vapid: { ...generateVapidKeys(), subject: "mailto:hello@example.test" } });
-    const message = ownerCallPushMessage("Otto: URGENT: gas smell\nNew call: Maria\n- Gas smell in kitchen\n- 41 Palm Ave, Sarasota\n\nCall back: https://x.example/c/abc", "11111111-1111-4111-8111-111111111111", true);
-    expect(message).toMatchObject({ title: "URGENT: gas smell", body: "New call: Maria · Gas smell in kitchen · 41 Palm Ave, Sarasota", url: "/app/calls/11111111-1111-4111-8111-111111111111" });
+    const message = ownerCallPushMessage("Otto: EMERGENCY - gas leak at Maria's\nGas smell in kitchen\n41 Palm Ave, Sarasota\n\nCall now: https://x.example/c/abc", "11111111-1111-4111-8111-111111111111", true);
+    expect(message).toMatchObject({ title: "EMERGENCY - gas leak at Maria's", body: "Gas smell in kitchen · 41 Palm Ave, Sarasota", url: "/app/calls/11111111-1111-4111-8111-111111111111" });
     const first = ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "k1", now: now.toISOString() });
     const second = ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "k2", now: now.toISOString() });
     const receipts = [await sender.send(first), await sender.send(second)];
     expect(receipts[0]!.providerReceipt).not.toBe(receipts[1]!.providerReceipt);
-    expect(JSON.parse(seen[0]!)).toMatchObject({ title: "URGENT: gas smell", url: "/app/calls/11111111-1111-4111-8111-111111111111" });
+    expect(JSON.parse(seen[0]!)).toMatchObject({ title: "EMERGENCY - gas leak at Maria's", url: "/app/calls/11111111-1111-4111-8111-111111111111" });
     expect((await listPushSubscriptions(store, "shop")).map((item) => item.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/a"]);
   });
 
@@ -143,7 +143,7 @@ describe("web push call alerts", () => {
     const call = await finish("push-1");
     const pushes = [...store.notifications.values()].filter((item) => item.channel === "push");
     expect(pushes).toHaveLength(1);
-    expect(JSON.parse(pushes[0]!.body)).toMatchObject({ title: "New call: Maria", url: `/app/calls/${call.id}` });
+    expect(JSON.parse(pushes[0]!.body)).toMatchObject({ title: "New call - Maria", url: `/app/calls/${call.id}` });
     expect([...store.notifications.values()].some((item) => item.channel === "sms")).toBe(false);
   });
 

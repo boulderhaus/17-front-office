@@ -163,6 +163,12 @@ export class RateLimiter {
     current.count += 1;
     return current.count <= limit;
   }
+
+  /** True once this key has used up its limit in the current window. Checking never counts as a hit. */
+  over(key: string, limit: number, now = Date.now()): boolean {
+    const current = this.#buckets.get(key);
+    return current !== undefined && current.resetAt > now && current.count >= limit;
+  }
 }
 
 /**

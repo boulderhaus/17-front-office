@@ -21,7 +21,9 @@ import { buildCallPath, type CallPath } from "../domain/call-path.js";
 import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
 import { addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
-import { callbackLinkMatches, ownerCallLink, OWNER_SMS_OPT_IN_CONFIRMATION, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
+import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
+import { isCallLinkCode } from "../domain/call-links.js";
+import { ownerCallLink } from "../application/call-links.js";
 import { callsCsv, callsCsvFileName } from "./calls-csv.js";
 import { hoursFromChoice } from "../domain/hours.js";
 import { SMS_CONSENT_VERSION } from "../admin/footer.js";
@@ -68,7 +70,7 @@ import { renderFounderBooking, renderFounderCalendars } from "../admin/founder.j
 import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError, reviewAccountTokenValid } from "../application/review-account.js";
 import { renderReviewAccount } from "../admin/review-account.js";
 import { dialsBackToOtto } from "../application/forwarding-loop.js";
-import { carrierFamily, everyCallProven, forwardingChoice, forwardingOffInstruction, forwardsBackToOtto, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
+import { carrierFamily, everyCallProven, forwardingChoice, forwardingOffInstruction, forwardingStopCode, forwardsBackToOtto, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
 import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from "../domain/forwarding-steps.js";
 import { FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdate, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
 import {
@@ -218,6 +220,9 @@ function parseTimes(value: string | null): string[] {
     return [];
   }
 }
+
+/** Unknown or expired /c/ codes one connection may try in an hour before every /c/ code is refused to it. */
+const CALL_LINK_MISSES_PER_HOUR = 20;
 
 /** Ringing or on the call: not ended, inside the ring window or (answered) the call's hard cap plus a minute. */
 function setupCallLive(call: SetupCallRecord, nowMs: number): boolean {
@@ -586,7 +591,6 @@ export type FrontOfficeHandler = RequestListener & {
 
 export function createRequestHandler(dependencies: AppDependencies): FrontOfficeHandler {
   const service = new CallService(dependencies.store, dependencies.calendar, dependencies.clock, dependencies.env.PUBLIC_BASE_URL, {
-    callbackLinkKey: dependencies.env.SESSION_SIGNING_KEY ?? null,
     ownerEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
     urgentCallAvailable: urgentOwnerCallsConfigured(dependencies.env),
@@ -967,19 +971,35 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         preview: true,
       }));
     }
-    // The "Call back" link from an owner text: signed for this call in this shop, 7 days, no sign-in needed.
-    const callbackLink = /^\/c\/([A-Za-z0-9_.-]{20,80})$/.exec(url.pathname);
-    if (method === "GET" && callbackLink?.[1]) {
+    // The call-back link from an owner text: a short stored code (or, from texts sent before 11-30, a token signed for
+    // the call and its shop), one call, 7 days, no sign-in needed.
+    const callbackLink = /^\/c\/([A-Za-z0-9_.-]{10,80})$/.exec(url.pathname);
+    if (method === "GET" && callbackLink?.[1] && (isCallLinkCode(callbackLink[1]) || callbackLink[1].length >= 20)) {
       response.setHeader("cache-control", "private, no-store");
       response.setHeader("referrer-policy", "no-referrer");
-      const parsed = readCallbackLinkToken(callbackLink[1], dependencies.clock.now());
-      const call = parsed ? await dependencies.store.getCall(parsed.callId) : null;
-      if (!parsed || !call || !dependencies.env.SESSION_SIGNING_KEY || !callbackLinkMatches(parsed, call.tenantId, dependencies.env.SESSION_SIGNING_KEY)) {
-        return sendHtml(response, 404, renderCallbackLink(null));
+      const token = callbackLink[1];
+      const now = dependencies.clock.now();
+      let call: CallRecord | null = null;
+      if (isCallLinkCode(token)) {
+        // Guessing codes gets nowhere (59 bits), and a connection that keeps missing is stopped for a while,
+        // its good links too, so a hit can't be told from a miss.
+        const misses = `${ip}:call-link-miss`;
+        if (limiter.over(misses, CALL_LINK_MISSES_PER_HOUR)) throw new HttpError(429, "Too many requests");
+        const link = await dependencies.store.getCallLink(token);
+        const found = link && Date.parse(link.expiresAt) > now.getTime() ? await dependencies.store.getCall(link.callId) : null;
+        call = found && found.tenantId === link?.tenantId ? found : null;
+        if (!call) limiter.allow(misses, CALL_LINK_MISSES_PER_HOUR, 60 * 60_000);
+      } else {
+        const parsed = readCallbackLinkToken(token, now);
+        const found = parsed ? await dependencies.store.getCall(parsed.callId) : null;
+        call = parsed && found && dependencies.env.SESSION_SIGNING_KEY && callbackLinkMatches(parsed, found.tenantId, dependencies.env.SESSION_SIGNING_KEY) ? found : null;
       }
+      if (!call) return sendHtml(response, 404, renderCallbackLink(null));
       const config = await dependencies.store.getConfig(call.tenantId);
       const phone = [call.fields.callbackNumber, call.fromNumber].find((value) => value && /^\+[1-9]\d{7,14}$/.test(value)) ?? null;
-      return sendHtml(response, 200, renderCallbackLink({ shop: config.businessName, callerName: call.fields.callerName, problem: call.fields.problemDescription, address: call.fields.address, phone, urgent: call.emergency?.emergency === true, callId: call.id }));
+      // A shop without the owner app (the demo) reads its calls in the admin portal.
+      const portal = await dependencies.store.getOwnerAccountByTenant(call.tenantId) ? "/app" : "/admin";
+      return sendHtml(response, 200, renderCallbackLink({ shop: config.businessName, callerName: call.fields.callerName, problem: call.fields.problemDescription, address: call.fields.address, phone, urgent: call.emergency?.emergency === true, callId: call.id, portal }));
     }
     // The link in Brock's follow-up email: book a 10-minute setup call with him. Signed for this shop, 7 days.
     if (url.pathname === "/book-setup" && (method === "GET" || method === "POST")) return handleFounderBooking(request, response, url);
@@ -4785,6 +4805,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         fromNumber: await callerNumber(input.provider_call_id, input.from_number),
         ...(input.caller_name === undefined ? {} : { callerName: input.caller_name }),
         ...(input.problem_description === undefined ? {} : { problemDescription: input.problem_description }),
+        ...(input.reason === "explicit_request" ? { callerQuote: input.caller_quote } : {}),
         reason: input.reason,
       });
       const config = await dependencies.store.getConfig(tenantId);
@@ -5080,8 +5101,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     const config = await dependencies.store.getConfig(tenantId).catch(() => null);
     if (!config) return sendJson(response, 200, { received: true, ignored: "unknown_tenant" });
-    const off = await offInstructionFor(tenantId);
-    const note = await graceStartedAt(dependencies.store, tenantId) ? `Your Call Otto plan is paused; ${lowerFirst(off)}` : "";
+    // One short line, so the text stays within two segments: the billing text already gave the full steps.
+    const note = await graceStartedAt(dependencies.store, tenantId)
+      ? pausedVoicemailNote(forwardingStopCode((await readForwarding(tenantId)).carrier?.family ?? null))
+      : "";
     const fallbackBase = `voicemail-fallback:${tenantId}:${callSid}`;
     // One gate per call: whichever callback arrives first decides whether a no-transcript fallback may exist.
     const firstForCall = await dependencies.store.claimWebhook(fallbackBase);
@@ -5090,11 +5113,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const voicemailText = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<string> => {
       // The call keeps the whole message; the text carries the short piece.
       const call = await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: whole });
-      const link = ownerCallLink({
-        publicBaseUrl: dependencies.env.PUBLIC_BASE_URL, ownerPortal: await dependencies.store.getOwnerAccountByTenant(tenantId) ? "/app" : "/admin",
-        tenantId, callId: call.id, now: dependencies.clock.now(), key: dependencies.env.SESSION_SIGNING_KEY ?? null,
-      });
-      return voicemailSms({ shop: config.businessName, callerName: call.fields.callerName, transcript, transcribed, note, link });
+      const link = await ownerCallLink(dependencies.store, { publicBaseUrl: dependencies.env.PUBLIC_BASE_URL, tenantId, callId: call.id, now: dependencies.clock.now() });
+      return voicemailSms({ callerName: call.fields.callerName, transcript, transcribed, note, link });
     };
 
     if (recordingCallback) {
@@ -5123,10 +5143,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     });
     log({ level: "info", event: "voicemail_transcribed", tenantId, channel: result.channel, queued: result.queued });
     return sendJson(response, 200, { received: true });
-  }
-
-  async function offInstructionFor(tenantId: string): Promise<string> {
-    return forwardingOffInstruction((await readForwarding(tenantId)).carrier?.family ?? null);
   }
 
   function requireProviderAuth(request: IncomingMessage, rawBody: string): void {

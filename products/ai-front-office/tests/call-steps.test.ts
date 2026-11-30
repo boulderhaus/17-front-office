@@ -464,7 +464,7 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
       config: { ...createDemoConfig(tenantId), businessName: "Synthetic Cycles", callSteps: { ...DEFAULT_CALL_STEPS, askAddress: false } },
       ownerPhone: "+15555550100",
     });
-    const service = new CallService(store, new InMemoryCalendar(), clock, BASE, { callbackLinkKey: "synthetic-callback-link-key-abcdefghijklmnop", ownerEmailAvailable: true });
+    const service = new CallService(store, new InMemoryCalendar(), clock, BASE, { ownerEmailAvailable: true });
     // Routine: nothing about an address is missing, and one the caller volunteers is kept.
     const routine = await service.saveIntake({ tenantId, providerCallId: "routine", fromNumber: "+15555550110", fields: { problemDescription: "Bike needs a tune-up", callerName: "Dana Miller", callbackNumber: "+15555550110", serviceCategory: "other" } });
     expect(routine.missing).toEqual([]);
@@ -486,7 +486,8 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
     const alerts = (await store.listNotifications(call.id)).filter((item) => item.channel === "sms" && item.idempotencyKey.startsWith("call-summary:"));
     expect(alerts.length).toBeGreaterThan(0);
     expect(alerts[0]!.priority).toBe("high");
-    expect(alerts[0]!.body).toContain("- 42 Oak Ave, Springfield");
+    // The alert went out during the call, before the address: the end of the call adds it.
+    expect(alerts[0]!.body).toMatch(/^Otto: Sam's call ended\n42 Oak Ave, Springfield\n\nSee the call: /);
   });
 
   it("checkServiceArea off: an address outside the saved cities still books", async () => {
@@ -781,7 +782,7 @@ describe("call steps: answers to the shop's own questions", () => {
       config: { ...createDemoConfig(tenantId), businessName: "Synthetic Plumbing", customQuestions: QUESTIONS },
       ownerPhone: "+15555550100",
     });
-    const service = new CallService(store, new InMemoryCalendar(), clock, BASE, { callbackLinkKey: "synthetic-callback-link-key-abcdefghijklmnop", ownerEmailAvailable: true });
+    const service = new CallService(store, new InMemoryCalendar(), clock, BASE, { ownerEmailAvailable: true });
     await service.saveIntake({ tenantId, providerCallId: "mail", fromNumber: "+15555550110", fields: { problemDescription: "Water heater is leaking", callerName: "Dana Miller", extraAnswers: [{ question: QUESTIONS[0]!, answer: "We own it" }, { question: QUESTIONS[2]!, answer: "A neighbor" }] } });
     const call = await service.finalize({
       webhookEventId: "end:mail", tenantId, providerCallId: "mail", fromNumber: "+15555550110", startedAt: "2026-01-15T07:58:00.000Z", endedAt: now.toISOString(), durationSeconds: 120,
@@ -790,15 +791,15 @@ describe("call steps: answers to the shop's own questions", () => {
     });
     const sent = await store.listNotifications(call.id);
     const email = parseEmailBody(sent.find((item) => item.channel === "email")!.body);
-    expect(email.subject).toBe("Otto: New call: Dana");
+    expect(email.subject).toBe("Otto: New call - Dana");
     const lines = email.text.split("\n");
-    expect(lines.slice(0, 5)).toEqual(["New call: Dana", "- Water heater is leaking", "- 100 Main St, Springfield", "- Do you own or rent the home? We own it", "- How did you hear about us? A neighbor"]);
+    expect(lines.slice(0, 5)).toEqual(["New call - Dana", "Water heater is leaking", "100 Main St, Springfield", "Do you own or rent the home? We own it", "How did you hear about us? A neighbor"]);
     expect(lines[5]).toBe("");
-    expect(lines[6]).toMatch(/^Call back or read the transcript: https:\/\/front-office\.example\/c\/[A-Za-z0-9_-]{44}[0-9a-z]+$/);
+    expect(lines[6]).toMatch(/^Call back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
     for (const text of sent.filter((item) => item.channel === "sms")) expect(text.body).not.toContain("own or rent");
     // A label with no question mark gets a colon; a call with no answers is the same email as before.
-    expect(parseEmailBody(ownerCallEmail("Otto: New call: Dana\n- No heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings", [{ question: "Gate code", answer: "1234" }])).text.split("\n")[2]).toBe("- Gate code: 1234");
-    expect(ownerCallEmail("Otto: New call: Dana\n- No heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings", [])).toBe(ownerCallEmail("Otto: New call: Dana\n- No heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings"));
+    expect(parseEmailBody(ownerCallEmail("Otto: New call - Dana\nNo heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings", [{ question: "Gate code", answer: "1234" }])).text.split("\n")[2]).toBe("Gate code: 1234");
+    expect(ownerCallEmail("Otto: New call - Dana\nNo heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings", [])).toBe(ownerCallEmail("Otto: New call - Dana\nNo heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings"));
   });
 });
 

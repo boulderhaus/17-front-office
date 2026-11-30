@@ -8,14 +8,14 @@ import { pushBody, type PushMessage } from "../adapters/web-push.js";
 /**
  * The owner's new-call email: the same words as the owner text, so an owner without texts (texting not approved
  * yet, or never opted in) still hears about every lead. Subject is the text's first line:
- * "Otto: URGENT: no AC" or "Otto: New call: Maria".
+ * "Otto: URGENT - no AC at Maria's" or "Otto: New call - Maria".
  */
 export function ownerCallEmail(smsBody: string, settingsUrl: string, extraAnswers: ReadonlyArray<{ question: string; answer: string }> = []): string {
   const lines = smsBody.replace(new RegExp(`^${OWNER_SMS_PREFIX}`), "").split("\n");
   // The caller's answers to the shop's own questions ("Ask every caller") sit with the other details, before the
   // blank line and the link. Email only: the text stays short.
   const blank = lines.indexOf("");
-  const answers = extraAnswers.map((item) => `- ${oneLine(item.question)}${/[?.!:]$/.test(oneLine(item.question)) ? "" : ":"} ${oneLine(item.answer)}`);
+  const answers = extraAnswers.map((item) => `${oneLine(item.question)}${/[?.!:]$/.test(oneLine(item.question)) ? "" : ":"} ${oneLine(item.answer)}`);
   const body = blank === -1 ? [...lines, ...answers] : [...lines.slice(0, blank), ...answers, ...lines.slice(blank)];
   return formatEmailBody(`${OWNER_SMS_PREFIX}${lines[0] ?? "New call"}`, `${body.join("\n")}\n\nChange your call alerts in Settings: ${settingsUrl}`);
 }
@@ -37,19 +37,20 @@ export function ownerCallEmailNotification(input: { tenantId: string; callId: st
 }
 
 /**
- * The owner text as a phone notification: its first line is the title ("URGENT: no AC" or "New call: Maria"),
- * the short lines after it the body, and a tap opens the call in the app (the owner is signed in there,
- * so no call-back link). Same tag per call, so the end-of-call summary replaces an earlier handoff alert.
+ * The owner text as a phone notification: its first line is the title ("URGENT - Claire wants you" or
+ * "New call - Maria"), the detail lines after it the body, and a tap opens the call in the app (the owner is signed
+ * in there, so no call-back link). One tag per call, so a later alert for the call replaces an earlier one; a
+ * follow-up after an urgent alert passes its own tag, so it sits beside that alert instead.
  */
-export function ownerCallPushMessage(smsBody: string, callId: string, urgent: boolean): PushMessage {
+export function ownerCallPushMessage(smsBody: string, callId: string, urgent: boolean, tag = `call:${callId}`): PushMessage {
   const lines = smsBody.replace(new RegExp(`^${OWNER_SMS_PREFIX}`), "").split("\n");
   const blank = lines.indexOf("");
-  const content = (blank === -1 ? lines : lines.slice(0, blank)).map((line) => line.replace(/^- /, "").trim()).filter(Boolean);
+  const content = (blank === -1 ? lines : lines.slice(0, blank)).map((line) => line.trim()).filter(Boolean);
   return {
     title: content[0] ?? "New call",
     body: content.slice(1).join(" · ") || "Open Call Otto to see the call.",
     url: `/app/calls/${encodeURIComponent(callId)}`,
-    tag: `call:${callId}`,
+    tag,
     urgent,
   };
 }

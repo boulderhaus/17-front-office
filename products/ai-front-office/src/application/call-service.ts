@@ -21,7 +21,8 @@ import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
 import { redactError, withRetry } from "./retry.js";
 import { UsageAlertService } from "./usage-alerts.js";
-import { ownerCallLink, ownerCallSms, shortWhen, urgentReason } from "../domain/owner-sms.js";
+import { OWNER_ALERT_RANK, ownerAlertKind, ownerCallNews, ownerCallSms, ownerCallUpdateSms, shortWhen, type OwnerAlertKind } from "../domain/owner-sms.js";
+import { ownerCallLink } from "./call-links.js";
 import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { listPushSubscriptions } from "../adapters/web-push.js";
@@ -66,6 +67,26 @@ export class ToolWriteInProgressError extends Error {
   constructor() {
     super("The same tool write is already in progress");
   }
+}
+
+/**
+ * Owner alerts sent while a call is live: "human-handoff:<call id>:<kind>:<channel...>", one kind per alert
+ * (OwnerAlertKind). The call path reads them by this prefix (LIVE_ALERT_KEYS).
+ */
+const LIVE_ALERT_PREFIX = "human-handoff";
+
+/** One owner copy of a call text (a text, a push or an email): its words, and whether it follows an earlier alert. */
+type OwnerCopy = { body: string; update: boolean } | null;
+
+/** The most pressing alert already sent for a call; "routine" when none was. Keys from before kinds count as "owner". */
+function liveAlertKind(alerts: ReadonlyArray<Pick<OutboxNotification, "idempotencyKey">>): OwnerAlertKind {
+  let strongest: OwnerAlertKind = "routine";
+  for (const alert of alerts) {
+    const kind = alert.idempotencyKey.split(":")[2] ?? "";
+    const sent: OwnerAlertKind = kind === "emergency" || kind === "urgent" ? kind : "owner";
+    if (OWNER_ALERT_RANK[sent] > OWNER_ALERT_RANK[strongest]) strongest = sent;
+  }
+  return strongest;
 }
 
 function appendFlag(flags: string[], flag: string): string[] {
@@ -135,7 +156,6 @@ export function firstMissingAsk(config: Pick<BusinessConfig, "callSteps" | "cust
 export class CallService {
   readonly #booking: BookingCoordinator;
   readonly #usageAlerts: UsageAlertService;
-  readonly #callbackLinkKey: string | null;
   readonly #ownerEmailAvailable: boolean;
   readonly #pushAvailable: boolean;
   readonly #urgentCallAvailable: boolean;
@@ -148,9 +168,8 @@ export class CallService {
     /** ownerEmailAvailable: email delivery is configured, so owners without text alerts can be emailed. */
     /** pushAvailable: web push (VAPID) is configured, so phones with call alerts on get every lead. */
     /** urgentCallAvailable: urgent and life-safety calls ring the owner's mobile with a spoken summary. */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; callbackLinkKey?: string | null } = {},
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean } = {},
   ) {
-    this.#callbackLinkKey = options.callbackLinkKey ?? null;
     this.#ownerEmailAvailable = options.ownerEmailAvailable === true;
     this.#pushAvailable = options.pushAvailable === true;
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
@@ -699,6 +718,8 @@ export class CallService {
     urgent?: EmergencyDecision;
     /** Why request_human was called; only labels the call-path checkpoint. */
     reason?: "explicit_request" | "emergency";
+    /** The caller's own words asking for the owner: the alert quotes them while there's no problem yet. */
+    callerQuote?: string;
   }): Promise<{ status: "handoff_queued"; transferAvailable: boolean; message: string }> {
     await this.ensureCall(input.tenantId, input.providerCallId, input.fromNumber, this.clock.now().toISOString());
     return this.store.withLock(`call:${input.providerCallId}`, () => this.queueHumanHandoffClaimed(input));
@@ -706,7 +727,6 @@ export class CallService {
 
   private async queueHumanHandoffClaimed(input: Parameters<CallService["queueHumanHandoff"]>[0]): Promise<{ status: "handoff_queued"; transferAvailable: boolean; message: string }> {
     const config = await this.store.getConfig(input.tenantId);
-    const ownerPortal = await this.store.getOwnerAccountByTenant(input.tenantId) ? "/app" : "/admin";
     const existing = await this.store.getCallByProviderId(input.providerCallId);
     if (!existing || existing.tenantId !== input.tenantId) throw new Error("Call no longer exists in this shop");
     const now = this.clock.now().toISOString();
@@ -729,32 +749,42 @@ export class CallService {
     };
     await this.store.saveCall(call);
     await this.ensureCallbackTask(call, config, input.urgent ? `Urgent ${input.urgent.severity} call` : "Caller requested a human", true);
-    const handoffBody = ownerCallSms({
-      call,
-      urgentReason: urgentReason(call, true),
-      wants: this.wantsLine(call.fields.requestedStart, config.timezone),
-      link: this.ownerCallLink(call, ownerPortal),
-      live: true,
-    });
-    await this.enqueueOwnerCopies(call, handoffBody, true, `human-handoff:${call.id}`, true);
-    for (const destinationRef of config.ownerNotificationRefs) {
-      await this.store.enqueueNotification({
-        id: randomUUID(),
-        tenantId: call.tenantId,
-        callId: call.id,
-        channel: "sms",
-        destinationRef,
-        body: handoffBody,
-        priority: "high",
-        state: "pending",
-        attempts: 0,
-        nextAttemptAt: now,
-        idempotencyKey: `human-handoff:${call.id}:sms:${destinationRef}`,
-        providerReceipt: null,
-        lastError: null,
-        createdAt: now,
-        sentAt: null,
+    // One alert per call, sent at once: a later one only when it is more pressing (the caller asked for the owner,
+    // then said they smell gas). The owner never gets the same alert twice: each copy has its own key, so a retry after
+    // a failure part-way through queues only the copies still missing.
+    const kind = ownerAlertKind(call);
+    const keyBase = `${LIVE_ALERT_PREFIX}:${call.id}:${kind}`;
+    const alerts = await this.liveAlerts(call.id);
+    const queued = new Set(alerts.map((alert) => alert.idempotencyKey));
+    // The text copies go last, so when every one is queued the alert is complete.
+    const complete = config.ownerNotificationRefs.length > 0 && config.ownerNotificationRefs.every((ref) => queued.has(`${keyBase}:sms:${ref}`));
+    if (OWNER_ALERT_RANK[kind] >= OWNER_ALERT_RANK[liveAlertKind(alerts)] && !complete) {
+      const handoffBody = ownerCallSms({
+        call,
+        callerQuote: input.callerQuote ?? null,
+        wants: this.wantsLine(call.fields.requestedStart, config.timezone),
+        link: await this.ownerCallLink(call),
       });
+      await this.enqueueOwnerCopies(call, async () => ({ body: handoffBody, update: false }), true, keyBase, true);
+      for (const destinationRef of config.ownerNotificationRefs) {
+        await this.store.enqueueNotification({
+          id: randomUUID(),
+          tenantId: call.tenantId,
+          callId: call.id,
+          channel: "sms",
+          destinationRef,
+          body: handoffBody,
+          priority: "high",
+          state: "pending",
+          attempts: 0,
+          nextAttemptAt: now,
+          idempotencyKey: `${keyBase}:sms:${destinationRef}`,
+          providerReceipt: null,
+          lastError: null,
+          createdAt: now,
+          sentAt: null,
+        });
+      }
     }
     await this.checkpoint(call, "call.handoff", this.clock.now(), { reason: input.reason ?? (input.urgent ? "emergency" : "explicit_request") });
     // Provider-native transfer is intentionally disabled until the server can
@@ -1146,21 +1176,36 @@ export class CallService {
       || call.outcome === "failed"
       || keyPrefix === "recovery-summary";
     const now = this.clock.now().toISOString();
-    const ownerPortal = await this.store.getOwnerAccountByTenant(call.tenantId) ? "/app" : "/admin";
     const when = proposedTime ?? call.fields.requestedStart;
-    const body = ownerCallSms({
-      call,
-      urgentReason: urgentReason(call, call.outcome === "handoff_queued" || call.fields.humanRequested),
-      // A verified booking reads "Booked tomorrow 10a"; anything else says what the caller wants.
-      booked: call.outcome === "booked" && when && !Number.isNaN(Date.parse(when)) ? shortWhen(when, this.clock.now(), config.timezone) : null,
-      wants: this.wantsLine(when, config.timezone),
-      link: this.ownerCallLink(call, ownerPortal),
-    });
+    // A verified booking reads "Booked - Maria, tomorrow 10am"; anything else says what the caller wants.
+    const booked = call.outcome === "booked" && when && !Number.isNaN(Date.parse(when)) ? shortWhen(when, this.clock.now(), config.timezone) : null;
+    const wants = this.wantsLine(when, config.timezone);
+    // One call, one text: a phone, inbox or device that got the call's strongest alert during the call gets only
+    // what's new at its end, or nothing; one that didn't (its copy failed, it got only an earlier, milder alert, or it
+    // was added since) gets the full text. A call that turned out more pressing than its alert (the transcript shows a
+    // gas smell) gets the full text everywhere.
+    const alerts = await this.liveAlerts(call.id);
+    const toldKind = liveAlertKind(alerts);
+    const escalated = OWNER_ALERT_RANK[ownerAlertKind(call)] > OWNER_ALERT_RANK[toldKind];
+    const news = alerts.length > 0 && !escalated ? ownerCallNews({ call, booked, wants, told: alerts.map((alert) => alert.body).join("\n") }) : null;
+    let link: Promise<string> | null = null;
+    const told = (keySuffix: string) => alerts.some((alert) => alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}:${toldKind}${keySuffix}`
+      // An alert queued before its key named its kind (before 11-30) reads as the ask for the owner (see liveAlertKind).
+      || (toldKind === "owner" && alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}${keySuffix}`));
+    const copyFor = async (keySuffix: string): Promise<OwnerCopy> => {
+      if (escalated || !told(keySuffix)) return { body: ownerCallSms({ call, booked, wants, link: await (link ??= this.ownerCallLink(call)) }), update: false };
+      return news ? { body: ownerCallUpdateSms({ call, news, toldKind, link: await (link ??= this.ownerCallLink(call)) }), update: true } : null;
+    };
+    // An emergency's follow-up (where it is, say) is as pressing as its alert.
+    const high = call.emergency?.emergency === true;
     // Phones with call alerts on hear about every lead; email and texts follow the instant-alerts switch for routine ones.
     const routineAllowed = safetyAlert || config.ownerRealtimeSmsEnabled;
-    await this.enqueueOwnerCopies(call, body, call.emergency?.emergency === true, `${keyPrefix}:${call.id}`, routineAllowed);
+    await this.enqueueOwnerCopies(call, copyFor, high, `${keyPrefix}:${call.id}`, routineAllowed);
     if (!routineAllowed) return;
     for (const destinationRef of config.ownerNotificationRefs) {
+      const copy = await copyFor(`:sms:${destinationRef}`);
+      if (!copy) continue;
+      const body = copy.body;
       const notification: OutboxNotification = {
         id: randomUUID(),
         tenantId: call.tenantId,
@@ -1168,7 +1213,7 @@ export class CallService {
         channel: "sms",
         destinationRef,
         body,
-        priority: call.emergency?.emergency ? "high" : "normal",
+        priority: high ? "high" : "normal",
         state: "pending",
         attempts: 0,
         nextAttemptAt: now,
@@ -1186,7 +1231,7 @@ export class CallService {
    * The owner text's words, by email too: texts can't reach an owner before carrier approval (or one who never
    * opted in), so email is how every lead still reaches them. Only for owner-app shops with email configured.
    */
-  private async enqueueOwnerCopies(call: CallRecord, smsBody: string, high: boolean, keyBase: string, emailAllowed: boolean): Promise<void> {
+  private async enqueueOwnerCopies(call: CallRecord, copyFor: (keySuffix: string) => Promise<OwnerCopy>, high: boolean, keyBase: string, emailAllowed: boolean): Promise<void> {
     const now = this.clock.now().toISOString();
     // Urgent or life-safety: ring the owner's mobile too, once per call (the handoff alert and the summary share it).
     if (this.#urgentCallAvailable && call.emergency?.emergency === true
@@ -1197,22 +1242,31 @@ export class CallService {
       const speech = urgentCallSpeech(call, this.wantsLine(call.fields.requestedStart, config.timezone));
       await this.store.enqueueNotification(urgentOwnerCallNotification({ tenantId: call.tenantId, callId: call.id, speech, now }));
     }
-    if (this.#pushAvailable && (await listPushSubscriptions(this.store, call.tenantId)).length > 0) {
-      await this.store.enqueueNotification(ownerPushNotification({ tenantId: call.tenantId, callId: call.id, message: ownerCallPushMessage(smsBody, call.id, high), keyBase, now }));
+    const push = this.#pushAvailable && (await listPushSubscriptions(this.store, call.tenantId)).length > 0 ? await copyFor(":push") : null;
+    if (push) {
+      // A follow-up sits beside the urgent alert on the lock screen instead of replacing it.
+      const message = ownerCallPushMessage(push.body, call.id, high, push.update ? `call-update:${call.id}` : undefined);
+      await this.store.enqueueNotification(ownerPushNotification({ tenantId: call.tenantId, callId: call.id, message, keyBase, now }));
     }
     if (!this.#ownerEmailAvailable || !emailAllowed) return;
     const account = await this.store.getOwnerAccountByTenant(call.tenantId);
-    if (!account?.email) return;
+    const email = account?.email ? await copyFor(":email") : null;
+    if (!account?.email || !email) return;
     await this.store.enqueueNotification(ownerCallEmailNotification({
-      tenantId: call.tenantId, callId: call.id, email: account.email, smsBody,
+      tenantId: call.tenantId, callId: call.id, email: account.email, smsBody: email.body,
       settingsUrl: `${this.publicBaseUrl.replace(/\/$/, "")}/app/settings`, high, keyBase, now,
       extraAnswers: call.fields.extraAnswers,
     }));
   }
 
-  /** The link in an owner text about this call: the signed call-back page (see ownerCallLink). */
-  private ownerCallLink(call: Pick<CallRecord, "id" | "tenantId">, ownerPortal: "/app" | "/admin"): string {
-    return ownerCallLink({ publicBaseUrl: this.publicBaseUrl, ownerPortal, tenantId: call.tenantId, callId: call.id, now: this.clock.now(), key: this.#callbackLinkKey });
+  /** The link in an owner text about this call: the short call-back page (see ownerCallLink). */
+  private ownerCallLink(call: Pick<CallRecord, "id" | "tenantId">): Promise<string> {
+    return ownerCallLink(this.store, { publicBaseUrl: this.publicBaseUrl, tenantId: call.tenantId, callId: call.id, now: this.clock.now() });
+  }
+
+  /** The alerts already sent for this call while it was live (text, email and push; not the spoken call). */
+  private async liveAlerts(callId: string): Promise<OutboxNotification[]> {
+    return (await this.store.listNotifications(callId)).filter((item) => item.channel !== "voice" && item.idempotencyKey.startsWith(`${LIVE_ALERT_PREFIX}:${callId}:`));
   }
 
   /** "Wants someone today", or the time the caller asked for: "Wants Tue, Nov 24, 9:00 AM". */

@@ -12,7 +12,7 @@ import { isUnpaidSignup, maySendAsShop } from "../src/domain/billing.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { forwardingOffInstruction } from "../src/domain/forwarding.js";
 import type { CallRecord, OutboxNotification, SubscriptionRecord } from "../src/domain/models.js";
-import { callerFirstName, customerTextFailedSms, dailyRecapSms, lineLiveSms, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms, voicemailSms, withoutPhoneNumbers } from "../src/domain/owner-sms.js";
+import { callerFirstName, customerTextFailedSms, dailyRecapSms, lineLiveSms, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms, pausedVoicemailNote, voicemailSms, withoutPhoneNumbers } from "../src/domain/owner-sms.js";
 import { taskChoice, withOwnerBookings } from "../src/domain/task-outcome.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { emailSafeName, inviteEmailKey, inviteEmailSubject, inviteEmailText, TEAM_INVITES_PER_DAY } from "../src/http/team-routes.js";
@@ -46,7 +46,7 @@ describe("finding 2: no text we send carries a phone number", () => {
     const kept = [
       "Suite 300 2100 Main St", "300 2100 Main St", "Apt 204 1500 N Tamiami Trail", "Unit 300 2100 34th Ave", "Apt 12, 2100 34th St, Sarasota, FL 34236",
       "PO Box 12000 34236", "1200 2100 34th St", "41 Palm Ave, Sarasota, FL 34236-1234", "Unit 4 2100 Main, 34236", "#210 4500 Bee Ridge Rd",
-      "$149.00 by 11-30-2026 at 10:30", "2026-11-30 10:30", "7:05a - 3 calls to return", "Booked tomorrow 10:30a",
+      "$149.00 by 11-30-2026 at 10:30", "2026-11-30 10:30", "7:05a - 3 calls to return", "Booked tomorrow 10:30a", "Booked - Maria, tomorrow 10:30am",
       "dial *73 on Verizon, ##002# on AT&T", "order 123456", OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, forwardingOffInstruction(null), forwardingOffInstruction("verizon"), forwardingOffInstruction("gsm"),
     ];
     for (const text of kept) expect(withoutPhoneNumbers(text), text).toBe(text);
@@ -68,19 +68,19 @@ describe("finding 2: no text we send carries a phone number", () => {
     expect(callerFirstName("Maria 941-555-0123")).toBe("Maria");
     expect(callerFirstName("Maria Gonzalez")).toBe("Maria");
     const fields = { ...EMPTY, callerName: "941-555-0123", problemDescription: "AC out" };
-    expect(ownerCallSms({ call: { fields, emergency: null }, link: LINK })).toBe(`Otto: New call\n- AC out\n\nCall back or read the transcript: ${LINK}`);
-    expect(customerTextFailedSms({ fields }, LINK)).toBe(`Otto: A caller didn't get our text. Please call them back: ${LINK}`);
+    expect(ownerCallSms({ call: { fields, emergency: null }, link: LINK })).toBe(`Otto: New call\nAC out\n\nCall back: ${LINK}`);
+    expect(customerTextFailedSms({ fields }, LINK)).toBe(`Otto: A caller didn't get our text\n\nCall them back: ${LINK}`);
   });
 
-  it("voicemail texts name the caller or say A caller, never their number, with plain quotes and the call-back link", () => {
-    const heard = voicemailSms({ shop: "Suncoast Heating", callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK });
-    expect(heard).toBe(`Call Otto voicemail for Suncoast Heating: A caller said: "'AC is out', call me at (number)". Read it and call back: ${LINK}`);
-    expect(voicemailSms({ shop: "Suncoast Heating", callerName: "Maria Gonzalez", transcript: "Please call me back.", transcribed: true, link: LINK }))
-      .toBe(`Call Otto voicemail for Suncoast Heating: Maria said: "Please call me back". Read it and call back: ${LINK}`);
-    expect(voicemailSms({ shop: "Suncoast Heating", callerName: null, transcript: null, transcribed: true, link: LINK }))
-      .toBe(`Call Otto voicemail for Suncoast Heating: A caller left a message with no words we could make out. Call them back: ${LINK}`);
-    const paused = voicemailSms({ shop: "Suncoast Heating 941-555-0199", callerName: "941 555 0123", transcript: null, transcribed: false, note: `Your Call Otto plan is paused; ${forwardingOffInstruction(null).toLowerCase()}`, link: LINK });
-    expect(paused).toBe(`Call Otto voicemail for Suncoast Heating (number): A caller left a message we couldn't transcribe. Your Call Otto plan is paused; to stop forwarding, turn off call forwarding for your business number (dial *73 on verizon, ##002# on at&t or t-mobile, or use your phone company's website). Call them back: ${LINK}`);
+  it("voicemail texts name the caller when known, never their number, with plain quotes and the call-back link", () => {
+    const heard = voicemailSms({ callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK });
+    expect(heard).toBe(`Otto: New voicemail\n"'AC is out', call me at (number)"\n\nCall back: ${LINK}`);
+    expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "Please call me back.", transcribed: true, link: LINK }))
+      .toBe(`Otto: New voicemail - Maria\n"Please call me back"\n\nCall back: ${LINK}`);
+    expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK }))
+      .toBe(`Otto: New voicemail\nNo words we could make out\n\nCall back: ${LINK}`);
+    const paused = voicemailSms({ callerName: "941 555 0123", transcript: null, transcribed: false, note: pausedVoicemailNote(null), link: LINK });
+    expect(paused).toBe(`Otto: New voicemail\nWe couldn't transcribe it\nPlan paused: update billing, or turn off call forwarding\n\nCall back: ${LINK}`);
     for (const text of [heard, paused]) { expect(text).not.toMatch(PHONE); expect(text).not.toMatch(/[‘’“”…]/); }
   });
 
@@ -114,14 +114,14 @@ describe("finding 2: no text we send carries a phone number", () => {
     const lower = `${off.charAt(0).toLowerCase()}${off.slice(1)}`;
     const templates: Record<string, string> = {
       newCall: ownerCallSms({ call, wants: "Wants someone today", link: LINK }),
-      newCallBooked: ownerCallSms({ call, booked: "tomorrow 10a", link: LINK }),
-      urgentHandoff: ownerCallSms({ call, urgentReason: "caller asked for you", link: LINK, live: true }),
+      newCallBooked: ownerCallSms({ call, booked: "tomorrow 10am", link: LINK }),
+      urgentHandoff: ownerCallSms({ call: { fields: { ...fields, humanRequested: true }, emergency: null }, callerQuote: "Call me at 941 555 0123, I need the owner", link: LINK }),
       lineLive: lineLiveSms("Suncoast Heating", "https://callotto.example/app"),
       recap: dailyRecapSms({ callsToReturn: 3, urgent: 1, visitsBooked: 2, link: "https://callotto.example/app", now: new Date("2026-12-01T14:05:00.000Z"), timeZone: "America/New_York" }),
       customerTextFailed: customerTextFailedSms(call, LINK),
-      voicemail: voicemailSms({ shop: "Suncoast Heating", callerName: "Maria", transcript: "AC is out, call 941 555 0123", transcribed: true, note: `Your Call Otto plan is paused; ${lower}`, link: LINK }),
-      voicemailNoWords: voicemailSms({ shop: "Suncoast Heating", callerName: null, transcript: null, transcribed: true, link: LINK }),
-      voicemailFallback: voicemailSms({ shop: "Suncoast Heating", callerName: null, transcript: null, transcribed: false, link: LINK }),
+      voicemail: voicemailSms({ callerName: "Maria", transcript: "AC is out, call 941 555 0123", transcribed: true, note: pausedVoicemailNote("*73"), link: LINK }),
+      voicemailNoWords: voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK }),
+      voicemailFallback: voicemailSms({ callerName: null, transcript: null, transcribed: false, link: LINK }),
       optIn: OWNER_SMS_OPT_IN_CONFIRMATION,
       // Written inline where they are queued (src/http/app.ts, src/application/grace-line.ts, call-service.ts).
       billingLapseGrace: `Call Otto is paused: your subscription is past due. For the next 30 days calls forwarded to your Call Otto line go to voicemail and we text you each message; after that the number stops working. Update billing in your dashboard, or ${lower}`,
@@ -136,7 +136,8 @@ describe("finding 2: no text we send carries a phone number", () => {
       // And the send-time scrub changes none of them.
       expect(withoutPhoneNumbers(text, { keepLinks: ["https://callotto.example"] }), name).toBe(text);
     }
-    expect(templates.newCall).toBe(`Otto: New call: Maria\n- AC not cooling, call (number)\n- Suite 300 2100 Main St, Sarasota\n- Wants someone today\n\nCall back or read the transcript: ${LINK}`);
+    expect(templates.newCall).toBe(`Otto: New call - Maria\nAC not cooling, call (number)\nSuite 300 2100 Main St, Sarasota\nWants someone today\n\nCall back: ${LINK}`);
+    expect(templates.urgentHandoff).toBe(`Otto: URGENT - Maria wants you\nAC not cooling, call (number)\nSuite 300 2100 Main St, Sarasota\n\nCall back: ${LINK}`);
   });
 });
 

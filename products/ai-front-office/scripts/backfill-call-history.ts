@@ -43,7 +43,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const report = await backfillBlindClosures({
       store: runtime.store,
-      service: new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, { callbackLinkKey: env.SESSION_SIGNING_KEY ?? null }),
+      service: new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL),
       history: new TelnyxProviderCallHistory(env.TELNYX_API_KEY),
       clock: systemClock,
       publicBaseUrl: env.PUBLIC_BASE_URL,

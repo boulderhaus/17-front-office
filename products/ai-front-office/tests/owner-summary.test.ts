@@ -43,10 +43,11 @@ describe("owner summaries", () => {
     const notifications = [...store.notifications.values()];
     expect(notifications.map((item) => item.channel).sort()).toEqual(["email", "sms"]);
     expect(notifications.find((item) => item.channel === "sms")?.body).toBe([
-      "Otto: Morning recap, as of 8:05a",
-      "- 1 call to return",
-      "- No visits booked in the next 24 hours",
-      "See them: https://front-office.example/app",
+      "Otto: Your morning recap",
+      "1 to call back",
+      "No visits in the next 24 hrs",
+      "",
+      "Open Otto: https://front-office.example/app",
     ].join("\n"));
     expect(notifications.find((item) => item.channel === "email")?.body).toContain("your week ahead");
   });
@@ -157,7 +158,7 @@ describe("owner summaries", () => {
     expect(await new OwnerSummaryService(store, new FixedClock(now), "https://front-office.example").runOnce()).toEqual({ smsQueued: 1, emailQueued: 1 });
     const sent = [...store.notifications.values()];
     // Next 24 hours: calls 1, 2 and 3. Before the fix this said 2 (the owner's own booking was missing).
-    expect(sent.find((item) => item.channel === "sms")?.body).toContain("- 3 visits booked in the next 24 hours");
+    expect(sent.find((item) => item.channel === "sms")?.body).toContain("\n3 visits in the next 24 hrs\n");
     const email = sent.find((item) => item.channel === "email")!.body;
     // Next seven days: 1, 2, 3 and 6, each once, at the time the owner picked.
     expect(email).toContain("4 booked appointments");
