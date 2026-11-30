@@ -335,7 +335,13 @@ export function nextStepFromFacts(config: Pick<BusinessConfig, "callSteps" | "cu
 export const OFFICE_PREFIX = "OFFICE:";
 
 /** An emergency call with everything taken, or one the voice looped on: the owner calls back, the voice says goodbye. */
-export const EMERGENCY_DONE_NOTE = `${OFFICE_PREFIX} the owner has been alerted and will call the caller right back. Tell them that once, then say a short goodbye.`;
+/**
+ * The goodbye, quoted. A quoted line is what the voice says word for word (every step question on the Nov 30 lab calls
+ * came out as quoted); "say a short goodbye" got "Alright, sounds good." and no goodbye.
+ */
+export const GOODBYE_LINE = "Thanks for calling. The owner will call you back soon. Bye!";
+export const EMERGENCY_GOODBYE_LINE = "The owner has been alerted and will call you right back. Stay safe. Bye!";
+export const EMERGENCY_DONE_NOTE = `${OFFICE_PREFIX} the owner has been alerted. Say: "${EMERGENCY_GOODBYE_LINE}"`;
 
 /**
  * The plan note: system context for the voice's next turn, never a turn of its own (and never in the caller's role:
@@ -348,8 +354,8 @@ export function steeringNote(next: PlanStep | null, options: { lead?: string; he
   // An emergency's plan is done: no "nothing else" the caller never said, only that the owner is calling back.
   if (!next && options.emergency && !options.lead && !options.heard) return EMERGENCY_DONE_NOTE;
   if (!next) {
-    if (options.lead) return `${OFFICE_PREFIX} ${options.lead}, say a short goodbye.`;
-    return `${OFFICE_PREFIX} ${options.heard ? `${options.heard} Tell the caller that. ` : ""}The caller has nothing else. Say a short goodbye.`;
+    if (options.lead) return `${OFFICE_PREFIX} ${options.lead}, say: "${GOODBYE_LINE}"`;
+    return `${OFFICE_PREFIX} ${options.heard ? `${options.heard} Tell the caller that. ` : ""}The caller has nothing else. Say: "${GOODBYE_LINE}"`;
   }
   if (next.kind === "say") return `${OFFICE_PREFIX} in your very next words, ${next.action}, and say the owner has been alerted.`;
   const what = next.kind === "ask" ? `ask the caller: "${next.question}"` : next.action;

@@ -1,6 +1,6 @@
 import type { BusinessConfig, CallRecord, CollectedCallFields, ToolEvent } from "../domain/models.js";
 import { askedQuestions } from "../domain/call-steps.js";
-import { CALLER_GOODBYE_CUE, callerIsDone, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
+import { CALLER_GOODBYE_CUE, callerIsDone, EMERGENCY_GOODBYE_LINE, GOODBYE_LINE, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
 import { answerForStep, isNonAnswer, problemFromOpening } from "../domain/intake-extract.js";
 import { voiceAscii } from "../voice/voice-ascii.js";
 import { redactError } from "./retry.js";
@@ -78,6 +78,10 @@ export const VOICE_WORDS_PER_SECOND = 2.7;
 export const AFTER_VOICE_GRACE_MS = 3_000;
 /** The few words of acknowledgement the voice puts before a question. */
 export const ACK_WORDS = 3;
+/** The quoted goodbye plus a few words of acknowledgement before it. */
+export const GOODBYE_WORDS = ACK_WORDS + 11;
+/** A recap's length in words: name, problem, address, callback and times, then "Anything else?". */
+export const RECAP_WORDS = 40;
 /** When the voice should have finished saying `words` words, counted from the moment its turn was set off. */
 export function voiceDoneMs(words: number): number {
   return VOICE_START_P90_MS + Math.round((words / VOICE_WORDS_PER_SECOND) * 1000) + AFTER_VOICE_GRACE_MS;
@@ -352,7 +356,9 @@ export class CallConductor {
       return;
     }
     if (next?.id !== "area" || !this.input.recorder) void this.#steer(next, "caller");
-    this.#arm(voiceDoneMs(ACK_WORDS + wordCount(next?.question ?? next?.action)), "after_caller");
+    // A recap runs long (name, problem, address, number, times): about 40 words on the Dec 1 lab call, where the
+    // shorter estimate put a "Hello?" over it.
+    this.#arm(voiceDoneMs(next?.kind === "recap" ? RECAP_WORDS : ACK_WORDS + wordCount(next?.question ?? next?.action)), "after_caller");
   }
 
   /** The problem the caller gave, triaged by the server: an emergency's alert is queued by that triage. */
@@ -364,14 +370,13 @@ export class CallConductor {
   /** The caller has to go mid-call: the voice says a short goodbye (the safety line first, if it is still owed). */
   #callerLeaving(): void {
     const owedSafety = this.tracker.mode === "emergency" && this.tracker.lifeSafety && !this.tracker.done.has("safety");
+    const line = this.tracker.mode === "emergency" ? EMERGENCY_GOODBYE_LINE : GOODBYE_LINE;
     const lead = owedSafety
-      ? "the caller has to go. In your very next words, tell them to leave the building now and call 911 or the gas utility from outside, say the owner has been alerted, then"
-      : this.tracker.mode === "emergency"
-        ? "the caller has to go. Tell them the owner has been alerted and will call right back, then"
-        : "the caller has to go. Tell them the owner will follow up, then";
+      ? "the caller has to go. In your very next words, tell them to leave the building now and call 911 or the gas utility from outside, then"
+      : "the caller has to go.";
     this.#log("conductor_caller_leaving", { mode: this.tracker.mode });
     this.#lastSteerKey = "leaving";
-    void this.#send("steer", { step: "goodbye", why: "caller_leaving" }, () => this.input.messenger.addSystemMessage(this.input.callControlId, voiceAscii(`${OFFICE_PREFIX} ${lead} say a short goodbye.`), this.#commandId("steer"), { triggerResponse: false }));
+    void this.#send("steer", { step: "goodbye", why: "caller_leaving" }, () => this.input.messenger.addSystemMessage(this.input.callControlId, voiceAscii(`${OFFICE_PREFIX} ${lead} ${owedSafety ? "say" : "Say"}: "${line}"`), this.#commandId("steer"), { triggerResponse: false }));
     // Their goodbye is the cue: the voice answers it with its own, and the server hangs up after.
     this.#phase = "goodbye";
     this.#goodbyeCueSent = true;
@@ -433,10 +438,15 @@ export class CallConductor {
       this.#arm(voiceDoneMs(ACK_WORDS + wordCount(missing.question ?? missing.action)), "after_caller");
       return;
     }
+    // The caller just spoke, so the voice takes its turn on its own, shaped by the quoted goodbye in the note. The server
+    // hangs up once that goodbye should be over. No caller-role goodbye cue: on the Dec 1 lab call it got "Are you still
+    // there?" 13 s later. A goodbye back from the caller hangs up sooner; anything new reopens the call.
     this.#phase = "closing";
     void this.#steer(null, "caller_done");
-    // The voice's goodbye in its own words, if it says one; the cue follows once it should have finished.
-    this.#arm(voiceDoneMs(6), "closing");
+    // #steer checks the phase before its first await, so the note goes; from here the call is in its goodbye.
+    this.#phase = "goodbye";
+    this.#goodbyeCueSent = true;
+    this.#arm(voiceDoneMs(GOODBYE_WORDS), "after_caller_done");
   }
 
   /**
