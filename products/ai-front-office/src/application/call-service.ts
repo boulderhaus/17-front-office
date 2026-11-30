@@ -20,7 +20,7 @@ import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
 import { redactError, withRetry } from "./retry.js";
 import { UsageAlertService } from "./usage-alerts.js";
-import { callbackLinkToken, ownerCallSms, shortWhen, urgentReason } from "../domain/owner-sms.js";
+import { ownerCallSms, shortCallLinkToken, shortWhen, urgentReason } from "../domain/owner-sms.js";
 import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { listPushSubscriptions } from "../adapters/web-push.js";
@@ -119,7 +119,6 @@ export const NEXT_STEP_CHECK_TIMES = "Everything the caller must give is saved. 
 export class CallService {
   readonly #booking: BookingCoordinator;
   readonly #usageAlerts: UsageAlertService;
-  readonly #callbackLinkKey: string | null;
   readonly #ownerEmailAvailable: boolean;
   readonly #pushAvailable: boolean;
   readonly #urgentCallAvailable: boolean;
@@ -132,9 +131,8 @@ export class CallService {
     /** ownerEmailAvailable: email delivery is configured, so owners without text alerts can be emailed. */
     /** pushAvailable: web push (VAPID) is configured, so phones with call alerts on get every lead. */
     /** urgentCallAvailable: urgent and life-safety calls ring the owner's mobile with a spoken summary. */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; callbackLinkKey?: string | null } = {},
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean } = {},
   ) {
-    this.#callbackLinkKey = options.callbackLinkKey ?? null;
     this.#ownerEmailAvailable = options.ownerEmailAvailable === true;
     this.#pushAvailable = options.pushAvailable === true;
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
@@ -706,6 +704,7 @@ export class CallService {
       urgentReason: urgentReason(call, true),
       wants: this.wantsLine(call.fields.requestedStart, config.timezone),
       link: this.ownerCallLink(call, ownerPortal),
+      live: true,
     });
     await this.enqueueOwnerCopies(call, handoffBody, true, `human-handoff:${call.id}`, true);
     for (const destinationRef of config.ownerNotificationRefs) {
@@ -1176,15 +1175,15 @@ export class CallService {
   }
 
   /**
-   * The link in an owner text. For an owner app shop it is a signed /c/ link (no sign-in, this shop only,
-   * 7 days) to a page with a big Call button, because the caller's number never goes in the text itself.
+   * The link in an owner text: the call in the app (transcript, recording, details), as a short /a/ link for an owner
+   * app shop. The number to call back is in the text itself, so the link no longer needs to work signed out; a
+   * signed-out phone signs in and lands on the call. Texts sent before this carried a signed /c/ link, and that page
+   * still works for them.
    */
-  private ownerCallLink(call: Pick<CallRecord, "id" | "tenantId">, ownerPortal: string): string {
+  private ownerCallLink(call: Pick<CallRecord, "id">, ownerPortal: string): string {
     const base = this.publicBaseUrl.replace(/\/$/, "");
-    if (this.#callbackLinkKey && ownerPortal === "/app" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(call.id)) {
-      return `${base}/c/${callbackLinkToken({ tenantId: call.tenantId, callId: call.id, now: this.clock.now(), key: this.#callbackLinkKey })}`;
-    }
-    return `${base}${ownerPortal}/calls/${encodeURIComponent(call.id)}`;
+    const short = ownerPortal === "/app" ? shortCallLinkToken(call.id) : null;
+    return short ? `${base}/a/${short}` : `${base}${ownerPortal}/calls/${encodeURIComponent(call.id)}`;
   }
 
   /** "Wants someone today", or the time the caller asked for: "Wants Tue, Nov 24, 9:00 AM". */

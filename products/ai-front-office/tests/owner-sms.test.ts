@@ -6,63 +6,101 @@ import { CallService } from "../src/application/call-service.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
-import { callbackLinkMatches, callbackLinkToken, callerFirstName, gsm7, ownerCallSms, readCallbackLinkToken, shortWhen, streetAndCity, urgentReason } from "../src/domain/owner-sms.js";
+import { callbackLinkMatches, callbackLinkToken, callerFirstName, callerPhoneForText, customerTextFailedSms, dailyRecapSms, gsm7, lineLiveSms, ownerCallSms, readCallbackLinkToken, readShortCallLinkToken, shortCallLinkToken, shortWhen, streetAndCity, urgentReason } from "../src/domain/owner-sms.js";
 import type { CollectedCallFields, EmergencyDecision } from "../src/domain/models.js";
 
 const fields: CollectedCallFields = {
-  callerName: "María Gonzalez", companyName: null, callbackNumber: "+15555550142", address: "41 Palm Ave, Sarasota, FL 34236",
+  callerName: "María Gonzalez", companyName: null, callbackNumber: "+19295550123", address: "41 Palm Ave, Sarasota, FL 34236",
   serviceCategory: "HVAC repair", serviceCategoryConfidence: 0.9, problemDescription: "AC not cooling", equipmentDetails: null,
   accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9,
 };
 const GSM7_ONE_SEGMENT = /^[A-Za-z0-9 !"#%&'()*+,\-./:;<=>?@$_\n]+$/;
+const LINK = "https://callotto.co/a/D4-tW9nLRp-hZXCGdyiVDg";
+/** SMS segments for a GSM-7 text (none of our characters are 2-byte escapes): 160 fits one, then 153 per part. */
+const segments = (text: string): number => text.length <= 160 ? 1 : Math.ceil(text.length / 153);
+const typical = { fields, emergency: null, fromNumber: "+19295550123" };
 
 describe("owner new-call text", () => {
-  it("reads in short lines with a blank line before the link, and never includes the caller's number", () => {
-    const body = ownerCallSms({ call: { fields, emergency: null }, wants: "Wants someone today", link: "https://front-office.example/c/abc" });
+  it("names the caller, lists the details, then the number to call back and the transcript link", () => {
+    const body = ownerCallSms({ call: typical, wants: "Wants someone today", link: LINK });
     expect(body).toBe([
       "Otto: New call: Maria",
       "- AC not cooling",
       "- 41 Palm Ave, Sarasota",
       "- Wants someone today",
       "",
-      "Call back: https://front-office.example/c/abc",
+      "Call back: (929) 555-0123",
+      `Transcript: ${LINK}`,
     ].join("\n"));
-    expect(body).not.toContain("555");
     expect(body).toMatch(GSM7_ONE_SEGMENT);
+    expect(segments(`${body}\nReply STOP to opt out`)).toBeLessThanOrEqual(2);
   });
 
-  it("says when the AI booked a time and links the confirmation", () => {
-    const body = ownerCallSms({ call: { fields: { ...fields, callerName: "Bob Smith" }, emergency: null }, booked: "tomorrow 10a", link: "https://front-office.example/c/abc" });
+  it("shows the number in place of a missing name, without repeating it", () => {
+    const body = ownerCallSms({ call: { ...typical, fields: { ...fields, callerName: null, address: null } }, wants: "Wants someone today", link: LINK });
+    expect(body).toBe([
+      "Otto: New call: (929) 555-0123",
+      "- AC not cooling",
+      "- Wants someone today",
+      "",
+      `Transcript: ${LINK}`,
+    ].join("\n"));
+    expect(body).not.toContain("Unknown caller");
+    expect(segments(body)).toBe(1);
+  });
+
+  it("says No caller ID when the caller ID was blocked and no callback number was given, never a made-up number", () => {
+    const blocked = { fields: { ...fields, callbackNumber: null }, emergency: null, fromNumber: "anonymous" };
+    expect(ownerCallSms({ call: blocked, link: LINK })).toBe([
+      "Otto: New call: Maria", "- AC not cooling", "- 41 Palm Ave, Sarasota", "", "No caller ID", `Transcript: ${LINK}`,
+    ].join("\n"));
+    const nameless = ownerCallSms({ call: { ...blocked, fields: { ...blocked.fields, callerName: null } }, link: LINK });
+    expect(nameless).toBe(["Otto: New call: No caller ID", "- AC not cooling", "- 41 Palm Ave, Sarasota", "", `Transcript: ${LINK}`].join("\n"));
+    expect(nameless).not.toMatch(/\(\d{3}\)|\+1/);
+    // Caller ID withheld but the caller gave a number: that number, the one they confirmed.
+    expect(ownerCallSms({ call: { ...blocked, fields: { ...fields, callbackNumber: "+19295550188" } }, link: LINK })).toContain("Call back: (929) 555-0188");
+    // The callback number they gave wins over the number that called.
+    expect(callerPhoneForText({ fields: { ...fields, callbackNumber: "+19295550188" }, fromNumber: "+19295550123" })).toBe("(929) 555-0188");
+    expect(callerPhoneForText({ fields: { ...fields, callbackNumber: null }, fromNumber: "+19295550123" })).toBe("(929) 555-0123");
+    expect(callerPhoneForText({ fields: { ...fields, callbackNumber: null }, fromNumber: "+442071838750" })).toBe("+442071838750");
+    expect(callerPhoneForText({ fields: { ...fields, callbackNumber: null }, fromNumber: "unknown" })).toBeNull();
+    expect(callerPhoneForText({ fields: { ...fields, callbackNumber: "call after 5" }, fromNumber: "restricted" })).toBeNull();
+  });
+
+  it("says when the AI booked a time and labels the number Caller", () => {
+    const body = ownerCallSms({ call: { ...typical, fields: { ...fields, callerName: "Bob Smith" } }, booked: "tomorrow 10a", link: LINK });
     expect(body).toBe([
       "Otto: New call: Bob",
       "- AC not cooling",
       "- 41 Palm Ave, Sarasota",
       "- Booked tomorrow 10a",
       "",
-      "Confirmation: https://front-office.example/c/abc",
+      "Caller: (929) 555-0123",
+      `Transcript: ${LINK}`,
     ].join("\n"));
   });
 
-  it("starts urgent calls with URGENT and the reason, then the caller's first name and the same bullets", () => {
+  it("starts urgent calls with URGENT and the reason; a handoff during the call links Details", () => {
     const emergency: EmergencyDecision = { emergency: true, severity: "urgent", score: 0.9, evidence: ["gas smell"], immediateInstruction: null };
-    const body = ownerCallSms({ call: { fields, emergency }, urgentReason: urgentReason({ fields, emergency }, false), wants: "Wants someone today", link: "https://x.example/c/t" });
-    expect(body).toBe(["Otto: URGENT: gas smell", "New call: Maria", "- AC not cooling", "- 41 Palm Ave, Sarasota", "- Wants someone today", "", "Call back: https://x.example/c/t"].join("\n"));
+    const body = ownerCallSms({ call: { ...typical, emergency }, urgentReason: urgentReason({ fields, emergency }, false), wants: "Wants someone today", link: LINK, live: true });
+    expect(body).toBe(["Otto: URGENT: gas smell", "New call: Maria", "- AC not cooling", "- 41 Palm Ave, Sarasota", "- Wants someone today", "", "Call back: (929) 555-0123", `Details: ${LINK}`].join("\n"));
+    expect(segments(`${body}\nReply STOP to opt out`)).toBeLessThanOrEqual(2);
     expect(urgentReason({ fields, emergency: { ...emergency, severity: "life_safety", evidence: ["carbon monoxide"] } }, false)).toBe("safety risk, carbon monoxide");
     expect(urgentReason({ fields, emergency: null }, true)).toBe("caller asked for you");
     expect(urgentReason({ fields, emergency: null }, false)).toBeNull();
   });
 
-  it("keeps the problem to about 40 characters and everything GSM-7", () => {
-    const long = { ...fields, callerName: "Jo", problemDescription: "Upstairs unit blowing warm air since Tuesday, thermostat says “cool” — maybe refrigerant", address: null };
-    const body = ownerCallSms({ call: { fields: long, emergency: null }, link: "https://x.example/c/t" });
+  it("stays GSM-7 and within two segments even with every line at its longest", () => {
+    const long = { ...fields, callerName: "Bartholomew-Alexander Smith", problemDescription: "Upstairs unit blowing warm air since Tuesday, thermostat says “cool” — maybe refrigerant", address: "12345 North Tamiami Trail Extension Unit 4B, North Port Charlotte, FL 34287" };
+    const emergency: EmergencyDecision = { emergency: true, severity: "life_safety", score: 1, evidence: ["smell of gas in the kitchen near the water heater"], immediateInstruction: null };
+    const body = ownerCallSms({ call: { fields: long, emergency, fromNumber: "+19295550123" }, urgentReason: urgentReason({ fields: long, emergency }, true), wants: "Wants Dec 14 10:30a", link: LINK });
     const lines = body.split("\n");
-    expect(lines[0]).toBe("Otto: New call: Jo");
-    expect(lines[1]!.length).toBeLessThanOrEqual(42);
-    expect(lines[1]).toMatch(/^- .*\.\.\.$/);
-    expect(lines.slice(2)).toEqual(["", "Call back: https://x.example/c/t"]);
+    expect(lines[2]!.length).toBeLessThanOrEqual(42);
+    expect(lines[2]).toMatch(/^- .*\.\.\.$/);
     expect(body).toMatch(GSM7_ONE_SEGMENT);
+    expect(segments(`${body}\nReply STOP to opt out`)).toBeLessThanOrEqual(2);
     expect(gsm7("75¢ “quote” – Ñandú")).toBe('75 "quote" - Nandu');
-    expect(callerFirstName(null)).toBe("Unknown caller");
+    expect(callerFirstName(null)).toBeNull();
     expect(callerFirstName("  josé  maría lópez ")).toBe("jose");
     expect(streetAndCity("")).toBeNull();
   });
@@ -80,13 +118,50 @@ describe("owner new-call text", () => {
   });
 });
 
+describe("other owner texts", () => {
+  it("line live: says which number is Otto's and that customers keep calling the owner's own number", () => {
+    const body = lineLiveSms("Suncoast Heating", "(941) 555-0100");
+    expect(body).toBe("Otto: Your Otto line for Suncoast Heating is live: (941) 555-0100. Customers keep calling your own number. Forward missed calls to it.");
+    expect(segments(`${body}\nReply STOP to opt out`)).toBe(1);
+    // A long or fancy shop name stays GSM-7 and clipped.
+    const fancy = lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", "(941) 555-0100");
+    expect(fancy).toMatch(GSM7_ONE_SEGMENT);
+    expect(segments(`${fancy}\nReply STOP to opt out`)).toBeLessThanOrEqual(2);
+  });
+
+  it("morning recap: says it is the recap, when it was counted, and counts in everyday words", () => {
+    const tz = "America/New_York";
+    const at = new Date("2026-11-30T12:05:00Z"); // 7:05 AM in New York
+    const body = dailyRecapSms({ callsToReturn: 3, urgent: 1, visitsBooked: 2, link: "https://callotto.co/app", now: at, timeZone: tz });
+    expect(body).toBe([
+      "Otto: Morning recap, as of 7:05a",
+      "- 3 calls to return (1 urgent)",
+      "- 2 visits booked in the next 24 hours",
+      "See them: https://callotto.co/app",
+    ].join("\n"));
+    expect(segments(`${body}\nReply STOP to opt out`)).toBe(1);
+    expect(dailyRecapSms({ callsToReturn: 0, urgent: 0, visitsBooked: 0, link: "https://callotto.co/app", now: at, timeZone: tz })).toBe([
+      "Otto: Morning recap, as of 7:05a", "- No calls to return", "- No visits booked in the next 24 hours", "See them: https://callotto.co/app",
+    ].join("\n"));
+    expect(dailyRecapSms({ callsToReturn: 1, urgent: 0, visitsBooked: 1, link: "https://callotto.co/app", now: new Date("2026-11-30T19:00:00Z"), timeZone: tz })).toBe([
+      "Otto: Daily recap, as of 2p", "- 1 call to return", "- 1 visit booked in the next 24 hours", "See them: https://callotto.co/app",
+    ].join("\n"));
+  });
+
+  it("failed customer text: tells the owner to call, with the caller's number when Otto has one", () => {
+    expect(customerTextFailedSms({ ...typical, fields: { ...fields, callbackNumber: null } })).toBe("Otto: Maria didn't get our text. Please call them: (929) 555-0123");
+    expect(customerTextFailedSms({ fields: { ...fields, callerName: null, callbackNumber: null }, fromNumber: "+19295550123" })).toBe("Otto: (929) 555-0123 didn't get our text. Please call them.");
+    expect(customerTextFailedSms({ fields: { ...fields, callerName: null, callbackNumber: null }, fromNumber: "anonymous" })).toBe("Otto: A caller didn't get our text, and there's no number on the call. Check it in the app.");
+  });
+});
+
 describe("owner new-call text, end to end", () => {
   const key = "callback-link-key-abcdefghijklmnopqrstuvwxyz";
   const now = new Date("2026-01-15T08:00:00.000Z");
   let server: Server | null = null;
   afterEach(async () => { if (server) await new Promise<void>((resolve) => server!.close(() => resolve())); server = null; });
 
-  it("texts the owner without the caller's number and links to a signed page with a big Call button", async () => {
+  it("texts the owner the caller's number and a link to the call in the app; old signed /c/ links still open", async () => {
     const store = new InMemoryStore();
     const tenantId = "shop_sms";
     await store.createOwnerWorkspace({
@@ -95,30 +170,42 @@ describe("owner new-call text, end to end", () => {
       ownerPhone: "+15555550100",
     });
     const clock = { now: () => now };
-    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example", { callbackLinkKey: key });
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
     const call = await service.finalize({
-      webhookEventId: "end:sms-1", tenantId, providerCallId: "sms-1", fromNumber: "+15555550142", startedAt: "2026-01-15T07:50:00.000Z", endedAt: now.toISOString(), durationSeconds: 95,
-      fields: { ...fields, requestedStart: "2026-01-15T17:00:00.000Z" }, transcript: "Synthetic", recordingUrl: null, consentState: "disclosed",
+      webhookEventId: "end:sms-1", tenantId, providerCallId: "sms-1", fromNumber: "+19295550123", startedAt: "2026-01-15T07:50:00.000Z", endedAt: now.toISOString(), durationSeconds: 95,
+      fields: { ...fields, callbackNumber: null, requestedStart: "2026-01-15T17:00:00.000Z" }, transcript: "Synthetic", recordingUrl: null, consentState: "disclosed",
     });
     const sms = [...store.notifications.values()].find((item) => item.channel === "sms" && item.callId === call.id)!;
-    const lines = sms.body.split("\n");
-    expect(lines.slice(0, 5)).toEqual(["Otto: New call: Maria", "- AC not cooling", "- 41 Palm Ave, Sarasota", "- Wants someone today", ""]);
-    expect(lines[5]).toMatch(/^Call back: https:\/\/front-office\.example\/c\/[A-Za-z0-9_-]{22}\.[0-9a-z]+\.[A-Za-z0-9_-]{22}$/);
-    expect(sms.body).not.toMatch(/555.?0142|\+1/);
+    expect(sms.body).toBe([
+      "Otto: New call: Maria", "- AC not cooling", "- 41 Palm Ave, Sarasota", "- Wants someone today", "",
+      "Call back: (929) 555-0123", `Transcript: https://front-office.example/a/${shortCallLinkToken(call.id)}`,
+    ].join("\n"));
     expect(sms.body).toMatch(GSM7_ONE_SEGMENT);
+    expect(segments(`${sms.body}\nReply STOP to opt out`)).toBeLessThanOrEqual(2);
 
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", SESSION_SIGNING_KEY: key });
     server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined }));
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no address");
-    const path = new URL(lines[5]!.slice("Call back: ".length)).pathname;
+    // The short link opens the call in the app; signed out, the app signs in first and comes back to this call.
+    const short = await fetch(`http://127.0.0.1:${address.port}/a/${shortCallLinkToken(call.id)}`, { redirect: "manual" });
+    expect(short.status).toBe(303);
+    expect(short.headers.get("location")).toBe(`/app/calls/${call.id}`);
+    const app = await fetch(`http://127.0.0.1:${address.port}/app/calls/${call.id}`, { redirect: "manual" });
+    expect(app.status).toBe(303);
+    expect(app.headers.get("location")).toBe(`/login?next=${encodeURIComponent(`/app/calls/${call.id}`)}`);
+    expect((await fetch(`http://127.0.0.1:${address.port}/a/not-a-call-link-token!!`, { redirect: "manual" })).status).toBe(404);
+    expect(readShortCallLinkToken(shortCallLinkToken(call.id)!)).toBe(call.id);
+    expect(shortCallLinkToken("not-a-uuid")).toBeNull();
+    // A text sent before this change carried a signed /c/ link: it still opens the call-back page.
+    const path = `/c/${callbackLinkToken({ tenantId, callId: call.id, now, key })}`;
     const page = await fetch(`http://127.0.0.1:${address.port}${path}`);
     expect(page.status).toBe(200);
     expect(page.headers.get("cache-control")).toContain("no-store");
     const html = await page.text();
-    expect(html).toContain('href="tel:+15555550142"');
-    expect(html).toContain("Call (555) 555-0142");
+    expect(html).toContain('href="tel:+19295550123"');
+    expect(html).toContain("Call (929) 555-0123");
     expect(html).toContain("Call back María Gonzalez");
     // Tampered, or the same call claimed by another shop: not found.
     expect((await fetch(`http://127.0.0.1:${address.port}${path.replace(/.$/, (c) => (c === "A" ? "B" : "A"))}`)).status).toBe(404);
@@ -137,7 +224,7 @@ describe("owner lead email", () => {
       config: { ...createDemoConfig(tenantId), businessName: "Suncoast Heating", timezone: "America/New_York", ownerNotificationRefs: options.smsOptIn === false ? [] : ["owner-primary"], ownerRealtimeSmsEnabled: options.realtime ?? true },
       ownerPhone: "+15555550100",
     });
-    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example", { callbackLinkKey: "synthetic-callback-link-key-abcdefghijklmnop", ownerEmailAvailable: options.ownerEmailAvailable });
+    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example", { ownerEmailAvailable: options.ownerEmailAvailable });
     return { store, tenantId, service };
   }
   const finish = (service: CallService, tenantId: string, id: string, extra: Partial<typeof fields> = {}) => service.finalize({
@@ -154,7 +241,8 @@ describe("owner lead email", () => {
     const [subject, , ...rest] = emails[0]!.body.split("\n");
     expect(subject).toBe("Subject: Otto: New call: Maria");
     expect(rest.slice(0, 3)).toEqual(["New call: Maria", "- AC not cooling", "- 41 Palm Ave, Sarasota"]);
-    expect(emails[0]!.body).toContain("Call back: https://front-office.example/c/");
+    expect(emails[0]!.body).toContain("Call back: (929) 555-0123");
+    expect(emails[0]!.body).toContain(`Transcript: https://front-office.example/a/${shortCallLinkToken(call.id)}`);
     expect(emails[0]!.body).toContain("https://front-office.example/app/settings");
     // A replayed end-of-call webhook never sends a second email.
     await finish(service, tenantId, "email-1");

@@ -327,7 +327,7 @@ describe("owner one-tap go-live", () => {
     expect(email.destinationRef).toBe("email:owner@synthetic.example");
     expect(email.body).toContain("Subject: Your Call Otto line is live");
     expect(email.body).toContain("(941) 555-0123 now answers for Gulf Air");
-    expect(notices().some((item) => item.channel === "sms")).toBe(true);
+    expect(notices().find((item) => item.channel === "sms")!.body).toBe("Otto: Your Otto line for Gulf Air is live: (941) 555-0123. Customers keep calling your own number. Forward missed calls to it.");
     await handler.runActivationJobs();
     expect(notices()).toHaveLength(2);
   });

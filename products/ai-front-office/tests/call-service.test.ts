@@ -377,8 +377,8 @@ describe("call outcomes", () => {
       await worker.runOnce();
       clock.advance(301_000);
     }
-    const keys = (await store.listNotifications(call.id)).map((item) => item.idempotencyKey);
-    expect(keys.some((key) => key.startsWith("customer-sms-failure:"))).toBe(true);
+    const alert = (await store.listNotifications(call.id)).find((item) => item.idempotencyKey.startsWith("customer-sms-failure:"));
+    expect(alert?.body).toMatch(/^Otto: \S+ didn't get our text\. Please call them: \(\d{3}\) \d{3}-\d{4}$/);
   });
 
   async function start(providerCallId: string): Promise<void> {
