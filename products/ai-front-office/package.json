@@ -26,11 +26,13 @@
   "dependencies": {
     "pg": "8.23.1",
     "posthog-node": "5.74.0",
+    "ws": "8.22.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
     "@types/pg": "8.23.1",
+    "@types/ws": "8.18.1",
     "jsqr": "1.4.0",
     "qrcode-generator": "2.0.4",
     "tsx": "4.23.15",

@@ -326,7 +326,10 @@ const intakeSchema = baseToolSchema.extend({
   service_address: lenient(z.string().max(500)),
   service_category: lenient(z.string().max(120)),
   service_category_confidence: lenient(z.number().min(0).max(1)),
-  problem_description: z.string().min(1).max(2_000),
+  // A later save that adds one detail (an answer to the shop's own question, the address) often leaves the problem
+  // out or empty, and refusing that save lost the detail on real calls (Nov 30). Absent or empty keeps the problem
+  // already saved; one too long is still refused.
+  problem_description: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(1).max(2_000).optional()),
   equipment_details: lenient(z.string().max(1_000)),
   access_notes: lenient(z.string().max(1_000)),
   diagnostic_fee_accepted: flag,
@@ -4624,7 +4627,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       providerCallId: input.provider_call_id,
       fromNumber: await callerNumber(input.provider_call_id, input.from_number),
       fields: {
-        problemDescription: input.problem_description,
+        problemDescription: input.problem_description ?? "",
         ...(input.caller_name === undefined ? {} : { callerName: input.caller_name }),
         ...(input.company_name === undefined ? {} : { companyName: input.company_name }),
         ...(input.callback_number === undefined ? {} : { callbackNumber: input.callback_number }),
