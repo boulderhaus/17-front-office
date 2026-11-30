@@ -236,9 +236,14 @@ export class CallPlanTracker {
    * The first step not done after `index`; then one the voice skipped on the way (asked before the recap, so the
    * call keeps moving instead of going back); then the recap.
    */
-  #from(index: number): PlanStep | null {
+  /** The step after `step` (taken as done), for a note that looks two steps ahead. */
+  peekAfter(step: PlanStep): PlanStep | null {
+    return this.#from(Math.max(this.#furthest, this.plan.findIndex((item) => item.id === step.id)), step.id);
+  }
+
+  #from(index: number, skip?: PlanStepId): PlanStep | null {
     // The step the caller is answering now is never "next".
-    const open = (step: PlanStep) => !this.done.has(step.id) && step.id !== this.asked;
+    const open = (step: PlanStep) => !this.done.has(step.id) && step.id !== this.asked && step.id !== skip;
     const work = (step: PlanStep) => open(step) && step.kind !== "recap";
     return this.plan.slice(index + 1).find(work) ?? this.plan.slice(0, index + 1).find(work) ?? this.plan.find(open) ?? null;
   }
@@ -268,11 +273,14 @@ export class CallPlanTracker {
  * The plan note added while the caller answers (or while a lookup's result is on its way): context for the voice's
  * next turn, never a turn of its own. `when` says which turn it is for.
  */
-export function steeringNote(next: PlanStep | null, closing: string, when: "after_answer" | "after_result" = "after_answer"): string {
+export function steeringNote(next: PlanStep | null, closing: string, when: "after_answer" | "after_result" = "after_answer", then?: PlanStep | null): string {
   if (!next) return `Plan note: when the caller says they have nothing else, your whole reply must be exactly: "${closing}"`;
   if (next.kind === "say") return `Plan note: in your very next words, ${next.action}.`;
   const lead = when === "after_result" ? "right after you give the caller this result" : "once the caller answers";
-  return `Plan note: ${lead}, ${next.action}. Do that before anything else, unless the caller asks something or reports danger.`;
+  // A short answer ("Sam Carter.") gives a note little time to land before the voice's next turn, so each note also
+  // names the step after: the voice already has it when its turn comes.
+  const after = then && then.kind !== "recap" && then.kind !== "say" ? ` When they have answered that, ${then.action}.` : "";
+  return `Plan note: ${lead}, ${next.action}.${after} Do that before anything else, unless the caller asks something or reports danger.`;
 }
 
 /**
