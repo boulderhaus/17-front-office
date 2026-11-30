@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { OutboxNotification } from "../domain/models.js";
 import { formatEmailBody } from "../adapters/resend.js";
-import { callerFirstName, OWNER_SMS_PREFIX } from "../domain/owner-sms.js";
+import { callerFirstName, lineLiveSms, OWNER_SMS_PREFIX } from "../domain/owner-sms.js";
 import type { CallRecord } from "../domain/models.js";
 import { pushBody, type PushMessage } from "../adapters/web-push.js";
 
@@ -71,8 +71,7 @@ export function ownerPushNotification(input: { tenantId: string; callId: string 
  * "Otto here: urgent call from Maria, no AC, wants someone today. Check your Call Otto app."
  */
 export function urgentCallSpeech(call: Pick<CallRecord, "fields" | "emergency">, wants: string | null): string {
-  const name = callerFirstName(call.fields.callerName);
-  const who = name === "Unknown caller" ? "a caller" : name;
+  const who = callerFirstName(call.fields.callerName) ?? "a caller";
   const evidence = call.emergency?.evidence.find((item) => item.trim());
   const what = (call.fields.problemDescription || evidence || "").replace(/\s+/g, " ").trim().slice(0, 90).replace(/[.,;:\s]+$/, "");
   const parts = [`Otto here: urgent call from ${who}`, what, wants ? wants.replace(/^Wants/, "wants") : null].filter(Boolean);
@@ -114,7 +113,8 @@ export function lineLiveNotifications(input: { tenantId: string; businessName: s
   }
   for (const destinationRef of input.smsRefs) {
     out.push({ ...common, id: randomUUID(), channel: "sms", destinationRef, idempotencyKey: `${keyBase}:sms:${destinationRef}`,
-      body: `Your line is live. ${number} now answers for ${input.businessName}.` });
+      // No phone number in a text (carrier registration): the app shows the line and how to forward to it.
+      body: lineLiveSms(input.businessName, `${base}/app`) });
   }
   return out;
 }

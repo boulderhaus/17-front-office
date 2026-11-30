@@ -42,7 +42,12 @@ describe("owner summaries", () => {
     expect(await service.runOnce()).toEqual({ smsQueued: 0, emailQueued: 0 });
     const notifications = [...store.notifications.values()];
     expect(notifications.map((item) => item.channel).sort()).toEqual(["email", "sms"]);
-    expect(notifications.find((item) => item.channel === "sms")?.body).toContain("1 follow-up");
+    expect(notifications.find((item) => item.channel === "sms")?.body).toBe([
+      "Otto: Morning recap, as of 8:05a",
+      "- 1 call to return",
+      "- No visits booked in the next 24 hours",
+      "See them: https://front-office.example/app",
+    ].join("\n"));
     expect(notifications.find((item) => item.channel === "email")?.body).toContain("your week ahead");
   });
 
