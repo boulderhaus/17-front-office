@@ -803,7 +803,8 @@ function DaysOffCard() {
   const ranges = rangesFromDays(picked)
   const problem = daysOffProblem(ranges)
   const unsaved = text("daysOff") !== String(settings.values.daysOff ?? "")
-  const [month, setMonth] = useState(() => [...picked].sort()[0]?.slice(0, 7) ?? thisMonth)
+  // Opens on the first day off, else this month; in a month's last week, next month (Prev still shows this one).
+  const [month, setMonth] = useState(() => [...picked].sort()[0]?.slice(0, 7) ?? (addDays(today, 7).slice(0, 7) > thisMonth ? addMonths(thisMonth, 1) : thisMonth))
   const [runMode, setRunMode] = useState(false)
   const [anchor, setAnchor] = useState<string | null>(null)
   // The one day button in the tab order (arrow keys move it), APG date grid style.

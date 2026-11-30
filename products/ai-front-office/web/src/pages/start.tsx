@@ -127,7 +127,7 @@ export function StartPage() {
           </span>
           <ol className="grid grid-cols-4 gap-1.5" aria-hidden>
             {/* "Forwarding not on yet" never sits next to a full bar: the last step isn’t done. */}
-            {Array.from({ length: STEP_COUNT }, (_, index) => index + 1).map((n) => <li key={n} className={cn("h-1.5 rounded-full", done ? "bg-emerald-600" : n < current.n || (n === current.n && step !== "done") ? "bg-brand-ink" : "bg-brand-ink/15")} />)}
+            {Array.from({ length: STEP_COUNT }, (_, index) => index + 1).map((n) => <li key={n} className={cn("h-1.5 rounded-full", done ? "bg-emerald-600" : n < current.n ? "bg-brand-ink" : n === current.n && step !== "done" ? "bg-brand-ink/45" : "bg-brand-ink/15")} />)}
           </ol>
         </div>
       </header>

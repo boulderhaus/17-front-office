@@ -152,7 +152,7 @@ export function CallAlertsCard({ className }: { className?: string }) {
         <BellRing className="mt-0.5 size-5 shrink-0 text-brand-ink" />
         <div className="grid gap-1">
           <strong className="text-[15px] font-semibold">Notifications on this {device}</strong>
-          <span className="text-[14px] text-muted-foreground">{device === "phone" ? "Your phone buzzes the moment Otto takes a call." : "A pop-up the moment Otto takes a call."} Optional: texts and emails work without it.</span>
+          <span className="text-[14px] text-muted-foreground">{device === "phone" ? "Your phone buzzes the moment Otto takes a call." : "A pop-up the moment Otto takes a call."} Optional. Texts and emails don’t need it.</span>
         </div>
       </div>
       {state === "checking" && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Checking this {device}…</p>}
@@ -190,7 +190,7 @@ function IphoneSteps() {
   return (
     <div className="grid gap-2 rounded-lg bg-brand-paper px-3 py-3 text-[15px]">
       <strong className="font-semibold">For notifications, add Call Otto to your Home Screen</strong>
-      <span className="text-[14px]">iPhones only show web notifications from a Home Screen app. Texts and emails don’t need this.</span>
+      <span className="text-[14px]">Only for these notifications: iPhones show them only from a Home Screen app.</span>
       {help === "iphone-other" ? (
         <p>Open this page in Safari or Chrome, then add it to your Home Screen from the Share menu.</p>
       ) : (
