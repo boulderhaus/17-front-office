@@ -306,7 +306,7 @@ describe("HTTP boundary", () => {
     const response = await fetch(`${baseUrl}/tools/save-intake`, {
       method: "POST",
       headers: { authorization: `Bearer ${toolToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ provider_call_id: "bad-fields", from_number: "+15555550110", problem_description: null, caller_name: "My number is 555-555-0142" }),
+      body: JSON.stringify({ provider_call_id: "bad-fields", from_number: "+15555550110", problem_description: 42, caller_name: "My number is 555-555-0142" }),
     });
     expect(await response.json()).toMatchObject({ ok: false, status: "unavailable" });
     const failed = logs.find((entry) => entry.event === "tool_request_failed");

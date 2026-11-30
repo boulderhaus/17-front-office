@@ -1,6 +1,7 @@
 import type { Environment } from "../config/environment.js";
 import type { BusinessConfig } from "../domain/models.js";
 import { buildTelnyxAssistantUpdate } from "./system-prompt.js";
+import { conversationEventsUrl } from "./conversation-events-url.js";
 
 /**
  * Speech-to-speech voice (Telnyx AI Assistants speech-to-speech mode), as the default for every shop or for chosen shops.
@@ -52,6 +53,11 @@ export interface SpeechToSpeechSettings {
   standardTenantIds?: readonly string[] | undefined;
   /** The demo line's tenant (DEFAULT_TENANT_ID): the opt-in list never applies to it, the default mode does. */
   demoTenantId?: string | undefined;
+  /**
+   * Where Telnyx streams a speech-to-speech conversation (websocket_settings), so the server's conductor keeps the
+   * voice on the shop's step plan (application/call-conductor.ts). Unset: no stream (local runs, tests).
+   */
+  eventStreamUrl?: string | undefined;
 }
 
 /**
@@ -62,14 +68,16 @@ export type VoiceFallback = "s2s_model_not_set" | "s2s_voice_not_set" | "no_back
 
 export type VoiceMode =
   | { kind: "standard"; fallback?: VoiceFallback }
-  | { kind: "speech_to_speech"; model: string; voice: string; backendModel: string };
+  | { kind: "speech_to_speech"; model: string; voice: string; backendModel: string; eventStreamUrl?: string | undefined };
 
 export class VoiceModeError extends Error {}
 
-export function speechToSpeechSettings(env: Pick<Environment, "TELNYX_S2S_TENANT_IDS" | "TELNYX_S2S_MODEL" | "TELNYX_S2S_VOICE" | "TELNYX_S2S_BACKEND_MODEL"> & Partial<Pick<Environment, "TELNYX_VOICE_MODE" | "TELNYX_STANDARD_TENANT_IDS" | "DEFAULT_TENANT_ID">>): SpeechToSpeechSettings {
+export function speechToSpeechSettings(env: Pick<Environment, "TELNYX_S2S_TENANT_IDS" | "TELNYX_S2S_MODEL" | "TELNYX_S2S_VOICE" | "TELNYX_S2S_BACKEND_MODEL"> & Partial<Pick<Environment, "TELNYX_VOICE_MODE" | "TELNYX_STANDARD_TENANT_IDS" | "DEFAULT_TENANT_ID" | "PUBLIC_BASE_URL" | "TOOL_TOKEN">>): SpeechToSpeechSettings {
+  const eventStreamUrl = env.PUBLIC_BASE_URL && env.TOOL_TOKEN ? conversationEventsUrl(env.PUBLIC_BASE_URL, env.TOOL_TOKEN) : null;
   return {
     tenantIds: env.TELNYX_S2S_TENANT_IDS ?? [], model: env.TELNYX_S2S_MODEL, voice: env.TELNYX_S2S_VOICE, backendModel: env.TELNYX_S2S_BACKEND_MODEL,
     defaultMode: env.TELNYX_VOICE_MODE ?? "standard", standardTenantIds: env.TELNYX_STANDARD_TENANT_IDS ?? [], demoTenantId: env.DEFAULT_TENANT_ID,
+    ...(eventStreamUrl ? { eventStreamUrl } : {}),
   };
 }
 
@@ -125,7 +133,7 @@ export function resolveVoiceMode(settings: SpeechToSpeechSettings | undefined, t
   const backendModel = settings.backendModel ?? currentTextModel(existing);
   if (!backendModel) return cannot("no_backend_model", "No backend text model: set TELNYX_S2S_BACKEND_MODEL or read the shop's assistant first");
   if (backendModel === settings.model) return cannot("backend_model_is_s2s_model", "The backend text model can't be the speech-to-speech model");
-  return { kind: "speech_to_speech", model: settings.model, voice: settings.voice, backendModel };
+  return { kind: "speech_to_speech", model: settings.model, voice: settings.voice, backendModel, ...(settings.eventStreamUrl ? { eventStreamUrl: settings.eventStreamUrl } : {}) };
 }
 
 export interface ShopAssistantPayload {
@@ -250,6 +258,9 @@ export function speechToSpeechPayload(standard: Record<string, unknown>, mode: E
       // The speaking model's own voice; voice_speed is a text-to-speech setting, so it is left out.
       voice_settings: { voice: mode.voice, ...(voiceSettings.tool_call_audio ? { tool_call_audio: voiceSettings.tool_call_audio } : {}) },
       delegation_settings: { enabled: true, mode: "telnyx", model: mode.backendModel, speak_results: true, instructions: BACKEND_TOOL_REMINDER },
+      // The conversation event stream the conductor runs on. It only observes and adds notes: a stream that is down
+      // never touches the call.
+      ...(mode.eventStreamUrl ? { websocket_settings: { enabled: true, url: mode.eventStreamUrl } } : {}),
     },
     cut,
   };
@@ -263,7 +274,9 @@ export function rollbackFields(existing: Record<string, unknown> | null | undefi
   if (!isSpeechToSpeechAssistant(existing)) return null;
   const model = currentTextModel(existing) ?? textModel;
   if (!model) throw new VoiceModeError("The speech-to-speech assistant has no backend text model to roll back to");
-  return { model, delegation_settings: { enabled: false } };
+  // The standard voice keeps its own idle and turn handling: the speech-to-speech conductor's stream goes off.
+  const stream = objectOf(unwrap(existing).websocket_settings).enabled === true ? { websocket_settings: { enabled: false } } : {};
+  return { model, delegation_settings: { enabled: false }, ...stream };
 }
 
 function unwrap(value: unknown): Record<string, unknown> {

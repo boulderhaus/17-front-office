@@ -15,6 +15,7 @@ import { evaluateServiceArea, isInServiceArea, slotWithinBookableHours } from ".
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { triageEmergency } from "../domain/triage.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
+import { buildCallPlan, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
@@ -116,6 +117,21 @@ export function bookingMayContinue(input: { steps: { offerTimes: boolean }; emer
 export const NEXT_STEP_CHECK_AREA = "Everything the caller must give is saved. Call check_service_area with the address now, in this same turn.";
 export const NEXT_STEP_CHECK_TIMES = "Everything the caller must give is saved. Call check_availability now, in this same turn, then offer the times it returns. Never tell the caller you will check: check first, then speak.";
 
+/**
+ * The question a tool result names next (save_intake, triage_call), from the server's own record: the first thing
+ * the shop's plan still needs from the caller, in the plan's order (domain/call-plan.ts). So one missed turn of a
+ * speech-to-speech voice corrects itself on the next lookup. Null in an emergency or once nothing is left to ask.
+ */
+export function nextQuestionLine(step: PlanStep | null): string | undefined {
+  return step?.kind === "ask" && step.question ? `Ask the caller next, in these words: "${step.question}"` : undefined;
+}
+
+/** The first plan step this intake still misses, by `missing` (save_intake's names), or null. */
+export function firstMissingAsk(config: Pick<BusinessConfig, "callSteps" | "customQuestions">, questions: readonly string[], missing: readonly string[]): PlanStep | null {
+  const byStep: Record<string, string> = { name: "caller_name", callback: "callback_number", address: "service_address", question_1: "extra_answer_1", question_2: "extra_answer_2", question_3: "extra_answer_3" };
+  return buildCallPlan(config, "normal", questions).find((step) => step.kind === "ask" && byStep[step.id] !== undefined && missing.includes(byStep[step.id]!)) ?? null;
+}
+
 export class CallService {
   readonly #booking: BookingCoordinator;
   readonly #usageAlerts: UsageAlertService;
@@ -179,18 +195,18 @@ export class CallService {
     extraAnswerSlots?: ReadonlyArray<string | null | undefined> | undefined;
     recordingDisclosureDeclined?: boolean;
     signal?: AbortSignal | undefined;
-  }): Promise<{ status: "saved"; missing: string[]; wrap_up: boolean; emergency?: true; instruction?: string; next_step?: string }> {
+  }): Promise<{ status: "saved"; missing: string[]; wrap_up: boolean; emergency?: true; instruction?: string; next_step?: string; next_question?: string }> {
     input.signal?.throwIfAborted();
     await this.ensureCall(input.tenantId, input.providerCallId, input.fromNumber, this.clock.now().toISOString());
     const key = toolResultKey("save_intake", input.providerCallId, { fields: input.fields, declined: input.recordingDisclosureDeclined ?? null, ...(input.extraAnswerSlots ? { extraAnswerSlots: input.extraAnswerSlots.map((slot) => slot ?? null) } : {}) });
     return this.store.withLock(`call:${input.providerCallId}`, async () => {
-      const prior = await this.claimToolWrite<{ status: "saved"; missing: string[]; emergency?: true; instruction?: string; next_step?: string }>(input.providerCallId, key, input.signal);
+      const prior = await this.claimToolWrite<{ status: "saved"; missing: string[]; emergency?: true; instruction?: string; next_step?: string; next_question?: string }>(input.providerCallId, key, input.signal);
       if (prior) {
         const call = await this.store.getCallByProviderId(input.providerCallId);
         // A retry of the same save gets the same answer, next step included.
         return { ...prior.result, wrap_up: call ? this.wrapUpFor(call) : false };
       }
-      let result: { status: "saved"; missing: string[]; wrap_up: boolean; emergency?: true; instruction?: string; next_step?: string };
+      let result: { status: "saved"; missing: string[]; wrap_up: boolean; emergency?: true; instruction?: string; next_step?: string; next_question?: string };
       try {
         result = await this.saveIntakeClaimed(input);
       } catch (error) {
@@ -198,7 +214,7 @@ export class CallService {
         throw error;
       }
       // A retry after a lost answer replays the emergency fields too: the caller must still hear the safety words.
-      await this.store.completeToolResult(input.providerCallId, key, { status: result.status, missing: result.missing, ...(result.emergency ? { emergency: result.emergency, instruction: result.instruction } : {}), ...(result.next_step ? { next_step: result.next_step } : {}) }, this.clock.now().toISOString());
+      await this.store.completeToolResult(input.providerCallId, key, { status: result.status, missing: result.missing, ...(result.emergency ? { emergency: result.emergency, instruction: result.instruction } : {}), ...(result.next_step ? { next_step: result.next_step } : {}), ...(result.next_question ? { next_question: result.next_question } : {}) }, this.clock.now().toISOString());
       return result;
     });
   }
@@ -285,7 +301,7 @@ export class CallService {
     return this.clock.now().getTime() - Date.parse(call.startedAt) >= WRAP_UP_AFTER_SECONDS * 1000;
   }
 
-  private async saveIntakeClaimed(input: Parameters<CallService["saveIntake"]>[0]): Promise<{ status: "saved"; missing: string[]; wrap_up: boolean; emergency?: true; instruction?: string; next_step?: string }> {
+  private async saveIntakeClaimed(input: Parameters<CallService["saveIntake"]>[0]): Promise<{ status: "saved"; missing: string[]; wrap_up: boolean; emergency?: true; instruction?: string; next_step?: string; next_question?: string }> {
     const existing = await this.store.getCallByProviderId(input.providerCallId);
     if (!existing || existing.tenantId !== input.tenantId) throw new Error("Call no longer exists in this shop");
     const config = await this.store.getConfig(input.tenantId);
@@ -342,11 +358,14 @@ export class CallService {
     // checked (the backend's turn had ended); the answer to this save now names the step that comes next.
     const addressChanged = Boolean(existing.fields.address?.trim()) && (fields.address ?? "").trim().toLowerCase() !== (existing.fields.address ?? "").trim().toLowerCase();
     const nextStep = this.nextStepAfterIntake({ steps, missing, emergency: emergency.emergency, humanRequested: fields.humanRequested === true, toolEvents, booked: Boolean(await this.store.getBookingForCall(call.id)), addressChanged });
+    // Something the caller must still give: the question for it, in the plan's order and the owner's own words.
+    const nextQuestion = !nextStep && !emergency.emergency ? nextQuestionLine(firstMissingAsk(config, asked, fields.humanRequested ? missing.filter((item) => item === "caller_name" || item === "callback_number") : missing)) : undefined;
     // The model has no clock; the soft five-minute limit rides on tool results.
     return {
       status: "saved",
       missing,
       ...(nextStep ? { next_step: nextStep } : {}),
+      ...(nextQuestion ? { next_question: nextQuestion } : {}),
       wrap_up: this.wrapUpFor((await this.store.getCallByProviderId(input.providerCallId)) ?? call),
       // An emergency the server found on its own: the model is told, so what it says matches what the owner got.
       ...(emergency.emergency ? { emergency: true as const, instruction: `${emergency.immediateInstruction ? `${emergency.immediateInstruction} ` : ""}${INTAKE_EMERGENCY_INSTRUCTION}` } : {}),
@@ -443,8 +462,12 @@ export class CallService {
       booked: Boolean(await this.store.getBookingForCall(call.id)), toolEvents: await this.store.listToolEvents(call.id).catch(() => []),
     });
     await this.audit(call, "coverage.check", started, "success", { status: result.status, matched: Boolean(result.matchedTerm) }, null);
+    // The shop's own questions come before any time ("Ask every caller"): a covered address names the first one
+    // still unanswered instead of pushing open times past it.
+    const answered = new Set((call.fields.extraAnswers ?? []).map((item) => item.question));
+    const ownQuestion = call.emergency?.emergency || call.fields.humanRequested ? undefined : askedQuestions(call.fields, config).find((question) => !answered.has(question));
     const message = result.status === "covered"
-      ? `The address is inside the owner-configured service area. Continue intake.${pushTimes ? " Once the name and callback number are saved, call check_availability in the same turn; never say you will check without calling it." : ""}`
+      ? `The address is inside the owner-configured service area. Continue intake.${ownQuestion ? ` Next, ask the caller in these words: "${ownQuestion}" Ask the shop's questions before any time.` : pushTimes ? " Once the name and callback number are saved, call check_availability in the same turn; never say you will check without calling it." : ""}`
       : result.status === "unconfigured"
         ? "The owner has not configured a service area. Do not promise service or book; queue owner confirmation."
         : result.status === "incomplete"
@@ -461,7 +484,7 @@ export class CallService {
     problemDescription: string;
     llmScore?: number;
     llmReason?: string;
-  }): Promise<{ severity: "routine" | "urgent" | "life_safety"; emergency: boolean; instruction: string }> {
+  }): Promise<{ severity: "routine" | "urgent" | "life_safety"; emergency: boolean; instruction: string; next_question?: string }> {
     const started = this.clock.now();
     const config = await this.store.getConfig(input.tenantId);
     const decision = triageEmergency(input.problemDescription, config, input.llmScore, input.llmReason);
@@ -477,11 +500,16 @@ export class CallService {
     }
     const triaged = await this.store.getCallByProviderId(input.providerCallId).catch(() => null);
     if (triaged?.tenantId === input.tenantId) await this.checkpoint(triaged, "call.triage", started, { severity: decision.severity, emergency: decision.emergency });
+    // A routine call: the question that comes next, so the voice never ends its turn on "Got it." (Nov 30 walk call).
+    const nextQuestion = decision.emergency || !triaged || triaged.tenantId !== input.tenantId ? undefined : nextQuestionLine(firstMissingAsk(config, askedQuestions(triaged.fields, config), [
+      ...(triaged.fields.callerName?.trim() || input.callerName?.trim() ? [] : ["caller_name"]),
+    ]));
     return {
       severity: decision.severity,
       emergency: decision.emergency,
       instruction: decision.immediateInstruction
         ?? (decision.emergency ? "Stop booking and transfer or queue the owner now." : "Continue the normal intake flow."),
+      ...(nextQuestion ? { next_question: nextQuestion } : {}),
     };
   }
 

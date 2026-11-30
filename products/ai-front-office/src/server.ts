@@ -17,6 +17,8 @@ import { createTelemetry } from "./adapters/posthog.js";
 import { systemClock } from "./ports.js";
 import { createRuntime } from "./runtime.js";
 import { urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
+import { attachConversationEvents } from "./adapters/telnyx-conversation-events.js";
+import { conductorQuestions } from "./application/call-conductor.js";
 
 const env = loadEnvironment(process.env);
 const runtime = await createRuntime(env);
@@ -28,6 +30,30 @@ server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxRequestsPerSocket = 1_000;
+
+// Speech-to-speech calls: Telnyx streams each conversation here (assistant websocket_settings) and the call's
+// conductor keeps the voice on the shop's step plan (application/call-conductor.ts).
+const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
+  ? attachConversationEvents(server, {
+      secret: env.TOOL_TOKEN,
+      messenger: new TelnyxAssistantMessenger(env.TELNYX_API_KEY),
+      log: logger,
+      resolve: async ({ assistantId, callControlId }) => {
+        const route = await runtime.store.getProviderRoute("telnyx", assistantId);
+        const tenantId = route?.tenantId ?? (assistantId === env.TELNYX_ASSISTANT_ID ? env.DEFAULT_TENANT_ID : null);
+        if (!tenantId) return null;
+        const config = await runtime.store.getConfig(tenantId);
+        const call = await runtime.store.getCallByProviderId(callControlId).catch(() => null);
+        return { tenantId, config, questions: conductorQuestions(call?.tenantId === tenantId ? call : null, config) };
+      },
+      loadFacts: async (callControlId) => {
+        const call = await runtime.store.getCallByProviderId(callControlId);
+        if (!call) return { call: null, toolEvents: [], booked: false };
+        const [toolEvents, booking] = await Promise.all([runtime.store.listToolEvents(call.id).catch(() => []), runtime.store.getBookingForCall(call.id).catch(() => null)]);
+        return { call, toolEvents, booked: Boolean(booking) };
+      },
+    })
+  : null;
 
 const worker = new OutboxWorker(runtime.store, runtime.sender, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL, callbackLinkKey: env.SESSION_SIGNING_KEY ?? null });
 const recovery = new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, { callbackLinkKey: env.SESSION_SIGNING_KEY ?? null, ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), urgentCallAvailable: urgentOwnerCallsConfigured(env) });
@@ -204,6 +230,7 @@ const shutdown = async (signal: string): Promise<void> => {
   clearInterval(interval);
   clearInterval(callLengthInterval);
   clearInterval(callRecoveryInterval);
+  conversationEvents?.close();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await runtime.close();
   // Deliver queued analytics and errors before the container stops.

@@ -169,7 +169,7 @@ describe("every tool failure answers 200 in plain English", () => {
     const { post } = await demoApp();
     const response = await post("/tools/save-intake", {
       provider_call_id: "pii-call", from_number: "+15555550123", caller_name: "Janet Q Synthetic".repeat(20),
-      service_address: "742 Evergreen Terrace", problem_description: "",
+      service_address: "742 Evergreen Terrace", problem_description: "x".repeat(2_001),
     });
     expect(response.status).toBe(200);
     const text = await response.text();

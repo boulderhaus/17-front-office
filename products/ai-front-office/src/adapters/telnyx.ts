@@ -4,6 +4,7 @@ import { withTimeout } from "../application/retry.js";
 import type { CallRecord, CallSummaryInput, CollectedCallFields, OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type NotificationPort } from "../ports.js";
 import { brandOwnerSms, hasStopLanguage, withOwnerSmsCompliance } from "../domain/owner-sms.js";
+import { isServerNote } from "../domain/call-plan.js";
 
 const toolCallSchema = z.object({
   id: z.string().optional(),
@@ -301,14 +302,14 @@ function collectToolArguments(messages: TelnyxConversationEndedEnvelope["data"][
 
 function readableTranscript(messages: TelnyxConversationEndedEnvelope["data"]["payload"]["messages"]): string | null {
   const lines = messages.flatMap((message) => {
-    if (!message.content?.trim() || (message.role !== "user" && message.role !== "assistant")) return [];
+    if (!message.content?.trim() || (message.role !== "user" && message.role !== "assistant") || (message.role === "user" && isServerNote(message.content))) return [];
     return [`${message.role === "user" ? "Caller" : "Otto"}: ${message.content.trim()}`];
   });
   return lines.length > 0 ? lines.join("\n") : null;
 }
 
 function userTranscript(messages: TelnyxConversationEndedEnvelope["data"]["payload"]["messages"]): string {
-  return messages.filter((message) => message.role === "user" && message.content?.trim()).map((message) => message.content!.trim()).join(" ");
+  return messages.filter((message) => message.role === "user" && message.content?.trim() && !isServerNote(message.content)).map((message) => message.content!.trim()).join(" ");
 }
 
 interface TelnyxSmsOptions {
@@ -530,18 +531,36 @@ export class TelnyxAssistantMessenger {
    * retry cannot fix (say the assistant already left after a transfer). Throws on 408, 429, 5xx and network errors.
    */
   async addSystemMessage(callControlId: string, content: string, commandId: string, options: { triggerResponse?: boolean } = {}): Promise<"sent" | "call_ended" | "rejected"> {
-    const response = await withTimeout(this.fetcher(`https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/ai_assistant_add_messages`, {
+    // trigger_response false (the default): the message applies on the assistant's next natural turn, so it never talks
+    // over the caller. true starts a turn now, which may interrupt them.
+    return this.post(callControlId, "ai_assistant_add_messages", { messages: [{ role: "system", content }], command_id: commandId, trigger_response: options.triggerResponse === true });
+  }
+
+  /**
+   * Adds words as if the caller said them, which starts the assistant's turn now. The speech-to-speech voice ignores
+   * trigger_response on a system message (lab calls, Nov 30), so this is the one way to break its silence. The text
+   * must be a serverNote (domain/call-plan.ts), which the transcript and triage leave out.
+   */
+  async addCallerNote(callControlId: string, content: string, commandId: string): Promise<"sent" | "call_ended" | "rejected"> {
+    return this.post(callControlId, "ai_assistant_add_messages", { messages: [{ role: "user", content }], command_id: commandId });
+  }
+
+  /** Ends the call (Telnyx hangup). "call_ended" when it already was. */
+  async hangUp(callControlId: string, commandId: string): Promise<"sent" | "call_ended" | "rejected"> {
+    return this.post(callControlId, "hangup", { command_id: commandId });
+  }
+
+  private async post(callControlId: string, action: string, body: Record<string, unknown>): Promise<"sent" | "call_ended" | "rejected"> {
+    const response = await withTimeout(this.fetcher(`https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/${action}`, {
       method: "POST",
       headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
-      // trigger_response false (the default): the message applies on the assistant's next natural turn, so it never talks
-      // over the caller. true starts a turn now, which may interrupt them.
-      body: JSON.stringify({ messages: [{ role: "system", content }], command_id: commandId, trigger_response: options.triggerResponse === true }),
+      body: JSON.stringify(body),
     }), 4_000);
     if (response.ok) return "sent";
     const payload = await response.json().catch(() => ({})) as { errors?: Array<{ code?: unknown }> };
     if (response.status === 404 || payload.errors?.some((error) => CALL_GONE_CODES.has(String(error.code)))) return "call_ended";
     if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) return "rejected";
-    throw new Error(`Telnyx add-messages failed with HTTP ${response.status}${payload.errors?.[0]?.code ? ` (code ${String(payload.errors[0].code)})` : ""}`);
+    throw new Error(`Telnyx ${action === "hangup" ? "hangup" : "add-messages"} failed with HTTP ${response.status}${payload.errors?.[0]?.code ? ` (code ${String(payload.errors[0].code)})` : ""}`);
   }
 }
 
