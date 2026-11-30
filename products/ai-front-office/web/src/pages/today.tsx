@@ -1,3 +1,4 @@
+import { SETUP_STEPS } from "@/lib/dial-done"
 import { useState, type ReactNode } from "react"
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom"
 import { ArrowRight, Check, ChevronRight, Clock, Loader2, MapPin, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
@@ -359,10 +360,12 @@ function ForwardingRow({ dashboard }: { dashboard: ApiDashboard }) {
 /** Until the new-owner flow is finished, Calls points back to the one next step. */
 function SetupCard({ dashboard }: { dashboard: ApiDashboard }) {
   if (dashboard.onboarding.completed) return null
+  // The same four steps as setup's counter (lib/dial-done SETUP_STEPS). A test that ran means the code was dialed.
   const steps = [
-    { done: true, label: "Your shop" },
-    { done: dashboard.paid, label: "Your card" },
-    { done: Boolean(dashboard.line.confirmedAt), label: "Forward your calls" },
+    { done: true, label: SETUP_STEPS[0] },
+    { done: dashboard.paid, label: SETUP_STEPS[1] },
+    { done: Boolean(dashboard.line.confirmedAt) || dashboard.line.check.status !== "idle", label: SETUP_STEPS[2] },
+    { done: Boolean(dashboard.line.confirmedAt), label: SETUP_STEPS[3] },
   ]
   const done = steps.filter((step) => step.done).length
   const next = steps.find((step) => !step.done)

@@ -36,15 +36,23 @@ describe("Google Calendar connect flow", () => {
   const realFetch = globalThis.fetch;
   let tokenReply: Record<string, unknown>;
   let revoked: string[];
+  let calendarReply: Record<string, unknown>;
+  let calendarAuth: string[];
 
   beforeEach(async () => {
     store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
     tokenReply = {};
     revoked = [];
+    calendarReply = {};
+    calendarAuth = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       if (url === "https://oauth2.googleapis.com/token") return new Response(JSON.stringify(tokenReply), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events")) {
+        calendarAuth.push(new Headers(init?.headers).get("authorization") ?? "");
+        return new Response(JSON.stringify(calendarReply), { status: 200, headers: { "content-type": "application/json" } });
+      }
       if (url === "https://oauth2.googleapis.com/revoke") {
         revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
         return new Response("", { status: 200 });
@@ -123,5 +131,43 @@ describe("Google Calendar connect flow", () => {
     expect(await response.text()).toContain("leave both boxes ticked");
     expect(await store.getIntegrationSecret(owner.tenantId, "google", "refresh_token")).toBeNull();
     expect(revoked).toEqual(["synthetic-partial"]);
+  });
+
+  async function settings(owner: { cookie: string }): Promise<{ csrf: string; integrations: { googleConnected: boolean; googleAccount: string | null; googleNeedsReconnect: boolean } }> {
+    return await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: owner.cookie } })).json() as never;
+  }
+
+  it("names the connected account, and Disconnect hands the grant back and forgets it (walk 11-30)", async () => {
+    const owner = await signUp();
+    tokenReply = { refresh_token: "synthetic-refresh", access_token: "synthetic-access", scope: `${FREEBUSY} ${EVENTS_OWNED}` };
+    calendarReply = { summary: "owner@synthetic.example" };
+    await finishConnect(owner, await startConnect(owner));
+    expect(calendarAuth).toEqual(["Bearer synthetic-access"]);
+    const connected = await settings(owner);
+    expect(connected.integrations).toMatchObject({ googleConnected: true, googleAccount: "owner@synthetic.example", googleNeedsReconnect: false });
+
+    const refused = await fetch(`${baseUrl}/api/app/integrations/google/disconnect`, { method: "POST", headers: { cookie: owner.cookie, "content-type": "application/json" }, body: "{}" });
+    expect(refused.status).toBe(403);
+    const response = await fetch(`${baseUrl}/api/app/integrations/google/disconnect`, { method: "POST", headers: { cookie: owner.cookie, "content-type": "application/json", "x-csrf-token": connected.csrf }, body: "{}" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ googleConnected: false });
+    expect(revoked).toEqual(["synthetic-refresh"]);
+    expect(await store.getIntegrationSecret(owner.tenantId, "google", "refresh_token")).toBeNull();
+    expect((await settings(owner)).integrations).toMatchObject({ googleConnected: false, googleAccount: null, googleNeedsReconnect: false });
+  });
+
+  it("a renamed calendar (not an email) shows plain Connected; Google revoking it asks to connect again, until it is", async () => {
+    const owner = await signUp();
+    tokenReply = { refresh_token: "synthetic-refresh", access_token: "synthetic-access", scope: `${FREEBUSY} ${EVENTS_OWNED}` };
+    calendarReply = { summary: "Jobs" };
+    await finishConnect(owner, await startConnect(owner));
+    expect((await settings(owner)).integrations).toMatchObject({ googleConnected: true, googleAccount: null });
+    // What the calendar adapter's onRevoked leaves behind (src/runtime.ts): no token, and the note.
+    await store.deleteIntegrationSecret(owner.tenantId, "google", "refresh_token");
+    await store.saveIntegrationSecret(owner.tenantId, "google", "revoked_at", "2026-01-15T08:00:00.000Z");
+    expect((await settings(owner)).integrations).toMatchObject({ googleConnected: false, googleNeedsReconnect: true });
+    calendarReply = { summary: "owner@synthetic.example" };
+    await finishConnect(owner, await startConnect(owner));
+    expect((await settings(owner)).integrations).toMatchObject({ googleConnected: true, googleAccount: "owner@synthetic.example", googleNeedsReconnect: false });
   });
 });

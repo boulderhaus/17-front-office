@@ -481,6 +481,7 @@ export function apiSettings(config: BusinessConfig, now: Date = new Date()): Rec
     ownerDailySmsHour: String(config.ownerDailySmsHour),
     ownerRealtimeSmsEnabled: config.ownerRealtimeSmsEnabled,
     ownerWeeklyEmailEnabled: config.ownerWeeklyEmailEnabled,
+    ownerWeeklyEmailHour: String(config.ownerWeeklyEmailHour),
     usageAlertPercent: String(config.usageAlertPercent),
     emergencyKeywords: config.emergencyKeywords.join(", "),
     emergencyThreshold: String(config.emergencyThreshold),
@@ -508,7 +509,7 @@ const ON_OFF_FIELDS = new Set([...Object.values(CALL_STEP_FIELDS), "warmTransfer
 
 // Not here on purpose: repeat-caller limits and call retention are fixed by Call Otto, not owner settings.
 const SETTINGS_FIELDS = new Set([
-  "serviceState", "operationMode", "answerAfterRings", "weekends", "weekdayStart", "weekdayEnd", "holidayDates", "businessName", "timezone", "greeting", "recordingNotice", "serviceAreaTerms", "serviceCategories", "bookableWeekdayStart", "bookableWeekdayEnd", "defaultServiceDurationMinutes", "minimumLeadTimeMinutes", "bookableWeekends", "daysOff", "bookingMode", "requireDiagnosticFeeAcceptance", "priceSnippets", "approvedKnowledge", "ownerPhone", "ownerDailySmsEnabled", "ownerDailySmsHour", "ownerRealtimeSmsEnabled", "ownerWeeklyEmailEnabled", "usageAlertPercent", "emergencyKeywords", "emergencyThreshold", "pronunciations", "supportEmail", "flatMonthlyPrice",
+  "serviceState", "operationMode", "answerAfterRings", "weekends", "weekdayStart", "weekdayEnd", "holidayDates", "businessName", "timezone", "greeting", "recordingNotice", "serviceAreaTerms", "serviceCategories", "bookableWeekdayStart", "bookableWeekdayEnd", "defaultServiceDurationMinutes", "minimumLeadTimeMinutes", "bookableWeekends", "daysOff", "bookingMode", "requireDiagnosticFeeAcceptance", "priceSnippets", "approvedKnowledge", "ownerPhone", "ownerDailySmsEnabled", "ownerDailySmsHour", "ownerRealtimeSmsEnabled", "ownerWeeklyEmailEnabled", "ownerWeeklyEmailHour", "usageAlertPercent", "emergencyKeywords", "emergencyThreshold", "pronunciations", "supportEmail", "flatMonthlyPrice",
   ...ON_OFF_FIELDS, "customQuestions",
 ]);
 

@@ -58,7 +58,9 @@ function applicationServerKey(base64url: string): Uint8Array<ArrayBuffer> {
 
 /**
  * "Turn on call alerts on this phone": a web push the moment Call Otto takes a call, with a tap that opens it.
- * iPhone needs the app on the Home Screen first (iOS 16.4 or newer); Android and computers are one tap.
+ * iPhone needs the app on the Home Screen first (Apple allows web notifications only from a Home Screen web app,
+ * iOS 16.4 or newer); Android and computers are one tap. Only these notifications need it: texts and emails work
+ * with nothing installed, and the card says so (walk 11-30: "Does the user actually need to add it?").
  */
 export function CallAlertsCard({ className }: { className?: string }) {
   const { dashboard, preview } = useMode()
@@ -107,9 +109,9 @@ export function CallAlertsCard({ className }: { className?: string }) {
         ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: applicationServerKey(publicKey) })
       await api("/api/app/push/subscribe", { method: "POST", body: subscription.toJSON() })
       setState("on")
-      toast.success(`Call alerts are on for this ${deviceWord()}.`)
+      toast.success(`Notifications are on for this ${deviceWord()}.`)
     } catch (error) {
-      toast.error(error instanceof SlowCheck ? "This phone didn’t answer. Close Call Otto, open it again and try once more." : error instanceof Error && error.message ? error.message : "Call alerts didn’t turn on. Please try again.")
+      toast.error(error instanceof SlowCheck ? "This phone didn’t answer. Close Call Otto, open it again and try once more." : error instanceof Error && error.message ? error.message : "Notifications didn’t turn on. Please try again.")
     } finally {
       setBusy(false)
     }
@@ -136,7 +138,7 @@ export function CallAlertsCard({ className }: { className?: string }) {
         await subscription.unsubscribe()
       }
       setState("off")
-      toast.success(`Call alerts are off for this ${deviceWord()}.`)
+      toast.success(`Notifications are off for this ${deviceWord()}.`)
     } catch {
       toast.error("That didn’t work. Please try again.")
     } finally {
@@ -149,8 +151,8 @@ export function CallAlertsCard({ className }: { className?: string }) {
       <div className="flex items-start gap-3">
         <BellRing className="mt-0.5 size-5 shrink-0 text-brand-ink" />
         <div className="grid gap-1">
-          <strong className="text-[15px] font-semibold">Call alerts on this {device}</strong>
-          <span className="text-[14px] text-muted-foreground">{device === "phone" ? "Your phone buzzes the moment Call Otto takes a call. Tap the alert to see who called." : "An alert pops up the moment Call Otto takes a call. Click it to see who called."}</span>
+          <strong className="text-[15px] font-semibold">Notifications on this {device}</strong>
+          <span className="text-[14px] text-muted-foreground">{device === "phone" ? "Your phone buzzes the moment Otto takes a call." : "A pop-up the moment Otto takes a call."} Optional. Texts and emails don’t need it.</span>
         </div>
       </div>
       {state === "checking" && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Checking this {device}…</p>}
@@ -158,12 +160,12 @@ export function CallAlertsCard({ className }: { className?: string }) {
         <>
           {/* The browser asks right after the tap; say so first, so its box isn't a surprise. */}
           <p className="text-[14px]">Your browser will ask. {device === "phone" ? "Tap" : "Click"} <strong className="font-semibold">Allow</strong>.</p>
-          <Button type="button" size="tap" variant="outline" className="h-12 w-full bg-card text-base" disabled={busy} onClick={() => void turnOn()}>{busy ? <Loader2 className="animate-spin" /> : <BellRing />}Turn on call alerts on this {device}</Button>
+          <Button type="button" size="tap" variant="outline" className="h-12 w-full bg-card text-base" disabled={busy} onClick={() => void turnOn()}>{busy ? <Loader2 className="animate-spin" /> : <BellRing />}Turn on notifications</Button>
         </>
       )}
       {state === "on" && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="flex items-center gap-2 text-[15px] font-semibold text-emerald-800"><CheckCircle2 className="size-5" />Call alerts are on for this {device}</p>
+          <p className="flex items-center gap-2 text-[15px] font-semibold text-emerald-800"><CheckCircle2 className="size-5" />Notifications are on for this {device}</p>
           <Button type="button" variant="link" className="h-11 px-0" disabled={busy} onClick={() => void turnOff()}>Turn off</Button>
         </div>
       )}
@@ -171,8 +173,8 @@ export function CallAlertsCard({ className }: { className?: string }) {
       {canPrompt && state !== "iphone-install" && (
         <Button type="button" size="tap" variant="outline" className={cn(tapWidth, "bg-card")} onClick={() => void install()}><Download />Add Call Otto to your home screen</Button>
       )}
-      {state === "blocked" && <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">Alerts are blocked for Call Otto on this phone. Turn on notifications for it in your phone’s Settings, then come back here.</p>}
-      {state === "unsupported" && <p className="text-[14px] text-muted-foreground">This browser can’t show call alerts. On Android, use Chrome. On iPhone, add Call Otto to your Home Screen first.</p>}
+      {state === "blocked" && <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">Notifications are blocked for Call Otto on this {device}. Allow them in your {device}’s settings, then come back here. Texts and emails still work.</p>}
+      {state === "unsupported" && <p className="text-[14px] text-muted-foreground">This browser can’t show notifications. Texts and emails still work. On Android, use Chrome.</p>}
     </div>
   )
 }
@@ -187,7 +189,8 @@ function IphoneSteps() {
   const share = <Share className="inline size-4 align-[-2px]" aria-label="Share" />
   return (
     <div className="grid gap-2 rounded-lg bg-brand-paper px-3 py-3 text-[15px]">
-      <strong className="font-semibold">First, add Call Otto to your Home Screen</strong>
+      <strong className="font-semibold">For notifications, add Call Otto to your Home Screen</strong>
+      <span className="text-[14px]">Only for these notifications: iPhones show them only from a Home Screen app.</span>
       {help === "iphone-other" ? (
         <p>Open this page in Safari or Chrome, then add it to your Home Screen from the Share menu.</p>
       ) : (
@@ -197,10 +200,10 @@ function IphoneSteps() {
             : <li>Tap Share {share}. No Share button? Tap <strong className="font-semibold">···</strong> or <strong className="font-semibold">≡</strong> at the bottom first.</li>}
           <li>Tap <strong className="font-semibold">Add to Home Screen</strong> (under <strong className="font-semibold">View More</strong>), then <strong className="font-semibold">Add</strong>.</li>
           {/* The Home Screen app doesn't share Safari's sign-in: say so, so the sign-in screen isn't a surprise. */}
-          <li>Open Call Otto from your Home Screen, sign in, and turn on alerts here.</li>
+          <li>Open Call Otto from your Home Screen, sign in, and turn on notifications here.</li>
         </ol>
       )}
-      <span className="text-[13px] text-muted-foreground">iPhones don’t allow a one-tap install. Needs iOS 16.4 or newer.</span>
+      <span className="text-[13px] text-muted-foreground">Needs iOS 16.4 or newer.</span>
     </div>
   )
 }

@@ -1,6 +1,6 @@
 import { CapturingNotificationSender, InMemoryCalendar, InMemoryStore } from "./adapters/in-memory.js";
 import { GoogleCalendarAdapter } from "./adapters/google-calendar.js";
-import { anyGoogleClient, googleCredentials } from "./adapters/google-oauth-clients.js";
+import { anyGoogleClient, GOOGLE_ACCOUNT_KEY, GOOGLE_REVOKED_KEY, googleCredentials } from "./adapters/google-oauth-clients.js";
 import { TeamCalendar } from "./adapters/team-calendar.js";
 import { PostgresStore } from "./adapters/postgres-store.js";
 import { TelnyxSmsAdapter } from "./adapters/telnyx.js";
@@ -70,17 +70,24 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
   const googleConfigured = anyGoogleClient(env);
   const telnyxVoiceConfigured = Boolean(env.TELNYX_API_KEY && env.TELNYX_PUBLIC_KEY && env.TELNYX_ASSISTANT_ID);
   const telnyxSmsConfigured = Boolean(env.TELNYX_API_KEY && env.TELNYX_FROM_NUMBER && env.TELNYX_MESSAGING_PROFILE_ID);
+  // The owner's calendar stopped working (revoked or expired): forget it and leave a note, so Settings says
+  // "connect it again" instead of a plain Connect.
+  const ownerGoogleRevoked = async (tenantId: string) => {
+    await store.deleteIntegrationSecret(tenantId, "google", "refresh_token");
+    await store.deleteIntegrationSecret(tenantId, "google", GOOGLE_ACCOUNT_KEY);
+    await store.saveIntegrationSecret(tenantId, "google", GOOGLE_REVOKED_KEY, new Date().toISOString());
+  };
   const soloCalendar = googleConfigured
     ? new GoogleCalendarAdapter({
         getCredentials: (tenantId) => googleCredentials(store, env, tenantId, "refresh_token"),
-        onRevoked: (tenantId) => store.deleteIntegrationSecret(tenantId, "google", "refresh_token"),
+        onRevoked: ownerGoogleRevoked,
         calendarId: env.GOOGLE_CALENDAR_ID,
       })
     : new UnavailableCalendar();
   const calendar = new TeamCalendar(store, soloCalendar, (accountId, owner) => googleConfigured ? new GoogleCalendarAdapter({
     calendarId: owner ? env.GOOGLE_CALENDAR_ID : "primary",
     getCredentials: (tenantId) => googleCredentials(store, env, tenantId, owner ? "refresh_token" : `refresh_token:${accountId}`),
-    onRevoked: (tenantId) => store.deleteIntegrationSecret(tenantId, "google", owner ? "refresh_token" : `refresh_token:${accountId}`),
+    onRevoked: (tenantId) => (owner ? ownerGoogleRevoked(tenantId) : store.deleteIntegrationSecret(tenantId, "google", `refresh_token:${accountId}`)),
   }) : new UnavailableCalendar());
   const smsSender = telnyxSmsConfigured
     ? new TelnyxSmsAdapter({

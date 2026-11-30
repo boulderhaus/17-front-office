@@ -18,8 +18,11 @@ export interface LineInput {
   mode?: string
   confirmedAt: string | null
   check: { status: string; choice?: string | null; code?: string | null }
-  business: { everyCallOn: boolean; update: unknown; plan?: { on: string | null; retry?: string | null } | null }
+  business: { everyCallOn: boolean; update: unknown; plan?: { on: string | null; retry?: string | null } | null; lastTest?: ProvenTest | null }
 }
+
+/** The last passed test for today's choice, as the server stores it (business.lastTest). */
+export interface ProvenTest { mode: "every-call" | "ring-first"; at: string; rangSeconds: number | null; timed?: boolean }
 
 /**
  * A finished test that was for another choice or code (the owner switched since): it says nothing about today's
@@ -64,4 +67,16 @@ export function lineStatus(data: LineStatusInput): LineStatus {
   if (line.business.update) return { tone: "pending", label: "Finish your change", detail: "Your change is on once you finish setup.", to: forward }
   if (line.business.everyCallOn) return { tone: "on", label: "Answering every call", detail: "Your phone won’t ring for these.", to: "/app/settings/answering" }
   return { tone: "on", label: "Answering calls you miss", detail: "Your phone rings first.", to: "/app/settings/answering" }
+}
+
+/**
+ * What the All set screen says the test call proved (walk 11-30: setup moves on by itself after a pass, so say it
+ * worked). Only from a stored passed test for today's choice while forwarding is on; otherwise null, never a claim.
+ * "Won't ring" only when our own timed call showed it; a test from another phone only shows calls reach Otto.
+ */
+export function provenTestLine(line: LineInput | undefined): string | null {
+  const test = line?.business.lastTest
+  if (!line || !test || line.business.update || !forwardingOn(line)) return null
+  if (test.mode === "every-call") return test.timed ? "Otto answered every call, and your phone didn’t ring." : "Your test call reached Otto."
+  return test.rangSeconds ? `Your phone rang about ${test.rangSeconds} seconds, then Otto answered.` : "A call you didn’t answer went to Otto."
 }

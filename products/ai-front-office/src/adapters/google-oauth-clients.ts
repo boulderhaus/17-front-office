@@ -67,6 +67,11 @@ export function clientForAttempt<T>(env: Environment, base: string, verify: (key
   return null;
 }
 
+/** Integration keys beside the owner's "refresh_token": the connected account's email, and the note that Google
+ * stopped accepting the connection (revoked or expired), so Settings asks to connect again. */
+export const GOOGLE_ACCOUNT_KEY = "account";
+export const GOOGLE_REVOKED_KEY = "revoked_at";
+
 export function encodeGoogleConnection(refreshToken: string, client: GoogleOAuthClient): string {
   return JSON.stringify({ v: 1, client: client.name, refreshToken });
 }
