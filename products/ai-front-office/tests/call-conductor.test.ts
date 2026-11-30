@@ -314,7 +314,7 @@ describe("review fixes", () => {
     expect(messenger.last("hangup")).toBeUndefined();
   });
 
-  it("a plan step captured before the record showed an emergency is never sent", async () => {
+  it("once the record shows an emergency, no booking step is ever sent", async () => {
     const scheduler = new ManualScheduler();
     const messenger = new RecordingMessenger();
     const conductor = new CallConductor({
@@ -323,11 +323,34 @@ describe("review fixes", () => {
     });
     conductor.onItem({ role: "assistant", text: "Do you have pets?" });
     await flush(); await flush();
-    expect(messenger.last("system")!.content).not.toContain("schedule");
-    expect(messenger.last("system")!.content).toContain("call 911");
+    conductor.onItem({ role: "user", text: "One dog." });
+    await scheduler.advance(STALL_MS);
+    expect(messenger.last("caller")!.content).not.toContain("schedule");
+    expect(messenger.last("caller")!.content).toContain("call 911");
   });
 });
 
 function createEmptyFields() {
   return { callerName: null, companyName: null, callbackNumber: null, address: null, serviceCategory: null, serviceCategoryConfidence: 0, problemDescription: "", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0 };
 }
+
+describe("a step the voice skipped", () => {
+  it("comes back before the recap instead of pulling the call backwards", () => {
+    const tracker = new CallPlanTracker(shop());
+    tracker.onAssistant("Can I get your name?");
+    tracker.onCaller("Sam Carter.");
+    tracker.onAssistant("Thanks, Sam. What's the address where you need the service?");
+    tracker.onCaller("100 Main Street.");
+    tracker.onToolResult("check_service_area", { status: "covered" });
+    expect(tracker.next()?.id).toBe("question_1");
+    tracker.onAssistant("Good news, you're covered. Do you have pets?");
+    expect(tracker.after("question_1")?.id).toBe("times");
+    tracker.onCaller("One small dog.");
+    tracker.onToolResult("check_availability", { status: "pending", slots: [] });
+    expect(tracker.after("times")?.id).toBe("callback");
+    tracker.onCaller("Tomorrow morning works.");
+    tracker.onAssistant("Is the number you're calling from the best callback number?");
+    tracker.onCaller("Yes.");
+    expect(tracker.next()?.id).toBe("recap");
+  });
+});

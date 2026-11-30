@@ -53,8 +53,13 @@ export const STALL_MS = 9_000;
 export const STALL_AFTER_RESULT_MS = 12_000;
 /** After the caller said they have nothing else: time for the voice's own goodbye before the server asks for it. */
 export const CLOSING_MS = 7_000;
-/** After the goodbye: the call is ended if the caller is still on the line. */
-export const HANGUP_AFTER_GOODBYE_MS = 7_000;
+/**
+ * After the server asked for the goodbye: the call is ended if the caller is still on the line. The voice answers
+ * a caller-role note 5 to 9 s later (lab calls), so this leaves it time to say the line.
+ */
+export const HANGUP_AFTER_GOODBYE_MS = 14_000;
+/** After the voice's own goodbye reached the stream (the caller spoke over or after it). */
+export const HANGUP_AFTER_HEARD_GOODBYE_MS = 4_000;
 /** Server notes in a row with no word from the caller before the call is closed. */
 export const MAX_SILENT_NUDGES = 2;
 /** Bounds the notes one call can get. */
@@ -118,12 +123,14 @@ export class CallConductor {
       this.#toolsInFlight = Math.max(0, this.#toolsInFlight - 1);
       const body = parseBody(text);
       const tool = typeof body.__tool === "string" ? body.__tool : guessTool(body);
+      const mode = this.tracker.mode;
       if (tool) this.tracker.onToolResult(tool, body);
       if (body.status === "marked") this.#become("passive");
-      // Open times were just offered: what follows the caller's pick. Any other result: what follows the result.
+      // A lookup the voice reports next (area, open times, a booking) or a turn to an emergency: say what follows
+      // it. Open times wait on the caller's pick. Saves and routine triage need no note: the voice is mid-step.
       if (this.#phase === "intake") {
         if (this.tracker.asked === "times") void this.#steer(this.tracker.after("times"), "tool_result");
-        else void this.#steer(this.tracker.next(), "tool_result", "after_result");
+        else if (tool === "check_service_area" || tool === "book_slot" || this.tracker.mode !== mode) void this.#steer(this.tracker.next(), "tool_result", "after_result");
       }
       if (this.#toolsInFlight === 0) this.#arm(STALL_AFTER_RESULT_MS, "after_tool");
       return;
@@ -160,7 +167,7 @@ export class CallConductor {
       if (saysGoodbye(text) && (this.#phase !== "intake" || this.tracker.callerDone || this.tracker.next() === null)) {
         this.#goodbyeSaid = true;
         if (this.#phase !== "passive") this.#phase = "goodbye";
-        this.#arm(HANGUP_AFTER_GOODBYE_MS, "after_goodbye");
+        this.#arm(HANGUP_AFTER_HEARD_GOODBYE_MS, "after_goodbye");
         return;
       }
       const asked = this.tracker.onAssistant(text);
@@ -181,13 +188,14 @@ export class CallConductor {
   }
 
   async #steer(next: PlanStep | null, why: string, when: "after_answer" | "after_result" = "after_answer"): Promise<void> {
-    await this.#applyFacts();
-    // Facts may have moved the plan on (the backend saved the address): name the step that is really next.
+    // Sent at once: the voice starts its next turn about a second after the caller stops, and a note that lands
+    // later only applies to the turn after (a lab call skipped a step that way). The record is read afterwards.
     const step = next && (this.tracker.done.has(next.id) || !this.tracker.plan.some((item) => item.id === next.id)) ? this.tracker.next() : next;
     const note = step || this.tracker.asked === "recap" ? steeringNote(step, this.tracker.closingLine(), when) : null;
-    if (!note || note === this.#lastSteer || this.#phase !== "intake") return;
+    if (!note || note === this.#lastSteer || this.#phase !== "intake") { void this.#applyFacts(); return; }
     this.#lastSteer = note;
     await this.#send("steer", { step: step?.id ?? "goodbye", why }, () => this.input.messenger.addSystemMessage(this.input.callControlId, note, this.#commandId("steer"), { triggerResponse: false }));
+    await this.#applyFacts();
   }
 
   #arm(ms: number, why: string): void {
