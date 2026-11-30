@@ -151,6 +151,8 @@ export class CallConductor {
   #voiceGoodbye = false;
   #problemTaken = false;
   #alerted = false;
+  /** The last alert was for a life-safety emergency (an urgent one escalates when danger is reported later). */
+  #alertedLifeSafety = false;
   #loops = 0;
   #loopBlocked: PlanStepId | "goodbye" | null = null;
   readonly #spoken = new Map<string, number>();
@@ -298,7 +300,7 @@ export class CallConductor {
       void this.#record("problem", async (recorder) => {
         await recorder.saveIntake({ fields: { problemDescription: text } });
         const triage = await recorder.triage(text);
-        if (triage?.emergency) this.#alerted = true;
+        if (triage?.emergency) { this.#alerted = true; this.#alertedLifeSafety = triage.severity === "life_safety"; }
       });
     }
     if (asked && asked !== "recap" && this.tracker.done.has(asked)) void this.#capture(asked, text);
@@ -398,10 +400,14 @@ export class CallConductor {
     return true;
   }
 
-  /** The owner's emergency alert, once, from the caller's words. */
+  /**
+   * The owner's emergency alert from the caller's words: once, and again when an urgent call turns life-safety ("burst
+   * pipe", then "now I smell gas"), so the call's record and the owner's alert carry the escalation.
+   */
   #alert(words: string): void {
-    if (this.#alerted) return;
+    if (this.#alerted && (this.#alertedLifeSafety || !this.tracker.lifeSafety)) return;
     this.#alerted = true;
+    this.#alertedLifeSafety = this.tracker.lifeSafety;
     this.#problemTaken = true;
     const at = this.#now() - this.#startedAt;
     void this.#record("alert", async (recorder) => {
@@ -530,8 +536,13 @@ export class CallConductor {
       return this.#cueGoodbye(why);
     }
     const step = this.tracker.next();
-    // The voice looped on this step: no more nudging for it.
-    if (this.#loopBlocked !== null && this.#loopBlocked === (step?.id ?? null)) return;
+    // The voice looped on this step: no more forced turns for it, but the silence still counts, so a caller who
+    // stays quiet is still said goodbye to by the server, never left to the provider's idle timeout.
+    if (this.#loopBlocked !== null && this.#loopBlocked === (step?.id ?? null)) {
+      this.#silentNudges += 1;
+      this.#arm(voiceDoneMs(ACK_WORDS + 12), "after_loop_wait");
+      return;
+    }
     await this.#steer(step, why);
     this.#nudges += 1;
     this.#silentNudges += 1;

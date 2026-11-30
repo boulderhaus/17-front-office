@@ -1,13 +1,13 @@
 import type { BusinessConfig } from "../domain/models.js";
-import { buildCallPlan, CALLER_GOODBYE_CUE, FORCE_TURN_LINE, isServerNote, saysGoodbye, stepAskedBy, type PlanStepId } from "../domain/call-plan.js";
+import { buildCallPlan, CALLER_GOODBYE_CUE, FORCE_TURN_LINE, isServerNote, saysGoodbye, stepAskedBy, stepsReportedBy, type PlanStepId } from "../domain/call-plan.js";
 import { normalizeCustomQuestions } from "../domain/call-steps.js";
 import { triageEmergency } from "../domain/triage.js";
 
 /**
  * The automatic score of one speech-to-speech call, from its conversation messages (Telnyx's Conversations API, the
  * same shape the lab calls were saved in). The real-call rounds of the Nemotron fix plan pass or fail on it:
- * - steps_in_order: the voice asked the shop's steps in the configured order, and asked every one (once the call
- *   reached its recap).
+ * - steps_in_order: the voice reached the shop's steps in the configured order (a question asked, a lookup's result
+ *   passed on), and reached every one, the area check and open times included (once the call reached its recap).
  * - callback_after_name: the first question after the name is the callback number.
  * - no_short_turn_without_question: no voice turn of five words or fewer without a question (a goodbye aside).
  * - no_repeated_line: the voice never said the same line (three words or more) twice.
@@ -66,21 +66,25 @@ export function scoreCall(input: CallScoreInput): CallScore {
   const danger = callerWords.find((message) => triageEmergency(message.text, input.config).emergency) ?? null;
   const mode = danger ? "emergency" : "normal";
   const plan = buildCallPlan(input.config, mode, questions, { lifeSafety: danger ? triageEmergency(danger.text, input.config).severity === "life_safety" : false });
-  const asks = plan.filter((step) => step.kind === "ask" || step.kind === "recap");
   const order = new Map(plan.map((step, index) => [step.id, index]));
 
-  // The first time each step was asked, in call order.
+  // The first time each step was reached, in call order: a question asked, or a lookup's result the voice passed on
+  // (the area, open times, the safety line), or the lookup itself on the backend.
   const asked: PlanStepId[] = [];
-  for (const line of said) {
-    const step = stepAskedBy(plan, line.text);
-    if (step && !asked.includes(step)) asked.push(step);
+  const reach = (step: PlanStepId | null | undefined) => { if (step && order.has(step) && !asked.includes(step)) asked.push(step); };
+  for (const message of input.messages) {
+    if (message.role !== "assistant") continue;
+    for (const tool of message.toolCalls) reach(tool === "check_service_area" ? "area" : tool === "check_availability" ? "times" : null);
+    if (!message.text.trim() || message.toolCalls.length > 0) continue;
+    for (const step of stepsReportedBy(plan, message.text)) reach(step);
+    reach(stepAskedBy(plan, message.text));
   }
   const outOfOrder = asked.filter((step, index) => index > 0 && (order.get(step) ?? 0) < (order.get(asked[index - 1]!) ?? 0));
   const reachedEnd = mode === "emergency" || asked.includes("recap");
-  const neverAsked = reachedEnd ? asks.filter((step) => !asked.includes(step.id)).map((step) => step.id) : [];
+  const neverAsked = reachedEnd ? plan.filter((step) => !asked.includes(step.id)).map((step) => step.id) : [];
   const steps: CheckResult = {
     pass: outOfOrder.length === 0 && neverAsked.length === 0,
-    detail: `asked ${asked.join(" > ") || "nothing"}${outOfOrder.length ? `; out of order: ${outOfOrder.join(", ")}` : ""}${neverAsked.length ? `; never asked: ${neverAsked.join(", ")}` : ""}`,
+    detail: `reached ${asked.join(" > ") || "nothing"}${outOfOrder.length ? `; out of order: ${outOfOrder.join(", ")}` : ""}${neverAsked.length ? `; never reached: ${neverAsked.join(", ")}` : ""}`,
   };
 
   const nameAt = asked.indexOf("name");

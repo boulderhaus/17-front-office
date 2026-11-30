@@ -27,6 +27,9 @@ describe("intake extraction", () => {
     // A yes with no caller ID to use: nothing to save, the backend's after-call pass fills it.
     expect(answerForStep("callback", "Yes.", { callerId: "unknown" })).toBeNull();
     expect(spokenPhoneNumber("one two three")).toBeNull();
+    // Digits alone are an answer, never a filler (review fix).
+    expect(answerForStep("callback", "2125551234", { callerId })).toEqual({ callbackNumber: "+12125551234" });
+    expect(isNonAnswer("10001")).toBe(false);
   });
 
   it("addresses: fillers dropped, spoken house numbers as digits", () => {

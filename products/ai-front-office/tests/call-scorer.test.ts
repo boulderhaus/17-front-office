@@ -36,7 +36,7 @@ describe("call scorer", () => {
     const messages = goodCall();
     const goodbyeEnd = messages.at(-1)!.endMs!;
     const score = scoreCall({ messages, config, hangup: { atMs: goodbyeEnd + 4_500, by: "server" } });
-    expect(score.asked).toEqual(["name", "callback", "address", "question_1", "recap"]);
+    expect(score.asked).toEqual(["name", "callback", "address", "area", "question_1", "times", "recap"]);
     expect(score.checks.steps_in_order.pass).toBe(true);
     expect(score.checks.callback_after_name.pass).toBe(true);
     expect(score.checks.no_short_turn_without_question.pass).toBe(true);
@@ -68,6 +68,17 @@ describe("call scorer", () => {
     expect(scoreCall({ messages, config }).checks.server_hangup.pass).toBeNull();
   });
 
+  it("a call that skips the area check and open times fails steps_in_order (review fix)", () => {
+    clock = 0;
+    const messages = [voice("Can I get your name?"), caller("Sam."), voice("Is the number you're calling from the best callback number?"), caller("Yes."), voice("What's the address where you need the service?"), caller("100 Main Street."), voice("Do you have pets?"), caller("No."), voice("So that's Sam at 100 Main Street. Anything else?"), caller("No."), voice("Thanks for calling, goodbye.")];
+    const score = scoreCall({ messages, config });
+    expect(score.checks.steps_in_order).toMatchObject({ pass: false, detail: expect.stringContaining("never reached: area, times") });
+    // The backend's lookups count as reaching those steps.
+    clock = 0;
+    const looked = [...messages.slice(0, 6), { role: "assistant", text: "", startMs: 30_000, endMs: null, toolCalls: ["check_service_area"] }, voice("Good news, you're covered. Do you have pets?"), caller("No."), { role: "assistant", text: "", startMs: 60_000, endMs: null, toolCalls: ["check_availability"] }, voice("What day and time suits you?"), caller("Monday."), voice("So that's Sam. Anything else?")];
+    expect(scoreCall({ messages: looked, config }).checks.steps_in_order.pass).toBe(true);
+  });
+
   it("an emergency: the safety plan, and the owner's alert within 15 s of the caller's words", () => {
     clock = 0;
     const messages = [
@@ -84,7 +95,7 @@ describe("call scorer", () => {
     const words = messages[1]!.endMs!;
     const fast = scoreCall({ messages, config, ownerAlertMs: words + 400 });
     expect(fast.mode).toBe("emergency");
-    expect(fast.asked).toEqual(["name", "callback", "address"]);
+    expect(fast.asked).toEqual(["safety", "name", "callback", "address"]);
     expect(fast.checks.owner_alert.pass).toBe(true);
     expect(scoreCall({ messages, config, ownerAlertMs: words + ALERT_WITHIN_MS + 1 }).checks.owner_alert.pass).toBe(false);
     expect(scoreCall({ messages, config }).checks.owner_alert.pass).toBeNull();
@@ -115,6 +126,6 @@ describe("call scorer", () => {
     await writeFile(file, JSON.stringify({ messages: raw }));
     const goodbyeEnd = goodCall().at(-1)!.endMs!;
     const result = await scoreCallScript([file, "--questions", "Do you have pets?", "--hangup-at", new Date(base + goodbyeEnd + 5_000).toISOString(), "--hangup-by", "server"]);
-    expect(result).toMatchObject({ pass: true, asked: ["name", "callback", "address", "question_1", "recap"] });
+    expect(result).toMatchObject({ pass: true, asked: ["name", "callback", "address", "area", "question_1", "times", "recap"] });
   });
 });

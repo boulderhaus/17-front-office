@@ -294,6 +294,26 @@ describe("fix 2: conductor timing and nudges", () => {
     expect(messenger.all("caller").filter((item) => item.content === FORCE_TURN_LINE)).toHaveLength(0);
   });
 
+  it("an urgent call that turns life-safety alerts again, so the record and the owner get the escalation (review fix)", async () => {
+    const config = shop({ emergencyKeywords: ["burst pipe"] });
+    const { conductor, recorder, say } = conductorFor(config);
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "There is a burst pipe in the basement.");
+    expect(conductor.tracker.mode).toBe("emergency");
+    await say("user", "And now I smell gas too.");
+    expect(conductor.tracker.lifeSafety).toBe(true);
+    expect(recorder.triaged.map((item) => item.words)).toEqual(["There is a burst pipe in the basement.", "And now I smell gas too."]);
+  });
+
+  it("after a loop, the silence still counts: a quiet caller is said goodbye to and the server hangs up (review fix)", async () => {
+    const { scheduler, messenger, say } = conductorFor();
+    await say("assistant", "I will be here whenever you're ready.");
+    await say("assistant", "I will be here whenever you're ready.");
+    await scheduler.advance(90_000);
+    expect(messenger.all("caller").map((item) => item.content)).toEqual([CALLER_GOODBYE_CUE]);
+    expect(messenger.last("hangup")).toBeDefined();
+  });
+
   it("an idle timeout of 30 s for the speaking voice: the server owns silence", () => {
     const env = { TELNYX_S2S_TENANT_IDS: [], TELNYX_S2S_MODEL: "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B", TELNYX_S2S_VOICE: "NemotronVoiceChat.Aria", TELNYX_S2S_BACKEND_MODEL: "zai-org/GLM-5.3-Flash", TELNYX_VOICE_MODE: "speech_to_speech" as const, PUBLIC_BASE_URL: "https://callotto.example", TOOL_TOKEN: "t".repeat(32) };
     const s2s = buildShopAssistantPayload(shop(), "https://callotto.example", { speechToSpeech: speechToSpeechSettings(env) });

@@ -24,6 +24,8 @@ const TENS: Readonly<Record<string, number>> = { twenty: 20, thirty: 30, forty: 
 
 /** A bare filler or a check that the line is still open: never an answer to the step. */
 export function isNonAnswer(text: string): boolean {
+  // Digits are an answer (a number, a ZIP code, a house number).
+  if (/\d/.test(text)) return false;
   const said = text.toLowerCase().replace(/[^a-z' ]/g, " ").replace(/\s+/g, " ").trim();
   if (!said) return true;
   return /^(?:(?:hello|hi|hey|um+|uh+|hm+|mm+|mm hm|sorry|what|pardon|silent|silence|waiting|silent waiting)\s*)+$/.test(said)
