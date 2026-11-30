@@ -73,13 +73,15 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
   const close1 = (outcome: CloseOutcome) => void save(outcome, "complete", undefined, { outcome })
   const saveBooked = () => {
     if (!date) return void save("booked", "complete", undefined, { outcome: "booked" })
+    if (!time) return setProblem("Pick a time too, or clear the day.")
     const at = shopInstant(date, time, request.tz)
-    if (!at) return setProblem("Pick a real day.")
+    if (!at) return setProblem("That time doesn’t exist on that day. Pick another.")
     void save("booked", "complete", undefined, { outcome: "booked", bookedFor: at })
   }
   const saveLater = () => {
+    // No time picked: 9 AM that day, which the button says.
     const at = laterDate ? shopInstant(laterDate, laterTime || "09:00", request.tz) : null
-    if (!at) return setProblem("Pick a day to call back.")
+    if (!at) return setProblem(laterDate ? "That time doesn’t exist on that day. Pick another." : "Pick a day to call back.")
     if (Date.parse(at) < Date.now() + 5 * 60_000) return setProblem("Pick a time later than now.")
     void save("later-time", "snooze", undefined, { until: at })
   }
@@ -113,7 +115,7 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
                   <p className="text-sm text-muted-foreground">{askedFor ? `${who === "this caller" ? "They" : who} asked for this time. Change it if you set another.` : "When is the visit? Leave it blank if you don’t have a time yet."}</p>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="grid gap-1"><span className="text-sm font-medium">Day</span><DateInput className="h-12 bg-card" value={date} onChange={(event) => { setDate(event.target.value); setProblem(null) }} /></label>
-                    <label className="grid gap-1"><span className="text-sm font-medium">Time</span><Input type="time" className="h-12 bg-card" value={time} onChange={(event) => setTime(event.target.value)} /></label>
+                    <label className="grid gap-1"><span className="text-sm font-medium">Time</span><Input type="time" className="h-12 bg-card" value={time} onChange={(event) => { setTime(event.target.value); setProblem(null) }} /></label>
                   </div>
                   {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
                   <Button size="tap" disabled={Boolean(busy)} onClick={saveBooked}>{spinner("booked") ?? <CalendarCheck />}{date ? "Save as booked" : "Booked, no time yet"}</Button>
@@ -133,7 +135,7 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
                     <label className="grid gap-1"><span className="sr-only">Time to call back</span><Input type="time" className="h-12 bg-card" value={laterTime} onChange={(event) => { setLaterTime(event.target.value); setProblem(null) }} /></label>
                   </div>
                   {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
-                  <Button size="tap" variant="outline" className="bg-card" disabled={Boolean(busy) || !laterDate} onClick={saveLater}>{spinner("later-time") ?? <Clock />}Remind me then</Button>
+                  <Button size="tap" variant="outline" className="bg-card" disabled={Boolean(busy) || !laterDate} onClick={saveLater}>{spinner("later-time") ?? <Clock />}{laterDate && !laterTime ? "Remind me at 9 AM" : "Remind me then"}</Button>
                 </div>
               )}
             </li>

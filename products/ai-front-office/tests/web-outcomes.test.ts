@@ -15,7 +15,7 @@ describe("what Done meant (walk 11-30: \"when I clicked done I didn't get an opt
     expect([closeToast("booked"), closeToast("spam"), closeToast(undefined)]).toEqual(["Marked booked.", "Marked spam.", "Marked done."]);
   });
 
-  it("shows a call the owner marked Booked as booked everywhere, at the time they picked (or the time asked for)", () => {
+  it("shows a call the owner marked Booked as booked everywhere, at the time they picked (none picked: no time)", () => {
     const calls = [call("picked", at(60)), call("asked", at(120)), call("none"), call("other", at(30))];
     const tasks = [
       { callId: "picked", status: "completed", ownerOutcome: "booked" as const, bookedFor: at(24 * 60) },
@@ -25,7 +25,7 @@ describe("what Done meant (walk 11-30: \"when I clicked done I didn't get an opt
     ];
     const shown = withOwnerBookings(calls, tasks);
     expect(shown.map((one) => [one.id, one.outcome, one.fields.requestedStart])).toEqual([
-      ["picked", "booked", at(24 * 60)], ["asked", "booked", at(120)], ["none", "booked", null], ["other", "handoff_queued", at(30)],
+      ["picked", "booked", at(24 * 60)], ["asked", "booked", null], ["none", "booked", null], ["other", "handoff_queued", at(30)],
     ]);
     // Untouched calls are the same objects; nothing marked booked: the same list.
     expect(shown[3]).toBe(calls[3]);
@@ -52,7 +52,11 @@ describe("what Done meant (walk 11-30: \"when I clicked done I didn't get an opt
   it("reads the Booked day and time in the shop's time zone, across a clock change", () => {
     expect(shopInstant("2026-12-02", "14:30", "America/New_York")).toBe("2026-12-02T19:30:00.000Z");
     expect(shopInstant("2026-07-02", "14:30", "America/New_York")).toBe("2026-07-02T18:30:00.000Z");
-    expect(shopInstant("2026-12-02", "", "America/Los_Angeles")).toBe("2026-12-02T16:00:00.000Z");
+    // Never a time the owner didn't pick: no time, or one the spring clock change skips.
+    expect(shopInstant("2026-12-02", "", "America/Los_Angeles")).toBeNull();
+    expect(shopInstant("2027-03-14", "02:30", "America/New_York")).toBeNull();
+    expect(shopInstant("2027-03-14", "03:30", "America/New_York")).toBe("2027-03-14T07:30:00.000Z");
+    expect(shopInstant("2026-11-01", "01:30", "America/New_York")).not.toBeNull();
     expect(shopInstant("2026-02-30", "10:00", "America/New_York")).toBeNull();
     expect(shopInstant("", "10:00", "America/New_York")).toBeNull();
     expect(shopBoxes("2026-12-02T19:30:00.000Z", "America/New_York")).toEqual({ date: "2026-12-02", time: "14:30" });

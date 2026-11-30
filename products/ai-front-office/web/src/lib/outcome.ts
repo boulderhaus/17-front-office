@@ -30,7 +30,9 @@ interface OutcomeTask { callId: string; status: string; ownerOutcome?: OwnerOutc
 
 /**
  * The calls as the app shows them: a call the owner marked Booked counts as booked everywhere (Coming up, the
- * Booked column, the calendar), at the time they picked, or the time the caller asked for when they picked none.
+ * Booked column, the calendar), at the time they picked. Booked with no time has none (the Booked column says
+ * "Time not set"), even when the caller had asked for one: the Booked question starts on that time, so a cleared
+ * box means the owner set none.
  * Everything else is unchanged (the same objects).
  */
 export function withOwnerBookings<C extends OutcomeCall>(calls: C[], tasks: OutcomeTask[]): C[] {
@@ -39,18 +41,20 @@ export function withOwnerBookings<C extends OutcomeCall>(calls: C[], tasks: Outc
   return calls.map((call) => {
     const task = booked.get(call.id)
     if (!task) return call
-    return { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? call.fields.requestedStart } }
+    // No time picked: no time shown (the caller's ask was never confirmed), so it reads "Time not set".
+    return { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } }
   })
 }
 
 /**
- * A date box and a time box ("2026-12-02", "14:30") in the shop's time zone, as one instant. Null when the date is
- * missing or not a real day. No time: 8 AM, so a day with no time still lands on the calendar that morning.
+ * A date box and a time box ("2026-12-02", "14:30") in the shop's time zone, as one instant. Null when either is
+ * missing, the day isn't real, or the clock skips that time (the spring change): never a time the owner didn't pick.
  */
 export function shopInstant(date: string, time: string, timeZone: string): string | null {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
   if (!day) return null
-  const clock = /^(\d{2}):(\d{2})$/.exec(time) ?? [, "08", "00"]
+  const clock = /^(\d{2}):(\d{2})$/.exec(time)
+  if (!clock) return null
   const [y, m, d, h, min] = [Number(day[1]), Number(day[2]), Number(day[3]), Number(clock[1]), Number(clock[2])]
   const guess = Date.UTC(y, m - 1, d, h, min)
   if (new Date(guess).getUTCDate() !== d || h > 23 || min > 59) return null
@@ -61,7 +65,9 @@ export function shopInstant(date: string, time: string, timeZone: string): strin
   }
   let at = guess - offset(guess)
   at = guess - offset(at)
-  return new Date(at).toISOString()
+  const iso = new Date(at).toISOString()
+  const back = shopBoxes(iso, timeZone)
+  return back.date === date && back.time === time ? iso : null
 }
 
 /** The same instant back as the two boxes, in the shop's time zone (to fill Booked with the time the caller asked for). */
