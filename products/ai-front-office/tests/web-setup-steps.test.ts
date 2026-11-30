@@ -31,7 +31,9 @@ describe("setup's step counter (walk 11-30: never 3 of 3 with dialing and testin
     expect(start).toContain("const STEP_COUNT = SETUP_STEPS.length");
     expect(start).toContain('grid grid-cols-4');
     expect(start).toContain('stage === "test" ? { ...listed, n: 4, label: SETUP_STEPS[3] }');
-    expect(source("pages/today.tsx")).toContain("label: SETUP_STEPS[3]");
+    // Calls' card builds its steps in lib/dial-done (setupCardSteps), from the same SETUP_STEPS.
+    expect(source("pages/today.tsx")).toContain("setupCardSteps(");
+    expect(source("lib/dial-done.ts")).toContain("label: SETUP_STEPS[3]");
     const signup = readFileSync(new URL("../src/admin/render.ts", import.meta.url), "utf8");
     expect(signup).toContain("Step 1 of 4 · Your shop");
     expect(signup).toContain("grid-template-columns:repeat(4,1fr)");
@@ -86,8 +88,8 @@ describe("the dial step after the owner comes back from the Phone app (walk 11-3
     expect(card).toContain('document.addEventListener("visibilitychange", back)');
     expect(card).toContain('window.addEventListener("pageshow", back)');
     expect(card).toContain("testRef.current?.focus({ preventScroll: true })");
-    const stepTwo = card.slice(card.indexOf("<Step n={2}"), card.indexOf("<Step n={3}"));
-    expect(stepTwo).toContain("|| dialDone} muted={dialDone && status !== \"passed\"}");
+    const stepTwo = card.slice(card.indexOf("<Step icon={Hash}"), card.indexOf("<Step icon={PhoneCall}"));
+    expect(stepTwo).toContain("|| dialDone} muted={dialDone && !passed}");
     expect(stepTwo).toContain(">Dial it again</Button>");
     // A copy on a computer still never counts as a dial.
     expect(card).toContain('Boolean(dialCode) && copied === dialCode && platform !== "desktop"');

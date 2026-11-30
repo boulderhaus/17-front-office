@@ -347,6 +347,11 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
   };
 }
 
+/** The code that stops forwarding on the business phone, when the carrier is known to take one. */
+export function forwardingStopCode(family: CarrierFamily | null): string | null {
+  return family === "verizon" ? "*73" : family === "gsm" ? "##002#" : null;
+}
+
 /** The one line we text an owner who stops paying, so callers never hit a dead number. */
 export function forwardingOffInstruction(family: CarrierFamily | null): string {
   if (family === "verizon") return "To stop forwarding, dial *73 on your business phone and press Call.";

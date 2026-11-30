@@ -57,3 +57,39 @@ export function mergeRows(current: WordRow[], text: string, clipTerms: string[] 
   for (const row of current) if (!used.has(row.id) && !row.soundsLike.trim() && !keys.has(wordKey(row.term))) rows.push(row)
   return rows
 }
+
+/**
+ * Words typed with no "How Otto says it" and no recording yet (walk 11-30: such a word vanished on save with no
+ * message). The server can't keep a word with nothing to say, so the row stays on this phone for the browser
+ * session and says what it still needs.
+ */
+export const WORDS_PENDING_KEY = "otto.words.pending"
+export const WORD_NEEDS_SOUND = "Not saved yet. Type how it sounds, or tap Record."
+
+export function pendingWords(rows: WordRow[], clipTerms: string[] = []): string[] {
+  const said = new Set(clipTerms.map(wordKey))
+  const seen = new Set<string>()
+  return rows.filter((row) => row.term.trim() && !row.soundsLike.trim() && !said.has(wordKey(row.term)))
+    .map((row) => row.term.trim())
+    .filter((term) => !seen.has(wordKey(term)) && Boolean(seen.add(wordKey(term))))
+}
+
+/** Kept per shop: another account signed in on the same tab never sees these words. */
+export function readPendingWords(storage: Pick<Storage, "getItem"> | null | undefined, shop: string): string[] {
+  try {
+    const stored = JSON.parse(storage?.getItem(WORDS_PENDING_KEY) ?? "null") as { shop?: unknown; terms?: unknown } | null
+    const value = stored && stored.shop === shop ? stored.terms : null
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 120).slice(0, 100) : []
+  } catch {
+    return []
+  }
+}
+
+export function writePendingWords(storage: Pick<Storage, "setItem" | "removeItem"> | null | undefined, terms: string[], shop: string): void {
+  try {
+    if (terms.length) storage?.setItem(WORDS_PENDING_KEY, JSON.stringify({ shop, terms }))
+    else storage?.removeItem(WORDS_PENDING_KEY)
+  } catch {
+    // Storage blocked: the row still shows its message for this visit.
+  }
+}

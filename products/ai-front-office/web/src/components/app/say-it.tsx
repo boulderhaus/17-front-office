@@ -6,7 +6,9 @@ import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { blankRow, mergeRows, rowsFrom, textFrom, withHeard, withLine, wordKey, type WordRow } from "@/lib/words"
+import { blankRow, mergeRows, pendingWords, readPendingWords, rowsFrom, textFrom, withHeard, withLine, WORD_NEEDS_SOUND, wordKey, writePendingWords, type WordRow } from "@/lib/words"
+
+const sessionStore = (): Storage | null => { try { return window.sessionStorage } catch { return null } }
 
 /** The app stops recording by itself after this long (the server caps the bytes). */
 const MAX_MS = 5_000
@@ -42,15 +44,20 @@ export interface SayItProps {
   /** The server saved this clip (and maybe its "sounds like"): show it as saved. local is the list with what was heard. */
   onSaid: (result: SaidResult, local: string) => void
   onUnsaid: (term: string) => void
+  /** The shop these words belong to: words still waiting on how they sound are kept on this phone per shop. */
+  shop: string
 }
 
 /**
  * Settings > Names and words (walk 11-26, SET-05): the owner says the word, we keep it and turn it into the
  * "sounds like" text Otto reads (Otto's voice can't play a clip). The typed "sounds like" stays as the fallback.
  */
-export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItProps) {
+export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid, shop }: SayItProps) {
   const clipTerms = clips.map((clip) => clip.term)
-  const [rows, setRows] = useState<WordRow[]>(() => withOneRow(rowsFrom(text, clipTerms)))
+  // Words still waiting on how they sound come back too (kept on this phone), each saying what it needs.
+  const [rows, setRows] = useState<WordRow[]>(() => withOneRow(rowsFrom(text, [...clipTerms, ...readPendingWords(sessionStore(), shop)])))
+  const pending = pendingWords(rows, clipTerms)
+  useEffect(() => { writePendingWords(sessionStore(), pending, shop) }, [pending.join("\n"), shop]) // eslint-disable-line react-hooks/exhaustive-deps
   // The rows as they are now, for answers that arrive later (a clip saving, a recording removed).
   const latest = useRef(rows)
   latest.current = rows
@@ -135,9 +142,14 @@ export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItPr
                       toast.success(result.pronunciations !== null && heard ? `Saved. Otto says it “${heard}”.` : heard ? "Recording saved. Tap Save to keep how it sounds." : "Recording saved. Type how it sounds, too.")
                     }} />
                 </div>
-                <p id={`sounds-${row.id}-help`} className="text-sm text-muted-foreground text-pretty">
-                  {clip?.heard ? <>Otto heard “{clip.heard}”. Fix the spelling if it’s off: capitals for the loud part.</> : "Capitals for the loud part, dashes between parts."}
-                </p>
+                {/* A word with nothing to say yet isn't saved: say so on the row, at once, instead of dropping it quietly. */}
+                {word && !row.soundsLike.trim() && !clip
+                  ? <p id={`sounds-${row.id}-help`} role="status" className="text-sm font-medium text-amber-900 text-pretty">{WORD_NEEDS_SOUND}</p>
+                  : (
+                    <p id={`sounds-${row.id}-help`} className="text-sm text-muted-foreground text-pretty">
+                      {clip?.heard ? <>Otto heard “{clip.heard}”. Fix the spelling if it’s off: capitals for the loud part.</> : "Capitals for the loud part, dashes between parts."}
+                    </p>
+                  )}
                 {suggestion && (
                   <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
                     <span>Or try “{suggestion}”.</span>

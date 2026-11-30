@@ -57,3 +57,33 @@ export const SETUP_STEPS = ["Your shop", "Your card", "Forward your calls", "Tes
 export function forwardStage(input: { dialDone: boolean; checking: boolean; passed: boolean }): "dial" | "test" {
   return input.dialDone || input.checking || input.passed ? "test" : "dial"
 }
+
+/**
+ * A passed test counts as proof only for today's choice. After the owner changes how calls are answered there is a
+ * new code to dial, so the old pass never shows a done check on "Test it" (walk 11-30: a green check next to "After
+ * both codes, test again").
+ */
+export function testProven(input: { status: string; changing: boolean }): boolean {
+  return input.status === "passed" && !input.changing
+}
+
+/**
+ * The Calls page's "Finish setup" card: which of the four steps are done. A changed answer choice has a new code to
+ * dial, so forwarding and the test are open again (walk 11-30: "Finish setup. 4 of 4 done" after a change).
+ */
+export function setupCardSteps(input: { paid: boolean; confirmed: boolean; checkStatus: string; changing: boolean }): Array<{ done: boolean; label: string }> {
+  const proven = input.confirmed && !input.changing
+  return [
+    { done: true, label: SETUP_STEPS[0] },
+    { done: input.paid, label: SETUP_STEPS[1] },
+    { done: !input.changing && (input.confirmed || input.checkStatus !== "idle"), label: SETUP_STEPS[2] },
+    { done: proven, label: SETUP_STEPS[3] },
+  ]
+}
+
+/** The card's one line. With every step done it never counts "4 of 4 done" under "Finish setup": it names the last tap. */
+export function setupCardLine(steps: Array<{ done: boolean; label: string }>): { count: string | null; words: string } {
+  const next = steps.find((step) => !step.done)
+  if (!next) return { count: null, words: "Forwarding works. One tap left to finish." }
+  return { count: `${steps.filter((step) => step.done).length} of ${steps.length}`, words: ` done. Next: ${next.label.toLowerCase()}.` }
+}

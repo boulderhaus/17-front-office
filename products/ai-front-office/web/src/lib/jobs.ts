@@ -54,7 +54,7 @@ export function jobColumns<C extends JobCall, T extends JobTask>(input: {
     // Always how long the caller has waited (walk 11-26 sim): a due time beside "6h ago" read like a call time.
     return { call, label: urgent ? "Urgent" : call.fields.requestedStart ? "Confirm time" : "Call back", tone: urgent ? "danger" : call.fields.requestedStart ? "warn" : "neutral", whenLabel: "Called", when: agoLabel(call.startedAt, input.nowMs), action: "call", sortAt: call.startedAt } as JobCard<C>
   }).sort((left, right) => Number(right.tone === "danger") - Number(left.tone === "danger") || right.sortAt.localeCompare(left.sortAt))
-  const waiting = cards(input.snoozed, (task, call) => ({ call, label: "Later", tone: "neutral", whenLabel: "Back on", when: input.date(task.dueAt), action: "call", sortAt: task.dueAt }))
+  const waiting = cards(input.snoozed, (task, call) => ({ call, label: "Waiting", tone: "neutral", whenLabel: "Back on", when: input.date(task.dueAt), action: "call", sortAt: task.dueAt }))
     .sort((left, right) => left.sortAt.localeCompare(right.sortAt))
   const open = new Set([...reply, ...waiting].map((card) => card.call.id))
   const bookedCalls = [...input.callsById.values()].filter((call) => call.outcome === "booked" && !open.has(call.id))

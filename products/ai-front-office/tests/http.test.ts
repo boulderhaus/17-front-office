@@ -959,7 +959,7 @@ describe("HTTP boundary", () => {
     await store.claimSmsStopNotice("+19415550142", "older-notification", clock.now().toISOString(), true);
     const on = await texts({ on: true, phone: "(941) 555-0142" });
     expect(on.status).toBe(200);
-    expect((await on.json() as { texts: { on: boolean; mobile: string } }).texts).toMatchObject({ on: true, mobile: "(941) •••-0142" });
+    expect((await on.json() as { texts: { on: boolean; mobile: string } }).texts).toMatchObject({ on: true, mobile: "(941) 555-0142" });
     const proof = JSON.parse((await store.getIntegrationSecret(account.tenantId, "notifications", "owner_sms_consent"))!) as Record<string, string>;
     expect(proof).toMatchObject({ source: "settings", wording: "2026-11-23.2" });
     expect(Object.keys(proof).sort()).toEqual(["at", "ip", "source", "wording"]);
@@ -1116,7 +1116,8 @@ describe("HTTP boundary", () => {
     expect(landingHtml).toContain("Five-person shop?");
     expect(landingText).toContain("One job a month can cover Otto.");
     expect(landingHtml).toContain("$100 after job expenses");
-    expect(landingHtml).toContain("3 steps to go live");
+    expect(landingHtml).toContain("4 steps to go live");
+    expect(landingHtml).not.toContain("3 steps to go live");
     expect(landingHtml).not.toContain("3 taps");
     // Three plans in plain words, priced by answered calls, with the guarantee and shared calls. Pro is no longer sold.
     for (const item of ["Solo", "Team", "Fleet", "60 answered calls a month", "About 2 a day", "250 answered calls a month", "About 8 a day", "500 answered calls a month", "About 17 a day", "$49.99", "$149.99", "$349.99", "Lead guarantee", "each extra call is&nbsp;75¢"]) expect(landingHtml).toContain(item);
@@ -1129,7 +1130,7 @@ describe("HTTP boundary", () => {
     expect(await (await fetch(`${baseUrl}/terms`)).text()).toContain("If Call Otto doesn’t send you at least one real customer lead in your first 30 days, reply to your receipt (or tap Request refund) and we’ll refund your first month.");
     expect(landingHtml).not.toMatch(/connected AI minutes|\/minute/);
     expect(landingHtml).toContain("EXAMPLE CALL");
-    for (const item of ["A customer calls", "Otto picks up", "What you get on your phone", "New call: Maria", "- AC not cooling", "41 Palm Ave, Sarasota", "Wants&nbsp;someone&nbsp;today", "Call back", "Booked Tue 9 AM"]) expect(landingHtml).toContain(item);
+    for (const item of ["A customer calls", "Otto picks up", "What you get on your phone", "New call - Maria", "AC not cooling", "41 Palm Ave, Sarasota", "Wants&nbsp;someone&nbsp;today", "Call back", "Booked Tue 9 AM"]) expect(landingHtml).toContain(item);
     // The example keeps cycling with CSS only (a phone reaches it after it would have ended), and holds still for people who turn motion off.
     expect(landingHtml).toContain("@keyframes demoFrame");
     expect(landingHtml).toContain("animation:demoFrame 12s infinite both");
@@ -1140,7 +1141,8 @@ describe("HTTP boundary", () => {
     for (const question of ["Will it sound like a robot?", "Do I keep my number?", "What if it’s an emergency?", "Can I cancel anytime?", "What if I cancel?"]) expect(landingHtml).toContain(question);
     expect(landingHtml).toContain("Your Call Otto number keeps taking messages for 30 days and sends them to you, so no customer hits a dead line. You can export your calls anytime.");
     // "Unlimited" only ever appears as the add-on, with its fair-use limit right next to the toggle.
-    expect(landingHtml).toContain("Fair use: up to 3× your plan’s calls.");
+    expect(landingHtml).toContain("No extra-call charges up to 3× your plan’s calls.");
+    expect(landingHtml).not.toMatch(/fair use/i);
     expect(landingHtml).not.toMatch(/unlimited (minutes|answering)/i);
     expect(landingHtml).not.toContain("Coastal Highway");
     expect(landingHtml).not.toContain("610-8092");

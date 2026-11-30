@@ -2,6 +2,8 @@
  * The owner app as an installable web app, for call alerts on the phone (iPhone needs Add to Home Screen first).
  * The service worker only shows pushes and opens the call on tap. It has no fetch handler and caches nothing,
  * so the app shell, the API and sign-in work exactly as before.
+ * It also answers the page's "is this phone subscribed?" question ("otto-push"), so the page itself never calls
+ * the push manager while it loads: in WebKit that call can freeze the page when the push service doesn't answer.
  */
 export const SERVICE_WORKER = `"use strict";
 self.addEventListener("install", () => self.skipWaiting());
@@ -19,6 +21,21 @@ self.addEventListener("push", (event) => {
     badge: "/assets/icon-192.png",
     data: { url },
   }));
+});
+self.addEventListener("message", (event) => {
+  const data = event.data || {};
+  const port = event.ports && event.ports[0];
+  if (data.type !== "otto-push" || !port) return;
+  event.waitUntil((async () => {
+    try {
+      const subscription = await self.registration.pushManager.getSubscription();
+      const json = subscription ? subscription.toJSON() : null;
+      if (data.op === "unsubscribe" && subscription) await subscription.unsubscribe();
+      port.postMessage({ ok: true, subscription: json });
+    } catch (error) {
+      port.postMessage({ ok: false });
+    }
+  })());
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

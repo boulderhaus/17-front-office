@@ -19,6 +19,8 @@ export interface OutcomeRequest {
   tz: string
   /** The time the caller asked for: Booked starts on it. */
   requestedStart: string | null
+  /** "Change time" on a job already marked Booked: only the Booked time picker, starting on the saved time. */
+  changeTime?: boolean
   /** Saves the choice; resolves true once saved (the dialog then closes). */
   run: (action: "complete" | "snooze", minutes: number | undefined, options: TaskOptions) => Promise<boolean>
 }
@@ -86,6 +88,30 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
     void save("later-time", "snooze", undefined, { until: at })
   }
   const spinner = (key: string) => (busy === key ? <Loader2 className="size-4 animate-spin" /> : null)
+  // The Booked time picker, the same boxes for Done > Booked and for Change time.
+  const picker = (
+    <>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="grid gap-1"><span className="text-sm font-medium">Day</span><DateInput className="h-12 bg-card" value={date} onChange={(event) => { setDate(event.target.value); setProblem(null) }} /></label>
+        <label className="grid gap-1"><span className="text-sm font-medium">Time</span><Input type="time" className="h-12 bg-card" value={time} onChange={(event) => { setTime(event.target.value); setProblem(null) }} /></label>
+      </div>
+      {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
+    </>
+  )
+  if (request.changeTime) {
+    return (
+      <DialogContent aria-describedby="outcome-line">
+        <DialogHeader>
+          <DialogTitle>Change the time for {who}</DialogTitle>
+          <DialogDescription id="outcome-line">When is the visit now? It moves on Coming up, Jobs and your calendar here.</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3">
+          {picker}
+          <Button size="tap" disabled={Boolean(busy)} onClick={saveBooked}>{spinner("booked") ?? <CalendarCheck />}{date ? "Save new time" : "Save with no time"}</Button>
+        </div>
+      </DialogContent>
+    )
+  }
 
   return (
     <DialogContent aria-describedby="outcome-line">
@@ -113,11 +139,7 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
               {expanded && choice.id === "booked" && (
                 <div className="grid gap-3 border-t px-3.5 pt-3 pb-3.5">
                   <p className="text-sm text-muted-foreground">{askedFor ? `${who === "this caller" ? "They" : who} asked for this time. Change it if you set another.` : "When is the visit? Leave it blank if you don’t have a time yet."}</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="grid gap-1"><span className="text-sm font-medium">Day</span><DateInput className="h-12 bg-card" value={date} onChange={(event) => { setDate(event.target.value); setProblem(null) }} /></label>
-                    <label className="grid gap-1"><span className="text-sm font-medium">Time</span><Input type="time" className="h-12 bg-card" value={time} onChange={(event) => { setTime(event.target.value); setProblem(null) }} /></label>
-                  </div>
-                  {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
+                  {picker}
                   <Button size="tap" disabled={Boolean(busy)} onClick={saveBooked}>{spinner("booked") ?? <CalendarCheck />}{date ? "Save as booked" : "Booked, no time yet"}</Button>
                   <p className="text-sm text-muted-foreground">It goes on Coming up, Jobs and your calendar here.</p>
                 </div>

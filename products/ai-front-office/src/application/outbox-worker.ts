@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type Clock, type NotificationPort, type Store } from "../ports.js";
 import { redactError, withRetry } from "./retry.js";
-import { customerTextFailedSms, ownerCallLink } from "../domain/owner-sms.js";
+import { customerTextFailedSms } from "../domain/owner-sms.js";
+import { ownerCallLink } from "./call-links.js";
 
 export class OutboxWorker {
   constructor(
@@ -10,7 +11,7 @@ export class OutboxWorker {
     private readonly sender: NotificationPort,
     private readonly clock: Clock,
     /** For the link in the owner's "didn't get our text" alert: the call-back page (see ownerCallLink). */
-    private readonly links: { publicBaseUrl: string; callbackLinkKey: string | null } | null = null,
+    private readonly links: { publicBaseUrl: string } | null = null,
   ) {}
 
   async runOnce(limit = 20): Promise<{ sent: number; retried: number; dead: number; held: number }> {
@@ -74,10 +75,7 @@ export class OutboxWorker {
     const call = await this.store.getCall(notification.callId);
     if (!call) return;
     const now = this.clock.now().toISOString();
-    const link = this.links ? ownerCallLink({
-      publicBaseUrl: this.links.publicBaseUrl, ownerPortal: await this.store.getOwnerAccountByTenant(call.tenantId) ? "/app" : "/admin",
-      tenantId: call.tenantId, callId: call.id, now: this.clock.now(), key: this.links.callbackLinkKey,
-    }) : null;
+    const link = this.links ? await ownerCallLink(this.store, { publicBaseUrl: this.links.publicBaseUrl, tenantId: call.tenantId, callId: call.id, now: this.clock.now() }) : null;
     for (const destinationRef of config.ownerNotificationRefs) {
       await this.store.enqueueNotification({
         id: randomUUID(), tenantId: notification.tenantId, callId: notification.callId, channel: "sms", destinationRef,

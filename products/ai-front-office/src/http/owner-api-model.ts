@@ -369,6 +369,16 @@ export interface ForwardingState {
 export const FORWARDING_CHECK_WINDOW_MS = 100_000;
 
 /** A saved mobile, enough to recognise it: "(941) •••-0177". Never the whole number. */
+/**
+ * The shop's alert mobile as its own settings show it: in full to the owner (it is their number; walk 11-30:
+ * "(941) •••-0177" on their own settings), masked for a teammate.
+ */
+export function ownerMobileShown(e164: string, full: boolean): string {
+  if (!full) return maskedPhone(e164);
+  const us = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164);
+  return us ? `(${us[1]}) ${us[2]}-${us[3]}` : e164;
+}
+
 export function maskedPhone(e164: string): string {
   const us = /^\+1(\d{3})\d{3}(\d{4})$/.exec(e164);
   if (us) return `(${us[1]}) •••-${us[2]}`;

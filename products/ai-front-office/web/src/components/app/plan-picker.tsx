@@ -71,7 +71,7 @@ export function UnlimitedAddOn({ plan, checked, onCheckedChange, id, disabled }:
   if (!plan.unlimited) return null
   return (
     <div className={cn("grid gap-1 rounded-xl border-2 border-dashed px-4 py-3 transition-colors", checked ? "border-brand-ink bg-brand-yellow/15" : "border-brand-ink/25")}>
-      <span className="text-[12px] font-semibold tracking-wide text-muted-foreground uppercase">Add-on</span>
+      <span className="text-[12px] font-semibold tracking-wide text-muted-foreground uppercase">Optional</span>
       <label htmlFor={id} className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
         <span className="flex items-center gap-3 text-[16px] font-semibold">
           <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} aria-describedby={`${id}-hint`} />

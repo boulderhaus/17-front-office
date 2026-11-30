@@ -10,6 +10,7 @@ import { settingsPage, settingsPageHref } from "@/components/app/settings-pages"
 import { api, useApi } from "@/lib/api"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { leavesSettings } from "@/lib/nav"
+import { applyDraft, draftOf, readDraft, writeDraft } from "@/lib/settings-draft"
 import type { ApiSettings, SettingsValues } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { AlertsSection, AnsweringSection, AnswersSection, BusinessSection, CalendarSection, DataSection, PlanSection, TeamSection } from "./settings-sections"
@@ -64,11 +65,11 @@ export interface SettingsContextValue {
   /** One field the server already saved on its own ("Say it"): it shows as saved, and every other unsaved edit stays. */
   markSaved: (name: string, saved: string, local: string, patch?: (current: ApiSettings) => ApiSettings) => void
   /**
-   * Saves one field right away (a question, a price, an answer: walk 11-30), with every other field as it was last
+   * Saves one field right away (a question, a price, an answer, a call-step switch: walk 11-30), with every other field as it was last
    * saved, so an unsaved edit elsewhere on the page is neither sent nor lost. Resolves null once saved, else the
    * server's one-line reason.
    */
-  saveField: (name: string, value: string) => Promise<string | null>
+  saveField: (name: string, value: string | boolean) => Promise<string | null>
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -76,6 +77,10 @@ export function useSettings(): SettingsContextValue {
   const value = useContext(SettingsContext)
   if (!value) throw new Error("useSettings outside the settings area")
   return value
+}
+
+function sessionStore(): Storage | null {
+  try { return window.sessionStorage } catch { return null }
 }
 
 /** /app/settings and /app/settings/:section. The form state lives here, so moving between pages never loses an edit. */
@@ -105,14 +110,25 @@ export function SettingsArea() {
   // Only a new set of saved values resets the form: a patch (consent, the mobile) never throws away an unsaved edit.
   // markSaved changes one saved value and keeps the rest of the form as it is.
   const keepEdits = useRef(false)
+  const loaded = useRef(false)
   // What the server last saved, for a field saved on its own (saveField).
   const latestSaved = useRef<SettingsValues | null>(null)
+  // saveField calls run one after another (see saveField).
+  const fieldSaves = useRef<Promise<unknown>>(Promise.resolve())
   useEffect(() => { latestSaved.current = settings.data?.values ?? null }, [settings.data?.values])
   useEffect(() => {
     if (!settings.data) return
     if (keepEdits.current) { keepEdits.current = false; return }
-    setValues(settings.data.values)
+    // First load after a reload: unsaved edits from before it come back, with the Save bar (see settings-draft).
+    const first = !loaded.current
+    loaded.current = true
+    setValues(first ? applyDraft(settings.data.values, readDraft(sessionStore(), settings.data.shopId)) : settings.data.values)
   }, [settings.data?.values]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Every unsaved edit is kept for a reload; saving or discarding clears it.
+  useEffect(() => {
+    if (!settings.data || !values) return
+    writeDraft(sessionStore(), draftOf(values, settings.data.values), settings.data.shopId)
+  }, [values, settings.data])
   const section = SECTIONS.find((item) => item.id === sectionId) ?? null
 
   const context = useMemo<SettingsContextValue | null>(() => {
@@ -151,19 +167,25 @@ export function SettingsArea() {
       toggleUrgentCalls,
       // Functional updates: a patch that lands late (a clip saving) never puts back older settings.
       patchSettings: (patch) => settings.setData((current) => (current ? patch(current) : current)),
-      saveField: async (name, value) => {
-        try {
-          // The newest saved values, not this render's: two quick saves in a row each keep the other's change.
-          const base = latestSaved.current ?? saved
-          const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...base, [name]: value } })
-          latestSaved.current = next.values
-          keepEdits.current = true
-          settings.setData(next)
-          set(name, String(next.values[name] ?? ""))
-          return null
-        } catch (error) {
-          return error instanceof Error ? error.message : "That didn’t save. Please try again."
+      saveField: (name, value) => {
+        // One at a time, in order: two switches flipped at once each send the whole form, so the second waits for
+        // the first and builds on what it saved (never putting the first one's old value back).
+        const run = async (): Promise<string | null> => {
+          try {
+            const base = latestSaved.current ?? saved
+            const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...base, [name]: value } })
+            latestSaved.current = next.values
+            keepEdits.current = true
+            settings.setData(next)
+            set(name, typeof value === "boolean" ? next.values[name] === true : String(next.values[name] ?? ""))
+            return null
+          } catch (error) {
+            return error instanceof Error ? error.message : "That didn’t save. Please try again."
+          }
         }
+        const result = fieldSaves.current.then(run, run)
+        fieldSaves.current = result
+        return result
       },
       markSaved: (name, savedValue, local, patch) => {
         keepEdits.current = true

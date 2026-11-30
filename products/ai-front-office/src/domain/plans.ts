@@ -9,7 +9,7 @@ export const SOLD_PLAN_IDS: readonly PlanId[] = ["solo", "team", "fleet"];
 /** The Unlimited add-on's fair use: no extra-call charges up to this many times the plan's included calls. */
 export const FAIR_USE_MULTIPLIER = 3;
 /** The fair-use line, word for word, shown right next to every Unlimited toggle. */
-export const FAIR_USE_LINE = "Fair use: up to 3× your plan’s calls.";
+export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s calls.";
 
 /** What every plan charges per answered call past its included calls. */
 export const DEFAULT_OVERAGE_CENTS_PER_CALL = 75;

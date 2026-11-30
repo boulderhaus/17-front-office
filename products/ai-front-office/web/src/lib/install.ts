@@ -26,3 +26,10 @@ export function withinTime<T>(work: Promise<T>, ms = CHECK_MS): Promise<T> {
     work.then((value) => { clearTimeout(timer); resolve(value) }, (error: unknown) => { clearTimeout(timer); reject(error) })
   })
 }
+
+/** Why turning alerts on or off didn't work, in words that stay on the card until the next tap. */
+export function alertsProblem(error: unknown, turning: "on" | "off"): string {
+  if (error instanceof SlowCheck) return "This phone didn’t answer. Close Call Otto, open it again and try once more."
+  if (turning === "on") return error instanceof Error && error.message ? error.message : "Alerts didn’t turn on. Please try again."
+  return "That didn’t work. Please try again."
+}

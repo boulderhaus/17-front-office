@@ -603,14 +603,14 @@ describe("after a test the phone took itself: every call first, the phone's sett
 
   it("the card shows those settings only under the every-call button of a failed test, never in step 1", () => {
     const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
-    const stepOne = card.slice(card.indexOf('<Step n={1}'), card.indexOf('<Step n={2}'));
+    const stepOne = card.slice(card.indexOf('<Step icon={PhoneIncoming}'), card.indexOf('<Step icon={Hash}'));
     expect(stepOne).toContain("<ModeChoice");
     expect(stepOne).not.toMatch(/IphoneSettings|KeepRingFirst|Settings|Live Voicemail/);
     // One place renders the two-settings box: KeepRingFirst, after a phone_answers test.
     expect(card.match(/<IphoneSettings \/>/g)).toHaveLength(1);
     expect(card).toContain('if (status === "phone_answers" && isIphone) return <IphoneSettings />');
     expect(card.match(/<KeepRingFirst /g)).toHaveLength(1);
-    const stepThree = card.slice(card.indexOf('<Step n={3}'), card.indexOf("</ol>"));
+    const stepThree = card.slice(card.indexOf('<Step icon={PhoneCall}'), card.indexOf("</ol>"));
     const button = stepThree.indexOf("Switch to Otto answers every call");
     const keep = stepThree.indexOf('{fixOffer && (status === "phone_answers" || status === "voicemail") && <KeepRingFirst status={status} />}');
     expect(stepThree.indexOf("<CheckResult")).toBeLessThan(button);
@@ -625,7 +625,7 @@ describe("after a test the phone took itself: every call first, the phone's sett
     const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
     expect(card).toContain("const [switchWay, setSwitchWay] = useState(false)");
     expect(card).toContain("const viaSettings = hasSwitch && switchWay");
-    expect(card).toContain("useEffect(() => { setSwitchWay(false) }, [dialCode])");
+    expect(card).toContain("useEffect(() => { setSwitchWay(false); setCodeHelp(false) }, [dialCode])");
     expect(card).toContain("{switchWay ? BACK_TO_CODE_LINK : codeFailedLink}");
     expect(card).not.toMatch(/NO_SWITCH_LINK|Use iPhone Settings instead|codeWay/);
     // Behind the link the code again comes first, then the switch; never the QR to the code page next to switch steps.

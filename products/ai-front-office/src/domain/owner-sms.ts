@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { isExplicitHumanRequest } from "./human-request.js";
 import type { CallRecord } from "./models.js";
 
 /**
@@ -14,12 +15,16 @@ import type { CallRecord } from "./models.js";
  *     "001 941 555 0123"), unless the run is plainly a date, a time window or a price ("11/30/2026 9:00 - 11:00");
  *   - eight or more after a "+": a phone number;
  *   - seven or more digits run together: a phone number (no street, suite or ZIP is that long);
- *   - seven as 3-4 ("555-0123", "555 0142"): a phone number, unless it is plainly an address (a unit before it, or a
- *     street after it: "Suite 300 - 2100 Main St", "300 2100 Broadway") or a price ("$450-1200", "quote was 450-1200");
+ *   - seven to nine in groups joined only by spaces, dashes and dots ("555-0123", "555 01 23", "5 55 0123",
+ *     "5555-0123", "9415 5501"), or seven as 3-4 with anything between: a phone number, unless it is plainly an address
+ *     (a unit before it, a street after it, a PO box and its ZIP, a ZIP+4: "Suite 300 - 2100 Main St",
+ *     "1200 2100 34th St", "34236-1234"), a price ("$450-1200", "quote was 4500-12000") or a date ("11-30-2026");
  *   - seven to nine said one digit at a time ("5 5 5 0 1 2 3"): a phone number.
  * A number broken over two or more lines is read as one run too.
  * What it leaves alone: street and suite numbers, ZIP codes and ZIP+4, prices, times, dates, and forwarding codes
  * like *73. Links under keepLinks (our own site) are left exactly as they are.
+ * Known gap: a number in letters gets through, as a vanity number ("1-800-FLOWERS", "941-555-HEAT") or spelled out
+ * ("five five five, oh one two three").
  */
 export function withoutPhoneNumbers(text: string, options: { keepLinks?: readonly string[] } = {}): string {
   const keep = (options.keepLinks ?? []).map((base) => base.replace(/\/+$/, "")).filter(Boolean);
@@ -77,15 +82,20 @@ function scrubRuns(text: string): string {
     if (groups.some((group) => group.length >= 7)) return "(number)";
     if (total >= 10 || (run.includes("+") && total >= 8)) return datesTimesAndPrices(run, before) || boxAndZip(run, before) ? run : "(number)";
     if (groups.every((group) => group.length === 1)) return "(number)";
-    if (total === 7 && groups.length === 2 && groups[0]!.length === 3 && groups[1]!.length === 4) {
-      if (UNIT_BEFORE.test(before) || STREET_AFTER.test(after) || PRICE_BEFORE.test(before) || PRICE_AFTER.test(after)) return run;
+    if (PHONE_JOINS.test(run) || (total === 7 && groups.length === 2 && groups[0]!.length === 3 && groups[1]!.length === 4)) {
+      if (UNIT_BEFORE.test(before) || STREET_AFTER.test(after) || boxAndZip(run, before) || ZIP_PLUS_4.test(run)) return run;
+      if (PRICE_BEFORE.test(before) || PRICE_AFTER.test(after) || datesTimesAndPrices(run, before)) return run;
       return "(number)";
     }
     return run;
   });
 }
 
-const DATE = String.raw`(?:(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?:/(?:\d{2}|(?:19|20)\d{2}))?|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))`;
+/** Groups of digits joined only by spaces, dashes and dots: how a phone number is written ("555 01 23", "5555-0123"). */
+const PHONE_JOINS = /^\d+(?:[\s.\-‐-―]+\d+)+$/u;
+const ZIP_PLUS_4 = /^\d{5}-\d{4}$/;
+
+const DATE = String.raw`(?:(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?:/(?:\d{2}|(?:19|20)\d{2}))?|(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])-(?:19|20)\d{2}|(?:0?[1-9]|1[0-2])\.(?:0?[1-9]|[12]\d|3[01])\.(?:19|20)\d{2}|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))`;
 const TIME = String.raw`(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?`;
 const PRICE = String.raw`\$\s?(?:\d{1,3}(?:,\d{3}){0,2}|\d{1,6})(?:\.\d{2})?`;
 const GAP = String.raw`[\s\-‐-―,.()]*`;
@@ -125,115 +135,298 @@ const PRICE_BEFORE = /(?:\$\s?|\b(?:quote|quoted|price|priced|cost|costs|estimat
 const PRICE_AFTER = /^\s*(?:dollars|bucks|usd|sq\.?\s?ft|sqft|square\s+feet|btu)\b/i;
 
 /**
- * The owner's new-call text. It names the sender first ("Otto: "), then short "- " lines that wrap well on a phone,
- * a blank line, and one link: a call-back page that opens signed out, with the caller's number as a big Call button
- * and a button to the full transcript in the app. GSM-7 only (no cents sign, no curly quotes, no "·") so it stays
- * cheap and renders everywhere, the caller's first name only, and never a phone number (see withoutPhoneNumbers).
- *
- *   Otto: New call: Maria
- *   - AC not cooling
- *   - 41 Palm Ave, Sarasota
- *   - Wants someone today
- *
- *   Call back or read the transcript: https://.../c/...
- *
- * No name: the first line is just "New call", never "Unknown caller". A booked call shows "- Booked tomorrow 10a".
- * A handoff sent while the caller is still on the line says "Call back now:" (the transcript isn't written yet).
- * Urgent and emergency calls start with an "Otto: URGENT: {reason}" line, then "New call..." and the same lines.
- * The STOP line is added at send time, only on the first owner text a number ever gets (see withOwnerSmsCompliance).
+ * How pressing an owner alert about a call is. A life-safety emergency outranks any other emergency, which outranks
+ * the caller asking for the owner, which outranks a routine call. An alert goes out during the call only when it
+ * outranks every alert already sent for that call, so the owner never gets the same alert twice.
  */
-export function ownerCallSms(input: { call: Pick<CallRecord, "fields" | "emergency">; urgentReason?: string | null; wants?: string | null; booked?: string | null; link: string; live?: boolean }): string {
-  const clean = (value: string, max: number) => clip(withoutPhoneNumbers(gsm7(value)), max);
-  const place = streetAndCity(input.call.fields.address);
-  const next = input.booked ? `Booked ${gsm7(input.booked)}` : input.wants ? gsm7(input.wants) : null;
+export type OwnerAlertKind = "emergency" | "urgent" | "owner" | "routine";
+export const OWNER_ALERT_RANK: Readonly<Record<OwnerAlertKind, number>> = { emergency: 3, urgent: 2, owner: 1, routine: 0 };
+
+export function ownerAlertKind(call: Pick<CallRecord, "emergency" | "fields">): OwnerAlertKind {
+  if (call.emergency?.emergency) return call.emergency.severity === "life_safety" ? "emergency" : "urgent";
+  return call.fields.humanRequested ? "owner" : "routine";
+}
+
+export interface OwnerCallTextInput {
+  call: Pick<CallRecord, "fields" | "emergency">;
+  link: string;
+  /** The caller's own words asking for the owner (request_human's quote), shown while there's no problem yet. */
+  callerQuote?: string | null;
+  /** What the caller wants, when known: "Wants someone today", "Wants Tue 10am". */
+  wants?: string | null;
+  /** When Otto booked the visit: "Tue 10am". */
+  booked?: string | null;
+}
+
+/**
+ * The owner's text about a call. Line 1 says what happened and who, line 2 the problem, line 3 the place, line 4 what
+ * they want or when (each only when known), a blank line, then one link with a short label. The caller's first
+ * name only ("a caller" when there is none, never "Unknown caller"), GSM-7 only, never a phone number (see
+ * withoutPhoneNumbers). The link is the call-back page: no sign-in, a big Call button, the transcript one tap away.
+ *
+ *   Otto: New call - Maria            Otto: URGENT - Claire wants you       Otto: EMERGENCY - gas leak at Dana's
+ *   No hot water since this morning   "May I please speak to Brock?"        Smells gas in the kitchen
+ *   41 Palm Ave, Sarasota                                                    8 Bay St, Venice
+ *   Wants someone today               Call back: https://.../c/xK9pQ2mT1a
+ *                                                                          Call now: https://.../c/xK9pQ2mT1a
+ *   Call back: https://.../c/xK9pQ2mT1a
+ *
+ *   Otto: Booked - Maria, Tue 10am    Otto: Missed call - no details left
+ *   No hot water since this morning
+ *   41 Palm Ave, Sarasota             See the call: https://.../c/xK9pQ2mT1a
+ *
+ *   Details: https://.../c/xK9pQ2mT1a
+ *
+ * Any other emergency reads "URGENT - no heat at Maria's", with "Call back". The STOP line is added at send time,
+ * only on the first owner text a number ever gets (see withOwnerSmsCompliance). Two segments at most with it.
+ */
+export function ownerCallSms(input: OwnerCallTextInput): string {
+  const kind = ownerAlertKind(input.call);
   const name = callerFirstName(input.call.fields.callerName);
-  const lines = [
-    ...(input.urgentReason ? [`URGENT: ${clean(input.urgentReason, 34)}`] : []),
-    name ? `New call: ${name}` : "New call",
-    `- ${clean(input.call.fields.problemDescription, 40) || "Problem not captured"}`,
-    ...(place ? [`- ${clean(place, 36)}`] : []),
-    ...(next ? [`- ${next}`] : []),
-    "",
-    `${input.live ? "Call back now" : "Call back or read the transcript"}: ${input.link}`,
-  ];
-  return `${OWNER_SMS_PREFIX}${lines.join("\n")}`;
+  const { problem, place } = callDetails(input.call);
+  const wants = input.wants ? clean(input.wants, 30) || null : null;
+  if ((kind === "emergency" || kind === "urgent") && input.call.emergency) {
+    const what = alertPhrase(input.call.emergency.evidence, kind);
+    const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}${name ? ` at ${name}'s` : ""}`;
+    return ownerText(head, [problem && sameWords(problem) === sameWords(what) ? null : problem, place, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
+  }
+  if (kind === "owner") {
+    return ownerText(`URGENT - ${name ?? "a caller"} wants you`, [askLine(input.call.fields.problemDescription, input.callerQuote), place, wants], "Call back", input.link);
+  }
+  if (input.booked) return ownerText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, [problem, place], "Details", input.link);
+  if (!problem && !place && !wants) return ownerText(name ? `Missed call - ${name} left no details` : "Missed call - no details left", [], "See the call", input.link);
+  return ownerText(name ? `New call - ${name}` : "New call", [problem, place, wants], "Call back", input.link);
+}
+
+/** What the end of a call learned that the owner's urgent alert during it didn't say. */
+export interface OwnerCallNews {
+  problem: string | null;
+  place: string | null;
+  when: string | null;
+}
+
+/**
+ * One call, one text: after an urgent or emergency alert during the call, the end of the call texts only what is
+ * new (the problem, the place, a booking or a time), each only when no alert already said it. `told` is every alert
+ * already sent for the call (text, email and push bodies). Null when there is nothing new: no second text goes out.
+ */
+export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emergency">; wants?: string | null; booked?: string | null; told: string }): OwnerCallNews | null {
+  const told = input.told.toLowerCase();
+  const fresh = (line: string | null): string | null => line && !told.includes(line.toLowerCase()) ? line : null;
+  const { place } = callDetails(input.call);
+  // The problem past the ask for the owner and the caller's words the alert quoted ("May I please speak to Brock?"):
+  // news only when its line reads differently and it says something no alert said.
+  const quoted = input.told.split("\n").map((line) => /^"(.+)"$/.exec(line.trim())?.[1] ?? "").filter(Boolean);
+  const rest = beyondTheAsk(input.call.fields.problemDescription, quoted);
+  const toldWords = ` ${sameWords(input.told)} `;
+  const saysMore = clauses(rest).some((clause) => sameWords(clause) !== "" && !toldWords.includes(` ${sameWords(clause)} `));
+  const news: OwnerCallNews = {
+    problem: saysMore ? fresh(clean(rest, 50) || null) : null,
+    place: fresh(place),
+    when: fresh(input.booked ? `Booked ${clean(input.booked, 24)}` : input.wants ? clean(input.wants, 30) || null : null),
+  };
+  return news.problem || news.place || news.when ? news : null;
+}
+
+/**
+ * The follow-up when the call that raised an urgent alert ends and captured something new (see ownerCallNews):
+ *
+ *   Otto: Claire's call ended - wants a quote for a water heater
+ *   41 Palm Ave, Sarasota
+ *
+ *   See the call: https://.../c/xK9pQ2mT1a
+ *
+ * With no name it reads "Urgent call ended" (or "Emergency call ended"), after the alert it follows.
+ */
+export function ownerCallUpdateSms(input: { call: Pick<CallRecord, "fields">; news: OwnerCallNews; toldKind: OwnerAlertKind; link: string }): string {
+  const name = callerFirstName(input.call.fields.callerName);
+  const who = name ? `${name}'s call` : `${input.toldKind === "emergency" ? "Emergency" : "Urgent"} call`;
+  const head = input.news.problem ? `${who} ended - ${lowerFirst(input.news.problem)}` : `${who} ended`;
+  return ownerText(head, [input.news.place, input.news.when], "See the call", input.link);
 }
 
 /**
  * The "your line is live" text. Owners keep their own business number on their cards and trucks and forward missed
  * calls to Otto's line. No phone number in the text (see withoutPhoneNumbers): the link opens the app, which shows
- * the line and how to forward to it.
+ * the line and how to forward to it. One segment with the STOP line on callotto.co, whatever the shop's name.
  *
- *   Otto: Your Otto line for Suncoast Heating is live. Customers keep calling your number. Forward missed calls to it: https://.../app
+ *   Otto: Your line is live - Suncoast Heating
+ *   Customers keep calling your number
+ *
+ *   Forward missed calls: https://.../app
  */
 export function lineLiveSms(businessName: string, link: string): string {
   const shop = clip(withoutPhoneNumbers(gsm7(businessName)), 30);
-  return `${OWNER_SMS_PREFIX}Your Otto line${shop ? ` for ${shop}` : ""} is live. Customers keep calling your number. Forward missed calls to it: ${link}`;
+  return ownerText(`Your line is live${shop ? ` - ${shop}` : ""}`, ["Customers keep calling your number"], "Forward missed calls", link);
 }
 
 /**
- * The morning recap: what's ahead, counted when it was sent so the owner knows it is current.
+ * The morning recap: what's ahead, in everyday words. A recap hour set after noon reads "daily recap".
  *
- *   Otto: Morning recap, as of 7:05a
- *   - 3 calls to return (1 urgent)
- *   - 2 visits booked in the next 24 hours
- *   See them: https://.../app
+ *   Otto: Your morning recap
+ *   3 to call back (1 urgent)
+ *   2 visits in the next 24 hrs
  *
- * A recap hour set after noon reads "Daily recap". One text segment with typical counts, even with the STOP line.
+ *   Open Otto: https://.../app
  */
 export function dailyRecapSms(input: { callsToReturn: number; urgent: number; visitsBooked: number; link: string; now: Date; timeZone: string }): string {
-  const { hour, time } = clockTime(input.now, input.timeZone);
-  const calls = input.callsToReturn === 0 ? "No calls to return" : `${input.callsToReturn} call${input.callsToReturn === 1 ? "" : "s"} to return${input.urgent ? ` (${input.urgent} urgent)` : ""}`;
-  const visits = input.visitsBooked === 0 ? "No visits booked in the next 24 hours" : `${input.visitsBooked} visit${input.visitsBooked === 1 ? "" : "s"} booked in the next 24 hours`;
-  return [
-    `${OWNER_SMS_PREFIX}${hour < 12 ? "Morning" : "Daily"} recap, as of ${time}`,
-    `- ${calls}`,
-    `- ${visits}`,
-    `See them: ${input.link}`,
-  ].join("\n");
-}
-
-/**
- * The link in an owner text about a call. For an owner app shop it is a signed /c/ link (no sign-in, this shop only,
- * 7 days) to a page with a big Call button and a button to the full transcript in the app, because no phone number
- * ever goes in an owner text: the texting campaign is registered without embedded phone numbers.
- */
-export function ownerCallLink(input: { publicBaseUrl: string; ownerPortal: "/app" | "/admin"; tenantId: string; callId: string; now: Date; key: string | null }): string {
-  const base = input.publicBaseUrl.replace(/\/$/, "");
-  if (input.key && input.ownerPortal === "/app" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.callId)) {
-    return `${base}/c/${callbackLinkToken({ tenantId: input.tenantId, callId: input.callId, now: input.now, key: input.key })}`;
-  }
-  return `${base}${input.ownerPortal}/calls/${encodeURIComponent(input.callId)}`;
+  const calls = input.callsToReturn === 0 ? "Nothing to call back" : `${input.callsToReturn} to call back${input.urgent ? ` (${input.urgent} urgent)` : ""}`;
+  const visits = input.visitsBooked === 0 ? "No visits in the next 24 hrs" : `${input.visitsBooked} visit${input.visitsBooked === 1 ? "" : "s"} in the next 24 hrs`;
+  return ownerText(`Your ${localHour(input.now, input.timeZone) < 12 ? "morning" : "daily"} recap`, [calls, visits], "Open Otto", input.link);
 }
 
 /**
  * A text Otto sent the caller (booking confirmation, "we got disconnected") failed for good, so the owner should call.
  * No phone number in the text (see withoutPhoneNumbers): the link is the call-back page.
  *
- *   Otto: Maria didn't get our text. Please call them back: https://.../c/...
+ *   Otto: Maria didn't get our text
+ *
+ *   Call them back: https://.../c/xK9pQ2mT1a
  */
 export function customerTextFailedSms(call: Pick<CallRecord, "fields">, link: string | null): string {
-  const who = callerFirstName(call.fields.callerName) ?? "A caller";
-  return `${OWNER_SMS_PREFIX}${who} didn't get our text. ${link ? `Please call them back: ${link}` : "Please call them back from the Call Otto app."}`;
+  const head = `${callerFirstName(call.fields.callerName) ?? "A caller"} didn't get our text`;
+  return link ? ownerText(head, [], "Call them back", link) : `${OWNER_SMS_PREFIX}${head}\n\nCall them back from the Call Otto app`;
 }
 
 /**
- * A voicemail left while the plan is paused for billing. It names the caller when we know them, else "A caller",
- * never their number (see withoutPhoneNumbers): the link is the call-back page, with the Call button and what they
- * said. Plain quotes only. `note` is the "your plan is paused" sentence, when there is one.
+ * A voicemail left while the plan is paused for billing. It names the caller when we know them, never their number
+ * (see withoutPhoneNumbers): the link is the call-back page, with the Call button and the whole message. Plain quotes
+ * only. `note` is the short "plan paused" line (pausedVoicemailNote), when there is one.
  *
- *   Call Otto voicemail for Suncoast Heating: Maria said: "AC is out, please call me back". Read it and call back: https://.../c/...
- *   Call Otto voicemail for Suncoast Heating: A caller left a message we couldn't transcribe. Call them back: https://.../c/...
+ *   Otto: New voicemail - Maria
+ *   "AC is out, please call me back"
+ *   Plan paused: update billing, or dial *73 to stop forwarding
+ *
+ *   Call back: https://.../c/xK9pQ2mT1a
+ *
+ * No transcript yet reads "We couldn't transcribe it"; a recording with no words, "No words we could make out".
  */
-export function voicemailSms(input: { shop: string; callerName: string | null; transcript: string | null; transcribed: boolean; note?: string; link: string }): string {
-  const who = callerFirstName(input.callerName) ?? "A caller";
-  const shop = clip(withoutPhoneNumbers(gsm7(input.shop)), 40);
-  const said = clip(withoutPhoneNumbers(gsm7(input.transcript ?? "")).replace(/"/g, "'"), 200);
-  const note = input.note?.trim() ? ` ${gsm7(input.note)}` : "";
-  const what = !input.transcribed ? `${who} left a message we couldn't transcribe.${note} Call them back: ${input.link}`
-    : said ? `${who} said: "${said.replace(/[.\s]+$/, "")}".${note} Read it and call back: ${input.link}`
-      : `${who} left a message with no words we could make out.${note} Call them back: ${input.link}`;
-  return `Call Otto voicemail for ${shop}: ${what}`;
+export function voicemailSms(input: { callerName: string | null; transcript: string | null; transcribed: boolean; note?: string; link: string }): string {
+  const name = callerFirstName(input.callerName);
+  const said = clip(withoutPhoneNumbers(gsm7(input.transcript ?? "")).replace(/"/g, "'").replace(/[.\s]+$/, ""), 88);
+  const what = !input.transcribed ? "We couldn't transcribe it" : said ? `"${said}"` : "No words we could make out";
+  const note = input.note?.trim() ? clean(input.note, 64) || null : null;
+  return ownerText(name ? `New voicemail - ${name}` : "New voicemail", [what, note], "Call back", input.link);
+}
+
+/** The voicemail text's line while the plan is paused: what fixes it, with the code that stops forwarding when we know it. */
+export function pausedVoicemailNote(stopForwardingCode: string | null): string {
+  return `Plan paused: update billing, or ${stopForwardingCode ? `dial ${stopForwardingCode} to stop forwarding` : "turn off call forwarding"}`;
+}
+
+/** "Otto: " and the headline, the detail lines that are known, a blank line, and the one labelled link. */
+function ownerText(headline: string, details: ReadonlyArray<string | null>, label: string, link: string): string {
+  return `${OWNER_SMS_PREFIX}${[headline, ...details.filter((line): line is string => Boolean(line)), "", `${label}: ${link}`].join("\n")}`;
+}
+
+/** The problem and the place as a text shows them: GSM-7, no phone number, short. */
+function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null; place: string | null } {
+  const where = streetAndCity(call.fields.address);
+  return { problem: clean(call.fields.problemDescription, 50) || null, place: where ? clean(where, 44) || null : null };
+}
+
+/**
+ * Line 2 of "Claire wants you": what the problem says beyond the ask for the owner, else the caller's own words in
+ * quotes ("May I please speak to Brock?"), else a problem that is only the ask, in quotes.
+ */
+function askLine(problem: string, callerQuote: string | null | undefined): string | null {
+  const quote = callerQuote?.trim() ?? "";
+  const rest = beyondTheAsk(problem, quote ? [quote] : []);
+  if (rest) return clean(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`, 50) || null;
+  // Only the caller's own words go in quotes: an ask told about them ("Caller wants to talk to someone") just repeats
+  // the headline.
+  const words = quote || (clauses(problem).some((part) => askForSomeone(part)?.firstPerson === false) ? "" : problem);
+  const said = clip(withoutPhoneNumbers(gsm7(words)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
+  return said ? `"${said}"` : null;
+}
+
+/**
+ * The ask for a person in a part of a problem, told about the caller or in their words: "Caller wants to speak with the
+ * owner", "She asked to talk to Brock", "I want to talk to the owner". The person is a person ("the owner",
+ * "someone") or a name ("Brock"), never "her insurance". What the part says before the ask (less who asked) and after
+ * it, and whether the caller said it themselves ("I", "we"); null when the part asks for no one, or says they don't
+ * ("Caller does not want to talk to the owner").
+ */
+function askForSomeone(part: string): { before: string; after: string; firstPerson: boolean } | null {
+  const ask = /\b(?:wants?|wanted|would\s+like|'d\s+like|asked|asks|asking|requested|requests|needs?)\s+to\s+(?:speak|talk)\s+(?:with|to)\s+(?:(?:a|an|the|your|some)\s+)?(\S+(?:\s+(?:person|human|else))?)/i.exec(part);
+  const who = ask?.[1];
+  if (!ask || !who || !(/^(?:owner|manager|boss|someone|somebody|anyone|anybody|human|person|real|live|representative|operator)\b/i.test(who) || /^[A-Z][a-z]/.test(who))) return null;
+  const lead = part.slice(0, ask.index);
+  if (/(?:\bnot|n't|\bnever|\bno longer)\s+(?:\S+\s+)?$/i.test(lead)) return null;
+  const subject = /(?:^|\s)(?:(?:the|a)\s+)?(?:caller|customer|client|homeowner|tenant|i|we|he|she|they)\s*$/i.exec(lead) ?? /(?:^|\s)[A-Z][a-z]+\s*$/.exec(lead);
+  return { before: subject ? lead.slice(0, subject.index) : lead, after: part.slice(ask.index + ask[0].length), firstPerson: /(?:^|\s)(?:i|we)\s*$/i.test(lead) };
+}
+
+/** A piece without the joining words at its ends: " and has no hot water" is "has no hot water". */
+function withoutJoins(piece: string): string {
+  return piece.replace(/^[\s,;:-]*(?:(?:and|but|so|then|also|plus)\b[\s,;:-]*)?/i, "").replace(/[\s,;:-]*(?:\b(?:and|but|so|then|also|plus))?[\s,;:-]*$/i, "").trim();
+}
+
+/** What is left of an ask that says nothing: "please", "right now", "today". */
+const FILLER = /^(?:please|now|right now|right away|asap|again|directly|personally|first|back|soon|today|immediately|else)(?: please)?$/;
+
+/** A problem's parts: its sentences and the pieces between commas. */
+function clauses(text: string): string[] {
+  return text.split(/\s*(?:[.;!?]+|,)\s*/).map((part) => part.trim()).filter(Boolean);
+}
+
+/** A part that is only a greeting or an introduction: "Hi", "Thanks", "It's Claire", "This is Pat Rivera". */
+const GREETING = /^(?:hi|hello|hey|thanks|thank you|please|yes|yeah|ok|okay)$|^(?:it s|its|this is|i m|im|i am|my name is)(?: [a-z]+){1,2}$/;
+
+/**
+ * What a problem says beyond the caller asking for the owner: the parts that ask for a person, in the caller's words
+ * or told about them ("Caller wants to speak with the owner"), all but what the ask is about, the parts that repeat
+ * the caller's quoted words, and the parts that only greet are dropped ("Can I talk to the owner? No hot water" is
+ * "No hot water"). The problem as written when nothing is dropped; "" when nothing is left.
+ */
+function beyondTheAsk(problem: string, quotes: readonly string[]): string {
+  const said = new Set(quotes.flatMap(clauses).map(plainWords));
+  const parts = clauses(problem);
+  const kept = parts.flatMap((part) => {
+    if (said.has(plainWords(part)) || GREETING.test(plainWords(part))) return [];
+    // "Caller wants to talk to the owner and has no hot water": the ask and who asked go, the rest stays.
+    const ask = askForSomeone(part);
+    if (ask) return [ask.before, ask.after].map(withoutJoins).filter((piece) => piece && !FILLER.test(plainWords(piece)));
+    if (!isExplicitHumanRequest(part)) return [part];
+    // "Can I talk to the owner about a leaking water heater": the ask goes, what it's about stays.
+    const about = /\b(?:about|regarding|because|since)\s+\S.*$/i.exec(part)?.[0];
+    return about ? [about] : [];
+  });
+  return kept.length === parts.length && kept.every((part, index) => part === parts[index]) ? problem.trim() : kept.join(", ");
+}
+
+/** Emergency evidence in a headline's few words: "possible gas leak" is "gas leak", "loss of heat" is "no heat". */
+function alertPhrase(evidence: readonly string[], kind: "emergency" | "urgent"): string {
+  const first = evidence.map((item) => item.trim()).find(Boolean) ?? "";
+  const plain = first.replace(/^(?:configured keyword|model judgment):\s*/i, "").replace(/^(?:possible|reported)\s+/i, "");
+  return clean(PLAIN_EVIDENCE[plain.toLowerCase()] ?? plain, 28) || (kind === "emergency" ? "safety risk" : "urgent problem");
+}
+
+const PLAIN_EVIDENCE: Readonly<Record<string, string>> = {
+  "loss of heat": "no heat",
+  "loss of cooling": "no AC",
+  "active water or sewage damage": "water damage",
+  "carbon monoxide exposure": "carbon monoxide",
+};
+
+/** GSM-7, no phone number, at most `max` characters. */
+function clean(value: string, max: number): string {
+  return clip(withoutPhoneNumbers(gsm7(value)), max);
+}
+
+/** Lower case letters and digits, single spaces: how two pieces of text are compared. */
+function plainWords(value: string): string {
+  return gsm7(value).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/** How a problem is held against a headline: plain words without "possible" or "reported" ("Possible gas leak." is "gas leak"). */
+function sameWords(value: string): string {
+  return plainWords(value).replace(/\b(?:possible|reported)\b/g, " ").replace(/ {2,}/g, " ").trim();
+}
+
+/** "Wants a quote" reads "wants a quote" mid-sentence; "AC out" and "I need" stay as they are. */
+function lowerFirst(value: string): string {
+  return /^[A-Z][a-z]/.test(value) && !/^I\b/.test(value) ? `${value.charAt(0).toLowerCase()}${value.slice(1)}` : value;
 }
 
 /** Every owner text names the sender first. */
@@ -253,7 +446,7 @@ export function hasStopLanguage(body: string): boolean {
 
 /**
  * "Otto: " in front of any owner text that does not already start with it or the product name. Texts written to open
- * with it ("Call Otto is paused: ...", "Call Otto voicemail for ...", the opt-in confirmation) stay as written.
+ * with it ("Call Otto is paused: ...", the opt-in confirmation) stay as written.
  */
 export function brandOwnerSms(body: string): string {
   return /^(Otto:|Call Otto\b)/.test(body) ? body : `${OWNER_SMS_PREFIX}${body}`;
@@ -266,8 +459,8 @@ export function withOwnerSmsCompliance(body: string, stopNotice: boolean): strin
 }
 
 /**
- * A time the way a text says it, in the shop's timezone: "today 3p", "tomorrow 10a", "tomorrow 10:30a",
- * "Wed 2p" within the week, "Dec 4 12p" after that.
+ * A time the way a text says it, in the shop's timezone: "today 3pm", "tomorrow 10am", "tomorrow 10:30am",
+ * "Wed 2pm" within the week, "Dec 4 12pm" after that.
  */
 export function shortWhen(iso: string, now: Date, timeZone: string): string {
   const at = new Date(iso);
@@ -285,38 +478,30 @@ export function shortWhen(iso: string, now: Date, timeZone: string): string {
   return `${month} ${Number(when.day)} ${time}`;
 }
 
-/** "3p", "10:30a". */
+/** "3pm", "10:30am". */
 function shortTime(hour: number, minute: number): string {
-  return `${hour % 12 === 0 ? 12 : hour % 12}${minute ? `:${String(minute).padStart(2, "0")}` : ""}${hour < 12 ? "a" : "p"}`;
+  return `${hour % 12 === 0 ? 12 : hour % 12}${minute ? `:${String(minute).padStart(2, "0")}` : ""}${hour < 12 ? "am" : "pm"}`;
 }
 
-/** The clock in the shop's timezone: its hour (0-23) and how a text says it ("7:05a"). */
-function clockTime(at: Date, timeZone: string): { hour: number; time: string } {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hourCycle: "h23" })
-    .formatToParts(at).map((part) => [part.type, part.value])) as Record<string, string>;
-  const hour = Number(parts.hour) % 24;
-  return { hour, time: shortTime(hour, Number(parts.minute)) };
-}
-
-/** Why an urgent text is urgent, in a few words: the emergency evidence, or that the caller asked for the owner. */
-export function urgentReason(call: Pick<CallRecord, "emergency" | "fields">, humanRequested: boolean): string | null {
-  const emergency = call.emergency;
-  if (emergency?.emergency) {
-    const evidence = emergency.evidence.find((item) => item.trim());
-    if (emergency.severity === "life_safety") return evidence ? `safety risk, ${evidence}` : "safety risk";
-    return evidence ?? "emergency";
-  }
-  return humanRequested ? "caller asked for you" : null;
+/** The hour (0-23) in the shop's timezone. */
+function localHour(at: Date, timeZone: string): number {
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hourCycle: "h23" }).format(at)) % 24;
 }
 
 /**
  * "Maria Gonzalez" → "Maria" (first name only); nothing → null. A name is never a phone number: a number said as
- * the name, or after it, is dropped ("941 555 0123" → null, "Maria 9415550123" → "Maria").
+ * the name, or after it, is dropped ("941 555 0123" → null, "Maria 9415550123" → "Maria"). A placeholder put where
+ * no name was given is no name ("Unknown caller", "Caller", "Not provided", "N/A" → null).
  */
 export function callerFirstName(name: string | null): string | null {
-  const first = withoutPhoneNumbers(gsm7(name ?? "")).split(/\s+/).find((word) => /[A-Za-z]/.test(word) && !word.includes("(number)"));
+  const scrubbed = withoutPhoneNumbers(gsm7(name ?? ""));
+  if (NO_NAME.test(plainWords(scrubbed.replace(/\(number\)/g, " ")))) return null;
+  const first = scrubbed.split(/\s+/).find((word) => /[A-Za-z]/.test(word) && !word.includes("(number)"));
   return first ? clip(first, 20) : null;
 }
+
+/** What a model or a form puts where no name was given, in plain words: "unknown caller", "caller", "not provided", "n a". */
+const NO_NAME = /^(?:(?:the|a|an) )?(?:(?:unknown|anonymous|unnamed|unidentified|private|blocked|restricted|no)(?: (?:caller|customer|person|name|number|id))?|caller|customer|client|homeowner|n a|na|none|nil|null|undefined|tbd|not sure|(?:name )?(?:not|never) (?:provided|given|said|stated|known|captured|shared|available)|no name (?:given|provided|left)|name unknown)$/;
 
 /** "41 Palm Ave, Sarasota, FL 34236" → "41 Palm Ave, Sarasota". */
 export function streetAndCity(address: string | null): string | null {
@@ -348,6 +533,10 @@ function clip(value: string, max: number): string {
 const LINK_DAYS = 7;
 
 /**
+ * The long signed call-back links in texts sent before short links (src/domain/call-links.ts). They still open
+ * until they expire, 7 days after the text; nothing makes new ones (tests make old ones with this to check that).
+ * Remove this and its readers once the last one has expired (after 2026-12-08).
+ *
  * A call-back link that works from the text without signing in: the call id, a signature and an expiry, signed with
  * the server key over the shop id too, so it only opens that shop's call and stops working after 7 days.
  * 48 characters: the id (22) and signature (22, 128 bits of HMAC-SHA256) with no separators, then the expiry in
