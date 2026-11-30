@@ -107,6 +107,8 @@ describe("call conductor", () => {
   it("the Nov 30 call: after the caller's name the voice went quiet; the server asks for the callback number", async () => {
     const { scheduler, messenger, say } = conductorFor();
     await say("assistant", "Thanks for calling Totos tomatos 2. How can I help?");
+    // From the first note on, the voice has the next two steps.
+    expect(messenger.last("system")!.content).toContain('ask: "Can I get your name?". When they have answered that, ask: "Is the number');
     await say("user", "My hot water is out, I need help fixing it ASAP.");
     await say("assistant", "", ["triage_call"]);
     await say("tool", JSON.stringify({ emergency: false, instruction: "Continue the normal intake flow.", severity: "routine", wrap_up: false }));
@@ -133,7 +135,7 @@ describe("call conductor", () => {
     await say("user", "100 Main Street, Springfield.");
     await say("assistant", "", ["check_service_area"]);
     await say("tool", JSON.stringify({ status: "covered", message: "The address is inside the owner-configured service area." }));
-    expect(messenger.last("system")!.content).toBe(`Plan note: right after you give the caller this result, ask: "${PETS}". Do that before anything else, unless the caller asks something or reports danger.`);
+    expect(messenger.last("system")!.content).toMatch(new RegExp(`^Plan note: right after you give the caller this result, ask: "${PETS.replace("?", "\\?")}"\\. When they have answered that, check the schedule`));
     await say("assistant", "Good news, that's in our service area. Do you have pets?");
     expect(messenger.last("system")!.content).toContain("check the schedule");
     await say("user", "One small dog.");

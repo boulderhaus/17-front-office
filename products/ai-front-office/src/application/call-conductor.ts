@@ -196,7 +196,7 @@ export class CallConductor {
     // Sent at once: the voice starts its next turn about a second after the caller stops, and a note that lands
     // later only applies to the turn after (a lab call skipped a step that way). The record is read afterwards.
     const step = next && (this.tracker.done.has(next.id) || !this.tracker.plan.some((item) => item.id === next.id)) ? this.tracker.next() : next;
-    const note = step || this.tracker.asked === "recap" ? steeringNote(step, this.tracker.closingLine(), when) : null;
+    const note = step || this.tracker.asked === "recap" ? steeringNote(step, this.tracker.closingLine(), when, step ? this.tracker.peekAfter(step) : null) : null;
     if (!note || note === this.#lastSteer || this.#phase !== "intake") { void this.#applyFacts(); return; }
     this.#lastSteer = note;
     await this.#send("steer", { step: step?.id ?? "goodbye", why }, () => this.input.messenger.addSystemMessage(this.input.callControlId, note, this.#commandId("steer"), { triggerResponse: false }));
