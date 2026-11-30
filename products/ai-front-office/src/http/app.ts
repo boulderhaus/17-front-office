@@ -18,10 +18,10 @@ import { approvedTransferTargets } from "../application/transfer-policy.js";
 import { joinTeam, teamApi } from "./team-routes.js";
 import { CALL_PATH_SCRIPT, renderCallPath, renderOwnerCallRecord, renderOwnerSettings } from "../admin/owner-app.js";
 import { buildCallPath, type CallPath } from "../domain/call-path.js";
-import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus } from "../domain/billing.js";
+import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
 import { addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
-import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, readCallbackLinkToken } from "../domain/owner-sms.js";
+import { callbackLinkMatches, ownerCallLink, OWNER_SMS_OPT_IN_CONFIRMATION, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
 import { callsCsv, callsCsvFileName } from "./calls-csv.js";
 import { hoursFromChoice } from "../domain/hours.js";
 import { SMS_CONSENT_VERSION } from "../admin/footer.js";
@@ -41,6 +41,7 @@ import { approvedAnswer } from "../domain/approved-answer.js";
 import { isExplicitHumanRequest } from "../domain/human-request.js";
 import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assistant-config.js";
 import { DataDeletionService } from "../application/data-deletion.js";
+import { claimDailyAllowance } from "../application/daily-allowance.js";
 import { TeamService } from "../application/team-service.js";
 import { formatEmailBody } from "../adapters/resend.js";
 import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
@@ -72,7 +73,7 @@ import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from
 import { FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdate, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
 import {
   clearGrace,
-  describeCaller,
+  recordGraceVoicemail,
   GRACE_DAYS,
   GRACE_PROVIDER,
   GRACE_STARTED_KEY,
@@ -556,6 +557,11 @@ function publicOwnerDemo(now: Date): {
 }
 
 /** Owner-app pages an owner who hasn't paid yet may open: the card step itself, and Settings. */
+/** Owner API routes that email someone, place a call or spend our money: only for a shop on a plan (maySendAsShop). */
+const SENDS_OR_SPENDS_PATH = /^\/api\/app\/(?:team\/(?:invite|confirm-email)|line\/(?:business-number|check|help|handoff\/email)|words\/clip)$/;
+const PLAN_NEEDED = "This turns on once your plan is active. Add or update your card in Plan and billing.";
+/** Opt-in confirmation texts one shop may cause in any 24 hours (a new or changed mobile each sends one), counted in the database. */
+const OPT_IN_TEXTS_PER_DAY = 3;
 const UNPAID_OPEN_PATH = /^\/app\/(?:start|settings)(?:\/|$)/i;
 const OWNER_APP_PATH = /^\/app(?:\/(?:start|jobs|calendar|team|settings|settings\/[a-z-]{1,40}|calls|calls\/[0-9a-f-]{36}))?\/?$/i;
 const DEMO_APP_PATH = /^\/demo(?:\/(?:jobs|calendar|calls|calls\/[A-Za-z0-9-]{1,64}))?\/?$/;
@@ -1559,8 +1565,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     const term = upload.term || wordFromHeard(heard);
     if (!term) throw new HttpError(400, "We didn’t catch the word. Type it, then record again.");
-    // What Otto reads: a dictionary-style respelling of what was heard ("my-AK-ka"), which the owner can edit.
-    const soundsLike = respell(heard);
+    // What Otto reads is what was heard, as before. The syllable respelling ("my-AK-ka") is only a suggestion
+    // the owner can take and edit: the rule gets ordinary words wrong (Lakewood, Venice), so it is never written
+    // to the live line here. It goes live only when the owner saves it.
+    const soundsLike = heard;
+    const respelled = respell(heard);
+    const suggestion = respelled && respelled !== heard ? respelled : null;
     const now = dependencies.clock.now().toISOString();
     const saved = await dependencies.store.withLock(`config:${tenantId}`, async () => {
       await dependencies.store.saveWordClip({ tenantId, term, mimeType: upload.mimeType, audio: upload.audio, heard, createdAt: now });
@@ -1579,7 +1589,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     });
     log({ level: "info", event: "word_clip_saved", tenantId, heard: Boolean(heard) });
     return sendJson(response, 200, {
-      term, heard, soundsLike, savedAt: now,
+      term, heard, suggestion, savedAt: now,
       // The saved "Word: sounds like" lines, so the page shows the new text as saved.
       pronunciations: saved ? apiSettings(saved, dependencies.clock.now()).pronunciations : null,
     });
@@ -1612,6 +1622,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const method = request.method ?? "GET";
     const owner = account.role !== "member";
     if (method === "GET" && url.pathname === "/api/app/dashboard") return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+    // Review 11-30: anything here that emails someone, places a call or spends our money (invitations, the
+    // confirm-email link, emailed setup steps, a carrier lookup, a test call, the setup-help call, speech-to-text)
+    // needs a shop on a plan. A signup that has not paid, or a lapsed shop, gets one plain line instead.
+    if (method === "POST" && stripeClient && SENDS_OR_SPENDS_PATH.test(url.pathname)
+      && !maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status)) {
+      throw new HttpError(402, PLAN_NEEDED);
+    }
     if (url.pathname === "/api/app/team" || url.pathname.startsWith("/api/app/team/")) {
       if (method === "POST" && url.pathname === "/api/app/team/invite" && !limiter.allow(`invite:${account.id}`, 10, 60 * 60_000)) throw new HttpError(429, "Too many invitations. Please try again later.");
       if (method === "POST" && url.pathname === "/api/app/team/confirm-email" && !limiter.allow(`email-confirm:${account.id}`, 3, 60 * 60_000)) throw new HttpError(429, "We just sent one. Check your email, or try again in an hour.");
@@ -1642,20 +1659,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "POST" && url.pathname === "/api/app/integrations/google/disconnect") {
       if (!owner) throw new HttpError(403, "Only the owner can disconnect the shop calendar");
       await readApiJson(request, session, 1_000);
-      // Hand the grant back to Google (best effort), then forget it. Booked jobs already on the calendar stay there.
-      const saved = await dependencies.store.getIntegrationSecret(account.tenantId, "google", "refresh_token");
-      const token = (() => {
-        if (!saved) return null;
-        if (!saved.startsWith("{")) return saved;
-        try { const parsed = JSON.parse(saved) as { refreshToken?: unknown }; return typeof parsed.refreshToken === "string" ? parsed.refreshToken : null; } catch { return null; }
-      })();
-      if (token) {
-        await withTimeout(fetch("https://oauth2.googleapis.com/revoke", {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ token }),
-        }), 5_000).catch(() => undefined);
-      }
+      // Forget the grant here; never revoke it at Google. Google revokes per Google account and app, not per
+      // token: revoking this shop's token would also end every other shop's (and teammate's) connection made with
+      // the same Google account. Without the token Otto can no longer read or write this calendar. The owner can
+      // remove Call Otto from their Google account themselves (the app and the privacy page say where). Booked
+      // jobs already on the calendar stay there.
       for (const key of ["refresh_token", GOOGLE_ACCOUNT_KEY, GOOGLE_REVOKED_KEY]) await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", key);
       // The operator's own shop can run on a calendar set on the server (GOOGLE_REFRESH_TOKEN): never claim it's off.
       if (await isGoogleConnected(dependencies.env, dependencies.store, account.tenantId)) throw new HttpError(409, "This calendar is set up on our side. Email us to disconnect it.");
@@ -1694,6 +1702,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (body.on && !phone && !previousPhone) throw new HttpError(400, "Add your mobile number for text alerts");
         // A new opt-in (texts were off, or a different number): confirm it by text once.
         if (body.on && (current.ownerNotificationRefs.length === 0 || (phone && phone !== previousPhone))) optedInPhone = phone ?? previousPhone;
+        // Each new opt-in texts that number once. Capped per shop per day in the database, before anything is saved,
+        // so Settings can't be used to text a list of numbers (review 11-30).
+        // A new opt-in sends a text to a number the owner typed, so it needs a shop on a plan, like everything else
+        // that reaches someone (review 11-30). Turning texts off never does: opting out always works.
+        if (optedInPhone && stripeClient && !maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status)) throw new HttpError(402, PLAN_NEEDED);
+        if (optedInPhone && dependencies.env.TELNYX_MESSAGING_APPROVED && !await claimDailyAllowance(dependencies.store, dependencies.clock, account.tenantId, "optin-text", OPT_IN_TEXTS_PER_DAY)) {
+          throw new HttpError(429, "You’ve changed this a few times today. Try again tomorrow.");
+        }
         if (phone) await dependencies.store.saveIntegrationSecret(account.tenantId, "notifications", "owner-primary", phone);
         await dependencies.store.saveConfig({ ...current, ownerNotificationRefs: body.on ? ["owner-primary"] : [], ownerTransferNumberRef: "owner-primary" });
       });
@@ -2331,9 +2347,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary"),
         dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner_sms_consent"),
       ]);
+      const textsNewNumber = textsOn(current, Boolean(consent)) && ownerPhone !== previousPhone;
+      // The same per-shop daily cap as Settings › Alerts, before the number is saved: each new number is texted once.
+      // A different mobile while texts are on gets a confirmation text, which needs a shop on a plan (same rule as Alerts).
+      if (textsNewNumber && stripeClient && !maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status)) {
+        throw new HttpError(402, "You can change the mobile for texts once your plan is active. Add or update your card in Plan and billing.");
+      }
+      if (textsNewNumber && dependencies.env.TELNYX_MESSAGING_APPROVED && !await claimDailyAllowance(dependencies.store, dependencies.clock, account.tenantId, "optin-text", OPT_IN_TEXTS_PER_DAY)) {
+        throw new HttpError(429, "You’ve changed your mobile a few times today. Try again tomorrow.");
+      }
       await dependencies.store.saveIntegrationSecret(account.tenantId, "notifications", "owner-primary", ownerPhone);
       updated.ownerTransferNumberRef = "owner-primary";
-      if (textsOn(current, Boolean(consent)) && ownerPhone !== previousPhone) {
+      if (textsNewNumber) {
         newTextNumber = ownerPhone;
         await dependencies.store.saveIntegrationSecret(account.tenantId, "notifications", "owner_sms_consent", JSON.stringify({ at: dependencies.clock.now().toISOString(), source: "settings", wording: SMS_CONSENT_VERSION, ip }));
       }
@@ -2421,10 +2446,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return redirect(response, "/app/team?confirm=done");
     }
     // /app/team is the owner app's Team screen (below); its data and changes are /api/app/team.
-    // Walk 11-30: a signed-up owner who hasn't paid goes to the card step, never the dashboard. Settings stays open
-    // (the mobile lives there); a teammate never pays, so is never sent there.
+    // Walk 11-30: a brand-new signup that hasn't paid goes to the card step, never the dashboard. Settings stays open
+    // (the mobile lives there); a teammate never pays, so is never sent there. A lapsed shop (past due, unpaid,
+    // canceled) and a live shop set up by hand are not new signups: they reach the dashboard, where "Paused for
+    // billing" says what to do.
     if (method === "GET" && !member && stripeClient && isOwnerAppPath(url.pathname) && !UNPAID_OPEN_PATH.test(url.pathname)
-      && !hasPlanAccess((await dependencies.store.getSubscription(account.tenantId))?.status) && await loadOwnerWebIndex()) {
+      && isUnpaidSignup(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status) && await loadOwnerWebIndex()) {
       return redirect(response, "/app/start");
     }
     if (method === "GET" && isOwnerAppPath(url.pathname) && await sendOwnerWeb(response, true)) return;
@@ -5045,12 +5072,22 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     const config = await dependencies.store.getConfig(tenantId).catch(() => null);
     if (!config) return sendJson(response, 200, { received: true, ignored: "unknown_tenant" });
-    const caller = describeCaller(form.get("From")?.trim() || null);
     const off = await offInstructionFor(tenantId);
-    const suffix = await graceStartedAt(dependencies.store, tenantId) ? ` Your Call Otto plan is paused; ${lowerFirst(off)}` : "";
+    const note = await graceStartedAt(dependencies.store, tenantId) ? `Your Call Otto plan is paused; ${lowerFirst(off)}` : "";
     const fallbackBase = `voicemail-fallback:${tenantId}:${callSid}`;
     // One gate per call: whichever callback arrives first decides whether a no-transcript fallback may exist.
     const firstForCall = await dependencies.store.claimWebhook(fallbackBase);
+    // No phone number goes in a text: the voicemail is kept as a call, and the text links to its call-back page
+    // (the Call button and what they said).
+    const voicemailText = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<string> => {
+      // The call keeps the whole message; the text carries the short piece.
+      const call = await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: whole });
+      const link = ownerCallLink({
+        publicBaseUrl: dependencies.env.PUBLIC_BASE_URL, ownerPortal: await dependencies.store.getOwnerAccountByTenant(tenantId) ? "/app" : "/admin",
+        tenantId, callId: call.id, now: dependencies.clock.now(), key: dependencies.env.SESSION_SIGNING_KEY ?? null,
+      });
+      return voicemailSms({ shop: config.businessName, callerName: call.fields.callerName, transcript, transcribed, note, link });
+    };
 
     if (recordingCallback) {
       const status = form.get("RecordingStatus");
@@ -5058,7 +5095,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Goes out only if the transcript has not arrived (and cancelled it) within a few minutes.
       await queueOwnerMessage(graceContext, {
         tenantId,
-        sms: `Call Otto voicemail for ${config.businessName}: ${caller} left you a message we couldn't transcribe. Call them back.${suffix}`,
+        sms: await voicemailText(null, false),
         emailSubject: `New voicemail for ${config.businessName}`,
         idempotencyBase: fallbackBase,
         sendAfter: new Date(dependencies.clock.now().getTime() + VOICEMAIL_FALLBACK_DELAY_MS),
@@ -5070,10 +5107,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       await dependencies.store.cancelPendingNotification(key);
     }
     const transcript = transcriptSnippet(form.get("TranscriptionText") ?? "");
-    const said = transcript ? `${caller} said: \u201c${transcript}\u201d.` : `${caller} left a message with no words we could make out.`;
     const result = await queueOwnerMessage(graceContext, {
       tenantId,
-      sms: `Call Otto voicemail for ${config.businessName}: ${said}${suffix}`,
+      sms: await voicemailText(transcript || null, true, form.get("TranscriptionText")),
       emailSubject: `New voicemail for ${config.businessName}`,
       idempotencyBase: `voicemail:${tenantId}:${callSid}`,
     });
@@ -5564,12 +5600,8 @@ async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, c
   const payload = await response.json().catch(() => ({})) as { refresh_token?: string; access_token?: string; scope?: string };
   if (!response.ok || !payload.refresh_token) throw new HttpError(502, "Google did not return a refresh token; reconnect with consent enabled");
   if (missingCalendarPermissions(payload.scope).length > 0) {
-    // Don't keep a grant Otto can't use: hand it back to Google, then ask for both boxes.
-    await withTimeout(fetch("https://oauth2.googleapis.com/revoke", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: payload.refresh_token }),
-    }), 5_000).catch(() => undefined);
+    // Don't keep a grant Otto can't use: the token is dropped here, never saved. It is not revoked at Google,
+    // because that would also end any other shop's working connection made with the same Google account.
     throw new HttpError(400, "Google Calendar isn't connected. Otto needs both calendar permissions, your busy times and adding events, to book jobs. Connect again and leave both boxes ticked.");
   }
   return { refreshToken: payload.refresh_token, accessToken: typeof payload.access_token === "string" ? payload.access_token : null };

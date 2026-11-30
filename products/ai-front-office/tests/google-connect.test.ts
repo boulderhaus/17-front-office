@@ -123,21 +123,21 @@ describe("Google Calendar connect flow", () => {
     expect(revoked).toEqual([]);
   });
 
-  it("refuses a partial grant, hands it back to Google, and says to tick both boxes", async () => {
+  it("refuses a partial grant, keeps none of it, and says to tick both boxes (never revoked at Google: that would end other shops' connections)", async () => {
     const owner = await signUp();
     tokenReply = { refresh_token: "synthetic-partial", scope: EVENTS_OWNED };
     const response = await finishConnect(owner, await startConnect(owner));
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("leave both boxes ticked");
     expect(await store.getIntegrationSecret(owner.tenantId, "google", "refresh_token")).toBeNull();
-    expect(revoked).toEqual(["synthetic-partial"]);
+    expect(revoked).toEqual([]);
   });
 
   async function settings(owner: { cookie: string }): Promise<{ csrf: string; integrations: { googleConnected: boolean; googleAccount: string | null; googleNeedsReconnect: boolean } }> {
     return await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: owner.cookie } })).json() as never;
   }
 
-  it("names the connected account, and Disconnect hands the grant back and forgets it (walk 11-30)", async () => {
+  it("names the connected account, and Disconnect forgets the grant here without revoking it at Google (review 11-30)", async () => {
     const owner = await signUp();
     tokenReply = { refresh_token: "synthetic-refresh", access_token: "synthetic-access", scope: `${FREEBUSY} ${EVENTS_OWNED}` };
     calendarReply = { summary: "owner@synthetic.example" };
@@ -151,7 +151,9 @@ describe("Google Calendar connect flow", () => {
     const response = await fetch(`${baseUrl}/api/app/integrations/google/disconnect`, { method: "POST", headers: { cookie: owner.cookie, "content-type": "application/json", "x-csrf-token": connected.csrf }, body: "{}" });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ googleConnected: false });
-    expect(revoked).toEqual(["synthetic-refresh"]);
+    // Google revokes per Google account, not per token: a revoke here would also disconnect any other shop that
+    // connected the same Google account. So nothing is sent to Google; the token is only forgotten.
+    expect(revoked).toEqual([]);
     expect(await store.getIntegrationSecret(owner.tenantId, "google", "refresh_token")).toBeNull();
     expect((await settings(owner)).integrations).toMatchObject({ googleConnected: false, googleAccount: null, googleNeedsReconnect: false });
   });

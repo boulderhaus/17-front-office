@@ -171,15 +171,55 @@ describe("billing grace line", () => {
       const sent = h.outbox("voicemail:");
       expect(sent).toHaveLength(1);
       expect(sent[0]!.channel).toBe("sms");
-      expect(sent[0]!.body).toContain("Call Otto voicemail for Synthetic Heating: (555) 555-0123 said: “Hi, this is Pat. Our furnace stopped");
-      expect(sent[0]!.body).toContain("…”");
+      // Review 11-30: no phone number in the text (the campaign is registered without them), plain quotes, and a
+      // link to the call-back page, where the Call button and what they said are.
+      expect(sent[0]!.body).toContain('Call Otto voicemail for Synthetic Heating: A caller said: "Hi, this is Pat. Our furnace stopped');
+      expect(sent[0]!.body).not.toMatch(/\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/);
+      expect(sent[0]!.body).not.toMatch(/[“”‘’…]/);
       expect(sent[0]!.body).toContain("Your Call Otto plan is paused; to stop forwarding");
+      expect(sent[0]!.body).toMatch(/Read it and call back: https:\/\/\S+\/c\/[A-Za-z0-9_-]{40,}$/);
+      // The no-transcript fallback names no number either, and links to the same call.
+      expect(fallback[0]!.body).toMatch(/A caller left a message we couldn't transcribe\..* Call them back: https:\/\/\S+\/c\/\S+$/);
+      expect(fallback[0]!.body).not.toMatch(/\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/);
+      // The voicemail is one call the owner can open: the caller's number is on the record (for the Call button),
+      // what they said is the transcript, and it waits in Calls as a follow-up.
+      const kept = (await h.store.listCalls(h.tenantId, 50)).filter((call) => call.providerCallId === "voicemail:call_synthetic_1");
+      expect(kept).toHaveLength(1);
+      expect(kept[0]).toMatchObject({ fromNumber: CALLER, outcome: "handoff_queued", billingDisposition: "not_billable" });
+      expect(kept[0]!.transcript).toContain("Caller: Hi, this is Pat.");
+      // The call keeps the whole message (the text carries only the first 200 characters).
+      expect(kept[0]!.transcript!.match(/Please call back\./g)).toHaveLength(20);
+      // A follow-up lost to a failed write comes back on the provider's next retry.
+      h.store.callbackTasks.delete((await h.store.getCallbackTaskForCall(kept[0]!.id))!.id);
+      expect((await h.telnyxPost(transcription, form)).status).toBe(200);
+      expect((await h.store.getCallbackTaskForCall(kept[0]!.id))?.status).toBe("open");
+      const page = await fetch(sent[0]!.body.match(/https:\/\/\S+(\/c\/\S+)$/)![1]!.replace(/^/, h.baseUrl));
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain(`href="tel:${CALLER}"`);
       expect(h.outbox("voicemail-fallback:")[0]!.state).toBe("cancelled");
 
       // Unsigned, or bound to another call, is refused and queues nothing.
       expect((await h.telnyxPost(transcription, form, false)).status).toBe(401);
       expect((await h.telnyxPost(transcription, { ...form, CallSid: "call_synthetic_other" })).status).toBe(403);
       expect(h.outbox("voicemail:")).toHaveLength(1);
+    } finally { await h.close(); }
+  });
+
+  it("names a caller the shop already knows by first name, never by number (review 11-30)", async () => {
+    const h = await harness();
+    try {
+      await h.setStatus("past_due");
+      const stamp = "2026-11-20T15:00:00.000Z";
+      await h.store.saveCall({
+        id: "00000000-0000-4000-8000-0000000000a1", tenantId: h.tenantId, providerCallId: "earlier-call", fromNumber: CALLER, fromNumberVerified: true, startedAt: stamp, endedAt: stamp, durationSeconds: 60,
+        fields: { callerName: "Pat Rivera", companyName: null, callbackNumber: CALLER, address: null, serviceCategory: null, serviceCategoryConfidence: 0, problemDescription: "Furnace", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 },
+        emergency: null, outcome: "handoff_queued", transcript: null, recordingUrl: null, consentState: "disclosed", billingDisposition: "billable", qualityFlags: [], createdAt: stamp, updatedAt: stamp,
+      });
+      const texml = await (await h.telnyxPost("/texml/voicemail", { CallSid: "call_synthetic_7", From: CALLER, To: LINE })).text();
+      await h.telnyxPost(callbackPath(texml, "transcriptionCallback"), { CallSid: "call_synthetic_7", From: CALLER, TranscriptionText: "It's Pat again, my number is 555 555 0123." });
+      const body = h.outbox("voicemail:")[0]!.body;
+      expect(body).toContain(`Call Otto voicemail for Synthetic Heating: Pat said: "It's Pat again, my number is (number)".`);
+      expect(body).not.toContain("0123");
     } finally { await h.close(); }
   });
 

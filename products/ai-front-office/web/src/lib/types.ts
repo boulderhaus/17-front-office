@@ -163,6 +163,8 @@ export interface ApiDashboard {
   googleAvailable: boolean
   paid: boolean
   checkoutConfigured: boolean
+  /** A brand-new signup that has not paid: only this owner is sent to the card step. Older servers leave it out. */
+  needsCard?: boolean
   billing: { status: string; trialEndsAt: string | null; chargeNote: string | null; planId: PlanId; plans: ApiPlan[]; unlimited: boolean }
   /** The lead guarantee, decided by the server: the refund button shows only when state is "eligible". */
   guarantee: Guarantee
@@ -304,7 +306,8 @@ export interface ApiSettings {
 /** The card on file and past bills (GET /api/app/billing/details). cardChange: how "Change card" opens. */
 export interface BillingDetails {
   /** brand "link": a Stripe Link wallet (no card number; email names it). */
-  card: { brand: string; last4: string; expMonth: number; expYear: number; email?: string } | null
+  /** notSetToPay: saved on the account, but Stripe has no card set to pay the bills. */
+  card: { brand: string; last4: string; expMonth: number; expYear: number; email?: string; notSetToPay?: boolean } | null
   invoices: Array<{ id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; pdfUrl: string | null }>
   cardChange: "embedded" | "hosted" | null
   /** Stripe refused a card read: the card is unknown, not missing. */

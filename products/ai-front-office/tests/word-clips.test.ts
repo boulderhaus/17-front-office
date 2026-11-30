@@ -189,23 +189,50 @@ describe("Say it endpoints", () => {
     expect(transcriber.calls).toBe(0);
   });
 
-  it("takes a recording before the word is typed: the word is what was heard, and Otto gets a dictionary-style respelling (walk 11-30)", async () => {
+  it("takes a recording before the word is typed: the word is what was heard, and the respelling is only a suggestion (review 11-30)", async () => {
     const shop = await signUp();
     transcriber.answer = async () => "myakka.";
     const said = await shop.send("POST", { term: "", mimeType: "audio/webm", audio: webm().toString("base64"), durationMs: 1_500 });
     expect(said.status).toBe(200);
-    expect(await said.json()).toMatchObject({ term: "Myakka", heard: "myakka", soundsLike: "my-AK-ka", pronunciations: "Myakka: my-AK-ka" });
-    expect((await store.getConfig(shop.tenantId)).pronunciations).toEqual([{ term: "Myakka", spokenAs: "my-AK-ka" }]);
+    // Otto reads what was heard, as before. The syllable respelling comes back as a suggestion and is not saved.
+    const body = await said.json() as Record<string, unknown>;
+    expect(body).toMatchObject({ term: "Myakka", heard: "myakka", suggestion: "my-AK-ka", pronunciations: "Myakka: myakka" });
+    expect(body).not.toHaveProperty("soundsLike");
+    expect((await store.getConfig(shop.tenantId)).pronunciations).toEqual([{ term: "Myakka", spokenAs: "myakka" }]);
     expect((await shop.play("Myakka")).status).toBe(200);
-    // Typed first, then said: the typed word stays the word, and the respelling fills "how it sounds".
+    // Typed first, then said: the typed word stays the word; the respelling is offered, not written.
     transcriber.answer = async () => "Tomatoes";
-    expect(await (await shop.upload("Tomatoes")).json()).toMatchObject({ term: "Tomatoes", heard: "Tomatoes", soundsLike: "to-MA-toes" });
+    expect(await (await shop.upload("Tomatoes")).json()).toMatchObject({ term: "Tomatoes", heard: "Tomatoes", suggestion: "to-MA-toes" });
+    expect((await store.getConfig(shop.tenantId)).pronunciations).toContainEqual({ term: "Tomatoes", spokenAs: "Tomatoes" });
     // Nothing heard and no word typed: nothing is kept, and the line says what to do.
     transcriber.answer = async () => " . ";
     const blank = await shop.send("POST", { term: "", mimeType: "audio/webm", audio: webm().toString("base64") });
     expect(blank.status).toBe(400);
     expect(((await blank.json()) as { error: string }).error).toBe("We didn’t catch the word. Type it, then record again.");
     expect((await store.listWordClips(shop.tenantId)).map((clip) => clip.term).sort()).toEqual(["Myakka", "Tomatoes"]);
+  });
+
+  it("never sends the automatic respelling of an ordinary word to the live assistant (review 11-30)", async () => {
+    const shop = await signUp();
+    // The spelling rule gets these wrong; before the fix each mangled form went straight to the live line.
+    const mangled: Record<string, string> = { Lakewood: "la-KE-wood", Venice: "VE-nice", Homestead: "ho-mes-TE-ad", Longboat: "LON-gboat", Riverside: "ri-VER-side", Miguel: "MI-guel" };
+    for (const [word, wrong] of Object.entries(mangled)) {
+      expect(respell(word)).toBe(wrong);
+      transcriber.answer = async () => word;
+      const body = await (await shop.upload(word)).json() as { suggestion: string | null; pronunciations: string };
+      expect(body.suggestion).toBe(wrong);
+      expect(body.pronunciations).not.toContain(wrong);
+    }
+    const live = (await store.getConfig(shop.tenantId)).pronunciations;
+    expect(live).toEqual(Object.keys(mangled).map((word) => ({ term: word, spokenAs: word })));
+    // The owner's own typed spelling is saved by Save, as always, and a suggestion they take goes the same way.
+    const { csrf, values } = await shop.settings();
+    const saved = await fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie: shop.cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ ...values, pronunciations: "Venice: VEN-iss\nMyakka: my-AK-ka" }) });
+    expect(saved.status).toBe(200);
+    expect((await store.getConfig(shop.tenantId)).pronunciations).toEqual([{ term: "Venice", spokenAs: "VEN-iss" }, { term: "Myakka", spokenAs: "my-AK-ka" }]);
+    // What was already written as a respelling is not offered again.
+    transcriber.answer = async () => "my AK uh";
+    expect(((await (await shop.upload("Myakka")).json()) as { suggestion: unknown }).suggestion).toBeNull();
   });
 
   it("serves a clip only to a signed-in owner of that shop", async () => {

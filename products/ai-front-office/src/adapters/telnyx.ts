@@ -3,7 +3,7 @@ import { z } from "zod";
 import { withTimeout } from "../application/retry.js";
 import type { CallRecord, CallSummaryInput, CollectedCallFields, OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type NotificationPort } from "../ports.js";
-import { brandOwnerSms, hasStopLanguage, withOwnerSmsCompliance } from "../domain/owner-sms.js";
+import { brandOwnerSms, hasStopLanguage, withOwnerSmsCompliance, withoutPhoneNumbers } from "../domain/owner-sms.js";
 import { isServerNote } from "../domain/call-plan.js";
 
 const toolCallSchema = z.object({
@@ -333,6 +333,11 @@ interface TelnyxSmsOptions {
   /** Claims a number's one-time "Reply STOP to opt out" line for this notification (see Store.claimSmsStopNotice). */
   claimStopNotice?: (phone: string, notificationId: string, firstAttempt: boolean) => Promise<boolean>;
   webhookUrl?: string;
+  /**
+   * Our own site (PUBLIC_BASE_URL): links under it are sent exactly as written. Everything else in every text,
+   * to owners and to callers, has anything that reads like a phone number taken out as it is sent.
+   */
+  keepLinks?: readonly string[];
   fetcher?: typeof fetch;
 }
 
@@ -364,6 +369,9 @@ export class TelnyxSmsAdapter implements NotificationPort {
       const stopNotice = !hasStopLanguage(branded) && this.options.claimStopNotice ? await this.options.claimStopNotice(to, notification.id, notification.attempts <= 1) : false;
       text = withOwnerSmsCompliance(branded, stopNotice);
     }
+    // The one place every text passes: the texting campaign is registered with no embedded phone numbers, so no
+    // text leaves with one, whoever wrote it (an owner text, a text to a caller, the founder's note).
+    text = withoutPhoneNumbers(text, this.options.keepLinks ? { keepLinks: this.options.keepLinks } : {});
     const body = {
       from,
       to,

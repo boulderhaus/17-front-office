@@ -105,6 +105,8 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
         claimStopNotice: (phone, notificationId, firstAttempt) => store.claimSmsStopNotice(phone, notificationId, new Date().toISOString(), firstAttempt),
         webhookUrl: `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx`,
         textingApproved: env.TELNYX_MESSAGING_APPROVED,
+        // Our own links (the signed call-back page) are sent exactly as written; nothing else may carry a number.
+        keepLinks: [env.PUBLIC_BASE_URL],
         ...(env.PROVIDER_TEST_MODE ? { allowedDirectDestinations: new Set(Object.values(destinations)) } : {}),
       })
     : null;

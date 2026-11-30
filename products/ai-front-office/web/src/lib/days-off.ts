@@ -26,6 +26,16 @@ export function addMonths(month: string, months: number): string {
   return keyOf(date).slice(0, 7)
 }
 
+/**
+ * The same day of the month in another month ("2026-01-31" in "2026-02" is "2026-02-28"): never a day that month
+ * doesn't have, so Page Up and Page Down from the 29th, 30th or 31st always land on a real day.
+ */
+export function sameDayInMonth(day: string, month: string): string {
+  const [y, m] = month.split("-").map(Number)
+  const last = new Date(Date.UTC(y!, m!, 0)).getUTCDate()
+  return `${month}-${String(Math.min(Number(day.slice(8, 10)), last)).padStart(2, "0")}`
+}
+
 export function splitDaysOff(value: string): DayRange[] {
   return value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => { const [start = "", end = start] = line.split(".."); return { start, end } })
 }

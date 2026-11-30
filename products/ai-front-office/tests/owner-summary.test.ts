@@ -125,6 +125,47 @@ describe("owner summaries", () => {
     expect(await new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce()).toEqual({ smsQueued: 0, emailQueued: 0 });
   });
 
+  it("counts visits the owner booked themselves (Done, then Booked) in the recap and the Sunday email, once each (review 11-30)", async () => {
+    const store = new InMemoryStore();
+    const now = new Date("2026-11-22T14:05:00.000Z"); // Sunday 9:05 AM Eastern
+    const config = { ...createDemoConfig("shop-owner-booked"), timezone: "America/New_York" };
+    await store.createOwnerWorkspace({
+      config, ownerPhone: "+15555550100",
+      account: { id: "00000000-0000-4000-8000-000000000021", tenantId: config.tenantId, email: "booked@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() },
+    });
+    const inHours = (hours: number) => new Date(now.getTime() + hours * 3_600_000).toISOString();
+    const base = syntheticCall(config.tenantId, now);
+    const call = (n: number, patch: Partial<CallRecord>, requestedStart: string | null): CallRecord => ({ ...base, id: `00000000-0000-4000-8000-0000000001${String(n).padStart(2, "0")}`, providerCallId: `provider-${n}`, ...patch, fields: { ...base.fields, callerName: `Caller ${n}`, requestedStart } });
+    const done = (n: number, callId: string, patch: Partial<CallbackTask>): CallbackTask => ({ ...syntheticTask(config.tenantId, callId, now), id: `00000000-0000-4000-8000-0000000002${String(n).padStart(2, "0")}`, status: "completed", completedAt: now.toISOString(), completionSource: "owner", ...patch });
+    // 1: Otto booked it, 5 hours out. 2: a handoff the owner booked for 6 hours out (the caller had asked for
+    // another time). 3: Otto booked it and the owner also marked it Booked (one visit, not two). 4: the owner booked
+    // it with no time (no visit to count). 5: a handoff the owner closed as handled. 6: owner-booked, 3 days out.
+    const calls = [
+      call(1, { outcome: "booked" }, inHours(5)),
+      call(2, { outcome: "handoff_queued" }, inHours(100)),
+      call(3, { outcome: "booked" }, inHours(7)),
+      call(4, { outcome: "handoff_queued" }, inHours(8)),
+      call(5, { outcome: "handoff_queued" }, inHours(9)),
+      call(6, { outcome: "handoff_queued" }, null),
+    ];
+    for (const item of calls) await store.saveCall(item);
+    await store.saveCallbackTask(done(2, calls[1]!.id, { ownerOutcome: "booked", bookedFor: inHours(6) }));
+    await store.saveCallbackTask(done(3, calls[2]!.id, { ownerOutcome: "booked", bookedFor: inHours(7) }));
+    await store.saveCallbackTask(done(4, calls[3]!.id, { ownerOutcome: "booked", bookedFor: null }));
+    await store.saveCallbackTask(done(5, calls[4]!.id, { ownerOutcome: "handled" }));
+    await store.saveCallbackTask(done(6, calls[5]!.id, { ownerOutcome: "booked", bookedFor: inHours(72) }));
+    expect(await new OwnerSummaryService(store, new FixedClock(now), "https://front-office.example").runOnce()).toEqual({ smsQueued: 1, emailQueued: 1 });
+    const sent = [...store.notifications.values()];
+    // Next 24 hours: calls 1, 2 and 3. Before the fix this said 2 (the owner's own booking was missing).
+    expect(sent.find((item) => item.channel === "sms")?.body).toContain("- 3 visits booked in the next 24 hours");
+    const email = sent.find((item) => item.channel === "email")!.body;
+    // Next seven days: 1, 2, 3 and 6, each once, at the time the owner picked.
+    expect(email).toContain("4 booked appointments");
+    for (const name of ["Caller 1", "Caller 2", "Caller 3", "Caller 6"]) expect(email.split(`${name}:`).length - 1).toBe(1);
+    expect(email).not.toContain("Caller 4:");
+    expect(email).not.toContain("Caller 5:");
+  });
+
   it("sends owner email as Call Otto from the configured address", () => {
     expect(demoEnvironment({ RESEND_API_KEY: "re_synthetic", RESEND_FROM_EMAIL: "hello@callotto.example" }).RESEND_FROM_NAME).toBe("Call Otto");
     expect(resendFrom("Call Otto", "hello@callotto.example")).toBe("Call Otto <hello@callotto.example>");

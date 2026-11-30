@@ -46,11 +46,16 @@ describe("Your questions save one at a time (walk 11-30: \"I expected it to save
 });
 
 describe("Names and words: type it or record it (walk 11-30)", () => {
-  it("lets Record work before the word is typed, and fills the respelling the server made", () => {
+  it("lets Record work before the word is typed, and only offers the respelling (review 11-30)", () => {
     const sayIt = source("components/app/say-it.tsx");
     expect(sayIt).not.toContain("Type the word first.");
     expect(sayIt).not.toContain("onEmpty");
-    expect(sayIt).toContain("result.soundsLike ?? result.heard");
+    // What was heard fills the field. The syllable respelling is a suggestion with its own button, never auto-filled.
+    expect(sayIt).not.toContain("result.soundsLike");
+    expect(sayIt).toContain("const heard = result.heard");
+    expect(sayIt).toContain("result.suggestion");
+    expect(sayIt).toContain("Use it");
+    expect(sayIt).toContain("edit(row.id, { soundsLike: suggestion })");
     expect(sayIt).toContain("How Otto says it");
     expect(sayIt).toContain("Play");
     expect(sayIt).toContain("Remove recording");

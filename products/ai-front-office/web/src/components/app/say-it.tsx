@@ -11,8 +11,11 @@ import { blankRow, mergeRows, rowsFrom, textFrom, withHeard, withLine, wordKey, 
 /** The app stops recording by itself after this long (the server caps the bytes). */
 const MAX_MS = 5_000
 type Clip = NonNullable<ApiSettings["wordClips"]>[number]
-/** soundsLike: the dictionary-style respelling the server made from what it heard ("my-AK-ka"). */
-type SaidResult = { term: string; heard: string | null; soundsLike?: string | null; savedAt: string; pronunciations: string | null }
+/**
+ * suggestion: a syllable respelling of what was heard ("my-AK-ka"). It is only offered: the rule gets ordinary
+ * words wrong, so it reaches Otto only when the owner takes it and taps Save.
+ */
+type SaidResult = { term: string; heard: string | null; suggestion?: string | null; savedAt: string; pronunciations: string | null }
 
 /** What this browser records in that the server takes: Chrome webm/Opus, iPhone Safari mp4/AAC, Firefox ogg. */
 function recordType(): string | undefined {
@@ -60,6 +63,8 @@ export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItPr
   const [unsupported] = useState(() => !canRecord())
   const [problem, setProblem] = useState<string | null>(() => (unsupported ? "This browser can’t record. Type how it sounds." : null))
   const player = useRef<HTMLAudioElement | null>(null)
+  // The respelling offered for a word just recorded, by word. Nothing is saved until the owner takes it.
+  const [suggested, setSuggested] = useState<Record<string, string>>({})
 
   const change = (next: WordRow[]) => { latest.current = next; setRows(next); onText(textFrom(next)) }
   const edit = (id: string, patch: Partial<WordRow>) => change(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)))
@@ -89,11 +94,14 @@ export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItPr
 
   return (
     <div className="grid gap-3">
-      <p className={cn("text-[15px] text-pretty", problem ? "font-medium text-amber-900" : "text-muted-foreground")} role={problem ? "status" : undefined}>{problem ?? "For each word, type how it sounds, or tap Record and say it. Otto spells it out for you, like my-AK-ka."}</p>
+      <p className={cn("text-[15px] text-pretty", problem ? "font-medium text-amber-900" : "text-muted-foreground")} role={problem ? "status" : undefined}>{problem ?? "For each word, type how it sounds, or tap Record and say it. Otto writes down what it hears, and you can fix it."}</p>
       <ul className="grid gap-3">
         {rows.map((row) => {
           const clip = clipFor(row.term)
           const word = row.term.trim()
+          // Offered only while it would change something: gone once the owner takes it or types the same.
+          const offered = word ? suggested[wordKey(word)] : undefined
+          const suggestion = offered && offered !== row.soundsLike.trim() ? offered : null
           return (
             <li key={row.id} className="grid gap-3 rounded-xl border bg-card p-3">
               <div className="flex items-end gap-2">
@@ -112,7 +120,11 @@ export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItPr
                   <SayItButton term={row.term} disabled={unsupported} said={Boolean(clip)}
                     onProblem={setProblem}
                     onSaid={(result) => {
-                      const heard = result.soundsLike ?? result.heard
+                      const heard = result.heard
+                      setSuggested((current) => {
+                        const { [wordKey(result.term)]: _old, ...rest } = current
+                        return result.suggestion ? { ...rest, [wordKey(result.term)]: result.suggestion } : rest
+                      })
                       // Recorded before the word was typed: the word comes back from the server, on this same row.
                       const here = latest.current.find((item) => item.id === row.id)
                       const next = here && !here.term.trim()
@@ -126,6 +138,13 @@ export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItPr
                 <p id={`sounds-${row.id}-help`} className="text-sm text-muted-foreground text-pretty">
                   {clip?.heard ? <>Otto heard “{clip.heard}”. Fix the spelling if it’s off: capitals for the loud part.</> : "Capitals for the loud part, dashes between parts."}
                 </p>
+                {suggestion && (
+                  <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                    <span>Or try “{suggestion}”.</span>
+                    <button type="button" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-foreground underline underline-offset-4"
+                      onClick={() => { edit(row.id, { soundsLike: suggestion }); toast.success("Tap Save to keep it.") }}>Use it</button>
+                  </p>
+                )}
               </div>
               {clip && (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-2">
