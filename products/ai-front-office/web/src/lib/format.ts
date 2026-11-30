@@ -41,6 +41,12 @@ export function outcomeWords(outcome: string): string {
   return ({ in_progress: "On the call", booked: "Booked", pending_confirmation: "Needs your OK", handoff_queued: "Call back", ignored_spam: "Likely spam", failed: "Failed" } as Record<string, string>)[outcome] ?? outcome
 }
 
+/** "Next step" earns its row only when it says more than the Outcome row above it (walk 11-30: "Call back" twice). */
+export function nextStepAdds(reason: string | null | undefined, outcome: string): boolean {
+  const plain = (words: string) => words.trim().toLowerCase().replace(/[.!]+$/, "")
+  return Boolean(reason && plain(reason)) && plain(reason!) !== plain(outcome)
+}
+
 export function notificationWords(state: string): string {
   return ({ pending: "Queued", sending: "Sending", sent: "Sent", delivered: "Delivered", delivery_failed: "Not delivered", delivery_unconfirmed: "Sent, not confirmed", retry: "Retrying", dead: "Failed" } as Record<string, string>)[state] ?? state
 }

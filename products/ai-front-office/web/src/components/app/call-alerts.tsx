@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { api } from "@/lib/api"
 import { useMode } from "@/lib/mode"
-import { installHelp, SlowCheck, withinTime } from "@/lib/install"
+import { alertsProblem, installHelp, SlowCheck, withinTime } from "@/lib/install"
 import { askWorker, currentWorker, pushCardState, rememberEndpoint, rememberedEndpoint } from "@/lib/push-worker"
 import { cn, tapWidth } from "@/lib/utils"
 
@@ -72,6 +72,9 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
   const publicKey = dashboard?.push?.publicKey ?? null
   const [state, setState] = useState<State>("checking")
   const [busy, setBusy] = useState(false)
+  // Why the last tap didn't work. It stays on the card until the next tap: a toast alone is gone in seconds, and an
+  // owner on a Home Screen app that won't answer would be left with the same button and no reason (walk 11-30).
+  const [problem, setProblem] = useState<string | null>(null)
   const [canPrompt, setCanPrompt] = useState(() => deferredInstall !== null)
   useEffect(() => {
     const update = () => setCanPrompt(deferredInstall !== null)
@@ -107,6 +110,7 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
 
   const turnOn = async () => {
     setBusy(true)
+    setProblem(null)
     try {
       const permission = await Notification.requestPermission()
       if (permission !== "granted") {
@@ -126,7 +130,9 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
       setState("on")
       toast.success(`Alerts are on for this ${deviceWord()}.`)
     } catch (error) {
-      toast.error(error instanceof SlowCheck ? "This phone didn’t answer. Close Call Otto, open it again and try once more." : error instanceof Error && error.message ? error.message : "Alerts didn’t turn on. Please try again.")
+      const words = alertsProblem(error, "on")
+      setProblem(words)
+      toast.error(words)
     } finally {
       setBusy(false)
     }
@@ -145,6 +151,7 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
 
   const turnOff = async () => {
     setBusy(true)
+    setProblem(null)
     try {
       // Asked through the worker, like the check above. A worker that stays quiet still turns alerts off on our
       // side, by the address this phone saved when it turned them on.
@@ -160,7 +167,9 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
       setState("off")
       toast.success(`Alerts are off for this ${deviceWord()}.`)
     } catch (error) {
-      toast.error(error instanceof SlowCheck ? "This phone didn’t answer. Close Call Otto, open it again and try once more." : "That didn’t work. Please try again.")
+      const words = alertsProblem(error, "off")
+      setProblem(words)
+      toast.error(words)
     } finally {
       setBusy(false)
     }
@@ -189,6 +198,7 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
           <Button type="button" variant="link" className="h-11 px-0" disabled={busy} onClick={() => void turnOff()}>Turn off</Button>
         </div>
       )}
+      {problem && (state === "off" || state === "on") && <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">{problem} Texts and emails still work.</p>}
       {state === "iphone-install" && <IphoneSteps compact={compact} />}
       {canPrompt && state !== "iphone-install" && (
         <Button type="button" size="tap" variant="outline" className={cn(tapWidth, "bg-card")} onClick={() => void install()}><Download />Add Call Otto to your home screen</Button>

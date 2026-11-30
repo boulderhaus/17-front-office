@@ -1,4 +1,4 @@
-import { SETUP_STEPS } from "@/lib/dial-done"
+import { setupCardLine, setupCardSteps } from "@/lib/dial-done"
 import { useState, type ReactNode } from "react"
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom"
 import { ArrowRight, CalendarClock, Check, ChevronRight, Clock, Loader2, MapPin, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
@@ -409,19 +409,12 @@ function ForwardingRow({ dashboard }: { dashboard: ApiDashboard }) {
 function SetupCard({ dashboard }: { dashboard: ApiDashboard }) {
   if (dashboard.onboarding.completed) return null
   // The same four steps as setup's counter (lib/dial-done SETUP_STEPS). A test that ran means the code was dialed.
-  const steps = [
-    { done: true, label: SETUP_STEPS[0] },
-    { done: dashboard.paid, label: SETUP_STEPS[1] },
-    { done: Boolean(dashboard.line.confirmedAt) || dashboard.line.check.status !== "idle", label: SETUP_STEPS[2] },
-    { done: Boolean(dashboard.line.confirmedAt), label: SETUP_STEPS[3] },
-  ]
-  const done = steps.filter((step) => step.done).length
-  const next = steps.find((step) => !step.done)
+  const line = setupCardLine(setupCardSteps({ paid: dashboard.paid, confirmed: Boolean(dashboard.line.confirmedAt), checkStatus: dashboard.line.check.status, changing: Boolean(dashboard.line.business.update) }))
   return (
     <section className="grid gap-3 rounded-xl border-2 border-brand-ink bg-card p-4 md:flex md:items-center md:justify-between">
       <div className="grid gap-0.5">
         <h2 className="text-[17px] font-semibold"><span className="marker">Finish setup</span></h2>
-        <p className="text-[15px] text-muted-foreground"><span className="tabular">{done} of {steps.length}</span> done.{next ? ` Next: ${next.label.toLowerCase()}.` : " Just one tap left."}</p>
+        <p className="text-[15px] text-muted-foreground">{line.count && <span className="tabular">{line.count}</span>}{line.words}</p>
       </div>
       <Button size="tap" variant="brand" className={tapWidth} asChild><Link to="/app/start">Continue setup<ArrowRight /></Link></Button>
     </section>

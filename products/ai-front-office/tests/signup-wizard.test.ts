@@ -26,7 +26,7 @@ class FakeNode {
   text(): string { return this.childNodes.map((node) => typeof node === "string" ? node : node.textContent || node.text()).join(""); }
 }
 
-function load(options: { buttons: FakeNode[]; passwordLabels?: string[] }) {
+function load(options: { buttons: FakeNode[]; passwordLabels?: string[]; invalid?: FakeNode[]; byId?: Record<string, FakeNode> }) {
   const form = new FakeNode("form");
   form.querySelector = (selector: string) => selector === 'button:not([type="button"])' ? options.buttons[0] ?? null : null;
   form.querySelectorAll = (selector: string) => selector === '[aria-busy="true"]' ? options.buttons.filter((button) => button.getAttribute("aria-busy") === "true") : [];
@@ -43,7 +43,9 @@ function load(options: { buttons: FakeNode[]; passwordLabels?: string[] }) {
     createElement: (tag: string) => new FakeNode(tag),
     createTextNode: (text: string) => Object.assign(new FakeNode("#text"), { textContent: text }),
     querySelector: () => null,
+    getElementById: (id: string) => options.byId?.[id] ?? null,
     querySelectorAll: (selector: string) => {
+      if (selector === '.publicform input[aria-invalid="true"]') return options.invalid ?? [];
       if (selector === ".publicform .pwfield input") return inputs;
       if (selector === "form.publicform, .publicform form") return [form];
       if (selector === "form[data-busy]") return form.dataset.busy ? [form] : [];
@@ -69,6 +71,23 @@ function button(label: string, name?: string): FakeNode {
 }
 
 describe("public form script", () => {
+  it("drops a field's red error once the field is edited, and keeps its hint", () => {
+    const email = new FakeNode("input");
+    email.id = "signup-email";
+    email.setAttribute("aria-invalid", "true");
+    email.setAttribute("aria-describedby", "signup-email-error signup-email-hint");
+    const error = Object.assign(new FakeNode("span"), { className: "fielderror", id: "signup-email-error", removed: false, remove() { this.removed = true; } });
+    const hint = Object.assign(new FakeNode("span"), { className: "hint", id: "signup-email-hint", removed: false, remove() { this.removed = true; } });
+    load({ buttons: [], invalid: [email], byId: { "signup-email-error": error, "signup-email-hint": hint } });
+    expect(error.removed).toBe(false);
+    for (const listener of email.listeners.get("input") ?? []) listener({});
+    expect(email.getAttribute("aria-invalid")).toBeNull();
+    expect(error.removed).toBe(true);
+    expect(hint.removed).toBe(false);
+    expect(email.getAttribute("aria-describedby")).toBe("signup-email-hint");
+  });
+
+
   it("sends a form once and stays busy until Back, never on a timer, so a slow post can't book or charge twice", () => {
     const slot = button("9:00 AM", "start");
     const page = load({ buttons: [slot] });

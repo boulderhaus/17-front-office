@@ -13,7 +13,7 @@ import { useTaskTiles } from "./today"
 import { outcomeLabel, withOwnerBookings } from "@/lib/outcome"
 import { api, useApi } from "@/lib/api"
 import { urgency } from "@/lib/derive"
-import { compactDate, notificationWords, outcomeWords } from "@/lib/format"
+import { compactDate, nextStepAdds, notificationWords, outcomeWords } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
 import type { ApiCallDetail } from "@/lib/types"
@@ -76,7 +76,8 @@ export function CallPage() {
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
     // What's left to do shows only while it is left: a booked or closed call never says "Call back" (walk 11-30).
-    ...(task && task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" ? [["Next step", task.reason] as [string, string]] : []),
+    // And never the same words twice: "Outcome: Call back" already says it, so "Next step: Call back" is dropped.
+    ...(task && task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, outcomeWords(call.outcome)) ? [["Next step", task.reason] as [string, string]] : []),
     ...(task ? [[task.status === "completed" ? "You marked" : "Call back by", task.status === "completed" ? `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}` : compactDate(task.dueAt, tz)] as [string, string]] : []),
   ]
   const remove = async () => {

@@ -31,7 +31,9 @@ describe("setup's step counter (walk 11-30: never 3 of 3 with dialing and testin
     expect(start).toContain("const STEP_COUNT = SETUP_STEPS.length");
     expect(start).toContain('grid grid-cols-4');
     expect(start).toContain('stage === "test" ? { ...listed, n: 4, label: SETUP_STEPS[3] }');
-    expect(source("pages/today.tsx")).toContain("label: SETUP_STEPS[3]");
+    // Calls' card builds its steps in lib/dial-done (setupCardSteps), from the same SETUP_STEPS.
+    expect(source("pages/today.tsx")).toContain("setupCardSteps(");
+    expect(source("lib/dial-done.ts")).toContain("label: SETUP_STEPS[3]");
     const signup = readFileSync(new URL("../src/admin/render.ts", import.meta.url), "utf8");
     expect(signup).toContain("Step 1 of 4 · Your shop");
     expect(signup).toContain("grid-template-columns:repeat(4,1fr)");

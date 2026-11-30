@@ -11,9 +11,9 @@ import { FAIR_USE_LINE, planCatalog } from "../src/domain/plans.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { maskedPhone, ownerMobileShown } from "../src/http/owner-api-model.js";
 import { SERVICE_WORKER } from "../src/http/pwa.js";
-import { forwardStage, testProven } from "../web/src/lib/dial-done.js";
-import { visitWords } from "../web/src/lib/format.js";
-import { SlowCheck } from "../web/src/lib/install.js";
+import { forwardStage, setupCardLine, setupCardSteps, testProven } from "../web/src/lib/dial-done.js";
+import { nextStepAdds, outcomeWords, visitWords } from "../web/src/lib/format.js";
+import { alertsProblem, SlowCheck } from "../web/src/lib/install.js";
 import { jobColumns } from "../web/src/lib/jobs.js";
 import { setupProven } from "../web/src/lib/line-status.js";
 import { OUTCOME_CHOICES, outcomeLabel } from "../web/src/lib/outcome.js";
@@ -237,7 +237,7 @@ describe("6, 7. a booked call, and one name per state", () => {
     const page = web("pages/call.tsx");
     expect(page).not.toContain('"Follow-up"');
     expect(page).not.toContain('"Category"');
-    expect(page).toContain('task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" ? [["Next step", task.reason]');
+    expect(page).toContain('task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, outcomeWords(call.outcome)) ? [["Next step", task.reason]');
     const today = web("pages/today.tsx");
     expect(today).toContain('if (task.ownerOutcome !== "booked") return [reopen]');
     expect(today).toContain('label: "Change time"');
@@ -415,5 +415,42 @@ describe("14. the link to emergency calls shows only where the switch can", () =
     expect(urgentOwnerCallsConfigured(live as never)).toBe(true);
     for (const key of ["TELNYX_API_KEY", "TELNYX_PUBLIC_KEY", "TELNYX_CHECK_CONNECTION_ID", "TELNYX_FROM_NUMBER"] as const) expect(urgentOwnerCallsConfigured({ ...live, [key]: undefined } as never), key).toBe(false);
     expect(urgentOwnerCallsConfigured({ ...live, DEMO_MODE: true } as never)).toBe(false);
+  });
+});
+
+describe("re-walk of the walk fixes (11-30)", () => {
+  it("Finish setup never says \"4 of 4 done\": a changed answer choice opens forwarding and the test again", () => {
+    const changed = setupCardSteps({ paid: true, confirmed: true, checkStatus: "passed", changing: true });
+    expect(changed.map((step) => step.done)).toEqual([true, true, false, false]);
+    expect(setupCardLine(changed)).toEqual({ count: "2 of 4", words: " done. Next: forward your calls." });
+    const proven = setupCardSteps({ paid: true, confirmed: true, checkStatus: "passed", changing: false });
+    expect(setupCardLine(proven)).toEqual({ count: null, words: "Forwarding works. One tap left to finish." });
+    const dialed = setupCardSteps({ paid: true, confirmed: false, checkStatus: "failed", changing: false });
+    expect(setupCardLine(dialed)).toEqual({ count: "3 of 4", words: " done. Next: test it." });
+    expect(setupCardLine(setupCardSteps({ paid: false, confirmed: false, checkStatus: "idle", changing: false })).count).toBe("1 of 4");
+    const today = web("pages/today.tsx");
+    expect(today).not.toContain("Just one tap left");
+    expect(today).toContain("setupCardLine(setupCardSteps(");
+  });
+
+  it("an open call never shows the same words as Outcome and Next step", () => {
+    expect(nextStepAdds("Call back", outcomeWords("handoff_queued"))).toBe(false);
+    expect(nextStepAdds("call back.", "Call back")).toBe(false);
+    expect(nextStepAdds("Send a quote for the water heater", "Call back")).toBe(true);
+    expect(nextStepAdds("", "Call back")).toBe(false);
+    expect(nextStepAdds(null, "Call back")).toBe(false);
+    expect(web("pages/call.tsx")).toContain("nextStepAdds(task.reason, outcomeWords(call.outcome))");
+  });
+
+  it("alerts that won't turn on leave the reason on the card, not only in a toast", () => {
+    expect(alertsProblem(new SlowCheck("slow"), "on")).toBe("This phone didn’t answer. Close Call Otto, open it again and try once more.");
+    expect(alertsProblem(new Error("Sign in again."), "on")).toBe("Sign in again.");
+    expect(alertsProblem(new Error(""), "on")).toBe("Alerts didn’t turn on. Please try again.");
+    expect(alertsProblem(new Error("Sign in again."), "off")).toBe("That didn’t work. Please try again.");
+    const card = web("components/app/call-alerts.tsx");
+    expect(card).toContain('setProblem(words)');
+    expect(card).toContain('{problem && (state === "off" || state === "on") && <p role="alert"');
+    // Each new tap starts clean.
+    expect(card.match(/setProblem\(null\)/g)).toHaveLength(2);
   });
 });
