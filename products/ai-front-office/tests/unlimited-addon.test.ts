@@ -315,7 +315,7 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
   afterEach(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
   async function signup(extra: Record<string, string> = {}) {
-    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42", ...extra }) });
+    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42", ...extra }) });
     const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("owner@example.test"))!;
     return { response, cookie, account };
@@ -445,9 +445,11 @@ describe("homepage pricing and terms", () => {
       if (plan.unlimited) expect(html).toContain(`<a class="plan-row unl" href="/signup?plan=${plan.id}&amp;unlimited=1">`);
     }
     expect(html).not.toMatch(/class="plan-row[^"]*"[^>]*aria-label/);
-    expect(html).toContain("a.plan-row.unl{display:none}");
-    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.std{display:none}");
-    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.unl{display:grid}");
+    // Walk 11-30: both links share one grid cell and the hidden one keeps its space, so no card moves on the switch.
+    expect(html).toContain(".plan-list>li>a.plan-row{grid-area:1/1}a.plan-row.unl{visibility:hidden}");
+    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.std{visibility:hidden}");
+    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.unl{visibility:visible}");
+    expect(html).not.toContain("a.plan-row.unl{display:none}");
   });
 
   it("advertises the first month half off only when the offer is on and the coupon is set", () => {
