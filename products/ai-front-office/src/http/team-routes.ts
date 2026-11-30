@@ -30,6 +30,12 @@ export async function joinTeam(request: IncomingMessage, response: ServerRespons
 
 const CONFIRM_FIRST = "Confirm your email first: tap Confirm my email on the Team page.";
 
+/** The invitation email: plain and short, the shop's name and the accept link. */
+export function inviteEmailText(shop: string, ownerName: string, link: string): string {
+  const who = ownerName && ownerName !== "Shop owner" ? `${ownerName} invited you` : "You're invited";
+  return `${who} to join ${shop} on Call Otto, to see the shop's calls and jobs.\n\nAccept the invite (it works once, for 2 days):\n${link}\n\nIf you weren't expecting this, ignore this email.`;
+}
+
 function inviteLink(context: Context, account: OwnerAccount, token: string): string {
   return `${context.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/join?shop=${encodeURIComponent(account.tenantId)}&token=${encodeURIComponent(token)}`;
 }
@@ -61,6 +67,8 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
       hours: member ? (own?.hours ?? config.bookableHours) : null,
       timezone: config.timezone,
       people: people.map((person) => ({ id: person.id, name: person.displayName, role: person.role === "member" ? "member" : "owner", active: person.status !== "suspended", you: person.id === account.id })),
+      // Invitations not yet accepted, so the owner sees who was asked (walk 11-30).
+      invites: member ? [] : await teams.pendingInvites(account.tenantId),
     });
   }
   if (method !== "POST") throw new HttpError(404, "Not found");
@@ -96,7 +104,21 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
       if (error instanceof EmailNotProvedError) throw new HttpError(403, CONFIRM_FIRST);
       throw new HttpError(409, "That email already has an account, or the team is full.");
     });
-    return sendJson(response, 200, { inviteUrl: inviteLink(context, account, token) });
+    const link = inviteLink(context, account, token);
+    // Walk 11-30: the invite goes by email too (when email is on), and the link stays for Copy link.
+    let emailed = false;
+    if (context.env.RESEND_API_KEY && context.env.RESEND_FROM_EMAIL) {
+      const shop = (await store.getConfig(account.tenantId)).businessName;
+      const now = context.clock.now().toISOString();
+      emailed = await store.enqueueNotification({
+        id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${email.data}`,
+        body: formatEmailBody(`Join ${shop} on Call Otto`, inviteEmailText(shop, account.displayName, link)),
+        priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
+        idempotencyKey: `team-invite:${account.tenantId}:${token.slice(0, 16)}`, providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
+      });
+      if (emailed) await teams.markEmailed(account.tenantId, email.data);
+    }
+    return sendJson(response, 200, { inviteUrl: link, email: email.data, emailed, invites: await teams.pendingInvites(account.tenantId) });
   }
   if (url.pathname === "/api/app/team/remove") {
     const body = await readJson(2_000) as { accountId?: unknown };

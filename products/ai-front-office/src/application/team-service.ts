@@ -7,6 +7,11 @@ import { hashOwnerPassword } from "../security/owner-auth.js";
 interface Invite { email: string; expiresAt: string; used: boolean; generation?: number }
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
 const GENERATION = { provider: "team", key: "invite_generation" } as const;
+/** The Team page's list of invitations not yet accepted (the links themselves are stored by token hash only). */
+const PENDING = { provider: "team", key: "pending_invites" } as const;
+/** An invitation not yet accepted, as the Team page lists it. */
+export interface PendingInvite { email: string; expiresAt: string; emailedAt: string | null }
+interface PendingEntry extends PendingInvite { generation: number }
 
 /** Inviting needs an owner who proved the account email, so whoever typed someone else's at sign-up can't add a crew. */
 export class EmailNotProvedError extends Error {
@@ -27,7 +32,48 @@ export class TeamService {
     const token = randomBytes(32).toString("base64url");
     const invitation: Invite = { email, expiresAt: new Date(this.clock.now().getTime() + 48 * 60 * 60_000).toISOString(), used: false, generation: await this.generation(owner.tenantId) };
     await this.store.saveIntegrationSecret(owner.tenantId, "team_invite", digest(token), JSON.stringify(invitation));
+    await this.store.withLock(`team:${owner.tenantId}`, async () => {
+      // One row per email: a new link for the same person replaces the old row.
+      const rows = (await this.pendingRows(owner.tenantId)).filter((row) => row.email !== email);
+      rows.push({ email, expiresAt: invitation.expiresAt, emailedAt: null, generation: invitation.generation ?? 0 });
+      await this.savePending(owner.tenantId, rows);
+    });
     return token;
+  }
+
+  /** The invitation email went out (queued): the Team page says "Emailed" next to it. */
+  async markEmailed(tenantId: string, email: string): Promise<void> {
+    await this.store.withLock(`team:${tenantId}`, async () => {
+      const at = this.clock.now().toISOString();
+      await this.savePending(tenantId, (await this.pendingRows(tenantId)).map((row) => row.email === email ? { ...row, emailedAt: at } : row));
+    });
+  }
+
+  /** Invitations still waiting: not accepted, not expired, and not cancelled by reclaim(). Newest first. */
+  async pendingInvites(tenantId: string): Promise<PendingInvite[]> {
+    const generation = await this.generation(tenantId);
+    const now = this.clock.now().getTime();
+    return (await this.pendingRows(tenantId))
+      .filter((row) => row.generation === generation && Date.parse(row.expiresAt) > now)
+      .sort((left, right) => right.expiresAt.localeCompare(left.expiresAt))
+      .map(({ email, expiresAt, emailedAt }) => ({ email, expiresAt, emailedAt }));
+  }
+
+  private async pendingRows(tenantId: string): Promise<PendingEntry[]> {
+    const text = await this.store.getIntegrationSecret(tenantId, PENDING.provider, PENDING.key);
+    if (!text) return [];
+    try {
+      const rows = JSON.parse(text) as unknown;
+      return Array.isArray(rows) ? rows.filter((row): row is PendingEntry => Boolean(row) && typeof row.email === "string" && typeof row.expiresAt === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Expired rows drop off; the list stays short (a shop has at most 10 people). */
+  private async savePending(tenantId: string, rows: PendingEntry[]): Promise<void> {
+    const now = this.clock.now().getTime();
+    await this.store.saveIntegrationSecret(tenantId, PENDING.provider, PENDING.key, JSON.stringify(rows.filter((row) => Date.parse(row.expiresAt) > now).slice(-20)));
   }
 
   async invitation(tenantId: string, token: string): Promise<Invite | null> {
@@ -76,6 +122,8 @@ export class TeamService {
       // Never create an account and then fail to invalidate its bearer token.
       await this.store.saveIntegrationSecret(tenantId, "team_invite", digest(token), JSON.stringify({ ...invitation, used: true }));
       if (!await this.store.createTeamAccount(account)) throw new Error("That email already has an account");
+      // Joined: no longer waiting (already inside the team lock).
+      await this.savePending(tenantId, (await this.pendingRows(tenantId)).filter((row) => row.email !== invitation.email));
       return account;
     });
   }

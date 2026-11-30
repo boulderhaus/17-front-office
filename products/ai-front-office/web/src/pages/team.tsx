@@ -25,7 +25,10 @@ interface TeamData {
   hours: { weekdayStart: string; weekdayEnd: string; weekends: boolean } | null
   timezone: string
   people: Array<{ id: string; name: string; role: "owner" | "member"; active: boolean; you: boolean }>
+  /** Invitations not yet accepted (owner only). */
+  invites?: PendingInvite[]
 }
+interface PendingInvite { email: string; expiresAt: string; emailedAt: string | null }
 
 /** Same widths as Settings: full on a phone, one width on a computer. */
 const ACTION = "w-full sm:w-60"
@@ -47,7 +50,7 @@ export function TeamPage() {
       {/* A shop with no teammates yet: the owner's calendar is the only one, so there is no switch to show. */}
       <You data={data} onSaved={reload} alone={data.role === "owner" && data.people.filter((person) => person.active).length <= 1 && data.inRotation} />
       {data.role === "owner" && <People data={data} onChanged={reload} />}
-      {data.role === "owner" && <Invite data={data} />}
+      {data.role === "owner" && <Invite data={data} onInvited={reload} />}
     </div>
   )
 }
@@ -211,11 +214,15 @@ function RemoveButton({ person, onRemoved }: { person: TeamData["people"][number
   )
 }
 
-/** Invite someone. An owner who signed up with a password confirms the email first, with one tap. */
-function Invite({ data }: { data: TeamData }) {
+/**
+ * Invite someone: we email them the link (walk 11-30: "we should do both") and the link stays here to copy.
+ * An owner who signed up with a password confirms the email first, with one tap.
+ */
+function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) {
   const [email, setEmail] = useState("")
   const [busy, setBusy] = useState(false)
   const [link, setLink] = useState<string | null>(null)
+  const [sentTo, setSentTo] = useState<{ email: string; emailed: boolean } | null>(null)
   const [copied, setCopied] = useState(false)
   const [sent, setSent] = useState(false)
   if (!data.emailConfirmed) {
@@ -250,10 +257,12 @@ function Invite({ data }: { data: TeamData }) {
   const invite = async () => {
     setBusy(true)
     try {
-      const result = await api<{ inviteUrl: string }>("/api/app/team/invite", { method: "POST", body: { email } })
+      const result = await api<{ inviteUrl: string; email: string; emailed: boolean }>("/api/app/team/invite", { method: "POST", body: { email } })
       setLink(result.inviteUrl)
+      setSentTo({ email: result.email, emailed: result.emailed })
       setEmail("")
       setCopied(false)
+      onInvited()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "That didn’t work. Please try again.")
     } finally {
@@ -277,15 +286,30 @@ function Invite({ data }: { data: TeamData }) {
             <Label htmlFor="invite-email" className="text-[15px]">Their email</Label>
             <Input id="invite-email" type="email" required autoComplete="off" spellCheck={false} autoCapitalize="none" inputMode="email" placeholder="name@yourshop.com" className={FIELD} value={email} onChange={(event) => setEmail(event.target.value)} />
           </div>
-          <Button size="tap" type="submit" className="w-full sm:w-auto" disabled={busy || !email.trim()}>{busy ? <Loader2 className="animate-spin" /> : <UserPlus />}Get invite link</Button>
+          <Button size="tap" type="submit" className="w-full sm:w-auto" disabled={busy || !email.trim()}>{busy ? <Loader2 className="animate-spin" /> : <UserPlus />}{data.emailEnabled ? "Send invite" : "Get invite link"}</Button>
         </form>
-        {link && (
+        {link && sentTo && (
           <div role="status" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 rounded-lg bg-secondary p-3">
-            <span className="grid"><span className="text-[15px] font-semibold">Send them this link</span><span className="text-sm text-muted-foreground">It works once, for 2 days.</span></span>
+            {sentTo.emailed
+              ? <span className="flex items-start gap-2.5"><MailCheck className="mt-0.5 size-5 shrink-0 text-emerald-700" /><span className="grid min-w-0"><span className="text-[15px] font-semibold break-words">Invite sent to {sentTo.email}</span><span className="text-sm text-muted-foreground">Or copy the link and text it. It works once, for 2 days.</span></span></span>
+              : <span className="grid"><span className="text-[15px] font-semibold">Send them this link</span><span className="text-sm text-muted-foreground">We couldn’t email it. It works once, for 2 days.</span></span>}
             <div className="flex min-w-0 items-center gap-2">
               <code className="ph-no-capture min-w-0 flex-1 truncate rounded-md bg-card px-3 py-2.5 text-sm">{link}</code>
               <Button type="button" size="tap" variant="outline" className="bg-card" onClick={() => void copy()}>{copied ? <Check /> : <Copy />}{copied ? "Copied" : "Copy"}</Button>
             </div>
+          </div>
+        )}
+        {(data.invites?.length ?? 0) > 0 && (
+          <div className="grid gap-2">
+            <h3 className="text-[15px] font-semibold">Waiting to join</h3>
+            <ul className="divide-y rounded-lg border">
+              {data.invites!.map((invite) => (
+                <li key={invite.email} className="flex min-h-14 items-center justify-between gap-3 px-4 py-2.5">
+                  <span className="ph-no-capture min-w-0 truncate text-[15px]">{invite.email}</span>
+                  <span className="shrink-0 text-sm text-muted-foreground">{invite.emailedAt ? "Emailed" : "Link only"} · until {new Intl.DateTimeFormat("en-US", { timeZone: data.timezone, month: "short", day: "numeric" }).format(new Date(invite.expiresAt))}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
