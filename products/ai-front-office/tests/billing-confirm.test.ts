@@ -98,7 +98,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
   afterEach(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
   async function paidOwner() {
-    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42" }) });
+    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("owner@example.test"))!;
     await store.saveSubscription({ tenantId: account.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: new Date(PERIOD_END * 1_000).toISOString(), providerEventCreatedAt: "2026-11-26T14:00:00.000Z", createdAt: "2026-11-26T14:00:00.000Z", updatedAt: "2026-11-26T14:00:00.000Z" });

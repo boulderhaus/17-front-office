@@ -4,12 +4,13 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { COMPANY, SMS_CONSENT_VERSION } from "../src/admin/footer.js";
 import { renderFounderBooking } from "../src/admin/founder.js";
 import { renderForgotPassword, renderOwnerLogin, renderOwnerSignup, renderResetPassword } from "../src/admin/render.js";
+import { SIGNUP_PHONE_MISSING } from "../src/http/app.js";
 import { renderJoinPage } from "../src/admin/team.js";
 import { findTrade } from "../src/domain/trades.js";
 import { verifyOwnerPassword } from "../src/security/owner-auth.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
-import { DEFAULT_PLANS, firstMonthCents } from "../src/domain/plans.js";
+import { DEFAULT_PLANS, firstMonthCents, priceQuote } from "../src/domain/plans.js";
 import { OWNER_CALL_CONSENT_DETAIL, OWNER_CALL_CONSENT_LABEL, OWNER_CALL_CONSENT_SIGNUP_LABEL, OWNER_CALL_CONSENT_SIGNUP_VERSION, OWNER_CALL_CONSENT_VERSION } from "../src/domain/owner-call-consent.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { startSignup } from "./signup-steps.js";
@@ -69,7 +70,7 @@ describe("public page system", () => {
     const plan = { id: "solo", label: "Solo", priceCents: 4_999, firstMonthCents: 2_499, includedCalls: 60, blurb: "60 answered calls a month, about 2 a day", who: "Just you", chargeNote: "Today: $24.99." };
     const page = renderOwnerSignup("", {}, { plans: [plan, { ...plan, id: "team", label: "Team" }], chargeNote: plan.chargeNote, verified: { email: "owner@synthetic.example", provider: "google" } });
     const at = (text: string): number => page.indexOf(text);
-    const [guarantee, summary, button, agree] = [at('<p class="guarantee">'), at('<div class="quotes"'), at("<button>Continue to card</button>"), at('<p class="agree">')];
+    const [guarantee, summary, button, agree] = [at('<p class="guarantee">'), at('<div class="quotes"'), at("<button>Continue to card"), at('<p class="agree">')];
     expect(guarantee).toBeGreaterThan(at('<fieldset class="plans">'));
     // One price summary in one fixed place, right above the button; only the terms line sits under it.
     expect([guarantee < summary, summary < button, button < agree]).toEqual([true, true, true]);
@@ -89,8 +90,36 @@ describe("public page system", () => {
     // CSS picks the one summary that matches the checked plan and switch: no script needed.
     expect(page).toContain('.publicform:has(#plan-team:checked):has(#unlimited:checked) .quote[data-plan="team+unlimited"]{display:grid}');
     expect(page).not.toContain("Bigger shop");
-    // Each plan card's price follows the switch too, so a $149.99 card never sits beside a $224.99 total (walk 11-26).
-    expect(page).toContain('<span class="price"><span class="std">$149.99</span><span class="unl">$224.99</span><small>/mo</small></span>');
+    // Each plan card's price follows the switch too, so a $149.99 card never sits beside a $224.99 total (walk 11-26),
+    // and shows what they pay today, the same number as the summary (walk 11-30).
+    expect(page).toContain('<span class="price"><span class="std"><span class="now"><b>$74.99</b><s><span class="vh">Regular price </span>$149.99</s></span><small>then $149.99/mo</small></span><span class="unl"><span class="now"><b>$112.49</b><s><span class="vh">Regular price </span>$224.99</s></span><small>then $224.99/mo</small></span></span>');
+  });
+
+  it("walk 11-30: each plan card, the summary and the button all show the same price for today, Stripe's (priceQuote)", () => {
+    const unlimited = (planCents: number, addOnCents: number) => ({ addOnCents, priceCents: planCents + addOnCents, firstMonthCents: firstMonthCents(planCents + addOnCents, 50), fairUseCalls: 180, priceId: null });
+    const solo = { id: "solo", label: "Solo", priceCents: 4_999, firstMonthCents: 2_499, includedCalls: 60, blurb: "", who: "One person", chargeNote: "Today: $24.99.", unlimited: unlimited(4_999, 5_000) };
+    const team = { ...solo, id: "team", label: "Team", priceCents: DEFAULT_PLANS.team.priceCents, firstMonthCents: firstMonthCents(DEFAULT_PLANS.team.priceCents, 50), includedCalls: 250, who: "About 5 people", unlimited: unlimited(DEFAULT_PLANS.team.priceCents, 7_500) };
+    const page = renderOwnerSignup("", {}, { plans: [solo, team], chargeNote: solo.chargeNote, verified: { email: "owner@synthetic.example", provider: "google" } });
+    const now = new Date();
+    for (const plan of [solo, team]) {
+      for (const on of [false, true]) {
+        const quote = priceQuote({ plan, unlimited: on, now });
+        const today = `$${(quote.todayCents / 100).toFixed(2)}`;
+        const monthly = `$${(quote.monthlyCents / 100).toFixed(2)}`;
+        const key = `${plan.id}${on ? "+unlimited" : ""}`;
+        // The card, the summary line and the button's words for this plan and switch.
+        expect(page).toContain(`<span class="${on ? "unl" : "std"}"><span class="now"><b>${today}</b><s><span class="vh">Regular price </span>${monthly}</s></span><small>then ${monthly}/mo</small></span>`);
+        expect(page).toContain(`<div class="quote" data-plan="${key}"><span class="qlabel">Today · First month half off</span><span class="qbig"><b>${today}</b>`);
+        expect(page).toContain(`<span class="btnprice" data-plan="${key}"> · ${today} today</span>`);
+      }
+    }
+    expect(page).toContain('<button>Continue to card<span class="btnprice" data-plan="solo"> · $24.99 today</span>');
+    // CSS shows the button's price for the checked plan and switch, the same rule as the summary (no script).
+    expect(page).toContain('.publicform:has(#plan-team:checked):has(#unlimited:checked) .btnprice[data-plan="team+unlimited"]{display:inline}');
+    expect(page).toContain('.publicform:has(#plan-solo:checked):not(:has(#unlimited:checked)) .btnprice[data-plan="solo"]{display:inline}');
+    // The SMS opt-in is untouched.
+    expect(page).toContain(SMS_OPT_IN_LABEL);
+    expect(page).toContain(SMS_OPT_IN_DISCLOSURE);
   });
 
   it("signup and sign-in carry the Call Otto wordmark, not plain text", () => {
@@ -147,9 +176,10 @@ describe("public page system", () => {
 describe("signup errors", () => {
   let server: Server;
   let baseUrl: string;
+  let store: InMemoryStore;
 
   beforeEach(async () => {
-    const store = new InMemoryStore();
+    store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "http://127.0.0.1:8787" });
     server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-01-15T08:00:00.000Z") }, integrations: { Demo: true }, logger: () => undefined }));
@@ -209,11 +239,39 @@ describe("signup errors", () => {
 
   it("asks for a mobile number when the text box is checked without one", async () => {
     const page = await (await signup({ businessName: "Synthetic Air", email: "owner@synthetic.example", password: "long-password-for-tests", ownerSmsConsent: "yes" })).text();
-    expect(page).toContain('<span class="fielderror" id="signup-phone-error">Add your mobile number to get texts.</span>');
+    expect(page).toContain(`<span class="fielderror" id="signup-phone-error">${SIGNUP_PHONE_MISSING}</span>`);
+  });
+
+  it("walk 11-30: the shop screen with no mobile (Enter pressed too soon) makes no account and starts no checkout", async () => {
+    const { cookie, email } = await startSignup(baseUrl);
+    for (const phone of ["", "   "]) {
+      const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", phone, timezone: "America/New_York" }) });
+      expect(response.status).toBe(400);
+      const page = await response.text();
+      // The error sits under the field, the summary links to it, focus starts there, and the shop name stays.
+      expect(page).toContain(`<span class="fielderror" id="signup-phone-error">${SIGNUP_PHONE_MISSING}</span>`);
+      expect(page).toContain(`<div class="formerror" role="alert" id="signup-error"><p><a href="#signup-phone">${SIGNUP_PHONE_MISSING}</a></p></div>`);
+      expect(page).toMatch(/<input name="phone" id="signup-phone" [^>]*aria-invalid="true" autofocus>/);
+      expect(page).toContain('value="Synthetic Air"');
+      expect(response.headers.get("location")).toBeNull();
+    }
+    expect(await store.getOwnerAccountByEmail(email)).toBeNull();
+    // With a mobile, the same sign-up goes through.
+    const good = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", phone: "(555) 555-0123" }) });
+    expect(good.status).toBe(303);
+    const account = (await store.getOwnerAccountByEmail(email))!;
+    expect(await store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")).toBe("+15555550123");
+  });
+
+  it("walk 11-30: an old one-piece post (email, password, shop) with no mobile makes no account either", async () => {
+    const response = await signup({ businessName: "Synthetic Air", email: "onepiece@synthetic.example", password: "long-password-for-tests" });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain(`<span class="fielderror" id="signup-phone-error">${SIGNUP_PHONE_MISSING}</span>`);
+    expect(await store.getOwnerAccountByEmail("onepiece@synthetic.example")).toBeNull();
   });
 
   it("an email that already has an account says so on the account screen, before any shop questions", async () => {
-    expect((await signup({ businessName: "Synthetic Air", email: "first@synthetic.example", password: "long-password-for-tests" })).status).toBe(303);
+    expect((await signup({ phone: "5555550123", businessName: "Synthetic Air", email: "first@synthetic.example", password: "long-password-for-tests" })).status).toBe(303);
     const again = await signup({ step: "account", email: "first@synthetic.example", password: "another-password" });
     expect(again.status).toBe(409);
     const page = await again.text();
@@ -222,7 +280,7 @@ describe("signup errors", () => {
   });
 
   it("an email that already has an account says so under the email field", async () => {
-    const fields = { businessName: "Synthetic Air", email: "taken@synthetic.example", password: "long-password-for-tests", trade: "hvac" };
+    const fields = { phone: "5555550123", businessName: "Synthetic Air", email: "taken@synthetic.example", password: "long-password-for-tests", trade: "hvac" };
     expect((await signup(fields)).status).toBe(303);
     const again = await signup(fields);
     expect(again.status).toBe(409);

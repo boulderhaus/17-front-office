@@ -82,7 +82,7 @@ describe("Google Calendar connect flow", () => {
   });
 
   async function signUp(): Promise<{ cookie: string; tenantId: string }> {
-    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "owner@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "owner@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
     const account = await store.getOwnerAccountByEmail("owner@synthetic.example");
     return { cookie, tenantId: account!.tenantId };

@@ -175,7 +175,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
         <CardContent className="grid gap-4 pt-2">
-          {plans.length > 0 && <PlanCards plans={plans} picked={picked} onPick={setPicked} />}
+          {plans.length > 0 && <PlanCards plans={plans} picked={picked} onPick={setPicked} today={{ unlimited }} />}
           {plan && !withUnlimited && <p className="-mt-1 pl-1 text-[14px] text-muted-foreground">Extra calls {perCall(plan.overageCentsPerCall)} each.</p>}
           {plan?.unlimited && <UnlimitedAddOn id="card-unlimited" plan={plan} checked={unlimited} onCheckedChange={setUnlimited} />}
           <ul className="grid gap-1.5 text-[15px]">
@@ -210,9 +210,8 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}
-      {/* Never a dead end: look around first, or leave. */}
+      {/* Never a dead end: leave. The app itself opens once the card is in (walk 11-30). */}
       <nav aria-label="Leave setup" className="flex flex-wrap items-center gap-x-6 px-1">
-        <Link to="/app" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Not now</Link>
         <a href="/logout" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Sign out</a>
       </nav>
     </>

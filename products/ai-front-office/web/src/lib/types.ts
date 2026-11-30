@@ -299,9 +299,12 @@ export interface ApiSettings {
 
 /** The card on file and past bills (GET /api/app/billing/details). cardChange: how "Change card" opens. */
 export interface BillingDetails {
-  card: { brand: string; last4: string; expMonth: number; expYear: number } | null
+  /** brand "link": a Stripe Link wallet (no card number; email names it). */
+  card: { brand: string; last4: string; expMonth: number; expYear: number; email?: string } | null
   invoices: Array<{ id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; pdfUrl: string | null }>
   cardChange: "embedded" | "hosted" | null
+  /** Stripe refused a card read: the card is unknown, not missing. */
+  cardUnknown?: boolean
 }
 /** Where a card change opens (POST /api/app/billing/card). */
 export type CardChangeStart = { mode: "embedded"; clientSecret: string; publishableKey: string; uiMode: "embedded" | "embedded_page" } | { mode: "hosted"; url: string }

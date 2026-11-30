@@ -24,17 +24,29 @@ export function monthlyOf(plan: ApiPlan, unlimited: boolean): number {
  * Solo, Team and Fleet, all in plain view: price, answered calls a month and about how many people.
  * A radio group of real buttons; the picked card has the dark border.
  */
-export function PlanCards({ plans, picked, onPick, currentId, disabled, columns = false }: { plans: ApiPlan[]; picked: PlanId; onPick: (id: PlanId) => void; currentId?: PlanId; disabled?: boolean; columns?: boolean }) {
+/**
+ * today: the card step (walk 11-30). Each card shows what is charged today (Stripe's quote, Unlimited included when
+ * it's on), the regular price struck and "then $X/mo", the same number as the summary and the Pay button.
+ */
+export function PlanCards({ plans, picked, onPick, currentId, disabled, columns = false, today }: { plans: ApiPlan[]; picked: PlanId; onPick: (id: PlanId) => void; currentId?: PlanId; disabled?: boolean; columns?: boolean; today?: { unlimited: boolean } }) {
   return (
     <div className={cn("grid gap-2.5", columns && "lg:grid-cols-3")} role="radiogroup" aria-label="Plans">
       {plans.map((plan) => {
         const on = picked === plan.id
-        const price = <span className="tabular text-[18px] font-semibold whitespace-nowrap">{money(plan.priceCents)}<small className="text-[13px] font-medium text-muted-foreground">/mo</small></span>
+        const quote = today ? (today.unlimited && plan.unlimited ? plan.unlimited.quote : plan.quote) : null
+        const price = quote && quote.todayCents > 0
+          ? (
+            <span className="grid justify-items-end text-right">
+              <span className="flex items-baseline gap-1.5 whitespace-nowrap"><span className="tabular text-[18px] font-semibold">{money(quote.todayCents)}</span>{quote.strikeCents ? <s className="tabular text-[14px] text-muted-foreground"><span className="sr-only">Regular price </span>{money(quote.strikeCents)}</s> : null}</span>
+              {quote.todayCents < quote.monthlyCents && <small className="tabular text-[13px] font-medium whitespace-nowrap text-muted-foreground">then {money(quote.monthlyCents)}/mo</small>}
+            </span>
+          )
+          : <span className="tabular text-[18px] font-semibold whitespace-nowrap">{money(plan.priceCents)}<small className="text-[13px] font-medium text-muted-foreground">/mo</small></span>
         return (
           <button key={plan.id} type="button" role="radio" aria-checked={on} disabled={disabled} onClick={() => onPick(plan.id)}
             className={cn("grid min-h-11 content-start gap-1 rounded-xl border-2 bg-card px-4 py-3 text-left transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
               on ? "border-brand-ink shadow-[0_2px_0_rgba(11,37,69,.18)]" : "border-border hover:border-brand-ink/40")}>
-            <span className="flex items-center justify-between gap-3">
+            <span className={cn("flex justify-between gap-3", today ? "items-start" : "items-center")}>
               <span className="flex items-center gap-2.5">
                 <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-full border-2", on ? "border-brand-ink" : "border-brand-ink/30")}>{on && <span className="size-2.5 rounded-full bg-brand-ink" />}</span>
                 <strong className="text-[17px] font-semibold">{plan.label}</strong>
