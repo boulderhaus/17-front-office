@@ -141,7 +141,21 @@ describe("owner texts, exactly as they read", () => {
     expect(update("Wants to talk to her insurance first")).toBe("Otto: Claire's call ended - wants to talk to her insurance first");
   });
 
-  it("a placeholder is not a name: \"Unknown caller\", \"Caller\" and \"Not provided\" read as no name (review)", () => {
+  it("an ask told about the caller keeps the rest of what was said with it (Codex review)", () => {
+    const asked = { ...fields, callerName: "Claire", address: null, humanRequested: true };
+    const line2 = (problemDescription: string, callerQuote?: string) => ownerCallSms({ call: { fields: { ...asked, problemDescription }, emergency: null }, ...(callerQuote ? { callerQuote } : {}), link: LINK }).split("\n")[1];
+    expect(line2("Caller wants to talk to the owner and has no hot water")).toBe("Has no hot water");
+    expect(line2("Caller wants to speak with the owner to schedule a repair")).toBe("To schedule a repair");
+    expect(line2("No hot water and caller wants to talk to the owner")).toBe("No hot water");
+    expect(line2("Caller wants to talk to the owner please")).toBe("");
+    // The caller's own words are still quoted when nothing else is known.
+    expect(line2("I want to talk to Brock")).toBe('"I want to talk to Brock"');
+    const told = ownerCallSms({ call: { fields: { ...asked, problemDescription: "" }, emergency: null }, callerQuote: "Can I talk to the owner?", link: LINK });
+    const news = ownerCallNews({ call: { fields: { ...asked, problemDescription: "Caller wants to talk to the owner and has no hot water" }, emergency: null }, told })!;
+    expect(ownerCallUpdateSms({ call: { fields: asked }, news, toldKind: "owner", link: LINK }).split("\n")[0]).toBe("Otto: Claire's call ended - has no hot water");
+  });
+
+  it("a placeholder is not a name:\"Unknown caller\", \"Caller\" and \"Not provided\" read as no name (review)", () => {
     const placeholders = ["Unknown caller", "Caller", "Not provided", "unknown", "UNKNOWN", "N/A", "n/a", "NA", "None", "Anonymous", "No name", "no name given", "Name not provided", "Not given", "The caller", "Customer", "Unknown name", "Private caller", "Blocked", "Restricted", "-", "?", "null", "undefined", "Unknown Caller.", "Unknown caller 941-555-0123"];
     for (const callerName of placeholders) {
       expect(callerFirstName(callerName), callerName).toBeNull();

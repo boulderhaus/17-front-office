@@ -335,17 +335,33 @@ function askLine(problem: string, callerQuote: string | null | undefined): strin
   if (rest) return clean(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`, 50) || null;
   // Only the caller's own words go in quotes: an ask told about them ("Caller wants to talk to someone") just repeats
   // the headline.
-  const words = quote || (clauses(problem).some((part) => asksForSomeone(part) && !isExplicitHumanRequest(part)) ? "" : problem);
+  const words = quote || (clauses(problem).some((part) => askForSomeone(part)?.firstPerson === false) ? "" : problem);
   const said = clip(withoutPhoneNumbers(gsm7(words)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
   return said ? `"${said}"` : null;
 }
 
-/** The ask for a person, told about the caller: "Caller wants to speak with the owner", "She asked to talk to Brock". */
-function asksForSomeone(part: string): boolean {
-  const who = /\b(?:wants?|wanted|would like|'d like|asked|asks|asking|requested|requests|needs?)\s+to\s+(?:speak|talk)\s+(?:with|to)\s+(?:(?:a|an|the|your|some)\s+)?(\S+)/i.exec(part)?.[1];
-  // A person ("the owner", "someone") or a name ("Brock"); never "her insurance".
-  return Boolean(who && (/^(?:owner|manager|boss|someone|somebody|anyone|anybody|human|person|real|live|representative|operator|technician|tech)\b/i.test(who) || /^[A-Z][a-z]/.test(who)));
+/**
+ * The ask for a person in a part of a problem, told about the caller or in their words: "Caller wants to speak with the
+ * owner", "She asked to talk to Brock", "I want to talk to the owner". The person is a person ("the owner",
+ * "someone") or a name ("Brock"), never "her insurance". What the part says before the ask (less who asked) and after
+ * it, and whether the caller said it themselves ("I", "we"); null when the part asks for no one.
+ */
+function askForSomeone(part: string): { before: string; after: string; firstPerson: boolean } | null {
+  const ask = /\b(?:wants?|wanted|would\s+like|'d\s+like|asked|asks|asking|requested|requests|needs?)\s+to\s+(?:speak|talk)\s+(?:with|to)\s+(?:(?:a|an|the|your|some)\s+)?(\S+(?:\s+(?:person|human|else))?)/i.exec(part);
+  const who = ask?.[1];
+  if (!ask || !who || !(/^(?:owner|manager|boss|someone|somebody|anyone|anybody|human|person|real|live|representative|operator)\b/i.test(who) || /^[A-Z][a-z]/.test(who))) return null;
+  const lead = part.slice(0, ask.index);
+  const subject = /(?:^|\s)(?:(?:the|a)\s+)?(?:caller|customer|client|homeowner|tenant|i|we|he|she|they)\s*$/i.exec(lead) ?? /(?:^|\s)[A-Z][a-z]+\s*$/.exec(lead);
+  return { before: subject ? lead.slice(0, subject.index) : lead, after: part.slice(ask.index + ask[0].length), firstPerson: /(?:^|\s)(?:i|we)\s*$/i.test(lead) };
 }
+
+/** A piece without the joining words at its ends: " and has no hot water" is "has no hot water". */
+function withoutJoins(piece: string): string {
+  return piece.replace(/^[\s,;:-]*(?:(?:and|but|so|then|also|plus)\b[\s,;:-]*)?/i, "").replace(/[\s,;:-]*(?:\b(?:and|but|so|then|also|plus))?[\s,;:-]*$/i, "").trim();
+}
+
+/** What is left of an ask that says nothing: "please", "right now", "today". */
+const FILLER = /^(?:please|now|right now|right away|asap|again|directly|personally|first|back|soon|today|immediately|else)(?: please)?$/;
 
 /** A problem's parts: its sentences and the pieces between commas. */
 function clauses(text: string): string[] {
@@ -366,7 +382,10 @@ function beyondTheAsk(problem: string, quotes: readonly string[]): string {
   const parts = clauses(problem);
   const kept = parts.flatMap((part) => {
     if (said.has(plainWords(part)) || GREETING.test(plainWords(part))) return [];
-    if (!isExplicitHumanRequest(part) && !asksForSomeone(part)) return [part];
+    // "Caller wants to talk to the owner and has no hot water": the ask and who asked go, the rest stays.
+    const ask = askForSomeone(part);
+    if (ask) return [ask.before, ask.after].map(withoutJoins).filter((piece) => piece && !FILLER.test(plainWords(piece)));
+    if (!isExplicitHumanRequest(part)) return [part];
     // "Can I talk to the owner about a leaking water heater": the ask goes, what it's about stays.
     const about = /\b(?:about|regarding|because|since)\s+\S.*$/i.exec(part)?.[0];
     return about ? [about] : [];
