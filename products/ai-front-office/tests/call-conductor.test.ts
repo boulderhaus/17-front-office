@@ -57,7 +57,8 @@ describe("call plan", () => {
     expect(buildCallPlan(shop()).find((step) => step.id === "question_1")?.question).toBe(PETS);
     expect(buildCallPlan(shop({ callSteps: { askAddress: false } })).map((step) => step.id)).toEqual(["name", "callback", "question_1", "times", "recap"]);
     expect(buildCallPlan(shop({ callSteps: { offerTimes: false } })).map((step) => step.id)).toEqual(["name", "callback", "address", "area", "question_1", "recap"]);
-    expect(buildCallPlan(shop(), "emergency").map((step) => step.id)).toEqual(["safety", "name", "callback", "address"]);
+    expect(buildCallPlan(shop(), "emergency", undefined, { lifeSafety: true }).map((step) => step.id)).toEqual(["safety", "name", "callback", "address"]);
+    expect(buildCallPlan(shop(), "emergency").map((step) => step.id)).toEqual(["name", "callback", "address"]);
     expect(buildCallPlan(shop(), "human").map((step) => step.id)).toEqual(["name", "callback"]);
   });
 
@@ -70,7 +71,7 @@ describe("call plan", () => {
     expect(stepAskedBy(plan, "So that's Sam at 100 Main Street, a dripping faucet. Anything else?")).toBe("recap");
     expect(stepAskedBy(plan, "Got it, thanks.")).toBeNull();
     expect(stepsReportedBy(plan, "Good news, 100 Main Street is in our service area.")).toEqual(["area"]);
-    expect(stepsReportedBy(buildCallPlan(shop(), "emergency"), "Please leave the house now and call 911.")).toEqual(["safety"]);
+    expect(stepsReportedBy(buildCallPlan(shop(), "emergency", undefined, { lifeSafety: true }), "Please leave the house now and call 911.")).toEqual(["safety"]);
     expect(callerIsDone("No, that's all.")).toBe(true);
     expect(callerIsDone("Nope, thanks, bye.")).toBe(true);
     expect(callerIsDone("Yes, how much is the visit?")).toBe(false);
@@ -292,3 +293,41 @@ describe("tools and transcript", () => {
     expect(call?.fields.extraAnswers).toEqual([{ question: PETS, answer: "One small dog." }]);
   });
 });
+
+describe("review fixes", () => {
+  it("an urgent repair alerts the owner without the evacuation line; gas after 'nothing else' goes back to safety, never a hang-up", async () => {
+    const urgent = new CallPlanTracker(shop({ emergencyKeywords: ["no heat"] }));
+    urgent.onCaller("We have no heat and it's freezing.");
+    if (urgent.mode === "emergency") expect(urgent.plan.some((step) => step.id === "safety")).toBe(urgent.lifeSafety);
+
+    const { conductor, scheduler, messenger, say } = conductorFor(shop({ customQuestions: [], callSteps: { askAddress: false, offerTimes: false } }));
+    await say("assistant", "Can I get your name?");
+    await say("user", "Sam.");
+    await say("assistant", "Is the number you're calling from the best callback number?");
+    await say("user", "Yes.");
+    await say("assistant", "So Sam, the owner will call you back. Anything else?");
+    await say("user", "No, but now I smell gas in the kitchen.");
+    expect(conductor.phase).toBe("intake");
+    expect(conductor.tracker.mode).toBe("emergency");
+    expect(messenger.last("system")!.content).toContain("call 911");
+    await scheduler.advance(CLOSING_MS + HANGUP_AFTER_GOODBYE_MS);
+    expect(messenger.last("hangup")).toBeUndefined();
+  });
+
+  it("a plan step captured before the record showed an emergency is never sent", async () => {
+    const scheduler = new ManualScheduler();
+    const messenger = new RecordingMessenger();
+    const conductor = new CallConductor({
+      callControlId: "v3:lab", tenantId: "shop_conductor", config: shop(), messenger, scheduler,
+      loadFacts: async () => ({ call: { id: "c1", fields: { ...createEmptyFields(), callerName: "Sam" }, emergency: { emergency: true, severity: "life_safety" } as never, billingDisposition: "billable" as never }, toolEvents: [], booked: false }),
+    });
+    conductor.onItem({ role: "assistant", text: "Do you have pets?" });
+    await flush(); await flush();
+    expect(messenger.last("system")!.content).not.toContain("schedule");
+    expect(messenger.last("system")!.content).toContain("call 911");
+  });
+});
+
+function createEmptyFields() {
+  return { callerName: null, companyName: null, callbackNumber: null, address: null, serviceCategory: null, serviceCategoryConfidence: 0, problemDescription: "", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0 };
+}

@@ -43,12 +43,14 @@ export const ADDRESS_QUESTION = "What's the address where you need the service?"
 export const EMERGENCY_ADDRESS_QUESTION = "What's the address where you are?";
 
 /** The plan for this shop's call, in order. */
-export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "customQuestions">, mode: PlanMode = "normal", questions?: readonly string[]): PlanStep[] {
+export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "customQuestions">, mode: PlanMode = "normal", questions?: readonly string[], options: { lifeSafety?: boolean } = {}): PlanStep[] {
   const steps = callSteps(config);
   const ask = (id: PlanStepId, question: string): PlanStep => ({ id, kind: "ask", question, action: `ask: "${question}"` });
   if (mode === "emergency") {
+    // The leave-and-call-911 line only for a life-safety report (gas, smoke, carbon monoxide, fire); an urgent
+    // repair ("no heat" on a shop's own list) alerts the owner but needs no evacuation.
     return [
-      { id: "safety", kind: "say", action: "tell the caller to leave the building now and call 911 or the gas utility from outside" },
+      ...(options.lifeSafety ? [{ id: "safety" as const, kind: "say" as const, action: "tell the caller to leave the building now and call 911 or the gas utility from outside" }] : []),
       ask("name", NAME_QUESTION),
       ask("callback", CALLBACK_QUESTION),
       ask("address", EMERGENCY_ADDRESS_QUESTION),
@@ -125,6 +127,8 @@ export interface CallFacts {
   fields?: Partial<Pick<CallRecord["fields"], "callerName" | "callbackNumber" | "address" | "extraAnswers" | "humanRequested">> | undefined;
   toolEvents?: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">> | undefined;
   emergency?: boolean | undefined;
+  /** The emergency is a life-safety one (gas, smoke, carbon monoxide, fire). */
+  lifeSafety?: boolean | undefined;
   booked?: boolean | undefined;
 }
 
@@ -135,6 +139,8 @@ export interface CallFacts {
  */
 export class CallPlanTracker {
   mode: PlanMode = "normal";
+  /** In an emergency: a life-safety one (the plan starts with the leave-and-call-911 line). */
+  lifeSafety = false;
   plan: PlanStep[];
   readonly done = new Set<PlanStepId>();
   /** The step the voice asked last and the caller has not yet answered. */
@@ -160,12 +166,14 @@ export class CallPlanTracker {
   onCaller(text: string): void {
     const said = text.trim();
     if (!said) return;
-    if (this.mode === "normal" && triageEmergency(said, this.config).emergency) this.switchMode("emergency");
+    const decision = triageEmergency(said, this.config);
+    if (decision.emergency) this.switchMode("emergency", decision.severity === "life_safety");
     else if (this.mode === "normal" && isExplicitHumanRequest(said)) this.switchMode("human");
     if (!this.asked) return;
     if (this.asked === "recap") {
-      this.done.add("recap");
+      // "Anything else?" answered with more (a question, a new detail): the recap comes round again after it.
       this.callerDone = callerIsDone(said);
+      if (this.callerDone) this.done.add("recap");
       this.asked = null;
       return;
     }
@@ -182,13 +190,13 @@ export class CallPlanTracker {
     if (tool === "check_service_area") this.done.add("area");
     if (tool === "check_availability" && body.status !== "invalid_window" && this.plan.some((step) => step.id === "times") && !this.done.has("times")) this.asked = "times";
     if (tool === "book_slot") this.done.add("times");
-    if ((tool === "triage_call" || tool === "save_intake") && body.emergency === true) this.switchMode("emergency");
+    if ((tool === "triage_call" || tool === "save_intake") && body.emergency === true) this.switchMode("emergency", body.severity === "life_safety");
     if (tool === "request_human" && this.mode === "normal") this.switchMode("human");
   }
 
   /** What the server's own record says is done. */
   applyFacts(facts: CallFacts): void {
-    if (facts.emergency) this.switchMode("emergency");
+    if (facts.emergency) this.switchMode("emergency", facts.lifeSafety === true);
     if (facts.fields?.humanRequested && this.mode === "normal") this.switchMode("human");
     const fields = facts.fields ?? {};
     if (fields.callerName?.trim()) this.done.add("name");
@@ -221,15 +229,19 @@ export class CallPlanTracker {
     return this.mode === "emergency" ? EMERGENCY_CLOSING_LINE : CLOSING_LINE;
   }
 
-  private switchMode(mode: PlanMode): void {
-    if (this.mode === mode || this.mode === "emergency") return;
+  private switchMode(mode: PlanMode, lifeSafety = false): void {
+    // An emergency only ever escalates: urgent can become life-safety, never the other way, and never back to normal.
+    if (this.mode === "emergency" && (mode !== "emergency" || this.lifeSafety || !lifeSafety)) return;
+    if (this.mode === mode && mode !== "emergency") return;
     this.mode = mode;
+    if (mode === "emergency") this.lifeSafety = lifeSafety;
     const done = new Set(this.done);
-    this.plan = buildCallPlan(this.config, mode, this.#questions);
+    this.plan = buildCallPlan(this.config, mode, this.#questions, { lifeSafety: this.lifeSafety });
     // Name, number and address carry over; the rest of the normal plan no longer applies.
     this.done.clear();
     for (const id of done) if (this.plan.some((step) => step.id === id)) this.done.add(id);
     if (this.asked && !this.plan.some((step) => step.id === this.asked)) this.asked = null;
+    if (mode === "emergency") this.callerDone = false;
   }
 }
 

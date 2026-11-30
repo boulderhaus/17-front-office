@@ -133,9 +133,18 @@ export class CallConductor {
       this.#silentNudges = 0;
       const wasRecap = this.tracker.asked === "recap";
       const mode = this.tracker.mode;
+      const lifeSafety = this.tracker.lifeSafety;
       this.tracker.onCaller(text);
-      if (this.tracker.mode !== mode) this.#log("conductor_mode", { mode: this.tracker.mode });
-      if (this.tracker.mode === "emergency" && mode !== "emergency") void this.#steer(this.tracker.next(), "emergency");
+      if (this.tracker.mode !== mode || this.tracker.lifeSafety !== lifeSafety) {
+        this.#log("conductor_mode", { mode: this.tracker.mode, lifeSafety: this.tracker.lifeSafety });
+        if (this.tracker.mode === "emergency") {
+          // Danger reported, even after "nothing else" or a goodbye: back to the safety plan, never a hang-up.
+          if (this.#phase === "closing" || this.#phase === "goodbye") { this.#phase = "intake"; this.#goodbyeSaid = false; }
+          void this.#steer(this.tracker.next(), "emergency");
+          this.#arm(STALL_MS, "after_caller");
+          return;
+        }
+      }
       if (this.#phase === "closing") { this.#arm(CLOSING_MS, "closing"); return; }
       if (this.#phase === "goodbye" && this.#goodbyeSaid) { this.#arm(2_500, "caller_after_goodbye"); return; }
       if (wasRecap && this.tracker.callerDone && this.#phase === "intake") {
@@ -174,7 +183,7 @@ export class CallConductor {
   async #steer(next: PlanStep | null, why: string, when: "after_answer" | "after_result" = "after_answer"): Promise<void> {
     await this.#applyFacts();
     // Facts may have moved the plan on (the backend saved the address): name the step that is really next.
-    const step = next && this.tracker.done.has(next.id) ? this.tracker.next() : next;
+    const step = next && (this.tracker.done.has(next.id) || !this.tracker.plan.some((item) => item.id === next.id)) ? this.tracker.next() : next;
     const note = step || this.tracker.asked === "recap" ? steeringNote(step, this.tracker.closingLine(), when) : null;
     if (!note || note === this.#lastSteer || this.#phase !== "intake") return;
     this.#lastSteer = note;
@@ -201,6 +210,9 @@ export class CallConductor {
     }
     if (this.#nudges >= MAX_NUDGES) return;
     await this.#applyFacts();
+    // The call may have ended, been handed over, or moved on while its record was read.
+    const phase = this.#phase as Phase;
+    if (phase === "passive" || phase === "ended" || phase === "goodbye" || this.#toolsInFlight > 0 || this.#timer !== null) return;
     if (this.#phase === "closing" || this.#silentNudges >= MAX_SILENT_NUDGES) {
       const line = this.#phase === "closing" ? this.tracker.closingLine() : IDLE_CLOSING_LINE;
       this.#phase = "goodbye";
@@ -231,6 +243,7 @@ export class CallConductor {
         fields: facts.call?.fields,
         toolEvents: facts.toolEvents,
         emergency: facts.call?.emergency?.emergency === true,
+        lifeSafety: facts.call?.emergency?.severity === "life_safety",
         booked: facts.booked,
       });
       if (facts.call?.billingDisposition === "spam_excluded") this.#become("passive");

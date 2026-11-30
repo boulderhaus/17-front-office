@@ -41,9 +41,14 @@ export function attachConversationEvents(server: Server, dependencies: Conversat
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   const expected = Buffer.from(conversationEventsToken(dependencies.secret));
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
-    const token = Buffer.from(url.searchParams.get("token") ?? "");
-    if (url.pathname !== CONVERSATION_EVENTS_PATH || token.length !== expected.length || !timingSafeEqual(token, expected)) {
+    let url: URL | null = null;
+    try {
+      url = new URL(request.url ?? "/", "http://localhost");
+    } catch {
+      url = null;
+    }
+    const token = Buffer.from(url?.searchParams.get("token") ?? "");
+    if (!url || url.pathname !== CONVERSATION_EVENTS_PATH || token.length !== expected.length || !timingSafeEqual(token, expected)) {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
