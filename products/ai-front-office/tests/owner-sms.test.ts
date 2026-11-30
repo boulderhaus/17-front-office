@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
+import { TelnyxSmsAdapter } from "../src/adapters/telnyx.js";
 import { ownerCallLink } from "../src/application/call-links.js";
 import { CallService } from "../src/application/call-service.js";
 import { ownerCallEmail, ownerCallPushMessage } from "../src/application/owner-alerts.js";
@@ -218,6 +219,34 @@ describe("owner texts, exactly as they read", () => {
     const text = ownerCallSms({ call: { fields: said, emergency: null }, link: LINK });
     expect(text.split("\n").slice(0, 3)).toEqual(["Otto: New call - Maria", "Leak, call me at (number)", "Apt 2, call (number) at gate"]);
     expectSendable(text);
+  });
+
+  it("drops seven to nine digits in any grouping of spaces, dashes and dots, at write time and at send time (review: odd groupings got through)", async () => {
+    const shapes = ["555 01 23", "55 50 123", "5 55 0123", "12 34 567", "5555-0123", "9415 5501", "941 555 012", "5555.0123", "55-50-123", "941 55 501"];
+    for (const shape of shapes) {
+      expect(withoutPhoneNumbers(`Leak, call me at ${shape} please`), shape).toBe("Leak, call me at (number) please");
+      expect(withoutPhoneNumbers(shape), shape).toBe("(number)");
+    }
+    const text = ownerCallSms({ call: { fields: { ...fields, problemDescription: "Leak, call me at 555 01 23 please" }, emergency: null }, link: LINK });
+    expect(text.split("\n")[1]).toBe("Leak, call me at (number) please");
+    expectSendable(text);
+    // At send time: the one scrub every text passes (TelnyxSmsAdapter), whoever wrote the text.
+    const sent: string[] = [];
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      sent.push((JSON.parse(String(init!.body)) as { text: string }).text);
+      return new Response(JSON.stringify({ data: { id: `message-${sent.length}` } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const adapter = new TelnyxSmsAdapter({ apiKey: "synthetic-key", fromNumber: "+15555550199", founderFromNumber: "+15555550198", textingApproved: true, resolveDestination: async () => "+15555550100", keepLinks: ["https://callotto.co"], fetcher });
+    const at = "2026-11-30T12:00:00.000Z";
+    await adapter.send({ id: randomUUID(), tenantId: "demo", callId: null, channel: "sms", destinationRef: "owner-primary", body: `Otto: New call - Maria\nLeak, call 5555-0123 or 9415 5501\n\nCall back: ${LINK}`, priority: "normal", state: "pending", attempts: 2, nextAttemptAt: at, idempotencyKey: "k", providerReceipt: null, lastError: null, createdAt: at, sentAt: null });
+    expect(sent).toEqual([`Otto: New call - Maria\nLeak, call (number) or (number)\n\nCall back: ${LINK}`]);
+    // Still kept: street and suite numbers, prices and quotes, dates and times, ZIP and ZIP+4.
+    const kept = [
+      "2100 Main St", "Suite 300 2100 Main St", "1200 2100 34th St", "Unit 4500 2100 Main St", "PO Box 1200 34236", "41 Palm Ave, Sarasota, FL 34236-1234", "FL 34236",
+      "$450-1200", "quote was 450-1200", "$4500-12000", "quote was 4500-12000", "4500-12000 dollars", "$12500.00",
+      "11-30-2026", "11.30.2026", "2026-11-30", "11/30/2026 9:00 - 11:00", "9:00 - 11:00", "Booked 11/30 9:00", "$149.00 by 11-30-2026 at 10:30",
+    ];
+    for (const value of kept) expect(withoutPhoneNumbers(value), value).toBe(value);
   });
 
   it("writes times short, in the shop's timezone", () => {

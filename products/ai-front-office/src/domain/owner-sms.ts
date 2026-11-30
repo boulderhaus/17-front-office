@@ -15,12 +15,16 @@ import type { CallRecord } from "./models.js";
  *     "001 941 555 0123"), unless the run is plainly a date, a time window or a price ("11/30/2026 9:00 - 11:00");
  *   - eight or more after a "+": a phone number;
  *   - seven or more digits run together: a phone number (no street, suite or ZIP is that long);
- *   - seven as 3-4 ("555-0123", "555 0142"): a phone number, unless it is plainly an address (a unit before it, or a
- *     street after it: "Suite 300 - 2100 Main St", "300 2100 Broadway") or a price ("$450-1200", "quote was 450-1200");
+ *   - seven to nine in groups joined only by spaces, dashes and dots ("555-0123", "555 01 23", "5 55 0123",
+ *     "5555-0123", "9415 5501"), or seven as 3-4 with anything between: a phone number, unless it is plainly an address
+ *     (a unit before it, a street after it, a PO box and its ZIP, a ZIP+4: "Suite 300 - 2100 Main St",
+ *     "1200 2100 34th St", "34236-1234"), a price ("$450-1200", "quote was 4500-12000") or a date ("11-30-2026");
  *   - seven to nine said one digit at a time ("5 5 5 0 1 2 3"): a phone number.
  * A number broken over two or more lines is read as one run too.
  * What it leaves alone: street and suite numbers, ZIP codes and ZIP+4, prices, times, dates, and forwarding codes
  * like *73. Links under keepLinks (our own site) are left exactly as they are.
+ * Known gap: a number in letters gets through, as a vanity number ("1-800-FLOWERS", "941-555-HEAT") or spelled out
+ * ("five five five, oh one two three").
  */
 export function withoutPhoneNumbers(text: string, options: { keepLinks?: readonly string[] } = {}): string {
   const keep = (options.keepLinks ?? []).map((base) => base.replace(/\/+$/, "")).filter(Boolean);
@@ -78,15 +82,20 @@ function scrubRuns(text: string): string {
     if (groups.some((group) => group.length >= 7)) return "(number)";
     if (total >= 10 || (run.includes("+") && total >= 8)) return datesTimesAndPrices(run, before) || boxAndZip(run, before) ? run : "(number)";
     if (groups.every((group) => group.length === 1)) return "(number)";
-    if (total === 7 && groups.length === 2 && groups[0]!.length === 3 && groups[1]!.length === 4) {
-      if (UNIT_BEFORE.test(before) || STREET_AFTER.test(after) || PRICE_BEFORE.test(before) || PRICE_AFTER.test(after)) return run;
+    if (PHONE_JOINS.test(run) || (total === 7 && groups.length === 2 && groups[0]!.length === 3 && groups[1]!.length === 4)) {
+      if (UNIT_BEFORE.test(before) || STREET_AFTER.test(after) || boxAndZip(run, before) || ZIP_PLUS_4.test(run)) return run;
+      if (PRICE_BEFORE.test(before) || PRICE_AFTER.test(after) || datesTimesAndPrices(run, before)) return run;
       return "(number)";
     }
     return run;
   });
 }
 
-const DATE = String.raw`(?:(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?:/(?:\d{2}|(?:19|20)\d{2}))?|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))`;
+/** Groups of digits joined only by spaces, dashes and dots: how a phone number is written ("555 01 23", "5555-0123"). */
+const PHONE_JOINS = /^\d+(?:[\s.\-‐-―]+\d+)+$/u;
+const ZIP_PLUS_4 = /^\d{5}-\d{4}$/;
+
+const DATE = String.raw`(?:(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?:/(?:\d{2}|(?:19|20)\d{2}))?|(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])-(?:19|20)\d{2}|(?:0?[1-9]|1[0-2])\.(?:0?[1-9]|[12]\d|3[01])\.(?:19|20)\d{2}|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))`;
 const TIME = String.raw`(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?`;
 const PRICE = String.raw`\$\s?(?:\d{1,3}(?:,\d{3}){0,2}|\d{1,6})(?:\.\d{2})?`;
 const GAP = String.raw`[\s\-‐-―,.()]*`;
