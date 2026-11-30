@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { createHash, randomUUID } from "node:crypto";
-import { wordClipKey, type CalendarPort, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { wordClipKey, type CalendarPort, type CallLink, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type {
   AvailabilitySlot,
   BookingAttempt,
@@ -69,6 +69,7 @@ export class InMemoryStore implements Store {
   readonly toolCallCounts = new Map<string, { count: number; updatedAt: string }>();
   readonly toolResults = new Map<string, { result: string | null; claimedAt: string; createdAt: string }>();
   readonly wordClips = new Map<string, WordClip>();
+  readonly callLinks = new Map<string, CallLink>();
   readonly #mutex = new KeyedMutex();
 
   async ping(): Promise<void> {}
@@ -201,6 +202,7 @@ export class InMemoryStore implements Store {
     this.toolEvents.delete(callId);
     for (const [id, notification] of this.notifications) if (notification.callId === callId) this.notifications.delete(id);
     for (const [key, customer] of this.customers) if (customer.lastCallId === callId) this.customers.delete(key);
+    for (const [code, link] of this.callLinks) if (link.callId === callId) this.callLinks.delete(code);
     return true;
   }
 
@@ -232,6 +234,19 @@ export class InMemoryStore implements Store {
 
   async deleteWordClip(tenantId: string, term: string): Promise<boolean> {
     return this.wordClips.delete(`${tenantId}:${wordClipKey(term)}`);
+  }
+
+  async saveCallLink(link: CallLink): Promise<boolean> {
+    if (this.callLinks.has(link.code)) return false;
+    // Like the table's foreign key: a link only for a call that exists.
+    if (!this.calls.has(link.callId)) throw new Error("call_links: no such call");
+    this.callLinks.set(link.code, { ...link });
+    return true;
+  }
+
+  async getCallLink(code: string): Promise<CallLink | null> {
+    const link = this.callLinks.get(code);
+    return link ? { ...link } : null;
   }
 
   async markRetentionFailed(callId: string, at: string): Promise<void> {

@@ -71,7 +71,7 @@ describe("call outcomes", () => {
     expect(calendar.events).toHaveLength(0);
     expect((await new OutboxWorker(store, sender, clock).runOnce()).sent).toBe(2);
     expect(sender.sent[0]?.priority).toBe("high");
-    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT: /);
+    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT - /);
   });
 
   it("alerts on an emergency before confirmation or fee gates", async () => {
@@ -85,7 +85,7 @@ describe("call outcomes", () => {
     expect(result.status).toBe("pending");
     expect(calendar.events).toHaveLength(0);
     await new OutboxWorker(store, sender, clock).runOnce();
-    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT: /);
+    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT - /);
   });
 
   it("counts a direct booking only after read-back, complete evidence, and customer confirmation queue", async () => {
@@ -180,7 +180,7 @@ describe("call outcomes", () => {
     const result = await service.queueHumanHandoff({ tenantId: "demo", providerCallId: "human", fromNumber: "+15555550101", callerName: "Angry Caller", problemDescription: "I need a person now" });
     expect(result.transferAvailable).toBe(false);
     await new OutboxWorker(store, sender, clock).runOnce();
-    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT: caller asked for you\nNew call: /);
+    expect(sender.sent[0]?.body).toBe("Otto: URGENT - Angry wants you\n\"I need a person now\"\n\nCall back: https://front-office.example/admin/calls/" + (await store.getCallByProviderId("human"))!.id);
   });
 
   it("delivers a later urgent alert before an earlier routine alert", async () => {
@@ -189,7 +189,7 @@ describe("call outcomes", () => {
     await service.triageCall({ tenantId: "demo", providerCallId: "urgent-priority", fromNumber: "+15555550101", problemDescription: "No heat and an infant is in the house" });
     expect((await new OutboxWorker(store, sender, clock).runOnce(1)).sent).toBe(1);
     expect(sender.sent[0]?.priority).toBe("high");
-    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT: /);
+    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT - /);
   });
 
   it("does not book an address outside the configured service area", async () => {
@@ -372,13 +372,13 @@ describe("call outcomes", () => {
     await book("sms-failure", slot);
     const call = await service.finalize(summary("sms-failure", { requestedStart: slot, explicitSlotConfirmation: true }));
     sender.fail = true;
-    const worker = new OutboxWorker(store, sender, clock, { publicBaseUrl: "https://front-office.example", callbackLinkKey: "synthetic-callback-link-key-abcdefghijklmnop" });
+    const worker = new OutboxWorker(store, sender, clock, { publicBaseUrl: "https://front-office.example" });
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await worker.runOnce();
       clock.advance(301_000);
     }
     const alert = (await store.listNotifications(call.id)).find((item) => item.idempotencyKey.startsWith("customer-sms-failure:"));
-    expect(alert?.body).toMatch(/^Otto: \S+ didn't get our text\. Please call them back: https:\/\/front-office\.example\/(?:c\/[A-Za-z0-9_-]{44}[0-9a-z]+|admin\/calls\/[0-9a-f-]{36})$/);
+    expect(alert?.body).toMatch(/^Otto: \S+ didn't get our text\n\nCall them back: https:\/\/front-office\.example\/(?:c\/[0-9A-Za-z]{10}|admin\/calls\/[0-9a-f-]{36})$/);
   });
 
   async function start(providerCallId: string): Promise<void> {

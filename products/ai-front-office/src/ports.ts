@@ -35,6 +35,15 @@ export interface WordClip {
   createdAt: string;
 }
 
+/** A short call-back link from an owner text (/c/<code>): opens one call in one shop until it expires. */
+export interface CallLink {
+  code: string;
+  tenantId: string;
+  callId: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface Store {
   ping(): Promise<void>;
   withLock<T>(key: string, task: () => Promise<T>): Promise<T>;
@@ -161,6 +170,10 @@ export interface Store {
   getWordClip(tenantId: string, term: string): Promise<WordClip | null>;
   listWordClips(tenantId: string): Promise<Array<Omit<WordClip, "audio">>>;
   deleteWordClip(tenantId: string, term: string): Promise<boolean>;
+  /** Store a new short link. False when the code is already taken (the caller picks another). Deleted with its call. */
+  saveCallLink(link: CallLink): Promise<boolean>;
+  /** The link with this code, expired or not (the caller checks expiresAt), or null. */
+  getCallLink(code: string): Promise<CallLink | null>;
 }
 
 /** How a word is matched to its clip: no case, single spaces. */

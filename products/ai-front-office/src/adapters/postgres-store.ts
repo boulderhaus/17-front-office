@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
-import { PLATFORM_TENANT_ID, wordClipKey, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
 import { SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
@@ -363,6 +363,21 @@ export class PostgresStore implements Store {
   async deleteWordClip(tenantId: string, term: string): Promise<boolean> {
     const result = await this.#pool.query("DELETE FROM word_clips WHERE tenant_id=$1 AND term_key=$2", [tenantId, wordClipKey(term)]);
     return (result.rowCount ?? 0) > 0;
+  }
+
+  async saveCallLink(link: CallLink): Promise<boolean> {
+    const result = await this.#pool.query(
+      "INSERT INTO call_links(code,tenant_id,call_id,expires_at,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT (code) DO NOTHING RETURNING code",
+      [link.code, link.tenantId, link.callId, link.expiresAt, link.createdAt],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getCallLink(code: string): Promise<CallLink | null> {
+    const result = await this.#pool.query("SELECT code,tenant_id,call_id,expires_at,created_at FROM call_links WHERE code=$1", [code]);
+    const row = result.rows[0];
+    if (!row) return null;
+    return { code: String(row.code), tenantId: String(row.tenant_id), callId: String(row.call_id), expiresAt: new Date(row.expires_at).toISOString(), createdAt: new Date(row.created_at).toISOString() };
   }
 
   async markRetentionFailed(callId: string, at: string): Promise<void> {

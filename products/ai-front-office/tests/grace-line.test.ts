@@ -173,13 +173,14 @@ describe("billing grace line", () => {
       expect(sent[0]!.channel).toBe("sms");
       // Review 11-30: no phone number in the text (the campaign is registered without them), plain quotes, and a
       // link to the call-back page, where the Call button and what they said are.
-      expect(sent[0]!.body).toContain('Call Otto voicemail for Synthetic Heating: A caller said: "Hi, this is Pat. Our furnace stopped');
+      expect(sent[0]!.body).toMatch(/^Otto: New voicemail\n"Hi, this is Pat\. Our furnace stopped overnight and the house is cold\. Please call\.\.\."\n/);
       expect(sent[0]!.body).not.toMatch(/\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/);
       expect(sent[0]!.body).not.toMatch(/[“”‘’…]/);
-      expect(sent[0]!.body).toContain("Your Call Otto plan is paused; to stop forwarding");
-      expect(sent[0]!.body).toMatch(/Read it and call back: https:\/\/\S+\/c\/[A-Za-z0-9_-]{40,}$/);
+      expect(sent[0]!.body).toContain("\nPlan paused: update billing, or turn off call forwarding\n\n");
+      expect(sent[0]!.body).toMatch(/\n\nCall back: https:\/\/\S+\/c\/[0-9A-Za-z]{10}$/);
+      expect(sent[0]!.body.length + "\nReply STOP to opt out".length).toBeLessThanOrEqual(306);
       // The no-transcript fallback names no number either, and links to the same call.
-      expect(fallback[0]!.body).toMatch(/A caller left a message we couldn't transcribe\..* Call them back: https:\/\/\S+\/c\/\S+$/);
+      expect(fallback[0]!.body).toMatch(/^Otto: New voicemail\nWe couldn't transcribe it\nPlan paused: .*\n\nCall back: https:\/\/\S+\/c\/[0-9A-Za-z]{10}$/);
       expect(fallback[0]!.body).not.toMatch(/\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/);
       // The voicemail is one call the owner can open: the caller's number is on the record (for the Call button),
       // what they said is the transcript, and it waits in Calls as a follow-up.
@@ -218,7 +219,7 @@ describe("billing grace line", () => {
       const texml = await (await h.telnyxPost("/texml/voicemail", { CallSid: "call_synthetic_7", From: CALLER, To: LINE })).text();
       await h.telnyxPost(callbackPath(texml, "transcriptionCallback"), { CallSid: "call_synthetic_7", From: CALLER, TranscriptionText: "It's Pat again, my number is 555 555 0123." });
       const body = h.outbox("voicemail:")[0]!.body;
-      expect(body).toContain(`Call Otto voicemail for Synthetic Heating: Pat said: "It's Pat again, my number is (number)".`);
+      expect(body).toContain(`Otto: New voicemail - Pat\n"It's Pat again, my number is (number)"\n`);
       expect(body).not.toContain("0123");
     } finally { await h.close(); }
   });
@@ -231,7 +232,7 @@ describe("billing grace line", () => {
       await h.telnyxPost(callbackPath(texml, "transcriptionCallback"), { CallSid: "call_synthetic_9", From: CALLER, TranscriptionText: "" });
       await h.telnyxPost(callbackPath(texml, "recordingStatusCallback"), { CallSid: "call_synthetic_9", RecordingStatus: "completed" });
       expect(h.outbox("voicemail-fallback:")).toHaveLength(0);
-      expect(h.outbox("voicemail:")[0]!.body).toContain("left a message with no words we could make out");
+      expect(h.outbox("voicemail:")[0]!.body).toContain("\nNo words we could make out\n");
     } finally { await h.close(); }
   });
 

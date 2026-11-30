@@ -218,7 +218,7 @@ export async function liveShop(options: { config?: Partial<BusinessConfig>; star
   const live = await fetch(`${baseUrl}/app/line/go-live`, { method: "POST", redirect: "manual", headers: { cookie, ...form }, body: new URLSearchParams({ csrf }) });
   if (live.headers.get("location") !== "/app?line=live") throw new Error(`go-live failed: ${live.status} ${live.headers.get("location")}`);
 
-  const service = new CallService(store, calendar, clock, BASE, { callbackLinkKey: env.SESSION_SIGNING_KEY ?? null });
+  const service = new CallService(store, calendar, clock, BASE);
   const recovery = new CallRecovery(store, service, new TelnyxProviderCallHistory("KEY_synthetic", telnyx.fetcher), clock, {
     publicBaseUrl: BASE, recordings: new TelnyxRecordingClient("KEY_synthetic", telnyx.fetcher), log: (entry) => { logs.push(entry); },
   });
