@@ -201,7 +201,18 @@ export async function recordGraceVoicemail(store: Store, clock: Clock, input: { 
   return store.withLock(`call:${providerCallId}`, async () => {
     const now = clock.now().toISOString();
     const existing = await store.getCallByProviderId(providerCallId);
-    const words = input.transcript?.trim() || null;
+    // The whole message is kept on the call (texts carry only a short piece of it).
+    const words = input.transcript?.replace(/\s+/g, " ").trim().slice(0, 4_000) || null;
+    // The follow-up is made (or made again, if an earlier try saved the call and then failed) on every pass.
+    const ensureTask = async (callId: string): Promise<void> => {
+      if (await store.getCallbackTaskForCall(callId)) return;
+      const config = await store.getConfig(input.tenantId);
+      await store.saveCallbackTask({
+        id: randomUUID(), tenantId: input.tenantId, callId, ownerRef: config.ownerNotificationRefs[0] ?? "shop-owner",
+        reason: "Voicemail left while the plan was paused", priority: "normal", status: "open", dueAt: now,
+        completedAt: null, completionSource: null, createdAt: now, updatedAt: now,
+      });
+    };
     const from = input.from && /^\+[1-9]\d{7,14}$/.test(input.from) ? input.from : null;
     // A caller the shop already knows keeps their name (their latest call from this number that has one).
     const knownName = async (): Promise<string | null> => (from ? (await store.listCalls(input.tenantId, 250)).find((call) => call.fromNumber === from && call.fields.callerName?.trim())?.fields.callerName ?? null : null);
@@ -210,6 +221,7 @@ export async function recordGraceVoicemail(store: Store, clock: Clock, input: { 
       // The second callback fills in what the first did not have: the words, or the caller's number.
       const addWords = Boolean(words) && !existing.transcript;
       const addFrom = Boolean(from) && !existing.fromNumber;
+      await ensureTask(existing.id);
       if (!addWords && !addFrom) return existing;
       const updated: CallRecord = {
         ...existing,
@@ -238,12 +250,7 @@ export async function recordGraceVoicemail(store: Store, clock: Clock, input: { 
       consentState: "unknown", billingDisposition: "not_billable", qualityFlags: [GRACE_VOICEMAIL_FLAG], createdAt: now, updatedAt: now,
     };
     await store.saveCall(call);
-    const config = await store.getConfig(input.tenantId);
-    await store.saveCallbackTask({
-      id: randomUUID(), tenantId: input.tenantId, callId: call.id, ownerRef: config.ownerNotificationRefs[0] ?? "shop-owner",
-      reason: "Voicemail left while the plan was paused", priority: "normal", status: "open", dueAt: now,
-      completedAt: null, completionSource: null, createdAt: now, updatedAt: now,
-    });
+    await ensureTask(call.id);
     return call;
   });
 }

@@ -5072,8 +5072,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const firstForCall = await dependencies.store.claimWebhook(fallbackBase);
     // No phone number goes in a text: the voicemail is kept as a call, and the text links to its call-back page
     // (the Call button and what they said).
-    const voicemailText = async (transcript: string | null, transcribed: boolean): Promise<string> => {
-      const call = await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript });
+    const voicemailText = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<string> => {
+      // The call keeps the whole message; the text carries the short piece.
+      const call = await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: whole });
       const link = ownerCallLink({
         publicBaseUrl: dependencies.env.PUBLIC_BASE_URL, ownerPortal: await dependencies.store.getOwnerAccountByTenant(tenantId) ? "/app" : "/admin",
         tenantId, callId: call.id, now: dependencies.clock.now(), key: dependencies.env.SESSION_SIGNING_KEY ?? null,
@@ -5101,7 +5102,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const transcript = transcriptSnippet(form.get("TranscriptionText") ?? "");
     const result = await queueOwnerMessage(graceContext, {
       tenantId,
-      sms: await voicemailText(transcript || null, true),
+      sms: await voicemailText(transcript || null, true, form.get("TranscriptionText")),
       emailSubject: `New voicemail for ${config.businessName}`,
       idempotencyBase: `voicemail:${tenantId}:${callSid}`,
     });

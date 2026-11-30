@@ -187,6 +187,11 @@ describe("billing grace line", () => {
       expect(kept).toHaveLength(1);
       expect(kept[0]).toMatchObject({ fromNumber: CALLER, outcome: "handoff_queued", billingDisposition: "not_billable" });
       expect(kept[0]!.transcript).toContain("Caller: Hi, this is Pat.");
+      // The call keeps the whole message (the text carries only the first 200 characters).
+      expect(kept[0]!.transcript!.match(/Please call back\./g)).toHaveLength(20);
+      // A follow-up lost to a failed write comes back on the provider's next retry.
+      h.store.callbackTasks.delete((await h.store.getCallbackTaskForCall(kept[0]!.id))!.id);
+      expect((await h.telnyxPost(transcription, form)).status).toBe(200);
       expect((await h.store.getCallbackTaskForCall(kept[0]!.id))?.status).toBe("open");
       const page = await fetch(sent[0]!.body.match(/https:\/\/\S+(\/c\/\S+)$/)![1]!.replace(/^/, h.baseUrl));
       expect(page.status).toBe(200);
