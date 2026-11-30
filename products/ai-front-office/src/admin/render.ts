@@ -55,7 +55,7 @@ const MAIL_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"
  * shop name sets it.
  */
 /** Signup is the one form page search engines should list. */
-const SIGNUP_HEAD = seoHead({ path: "/signup", title: "Get started · Call Otto", description: "Set up Call Otto for your shop in 3 steps: your shop, your card, then forward your calls." });
+const SIGNUP_HEAD = seoHead({ path: "/signup", title: "Get started · Call Otto", description: "Set up Call Otto for your shop in 4 steps: your shop, your card, forward your calls, then a test call." });
 
 export function renderOwnerSignup(error = "", values: Record<string, string> = {}, options: { supportEmail?: string | null; chargeNote?: string | null; plans?: SignupPlan[]; providers?: SignInProviders; verified?: VerifiedSignupEmail | null; fieldErrors?: SignupFieldErrors; emailLink?: boolean } = {}): string {
   const value = (name: string): string => escapeHtml(values[name] ?? "");
@@ -66,13 +66,15 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
   // The Unlimited toggle (off by default) picks the "+unlimited" line and swaps the shown prices.
   const anyUnlimited = plans.some((plan) => plan.unlimited);
   const pickedBy = (plan: SignupPlan): string => plans.length > 1 ? `:has(#plan-${plan.id}:checked)` : "";
+  // The summary's line and the button's price (walk 11-30: "$24.99 today" next to Continue to card) follow the same picks.
+  const showKey = (scope: string, key: string): string => `${scope} .quote[data-plan="${key}"]{display:grid}${scope} .btnprice[data-plan="${key}"]{display:inline}`;
   const planCss = anyUnlimited
-    ? plans.map((plan) => `.publicform${pickedBy(plan)}:not(:has(#unlimited:checked)) .quote[data-plan="${plan.id}"]{display:grid}.publicform${pickedBy(plan)}:has(#unlimited:checked) .quote[data-plan="${plan.id}${plan.unlimited ? "+unlimited" : ""}"]{display:grid}.publicform${pickedBy(plan)} .addonprice[data-plan="${plan.id}"]{display:inline}`).join("")
-      + `.publicform .unl{display:none}.publicform:has(#unlimited:checked) .std{display:none}.publicform:has(#unlimited:checked) .unl{display:inline}`
-    : plans.map((plan) => `.publicform${pickedBy(plan)} .quote[data-plan="${plan.id}"]{display:grid}`).join("");
+    ? plans.map((plan) => `${showKey(`.publicform${pickedBy(plan)}:not(:has(#unlimited:checked))`, plan.id)}${showKey(`.publicform${pickedBy(plan)}:has(#unlimited:checked)`, `${plan.id}${plan.unlimited ? "+unlimited" : ""}`)}.publicform${pickedBy(plan)} .addonprice[data-plan="${plan.id}"]{display:inline}`).join("")
+      + `.publicform .unl{display:none}.publicform:has(#unlimited:checked) .std{display:none}.publicform:has(#unlimited:checked) .unl{display:inline}.publicform:has(#unlimited:checked) .plan .price .unl{display:grid}`
+    : plans.map((plan) => showKey(`.publicform${pickedBy(plan)}`, plan.id)).join("");
   const style = `<style>
 .onboard-steps{display:grid;gap:8px;margin:0 0 20px;font:800 13px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif}
-.onboard-steps ol{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;list-style:none;margin:0;padding:0}
+.onboard-steps ol{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;list-style:none;margin:0;padding:0}
 .onboard-steps li{height:6px;background:rgba(7,89,168,.18);font-size:0}.onboard-steps li.on{background:var(--blue)}
 .optin{margin:2px 0 22px}
 .publicform .optin label.check{margin:0;font:700 15px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif;align-items:flex-start}
@@ -82,11 +84,15 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
 .publicform .plans{margin:0 0 20px;padding:0;border:0}
 .plans legend{margin:0 0 8px;padding:0;font:800 15px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .plancards{display:grid;gap:10px}
-.publicform label.plan{display:grid;grid-template-columns:auto 1fr auto;align-items:center;column-gap:12px;row-gap:2px;margin:0;padding:12px 14px;min-height:44px;background:var(--white);border:2px solid rgba(7,89,168,.45);cursor:pointer;font:500 15px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif}
+.publicform label.plan{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:12px;row-gap:2px;margin:0;padding:12px 14px;min-height:44px;background:var(--white);border:2px solid rgba(7,89,168,.45);cursor:pointer;font:500 15px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .publicform label.plan input{grid-row:1;grid-column:1;width:22px;height:22px;min-height:0;margin:0;accent-color:#0b2545}
 .plan strong{grid-row:1;grid-column:2;font:700 17px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif}
-.plan .price{grid-row:1;grid-column:3;font:700 19px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.01em;white-space:nowrap}.plan .price small{font-size:13px;font-weight:500;letter-spacing:0}
-.plan .calls,.plan .who{grid-column:2/4;text-wrap:balance}.plan .who{color:#5d6676}
+.publicform .plans{min-width:0}
+.plan .price{grid-row:1/3;grid-column:3;align-self:start;text-align:right}
+.plan .price>span{display:grid;justify-items:end;gap:2px}.plan .price .unl{display:none}
+.plan .price .now{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;gap:0 6px}.plan .price b,.plan .price s,.plan .price small{white-space:nowrap}.plan .price b{font:700 19px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.01em}.plan .price s{font:500 14px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}.plan .price small{font:500 13px/1.25 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
+.plan .calls{grid-column:2;text-wrap:balance}.plan .who{grid-column:2/4;text-wrap:balance}.plan .who{color:#5d6676}
+.publicform .btnprice{display:none}
 .plan .intro{color:var(--red-strong);font-weight:800;font-size:13px}
 .addon{display:grid;gap:4px;margin:14px 0 0;padding:12px 14px;border:1px solid #c9c3b0;border-radius:12px;background:#fff}
 .addonhead{font:700 12px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#5d6676}
@@ -144,8 +150,8 @@ ${planCss}
   }
 
   // Screen 2, the shop: they're in. Shop name and mobile, the text opt-in, the plan, then the card.
-  const steps = `<div class="onboard-steps"><span>Step 1 of 3 · Your shop</span><ol aria-hidden="true"><li class="on">Your shop</li><li>Your card</li><li>Forward your calls</li></ol></div>`;
-  const button = options.chargeNote ? "Continue to card" : "Continue";
+  const steps = `<div class="onboard-steps"><span>Step 1 of 4 · Your shop</span><ol aria-hidden="true"><li class="on">Your shop</li><li>Your card</li><li>Forward your calls</li><li>Test it</li></ol></div>`;
+  const buttonWords = options.chargeNote ? "Continue to card" : "Continue";
   const verifiedBy = { google: " Verified with Google.", microsoft: " Verified with Microsoft.", email: " Verified by your email link.", password: "" }[verified.provider];
   const signedIn = `<p class="signedin">Signing up as <b>${escapeHtml(verified.email)}</b>.${verifiedBy} <a href="/signup?fresh=1">Use a different email</a></p>`;
   const optIn = `<div class="optin"><label class="check"><input name="ownerSmsConsent" type="checkbox" value="yes" ${values.ownerSmsConsent === "yes" ? "checked" : ""}><span>Send me Call Otto account notifications by text (new calls, appointments)—optional</span></label><small>By checking this, you agree to receive SMS account notifications from Call Otto by Dutchworks LLC. Msg frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. We won’t share mobile info with third parties for marketing. Not required to sign up. <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></small></div><div class="optin"><label class="check"><input name="ownerCallConsent" type="checkbox" value="yes" ${values.ownerCallConsent === "yes" ? "checked" : ""}><span>${escapeHtml(OWNER_CALL_CONSENT_SIGNUP_LABEL)}</span></label></div>`;
@@ -161,8 +167,13 @@ ${planCss}
   const unlimitedBox = plans.some((plan) => plan.unlimited)
     ? `<div class="addon"><span class="addonhead">Add-on</span><label class="unltoggle" for="unlimited"><input type="checkbox" role="switch" id="unlimited" name="unlimited" value="yes"${unlimitedOn ? " checked" : ""}><span class="switch" aria-hidden="true"></span><span class="unlname">Unlimited calls</span>${addOnPrices}</label><span class="fair">${escapeHtml(FAIR_USE_LINE)} Off anytime in Settings.</span></div>`
     : "";
+  // Every price on this screen is priceQuote's: what Stripe charges today, the regular price struck, then the monthly.
+  const now = new Date();
+  const quoteOf = (plan: SignupPlan, unlimited: boolean): PriceQuote => (unlimited ? plan.unlimitedQuote : plan.quote) ?? priceQuote({ plan: { priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, unlimited: plan.unlimited ?? null }, unlimited, now });
+  // Walk 11-30: the card shows the price they pay today, the same number as the summary and the button.
+  const cardPrice = (quote: PriceQuote, kind = ""): string => `<span${kind ? ` class="${kind}"` : ""}><span class="now"><b>${dollars(quote.todayCents)}</b>${quote.strikeCents ? `<s><span class="vh">Regular price </span>${dollars(quote.strikeCents)}</s>` : ""}</span><small>${quote.todayCents < quote.monthlyCents ? `then ${dollars(quote.monthlyCents)}/mo` : "a month"}</small></span>`;
   const planPicker = several
-    ? `<fieldset class="plans"><legend>Your plan</legend><div class="plancards">${plans.map((plan) => `<label class="plan" for="plan-${escapeHtml(plan.id)}">${radio(plan)}<strong>${escapeHtml(plan.label)}</strong><span class="price">${plan.unlimited ? `<span class="std">${dollars(plan.priceCents)}</span><span class="unl">${dollars(plan.unlimited.priceCents)}</span>` : dollars(plan.priceCents)}<small>/mo</small></span><span class="calls">${callsLine(plan, `${plan.includedCalls} answered calls a month`)}</span><span class="who">${escapeHtml(plan.who)}</span></label>`).join("")}</div>${unlimitedBox}</fieldset>`
+    ? `<fieldset class="plans"><legend>Your plan</legend><div class="plancards">${plans.map((plan) => `<label class="plan" for="plan-${escapeHtml(plan.id)}">${radio(plan)}<strong>${escapeHtml(plan.label)}</strong><span class="price">${plan.unlimited ? `${cardPrice(quoteOf(plan, false), "std")}${cardPrice(quoteOf(plan, true), "unl")}` : cardPrice(quoteOf(plan, false))}</span><span class="calls">${callsLine(plan, `${plan.includedCalls} answered calls a month`)}</span><span class="who">${escapeHtml(plan.who)}</span></label>`).join("")}</div>${unlimitedBox}</fieldset>`
     : plans[0] ? `<input type="hidden" name="plan" value="${escapeHtml(plans[0].id)}">${unlimitedBox ? `<fieldset class="plans">${unlimitedBox}</fieldset>` : ""}` : "";
   // One summary, the same numbers as the card step and Stripe (priceQuote): today's price big, the full price struck.
   const renewal = (iso: string): string => {
@@ -176,25 +187,26 @@ ${planCss}
     const label = quote.todayCents === 0 ? "Today" : quote.strikeCents ? `Today · First month ${offerWords(quote.strikeCents, quote.todayCents)}` : "Today";
     return `<div class="quote" data-plan="${escapeHtml(key)}"><span class="qlabel">${escapeHtml(label)}</span><span class="qbig"><b>${dollars(quote.todayCents)}</b>${quote.strikeCents ? `<s>${dollars(quote.strikeCents)}</s>` : ""}</span><span class="qline">then ${dollars(quote.monthlyCents)} a month from ${renewal(quote.renewsAt)}</span></div>`;
   };
-  const now = new Date();
-  const quoteOf = (plan: SignupPlan, unlimited: boolean): PriceQuote => (unlimited ? plan.unlimitedQuote : plan.quote) ?? priceQuote({ plan: { priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, unlimited: plan.unlimited ?? null }, unlimited, now });
   const quotes = plans.length
     ? `<div class="quotes" aria-live="polite">${plans.map((plan) => `${quoteHtml(plan.id, quoteOf(plan, false))}${plan.unlimited ? quoteHtml(`${plan.id}+unlimited`, quoteOf(plan, true)) : ""}`).join("")}</div>`
     : "";
+  // The button says today's charge too ("Continue to card · $24.99 today"), one span per plan and switch, shown by CSS.
+  const btnPrice = (key: string, quote: PriceQuote): string => quote.todayCents > 0 ? `<span class="btnprice" data-plan="${escapeHtml(key)}"> · ${dollars(quote.todayCents)} today</span>` : "";
+  const buttonPrices = options.chargeNote ? plans.map((plan) => `${btnPrice(plan.id, quoteOf(plan, false))}${plan.unlimited ? btnPrice(`${plan.id}+unlimited`, quoteOf(plan, true)) : ""}`).join("") : "";
   const shopFields = `${field({ ...fieldProps("businessName"), label: "Shop name", attrs: `autocomplete="organization" maxlength="120" value="${value("businessName")}" required` })}${field({ ...fieldProps("phone"), label: "Your mobile number", attrs: `type="tel" autocomplete="tel" inputmode="tel" maxlength="30" data-phone-mask placeholder="e.g. (941) 555-0123" value="${value("phone")}" required`, hint: "Where we reach you about your line." })}`;
-  return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro">${steps}<h1>Set up your shop</h1>${plans.length ? `<p>Name your shop, then add your card.</p>` : ""}</section>${summary}<form class="publicform" method="post" action="/signup" novalidate>${signedIn}<input type="hidden" name="timezone" value="${value("timezone")}">${shopFields}${optIn}<label class="trap" aria-hidden="true">Fax number<input name="faxNumber" tabindex="-1" autocomplete="off"></label>${planPicker}${plans.length ? `<p class="guarantee"><b>Lead guarantee:</b> no real customer lead in your first 30 days, and we refund your first month.</p>` : ""}${quotes}<button>${button}</button>${agree}</form></main>`, SIGNUP_HEAD);
+  return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro">${steps}<h1>Set up your shop</h1>${plans.length ? `<p>Name your shop, then add your card.</p>` : ""}</section>${summary}<form class="publicform" method="post" action="/signup" novalidate>${signedIn}<input type="hidden" name="timezone" value="${value("timezone")}">${shopFields}${optIn}<label class="trap" aria-hidden="true">Fax number<input name="faxNumber" tabindex="-1" autocomplete="off"></label>${planPicker}${plans.length ? `<p class="guarantee"><b>Lead guarantee:</b> no real customer lead in your first 30 days, and we refund your first month.</p>` : ""}${quotes}<button>${buttonWords}${buttonPrices}</button>${agree}</form></main>`, SIGNUP_HEAD);
 }
 
 /** The page behind "Call back" in an owner text: who called, about what, and one big Call button. */
 export function renderCallbackLink(input: { shop: string; callerName: string | null; problem: string; address: string | null; phone: string | null; urgent: boolean; callId: string } | null): string {
-  const style = `<style>.cb{max-width:520px;padding-top:28px}.cb h1{font-size:clamp(30px,9vw,46px);line-height:1.05;letter-spacing:-.03em;margin:6px 0 10px}.cb .shop{font:800 13px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;text-transform:uppercase;letter-spacing:.08em}.cb .urgent{display:inline-block;background:var(--red-strong);color:#fff;padding:4px 10px;font:800 13px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;margin-bottom:6px}.cb p{font-size:18px;margin:0 0 8px}.cb .call{display:flex;align-items:center;justify-content:center;gap:10px;min-height:64px;margin:22px 0 14px;background:var(--blue);color:#fff;text-decoration:none;font:800 22px/1 ui-sans-serif,system-ui,-apple-system,sans-serif;box-shadow:6px 6px 0 var(--ink,#073a6d)}.cb .more{font:700 15px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}</style>`;
+  const style = `<style>.cb{max-width:520px;padding-top:28px}.cb h1{font-size:clamp(30px,9vw,46px);line-height:1.05;letter-spacing:-.03em;margin:6px 0 10px}.cb .shop{font:800 13px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;text-transform:uppercase;letter-spacing:.08em}.cb .urgent{display:inline-block;background:var(--red-strong);color:#fff;padding:4px 10px;font:800 13px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;margin-bottom:6px}.cb p{font-size:18px;margin:0 0 8px}.cb .call{display:flex;align-items:center;justify-content:center;gap:10px;min-height:64px;margin:22px 0 14px;background:var(--blue);color:#fff;text-decoration:none;font:800 22px/1 ui-sans-serif,system-ui,-apple-system,sans-serif;box-shadow:6px 6px 0 var(--ink,#073a6d)}.cb .more{font:700 15px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}.cb .transcript{display:flex;align-items:center;justify-content:center;min-height:52px;border:2px solid var(--ink,#073a6d);color:var(--ink,#073a6d);text-decoration:none;font:800 17px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif;text-align:center;padding:0 12px}</style>`;
   if (!input) {
     return publicLayout("Link expired", `${style}<main class="publicmain cb"><h1>This link has expired.</h1><p>Call-back links work for 7 days. Open Call Otto to see the call.</p><p class="more"><a href="/app">Open Call Otto</a></p></main>`);
   }
   const us = input.phone ? /^\+1(\d{3})(\d{3})(\d{4})$/.exec(input.phone) : null;
   const display = us ? `(${us[1]}) ${us[2]}-${us[3]}` : input.phone;
   const name = input.callerName?.trim() || "the caller";
-  return publicLayout("Call back", `${style}<main class="publicmain cb"><p class="shop">${escapeHtml(input.shop)}</p>${input.urgent ? `<span class="urgent">Urgent</span>` : ""}<h1>Call back ${escapeHtml(name)}</h1>${input.problem.trim() ? `<p>${escapeHtml(input.problem)}</p>` : ""}${input.address ? `<p>${escapeHtml(input.address)}</p>` : ""}${input.phone ? `<a class="call" href="tel:${escapeHtml(input.phone)}">Call ${escapeHtml(display ?? input.phone)}</a>` : `<p><strong>No callback number was captured.</strong></p>`}<p class="more"><a href="/app/calls/${encodeURIComponent(input.callId)}">See the full call in Call Otto</a></p></main>`);
+  return publicLayout("Call back", `${style}<main class="publicmain cb"><p class="shop">${escapeHtml(input.shop)}</p>${input.urgent ? `<span class="urgent">Urgent</span>` : ""}<h1>Call back ${escapeHtml(name)}</h1>${input.problem.trim() ? `<p>${escapeHtml(input.problem)}</p>` : ""}${input.address ? `<p>${escapeHtml(input.address)}</p>` : ""}${input.phone ? `<a class="call" href="tel:${escapeHtml(input.phone)}">Call ${escapeHtml(display ?? input.phone)}</a>` : `<p><strong>No callback number was captured.</strong></p>`}<a class="transcript" href="/app/calls/${encodeURIComponent(input.callId)}">See the full transcript in Call Otto</a></main>`);
 }
 
 /** Which sign-in options this server offers. A provider without an app registration is hidden. */

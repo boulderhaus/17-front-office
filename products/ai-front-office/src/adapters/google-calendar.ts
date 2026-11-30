@@ -22,7 +22,7 @@ export function googleEventId(idempotencyKey: string): string {
 }
 
 export class GoogleCalendarAdapter implements CalendarPort {
-  readonly #cachedAccessTokens = new Map<string, { token: string; expiresAt: number }>();
+  readonly #cachedAccessTokens = new Map<string, { token: string; expiresAt: number; refreshToken: string }>();
 
   constructor(private readonly options: GoogleCalendarOptions) {}
 
@@ -146,10 +146,15 @@ export class GoogleCalendarAdapter implements CalendarPort {
   }
 
   private async accessToken(tenantId: string, signal?: AbortSignal): Promise<string> {
-    const cached = this.#cachedAccessTokens.get(tenantId);
-    if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
+    // The saved connection is read every time: a cached token only stands while the same connection is saved, so
+    // Disconnect (or connecting another account) takes effect at once, never up to an hour later.
     const credentials = await this.options.getCredentials(tenantId);
-    if (!credentials) throw new Error("Google Calendar is not connected");
+    if (!credentials) {
+      this.#cachedAccessTokens.delete(tenantId);
+      throw new Error("Google Calendar is not connected");
+    }
+    const cached = this.#cachedAccessTokens.get(tenantId);
+    if (cached && cached.refreshToken === credentials.refreshToken && cached.expiresAt > Date.now() + 60_000) return cached.token;
     const body = new URLSearchParams({
       client_id: credentials.client.id,
       client_secret: credentials.client.secret,
@@ -173,7 +178,7 @@ export class GoogleCalendarAdapter implements CalendarPort {
     const payload = await response.json() as { access_token?: string; expires_in?: number };
     if (!payload.access_token) throw new Error("Google OAuth response did not include an access token");
     const token = payload.access_token;
-    this.#cachedAccessTokens.set(tenantId, { token, expiresAt: Date.now() + Math.max(60, payload.expires_in ?? 3_600) * 1_000 });
+    this.#cachedAccessTokens.set(tenantId, { token, expiresAt: Date.now() + Math.max(60, payload.expires_in ?? 3_600) * 1_000, refreshToken: credentials.refreshToken });
     return token;
   }
 }

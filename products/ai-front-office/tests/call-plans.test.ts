@@ -296,7 +296,7 @@ describe("plan changes and the guarantee over HTTP", () => {
   afterEach(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
   async function owner(paid: boolean) {
-    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42" }) });
+    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42" }) });
     const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("owner@example.test"))!;
     if (paid) {

@@ -213,7 +213,7 @@ describe("Continue with Google", () => {
     expect(page).toContain('<input name="ownerSmsConsent" type="checkbox" value="yes" >');
 
     // A tampered email in the form is ignored: the verified one is the account email.
-    const created = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie: pending, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Heating", email: "someone-else@synthetic.example", trade: "hvac" }) });
+    const created = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie: pending, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Heating", email: "someone-else@synthetic.example", trade: "hvac" }) });
     expect(created.status).toBe(303);
     expect(cookieOf(created, "afo_owner")).toBeTruthy();
     expect(created.headers.getSetCookie().some((cookie) => cookie.startsWith("afo_pending_identity=;") && cookie.includes("Max-Age=0"))).toBe(true);
@@ -223,7 +223,7 @@ describe("Continue with Google", () => {
     expect(account.displayName).toBe("Sam Synthetic");
     expect((await h.store.getConfig(account.tenantId)).businessName).toBe("Synthetic Heating");
     // A second tap or a resubmit with the same Google sign-up signs into that shop; never a second workspace.
-    const again = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie: pending, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Heating" }) });
+    const again = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie: pending, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Heating" }) });
     expect(again.status).toBe(303);
     expect(again.headers.get("location")).toBe("/app/start");
     expect(cookieOf(again, "afo_owner")).toBeTruthy();
@@ -283,7 +283,7 @@ describe("Continue with Google", () => {
 
   it("leaves calendar connect exactly as it was without a sign-in state, even with a leftover sign-in cookie", async () => {
     const h = await harness();
-    const signup = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "calendar@synthetic.example", password: "long-password-for-tests" }) });
+    const signup = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "calendar@synthetic.example", password: "long-password-for-tests" }) });
     const owner = cookieOf(signup, "afo_owner")!;
     const tenantId = (await h.store.getOwnerAccountByEmail("calendar@synthetic.example"))!.tenantId;
     const leftover = await start(h, "google");
@@ -664,7 +664,7 @@ describe("a password sign-up with someone else's email", () => {
   it("loses its password and sessions when the real owner first proves the email", async () => {
     const h = await harness();
     // Someone signs up with the owner's email and a password; nothing proved the email.
-    const squatter = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Squatter Air", email: "owner@synthetic.example", password: "squatter-password-123" }) });
+    const squatter = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Squatter Air", email: "owner@synthetic.example", password: "squatter-password-123" }) });
     const squatterSession = cookieOf(squatter, "afo_owner")!;
     expect((await h.store.getOwnerAccountByEmail("owner@synthetic.example"))!.emailVerifiedAt).toBeNull();
 
@@ -897,7 +897,7 @@ describe("Google and Microsoft only vouch for mail they run", () => {
 
   it("never counts a plain Google account as proof for a password sign-up, and says so when email is off", async () => {
     const h = await harness();
-    const squatter = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Squatter Air", email: "owner@synthetic.example", password: "squatter-password-123" }) });
+    const squatter = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Squatter Air", email: "owner@synthetic.example", password: "squatter-password-123" }) });
     expect(cookieOf(squatter, "afo_owner")).toBeTruthy();
     const attempt = await start(h, "google");
     h.claims = googleClaims(attempt.nonce, h.now(), { hd: undefined });
@@ -921,7 +921,7 @@ describe("Google and Microsoft only vouch for mail they run", () => {
 
 describe("reclaiming an account someone else signed up with", () => {
   async function squatted(h: Harness, email: string) {
-    const signup = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Squatter Air", email, password: "squatter-password-123" }) });
+    const signup = await fetch(`${h.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Squatter Air", email, password: "squatter-password-123" }) });
     const squatterCookie = cookieOf(signup, "afo_owner")!;
     const account = (await h.store.getOwnerAccountByEmail(email))!;
     expect(account.emailVerifiedAt).toBeNull();

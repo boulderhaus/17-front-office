@@ -40,7 +40,8 @@ export function renderMarketing(config: BusinessConfig, reviews: Review[] = REVI
   const priceBlock = (priceCents: number, firstCents: number): string => firstCents < priceCents
     ? `<span class="plan-price"><b>${money(firstCents)}</b><s><span class="vh">Regular price </span>${money(priceCents)}</s><small>first month, then ${money(priceCents)}/mo</small></span>`
     : `<span class="plan-price"><b>${money(priceCents)}</b><i>/mo</i></span>`;
-  // Each plan is a card that starts signup on that plan. Two links per card, one shown at a time by the Unlimited
+  // Each plan is a card that starts signup on that plan. Two links per card, stacked in one cell (walk 11-30: the
+  // hidden one keeps its space, so the cards never move when the switch flips), one shown at a time by the Unlimited
   // switch (CSS only), so the link always matches the price on screen; the card's own text is its accessible name.
   const planRow = (plan: Plan, index: number, unlimited: boolean): string => {
     const offer = unlimited ? plan.unlimited : null;
@@ -164,7 +165,8 @@ p,li,dd{text-wrap:pretty}
 .sms{align-self:flex-start;background:var(--blue);color:#fff;padding:10px 13px;border-radius:16px 16px 16px 4px;font-weight:600;font-size:13.5px;line-height:1.35}
 .sms.push{background:#fff;color:var(--ink);border:1.5px solid var(--ink);border-radius:12px}.sms.push u{text-decoration-color:var(--blue)}.sms b{font-weight:800}.sms .sms-shop{display:block;font-size:12px;font-weight:700;opacity:.85;margin-bottom:2px}.sms u{font-weight:800;text-decoration-color:var(--yellow);text-underline-offset:3px}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.unl{display:none}.price-section:has(#unlimited-toggle:checked) .std{display:none}.price-section:has(#unlimited-toggle:checked) span.unl{display:inline}.price-section:has(#unlimited-toggle:checked) .unl-note span.unl{display:block}a.plan-row.unl{display:none}.price-section:has(#unlimited-toggle:checked) a.plan-row.std{display:none}.price-section:has(#unlimited-toggle:checked) a.plan-row.unl{display:grid}
+.unl{display:none}.price-section:has(#unlimited-toggle:checked) .std{display:none}.price-section:has(#unlimited-toggle:checked) span.unl{display:inline}.price-section:has(#unlimited-toggle:checked) .unl-note span.unl{display:block}.plan-list>li>a.plan-row{grid-area:1/1}a.plan-row.unl{display:grid;visibility:hidden}.price-section:has(#unlimited-toggle:checked) a.plan-row.std{display:grid;visibility:hidden}.price-section:has(#unlimited-toggle:checked) a.plan-row.unl{visibility:visible}
+.unl-note,.extras p{display:grid}.unl-note>span,.extras p>span{grid-area:1/1;display:block}.unl-note>span.unl,.extras p>span.unl{visibility:hidden}.price-section:has(#unlimited-toggle:checked) .unl-note>span.std,.price-section:has(#unlimited-toggle:checked) .extras p>span.std{display:block;visibility:hidden}.price-section:has(#unlimited-toggle:checked) .unl-note>span.unl,.price-section:has(#unlimited-toggle:checked) .extras p>span.unl{visibility:visible}
 .plan-list{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}.plan-list>li{display:grid}
 .plan-row{display:grid;grid-template-rows:auto auto 1fr auto;gap:18px;padding:24px;border:1.5px solid var(--ink);border-radius:8px;background:#fff;color:inherit;text-decoration:none;transition:transform .16s,box-shadow .16s}.plan-list li:first-child .plan-row{box-shadow:4px 4px 0 var(--ink)}.plan-row:hover{transform:translateY(-2px);box-shadow:4px 5px 0 var(--ink)}.plan-row:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
 .plan-name{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 10px}.plan-name strong{font-size:26px;letter-spacing:-.035em;line-height:1.1}.plan-name small{grid-column:1/-1;font-size:16px;font-weight:650}

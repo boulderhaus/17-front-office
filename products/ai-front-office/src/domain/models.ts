@@ -238,9 +238,15 @@ export interface BusinessConfig {
   /** Percent of included calls (50–95) that triggers the first usage alert each billing period; 100% always alerts. */
   usageAlertPercent: number;
   customerSmsEnabled: boolean;
+  /** The Sunday week-ahead email: on by default, sent from ownerWeeklyEmailHour (shop time, default 9 AM). */
   ownerWeeklyEmailEnabled: boolean;
+  ownerWeeklyEmailHour: number;
+  /** The morning recap text: on by default at 9 AM shop time, sent only to numbers the owner consented for. */
   ownerDailySmsEnabled: boolean;
   ownerDailySmsHour: number;
+  /** True once the owner (or admin) changed the recap or the Sunday email, so a default-on rollout never overrides it. */
+  ownerDailySmsSetByOwner?: boolean;
+  ownerWeeklyEmailSetByOwner?: boolean;
   /** Texts on every new lead: on by default (the core product), still sent only to numbers the owner consented for. */
   ownerRealtimeSmsEnabled: boolean;
   /** True once the owner (or admin) changed the lead-texts toggle, so a default-on rollout never overrides their choice. */

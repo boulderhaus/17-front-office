@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type Clock, type NotificationPort, type Store } from "../ports.js";
 import { redactError, withRetry } from "./retry.js";
+import { customerTextFailedSms, ownerCallLink } from "../domain/owner-sms.js";
 
 export class OutboxWorker {
   constructor(
     private readonly store: Store,
     private readonly sender: NotificationPort,
     private readonly clock: Clock,
+    /** For the link in the owner's "didn't get our text" alert: the call-back page (see ownerCallLink). */
+    private readonly links: { publicBaseUrl: string; callbackLinkKey: string | null } | null = null,
   ) {}
 
   async runOnce(limit = 20): Promise<{ sent: number; retried: number; dead: number; held: number }> {
@@ -71,10 +74,14 @@ export class OutboxWorker {
     const call = await this.store.getCall(notification.callId);
     if (!call) return;
     const now = this.clock.now().toISOString();
+    const link = this.links ? ownerCallLink({
+      publicBaseUrl: this.links.publicBaseUrl, ownerPortal: await this.store.getOwnerAccountByTenant(call.tenantId) ? "/app" : "/admin",
+      tenantId: call.tenantId, callId: call.id, now: this.clock.now(), key: this.links.callbackLinkKey,
+    }) : null;
     for (const destinationRef of config.ownerNotificationRefs) {
       await this.store.enqueueNotification({
         id: randomUUID(), tenantId: notification.tenantId, callId: notification.callId, channel: "sms", destinationRef,
-        body: `Otto: CUSTOMER SMS FAILED\n${call.fields.callerName ?? "Unknown caller"} - ${call.fields.callbackNumber ?? call.fromNumber}\nManual follow-up required.`,
+        body: customerTextFailedSms(call, link),
         priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
         idempotencyKey: `customer-sms-failure:${notification.id}:${destinationRef}`,
         providerReceipt: null, lastError: null, createdAt: now, sentAt: null,

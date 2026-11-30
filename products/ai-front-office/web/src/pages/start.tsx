@@ -11,17 +11,20 @@ import { cents, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/comp
 import { api } from "@/lib/api"
 import { formatPhone, LEAD_GUARANTEE, money, perCall } from "@/lib/format"
 import { useMode } from "@/lib/mode"
-import { forwardingOn } from "@/lib/line-status"
+import { forwardingOn, provenTestLine } from "@/lib/line-status"
+import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
 
-// Three steps: Your shop (the signup form) · Your card · Forward your calls. Hours start at Mon–Fri 9–5 and change in Settings.
+// Four steps: Your shop (the signup form) · Your card · Forward your calls · Test it. Dialing the code is step 3 and
+// the test call is step 4 (both on the forwarding screen), so the counter never says "3 of 3" with two things left
+// (walk 11-30). Hours start at Mon–Fri 9–5 and change in Settings.
 type Step = "card" | "forward" | "done"
-const STEP_COUNT = 3
+const STEP_COUNT = SETUP_STEPS.length
 const STEPS: Array<{ id: Step; n: number; label: string }> = [
-  { id: "card", n: 2, label: "Your card" },
-  { id: "forward", n: 3, label: "Forward your calls" },
-  { id: "done", n: 3, label: "All set" },
+  { id: "card", n: 2, label: SETUP_STEPS[1] },
+  { id: "forward", n: 3, label: SETUP_STEPS[2] },
+  { id: "done", n: 4, label: "All set" },
 ]
 
 function firstStep(d: ApiDashboard): Step {
@@ -39,6 +42,8 @@ export function StartPage() {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [activation, setActivation] = useState<Activation | "running" | null>(null)
+  // On the forwarding screen: dialing (step 3) or testing (step 4), as the card reports it.
+  const [stage, setStage] = useState<"dial" | "test">("dial")
   const started = useRef(false)
   const sessionId = params.get("session_id")
 
@@ -85,7 +90,8 @@ export function StartPage() {
   const step: Step = !dashboard.paid ? "card" : requested && STEPS.some((item) => item.id === requested) ? requested : computed
   const confirming = Boolean(sessionId) && (activation === null || activation === "running")
   const go = (next: Step) => setParams({ step: next })
-  const current = STEPS.find((item) => item.id === step)!
+  const listed = STEPS.find((item) => item.id === step)!
+  const current = step === "forward" && stage === "test" ? { ...listed, n: 4, label: SETUP_STEPS[3] } : listed
   // Changing how calls are answered after setup (from Settings, or a "finish forwarding" link): the same card inside
   // the normal app, never the signup steps and "You're set" again.
   if (dashboard.onboarding.completed && step === "forward") {
@@ -119,16 +125,16 @@ export function StartPage() {
           <span className={cn("flex items-center gap-1.5 text-[13px] font-semibold", done && "text-emerald-800")}>
             {done ? <><span className="grid size-[18px] place-items-center rounded-full bg-emerald-600 text-white"><Check className="size-3" strokeWidth={3.5} /></span>All set</> : step === "done" ? `Step ${STEP_COUNT} of ${STEP_COUNT} · Forwarding not on yet` : `Step ${current.n} of ${STEP_COUNT} · ${current.label}`}
           </span>
-          <ol className="grid grid-cols-3 gap-1.5" aria-hidden>
-            {/* "Forwarding not on yet" never sits next to a full bar: step 3 isn't done. */}
-            {Array.from({ length: STEP_COUNT }, (_, index) => index + 1).map((n) => <li key={n} className={cn("h-1.5 rounded-full", done ? "bg-emerald-600" : n < current.n || (n === current.n && step !== "done") ? "bg-brand-ink" : "bg-brand-ink/15")} />)}
+          <ol className="grid grid-cols-4 gap-1.5" aria-hidden>
+            {/* "Forwarding not on yet" never sits next to a full bar: the last step isn’t done. */}
+            {Array.from({ length: STEP_COUNT }, (_, index) => index + 1).map((n) => <li key={n} className={cn("h-1.5 rounded-full", done ? "bg-emerald-600" : n < current.n ? "bg-brand-ink" : n === current.n && step !== "done" ? "bg-brand-ink/45" : "bg-brand-ink/15")} />)}
           </ol>
         </div>
       </header>
       <main className="mx-auto grid max-w-xl content-start gap-5 px-4 pt-7 pb-16">
         {step === "card" && <CardStep dashboard={dashboard} confirming={confirming} cancelled={params.get("checkout") === "cancelled"} note={activation && activation !== "running" && activation.status !== "live" ? activation.message : null} />}
         {step === "forward" && activation && <ActivationNote activation={activation} dashboard={dashboard} retry={() => void activate()} />}
-        {step === "forward" && <ForwardStep dashboard={dashboard} next={() => go("done")} />}
+        {step === "forward" && <ForwardStep dashboard={dashboard} next={() => go("done")} onStage={setStage} />}
         {step === "done" && <DoneStep dashboard={dashboard} activation={activation} toForward={() => go("forward")} />}
       </main>
     </div>
@@ -169,7 +175,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
         <CardContent className="grid gap-4 pt-2">
-          {plans.length > 0 && <PlanCards plans={plans} picked={picked} onPick={setPicked} />}
+          {plans.length > 0 && <PlanCards plans={plans} picked={picked} onPick={setPicked} today={{ unlimited }} />}
           {plan && !withUnlimited && <p className="-mt-1 pl-1 text-[14px] text-muted-foreground">Extra calls {perCall(plan.overageCentsPerCall)} each.</p>}
           {plan?.unlimited && <UnlimitedAddOn id="card-unlimited" plan={plan} checked={unlimited} onCheckedChange={setUnlimited} />}
           <ul className="grid gap-1.5 text-[15px]">
@@ -204,9 +210,8 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}
-      {/* Never a dead end: look around first, or leave. */}
+      {/* Never a dead end: leave. The app itself opens once the card is in (walk 11-30). */}
       <nav aria-label="Leave setup" className="flex flex-wrap items-center gap-x-6 px-1">
-        <Link to="/app" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Not now</Link>
         <a href="/logout" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Sign out</a>
       </nav>
     </>
@@ -242,7 +247,7 @@ function ActivationNote({ activation, dashboard, retry }: { activation: Activati
   )
 }
 
-function ForwardStep({ dashboard, next }: { dashboard: ApiDashboard; next: () => void }) {
+function ForwardStep({ dashboard, next, onStage }: { dashboard: ApiDashboard; next: () => void; onStage: (stage: "dial" | "test") => void }) {
   // The test just passed for today's choice: straight to "You're set" (green check, full bar), no extra tap.
   const proven = dashboard.line.check.status === "passed" && Boolean(dashboard.line.confirmedAt) && !dashboard.line.business.update
   const was = useRef(proven)
@@ -255,6 +260,7 @@ function ForwardStep({ dashboard, next }: { dashboard: ApiDashboard; next: () =>
       <Heading oneLine title="Send your calls to Call Otto" />
       <ForwardingCard
         dashboard={dashboard}
+        onStage={onStage}
         footer={({ confirmed }) => (confirmed || (!dashboard.line.number && dashboard.line.business.number) ? (
           <div className="grid gap-2 border-t pt-4">
             <Button size="tap" variant="brand" className="h-14 w-full text-base lg:h-12" onClick={next}>Finish setup<ArrowRight /></Button>
@@ -285,6 +291,7 @@ function DoneStep({ dashboard, activation, toForward }: { dashboard: ApiDashboar
   const waiting = !dashboard.line.number
   // Skipped forwarding (or the last test failed): the line answers, but no missed call reaches it yet. Say so.
   const notForwarding = !waiting && !forwardingOn(dashboard.line)
+  const proven = waiting ? null : provenTestLine(dashboard.line)
   const trialEnds = dashboard.billing.trialEndsAt
     ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: dashboard.shop.timezone }).format(new Date(dashboard.billing.trialEndsAt))
     : null
@@ -306,6 +313,13 @@ function DoneStep({ dashboard, activation, toForward }: { dashboard: ApiDashboar
         <div className="grid justify-items-start gap-4">
           <span className="grid size-14 place-items-center rounded-full bg-emerald-600 text-white shadow-[0_0_0_6px_rgba(5,150,105,.15)]"><Check className="size-8" strokeWidth={3} /></span>
           <Heading title={<span className="marker">You’re set!</span>}>{waiting ? "Your setup is saved. We’ll turn your line on as soon as it’s approved and let you know." : dashboard.line.business.everyCallOn ? "Otto answers every call now. New jobs show up in Calls." : dashboard.line.business.codeApplied ? "Otto answers the calls you miss now. New jobs show up in Calls." : "Calls now reach Otto. New jobs show up in Calls."}</Heading>
+          {/* Setup moves here on its own after a passed test, so say what it proved (walk 11-30). Never without one. */}
+          {proven && (
+            <p role="status" className="flex w-full items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-[15px] text-emerald-950">
+              <PhoneCall aria-hidden className="mt-0.5 size-5 shrink-0" />
+              <span><strong className="font-semibold">Test call worked.</strong> {proven}</span>
+            </p>
+          )}
         </div>
       )}
       <Card>

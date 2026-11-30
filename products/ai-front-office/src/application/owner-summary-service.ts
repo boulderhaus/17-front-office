@@ -3,12 +3,15 @@ import type { BusinessConfig, CallRecord, CallbackTask, OutboxNotification } fro
 import type { Clock, Store } from "../ports.js";
 import { formatEmailBody } from "../adapters/resend.js";
 import { isCompStatus, isPaidStatus } from "../domain/billing.js";
+import { dailyRecapSms } from "../domain/owner-sms.js";
 
 export class OwnerSummaryService {
   constructor(
     private readonly store: Store,
     private readonly clock: Clock,
     private readonly publicBaseUrl: string,
+    /** Email can be sent (Resend is set up): the Sunday email is on by default, so it waits until it can go. */
+    private readonly options: { emailAvailable?: boolean } = {},
   ) {}
 
   async runOnce(): Promise<{ smsQueued: number; emailQueued: number }> {
@@ -42,7 +45,14 @@ export class OwnerSummaryService {
     // subscription at all, e.g. set up by hand), never to an unpaid signup or a lapsed shop.
     const paying = account.status === "active" && (!subscription || isPaidStatus(subscription.status));
     if (paying && config.ownerDailySmsEnabled && local.hour >= config.ownerDailySmsHour) {
-      const body = dailySmsBody(openTasks, upcomingBookedCalls(calls, now, 1), this.dashboardUrl());
+      const body = dailyRecapSms({
+        callsToReturn: openTasks.length,
+        urgent: openTasks.filter((task) => task.priority === "high").length,
+        visitsBooked: upcomingBookedCalls(calls, now, 1).length,
+        link: this.dashboardUrl(),
+        now,
+        timeZone: config.timezone,
+      });
       for (const destinationRef of config.ownerNotificationRefs) {
         if (await this.store.enqueueNotification(notification({
           tenantId,
@@ -55,7 +65,8 @@ export class OwnerSummaryService {
       }
     }
 
-    if (config.ownerWeeklyEmailEnabled && local.weekday === "Sun" && local.hour >= 7) {
+    // On by default since 11-30, so like the recap it goes only to live, paying shops (never an unpaid signup).
+    if (paying && this.options.emailAvailable !== false && config.ownerWeeklyEmailEnabled && local.weekday === "Sun" && local.hour >= config.ownerWeeklyEmailHour) {
       const body = formatEmailBody(
         `${config.businessName}: your week ahead`,
         weeklyEmailBody(config, openTasks, upcoming, this.dashboardUrl(), now),
@@ -108,16 +119,6 @@ function upcomingBookedCalls(calls: CallRecord[], now: Date, days: number): Call
     const start = call.fields.requestedStart ? Date.parse(call.fields.requestedStart) : Number.NaN;
     return call.outcome === "booked" && start >= now.getTime() && start < end;
   }).sort((left, right) => (left.fields.requestedStart ?? "").localeCompare(right.fields.requestedStart ?? ""));
-}
-
-function dailySmsBody(tasks: CallbackTask[], appointments: CallRecord[], dashboardUrl: string): string {
-  const urgent = tasks.filter((task) => task.priority === "high").length;
-  return [
-    "Otto: Today",
-    `${tasks.length} follow-up${tasks.length === 1 ? "" : "s"}${urgent ? ` (${urgent} urgent)` : ""}`,
-    `${appointments.length} appointment${appointments.length === 1 ? "" : "s"} in the next 24 hours`,
-    dashboardUrl,
-  ].join("\n");
 }
 
 function weeklyEmailBody(config: BusinessConfig, tasks: CallbackTask[], appointments: CallRecord[], dashboardUrl: string, now: Date): string {

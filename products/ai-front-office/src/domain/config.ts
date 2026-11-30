@@ -59,13 +59,22 @@ export function createDemoConfig(tenantId = "demo"): BusinessConfig {
     unlimitedCalls: false,
     usageAlertPercent: DEFAULT_USAGE_ALERT_PERCENT,
     customerSmsEnabled: false,
-    ownerWeeklyEmailEnabled: false,
-    ownerDailySmsEnabled: false,
-    ownerDailySmsHour: 7,
+    // Morning recap text and Sunday email: on at 9 AM shop time for new shops (walk 11-30). The recap still goes
+    // only to numbers with the owner's text consent.
+    ownerWeeklyEmailEnabled: true,
+    ownerWeeklyEmailHour: DEFAULT_SUMMARY_HOUR,
+    ownerDailySmsEnabled: true,
+    ownerDailySmsHour: DEFAULT_SUMMARY_HOUR,
     ownerRealtimeSmsEnabled: true,
     maxCallsPerCallerPerDay: 5,
   };
 }
+
+/** When the morning recap and the Sunday email go out by default: 9 AM in the shop's time zone. */
+export const DEFAULT_SUMMARY_HOUR = 9;
+/** The recap's default hour before 11-30: a shop still on it, never changed by the owner, moves to the new default. */
+const OLD_DAILY_SMS_HOUR = 7;
+const validHour = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 23;
 
 /** Bump only with a one-time move of saved shops in normalizeBusinessConfig. */
 export const BOOKING_DEFAULTS_VERSION = 2;
@@ -91,6 +100,12 @@ export function normalizeBusinessConfig(value: Partial<BusinessConfig> & Pick<Bu
     bookableHours: { ...defaults.bookableHours, ...value.bookableHours },
     daysOff: Array.isArray(value.daysOff) ? value.daysOff.filter((entry) => typeof entry?.start === "string" && typeof entry?.end === "string" && isCivilDate(entry.start) && isCivilDate(entry.end) && entry.start <= entry.end).map(({ start, end }) => ({ start, end })) : [],
     usageAlertPercent: isValidUsageAlertPercent(Number(value.usageAlertPercent)) ? Number(value.usageAlertPercent) : defaults.usageAlertPercent,
+    ownerWeeklyEmailHour: validHour(value.ownerWeeklyEmailHour) ? value.ownerWeeklyEmailHour : defaults.ownerWeeklyEmailHour,
+    // Saved before the recap and the Sunday email were on by default, and never changed by the owner (the same rule
+    // as ownerRealtimeSmsSetByOwner): they get the new default. An owner's own choice, on or off, stays.
+    ...(value.ownerDailySmsSetByOwner !== true && value.ownerDailySmsEnabled !== true && (value.ownerDailySmsHour === undefined || value.ownerDailySmsHour === OLD_DAILY_SMS_HOUR)
+      ? { ownerDailySmsEnabled: true, ownerDailySmsHour: DEFAULT_SUMMARY_HOUR } : {}),
+    ...(value.ownerWeeklyEmailSetByOwner !== true && value.ownerWeeklyEmailEnabled !== true ? { ownerWeeklyEmailEnabled: true } : {}),
     // Saved before owners could choose: every one of those was forced to "confirm", so it gets the new default once.
     ...((value.bookingDefaultsVersion ?? 1) < BOOKING_DEFAULTS_VERSION ? { bookingMode: defaults.bookingMode, bookingDefaultsVersion: BOOKING_DEFAULTS_VERSION } : {}),
   };

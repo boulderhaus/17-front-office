@@ -285,6 +285,10 @@ export interface ApiSettings {
   integrations: {
     googleAvailable: boolean
     googleConnected: boolean
+    /** The connected Google account's email, when Google said it. */
+    googleAccount?: string | null
+    /** Not connected because Google stopped accepting the connection (revoked or expired). */
+    googleNeedsReconnect?: boolean
     ownerPhoneConfigured: boolean
     /** The saved mobile, masked: "(941) •••-0177". */
     ownerPhoneMasked?: string | null
@@ -299,9 +303,12 @@ export interface ApiSettings {
 
 /** The card on file and past bills (GET /api/app/billing/details). cardChange: how "Change card" opens. */
 export interface BillingDetails {
-  card: { brand: string; last4: string; expMonth: number; expYear: number } | null
+  /** brand "link": a Stripe Link wallet (no card number; email names it). */
+  card: { brand: string; last4: string; expMonth: number; expYear: number; email?: string } | null
   invoices: Array<{ id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; pdfUrl: string | null }>
   cardChange: "embedded" | "hosted" | null
+  /** Stripe refused a card read: the card is unknown, not missing. */
+  cardUnknown?: boolean
 }
 /** Where a card change opens (POST /api/app/billing/card). */
 export type CardChangeStart = { mode: "embedded"; clientSecret: string; publishableKey: string; uiMode: "embedded" | "embedded_page" } | { mode: "hosted"; url: string }

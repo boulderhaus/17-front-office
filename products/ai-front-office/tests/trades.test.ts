@@ -140,7 +140,7 @@ describe("signup by trade", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const signup = (fields: Record<string, string>) => fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Shop", password: "long-password-for-tests", consent: "yes", ...fields }) });
+  const signup = (fields: Record<string, string>) => fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Shop", password: "long-password-for-tests", consent: "yes", ...fields }) });
 
   it("never asks for the trade, and an old ?trade= link opens sign-up as usual", async () => {
     // Walk 11-26 (SIGNUP-01): no trade question on either sign-up screen.

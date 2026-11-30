@@ -43,7 +43,7 @@ import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assis
 import { DataDeletionService } from "../application/data-deletion.js";
 import { TeamService } from "../application/team-service.js";
 import { formatEmailBody } from "../adapters/resend.js";
-import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_CALENDAR_SCOPES, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
+import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import type { Environment } from "../config/environment.js";
 import { createDemoConfig, normalizeServiceAreaInput } from "../domain/config.js";
@@ -552,6 +552,8 @@ function publicOwnerDemo(now: Date): {
   };
 }
 
+/** Owner-app pages an owner who hasn't paid yet may open: the card step itself, and Settings. */
+const UNPAID_OPEN_PATH = /^\/app\/(?:start|settings)(?:\/|$)/i;
 const OWNER_APP_PATH = /^\/app(?:\/(?:start|jobs|calendar|team|settings|settings\/[a-z-]{1,40}|calls|calls\/[0-9a-f-]{36}))?\/?$/i;
 const DEMO_APP_PATH = /^\/demo(?:\/(?:jobs|calendar|calls|calls\/[A-Za-z0-9-]{1,64}))?\/?$/;
 function isOwnerAppPath(pathname: string): boolean { return OWNER_APP_PATH.test(pathname); }
@@ -1045,8 +1047,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (!identity) delete values.password;
         return sendHtml(response, 400, signupPage(request, message, values, identity, fieldErrors));
       }
-      const phoneInput = parsed.data.phone?.trim() ?? "";
-      const phone = phoneInput ? normalizeUsPhone(phoneInput) : null;
+      const phone = normalizeUsPhone(parsed.data.phone?.trim() ?? "");
+      // Never an account without a mobile (signupFieldErrors already said so under the field).
+      if (!phone) return sendHtml(response, 400, signupPage(request, "", values, identity, { phone: SIGNUP_PHONE_MISSING }));
       // Defaults from the owner's mobile: their state is the starting service area and timezone.
       // The browser's timezone wins when the page sent one. Both are refined later in Settings.
       const homeState = stateForPhone(phone);
@@ -1633,6 +1636,29 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       telemetry.capture("push_alerts_on", account.id, account.tenantId);
       return sendJson(response, 200, { on: true, devices: (await listPushSubscriptions(dependencies.store, account.tenantId)).length });
     }
+    if (method === "POST" && url.pathname === "/api/app/integrations/google/disconnect") {
+      if (!owner) throw new HttpError(403, "Only the owner can disconnect the shop calendar");
+      await readApiJson(request, session, 1_000);
+      // Hand the grant back to Google (best effort), then forget it. Booked jobs already on the calendar stay there.
+      const saved = await dependencies.store.getIntegrationSecret(account.tenantId, "google", "refresh_token");
+      const token = (() => {
+        if (!saved) return null;
+        if (!saved.startsWith("{")) return saved;
+        try { const parsed = JSON.parse(saved) as { refreshToken?: unknown }; return typeof parsed.refreshToken === "string" ? parsed.refreshToken : null; } catch { return null; }
+      })();
+      if (token) {
+        await withTimeout(fetch("https://oauth2.googleapis.com/revoke", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token }),
+        }), 5_000).catch(() => undefined);
+      }
+      for (const key of ["refresh_token", GOOGLE_ACCOUNT_KEY, GOOGLE_REVOKED_KEY]) await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", key);
+      // The operator's own shop can run on a calendar set on the server (GOOGLE_REFRESH_TOKEN): never claim it's off.
+      if (await isGoogleConnected(dependencies.env, dependencies.store, account.tenantId)) throw new HttpError(409, "This calendar is set up on our side. Email us to disconnect it.");
+      log({ level: "info", event: "owner_google_disconnected", tenantId: account.tenantId });
+      return sendJson(response, 200, { googleConnected: false });
+    }
     if (method === "POST" && url.pathname === "/api/app/alerts/urgent-calls") {
       if (!owner) throw new HttpError(403, "Only the owner can change emergency calls");
       const body = await readApiJson(request, session, 1_000) as { on?: unknown };
@@ -2059,6 +2085,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         integrations: {
           googleAvailable: anyGoogleClient(dependencies.env),
           googleConnected,
+          // Connected: which account (when Google told us). Not connected because Google stopped accepting the
+          // connection (revoked or expired): say it needs connecting again.
+          googleAccount: googleConnected ? await dependencies.store.getIntegrationSecret(account.tenantId, "google", GOOGLE_ACCOUNT_KEY) : null,
+          googleNeedsReconnect: !googleConnected && Boolean(await dependencies.store.getIntegrationSecret(account.tenantId, "google", GOOGLE_REVOKED_KEY)),
           ownerPhoneConfigured: Boolean(ownerPhone),
           ownerPhoneMasked: ownerPhone ? maskedPhone(ownerPhone) : null,
           weeklyEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
@@ -2279,7 +2309,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     updated.overageCentsPerCall = current.overageCentsPerCall;
     updated.unlimitedCalls = current.unlimitedCalls === true;
     updated.customerSmsEnabled = current.customerSmsEnabled;
-    if (updated.ownerWeeklyEmailEnabled && !(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL)) {
+    // Only turning it on is refused without email: it is on by default, and saving another setting must still work.
+    if (updated.ownerWeeklyEmailEnabled && !current.ownerWeeklyEmailEnabled && !(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL)) {
       throw new HttpError(503, "Weekly email delivery is not configured yet");
     }
     // Owner call texts and the daily recap are included in every plan: on/off is the owner's choice, never billed.
@@ -2387,6 +2418,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return redirect(response, "/app/team?confirm=done");
     }
     // /app/team is the owner app's Team screen (below); its data and changes are /api/app/team.
+    // Walk 11-30: a signed-up owner who hasn't paid goes to the card step, never the dashboard. Settings stays open
+    // (the mobile lives there); a teammate never pays, so is never sent there.
+    if (method === "GET" && !member && stripeClient && isOwnerAppPath(url.pathname) && !UNPAID_OPEN_PATH.test(url.pathname)
+      && !hasPlanAccess((await dependencies.store.getSubscription(account.tenantId))?.status) && await loadOwnerWebIndex()) {
+      return redirect(response, "/app/start");
+    }
     if (method === "GET" && isOwnerAppPath(url.pathname) && await sendOwnerWeb(response, true)) return;
     // Setup steps live in the React app; without it, the server-rendered dashboard has the same buttons.
     if (method === "GET" && /^\/app\/start\/?$/.test(url.pathname)) return redirect(response, "/app");
@@ -2471,10 +2508,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const returnTo = form.get("from") === "start" ? "start" : "app";
       const requested = normalizePlanId(form.get("plan"));
       const unlimitedField = form.get("unlimited");
-      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : unlimitedField === "yes");
+      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : unlimitedField === "yes").catch((error: unknown) => {
+        // No mobile yet: to the one place it's added, then back to the card.
+        if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
+        throw error;
+      });
       const appUrl = `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app`;
       telemetry.capture("checkout_started", account.id, account.tenantId, {
-        result: target === appUrl || target.endsWith("/app/start") ? "already_active" : target.endsWith("checkout=processing") ? "processing" : target.startsWith("https://checkout.stripe.com") ? "stripe_session" : "billing_portal",
+        result: target.startsWith("/app/settings/alerts") ? "needs_mobile" : target === appUrl || target.endsWith("/app/start") ? "already_active" : target.endsWith("checkout=processing") ? "processing" : target.startsWith("https://checkout.stripe.com") ? "stripe_session" : "billing_portal",
       });
       return redirect(response, target);
     }
@@ -2611,8 +2652,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!attempt) throw new HttpError(400, "Google authorization state is invalid or expired");
       const code = url.searchParams.get("code");
       if (!code) throw new HttpError(400, "Google did not return an authorization code");
-      const refreshToken = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result, "/app/integrations/google/callback");
+      const { refreshToken, accessToken } = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result, "/app/integrations/google/callback");
       await dependencies.store.saveIntegrationSecret(account.tenantId, "google", member ? `refresh_token:${account.id}` : "refresh_token", encodeGoogleConnection(refreshToken, attempt.client));
+      if (!member) {
+        // A fresh connection: the "needs reconnecting" note goes, and Settings names the account when Google says it.
+        await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", GOOGLE_REVOKED_KEY);
+        const label = await googleAccountLabel(accessToken);
+        if (label) await dependencies.store.saveIntegrationSecret(account.tenantId, "google", GOOGLE_ACCOUNT_KEY, label);
+        else await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", GOOGLE_ACCOUNT_KEY);
+      }
       response.setHeader("set-cookie", clearGoogleOAuthCookie(dependencies.env.NODE_ENV === "production", cookiePath));
       return redirect(response, "/app/settings");
     }
@@ -2709,6 +2757,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       // Any other live subscription (e.g. a first payment still processing) blocks a second one.
       if (subscription?.providerSubscriptionId && subscription.status !== "canceled") return `${app}?checkout=processing`;
+      // No card step for a shop with no mobile on file (an account made before the mobile was required).
+      if (!await dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")) throw new HttpError(409, CHECKOUT_PHONE_FIRST);
       let config = await dependencies.store.getConfig(account.tenantId);
       const plan = pickPlan(plans, planChoice ?? config.planId);
       const unlimited = wantsUnlimited(plan, unlimitedChoice ?? config.unlimitedCalls === true);
@@ -2888,14 +2938,17 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /** Card on file and past bills, for Plan and billing. Read only; a refused read shows nothing. */
-  async function billingDetails(account: OwnerAccount): Promise<{ card: CardOnFile | null; invoices: BillLine[]; cardChange: "embedded" | "hosted" | null }> {
+  /** cardUnknown: Stripe refused a card read, so "No card on file" would be a guess; the page says it couldn't load instead. */
+  async function billingDetails(account: OwnerAccount): Promise<{ card: CardOnFile | null; invoices: BillLine[]; cardChange: "embedded" | "hosted" | null; cardUnknown?: true }> {
     const subscription = await dependencies.store.getSubscription(account.tenantId);
     if (!stripeClient || isCompStatus(subscription?.status) || !liveSubscription(subscription) || !subscription.providerCustomerId) return { card: null, invoices: [], cardChange: null };
     const read = await stripeClient.paymentDetails(subscription.providerCustomerId, subscription.providerSubscriptionId).catch((error) => {
       log({ level: "warn", event: "billing_details_failed", tenantId: account.tenantId, error: safeError(error) });
-      return { card: null, invoices: [] };
+      return { card: null, invoices: [], cardReadErrors: [safeError(error)] };
     });
-    return { ...read, cardChange: dependencies.env.STRIPE_PUBLISHABLE_KEY ? "embedded" : "hosted" };
+    // A refused read names Stripe's reason (a restricted key missing "PaymentMethods: Read" shows up here).
+    if (read.cardReadErrors.length) log({ level: "warn", event: "billing_card_read_failed", tenantId: account.tenantId, errors: read.cardReadErrors.slice(0, 4).map((message) => message.slice(0, 240)) });
+    return { card: read.card, invoices: read.invoices, cardChange: dependencies.env.STRIPE_PUBLISHABLE_KEY ? "embedded" : "hosted", ...(!read.card && read.cardReadErrors.length ? { cardUnknown: true as const } : {}) };
   }
 
   /**
@@ -4729,7 +4782,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (url.searchParams.has("error")) throw new HttpError(400, "Google authorization was declined");
       const code = url.searchParams.get("code");
       if (!code) throw new HttpError(400, "Google did not return an authorization code");
-      const refreshToken = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result);
+      const { refreshToken } = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result);
       await dependencies.store.saveIntegrationSecret(dependencies.env.DEFAULT_TENANT_ID, "google", "refresh_token", encodeGoogleConnection(refreshToken, attempt.client));
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
       await dependencies.store.saveConfig({ ...config, calendarConnectionRef: "google-oauth" });
@@ -5265,6 +5318,10 @@ const RECORDING_NOTICE = TRANSFER_RECORDING_NOTICE;
 
 /** Sign-up problems by field, each naming the fix. The schema's issues plus the checks it can't make (phone, password). */
 const SIGNUP_TIMED_OUT = "Your sign-up timed out. Start again with Google or your email.";
+/** The card step for a shop with no mobile on file. */
+export const CHECKOUT_PHONE_FIRST = "Add your mobile number first, then add your card.";
+/** Signup screen 2 without a mobile: the account waits until there is one. */
+export const SIGNUP_PHONE_MISSING = "Add your mobile number. It’s how we reach you about your line.";
 
 function signupFieldErrors(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey> }>, values: Record<string, string>, verified: boolean, only?: ReadonlyArray<keyof SignupFieldErrors>): SignupFieldErrors {
   const errors: SignupFieldErrors = {};
@@ -5278,9 +5335,10 @@ function signupFieldErrors(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyK
     const shop = (values.businessName ?? "").trim();
     errors.businessName = !shop ? "Enter your shop name." : shop.length < 2 ? "Use at least 2 characters for your shop name." : "Shorten your shop name to 120 characters.";
   }
+  // The mobile is required (walk 11-30): no account, and no card step, without a number we can reach the owner on.
   const phoneInput = (values.phone ?? "").trim();
-  if (bad.has("phone") || (phoneInput && !normalizeUsPhone(phoneInput))) errors.phone = "Enter a 10-digit US mobile number.";
-  else if (!phoneInput && (values.ownerSmsConsent === "yes" || values.founderSmsConsent === "yes")) errors.phone = "Add your mobile number to get texts.";
+  if (!phoneInput) errors.phone = SIGNUP_PHONE_MISSING;
+  else if (bad.has("phone") || !normalizeUsPhone(phoneInput)) errors.phone = "Enter a 10-digit US mobile number.";
   if (bad.has("email")) errors.email = "Enter an email like you@yourshop.com.";
   if (!verified && (bad.has("password") || !values.password)) errors.password = `Make your password at least ${PASSWORD_MIN_LENGTH} characters.`;
   return errors;
@@ -5344,6 +5402,9 @@ function configFromForm(current: BusinessConfig, form: URLSearchParams, surface:
   if (!Number.isInteger(maxCallsPerCallerPerDay) || maxCallsPerCallerPerDay < 1 || maxCallsPerCallerPerDay > 20) throw new HttpError(400, "Caller daily limit must be 1–20 calls");
   const ownerDailySmsHour = Number(form.get("ownerDailySmsHour") ?? current.ownerDailySmsHour);
   if (!Number.isInteger(ownerDailySmsHour) || ownerDailySmsHour < 0 || ownerDailySmsHour > 23) throw new HttpError(400, "Daily summary hour must be 0–23");
+  // Forms without the Sunday email's time (the platform admin page, the old owner page) keep the saved hour.
+  const ownerWeeklyEmailHour = form.has("ownerWeeklyEmailHour") ? Number(form.get("ownerWeeklyEmailHour")) : current.ownerWeeklyEmailHour;
+  if (!Number.isInteger(ownerWeeklyEmailHour) || ownerWeeklyEmailHour < 0 || ownerWeeklyEmailHour > 23) throw new HttpError(400, "Sunday email hour must be 0–23");
   // Forms that don't show the minutes alert (the platform admin page) keep the saved value.
   const usageAlertPercent = form.has("usageAlertPercent") ? Number(form.get("usageAlertPercent")) : current.usageAlertPercent;
   if (!isValidUsageAlertPercent(usageAlertPercent)) throw new HttpError(400, `Minutes alert must be between ${MIN_USAGE_ALERT_PERCENT}% and ${MAX_USAGE_ALERT_PERCENT}%`);
@@ -5416,8 +5477,12 @@ function configFromForm(current: BusinessConfig, form: URLSearchParams, surface:
     }).filter((item) => item.term && item.spokenAs),
     customerSmsEnabled: form.has("customerSmsEnabled"),
     ownerWeeklyEmailEnabled: form.has("ownerWeeklyEmailEnabled"),
+    ownerWeeklyEmailHour,
     ownerDailySmsEnabled: form.has("ownerDailySmsEnabled"),
     ownerDailySmsHour,
+    // Remember an explicit change to the recap or the Sunday email, so their default-on rollout never overrides it.
+    ownerDailySmsSetByOwner: current.ownerDailySmsSetByOwner === true || form.has("ownerDailySmsEnabled") !== current.ownerDailySmsEnabled || ownerDailySmsHour !== current.ownerDailySmsHour,
+    ownerWeeklyEmailSetByOwner: current.ownerWeeklyEmailSetByOwner === true || form.has("ownerWeeklyEmailEnabled") !== current.ownerWeeklyEmailEnabled || ownerWeeklyEmailHour !== current.ownerWeeklyEmailHour,
     ownerRealtimeSmsEnabled: form.has("ownerRealtimeSmsEnabled"),
     // Remember an explicit change, so a later default-on rollout never overrides it.
     ownerRealtimeSmsSetByOwner: current.ownerRealtimeSmsSetByOwner === true || form.has("ownerRealtimeSmsEnabled") !== current.ownerRealtimeSmsEnabled,
@@ -5479,7 +5544,7 @@ async function isGoogleConnected(env: Environment, store: Store, tenantId = env.
   return Boolean(await store.getIntegrationSecret(tenantId, "google", "refresh_token") || (tenantId === env.DEFAULT_TENANT_ID && env.GOOGLE_REFRESH_TOKEN));
 }
 
-async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, code: string, verifier: string, callbackPath = "/admin/integrations/google/callback"): Promise<string> {
+async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, code: string, verifier: string, callbackPath = "/admin/integrations/google/callback"): Promise<{ refreshToken: string; accessToken: string | null }> {
   const callback = `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}${callbackPath}`;
   const response = await withTimeout(fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -5493,7 +5558,7 @@ async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, c
       redirect_uri: callback,
     }),
   }), 5_000);
-  const payload = await response.json().catch(() => ({})) as { refresh_token?: string; scope?: string };
+  const payload = await response.json().catch(() => ({})) as { refresh_token?: string; access_token?: string; scope?: string };
   if (!response.ok || !payload.refresh_token) throw new HttpError(502, "Google did not return a refresh token; reconnect with consent enabled");
   if (missingCalendarPermissions(payload.scope).length > 0) {
     // Don't keep a grant Otto can't use: hand it back to Google, then ask for both boxes.
@@ -5504,7 +5569,26 @@ async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, c
     }), 5_000).catch(() => undefined);
     throw new HttpError(400, "Google Calendar isn't connected. Otto needs both calendar permissions, your busy times and adding events, to book jobs. Connect again and leave both boxes ticked.");
   }
-  return payload.refresh_token;
+  return { refreshToken: payload.refresh_token, accessToken: typeof payload.access_token === "string" ? payload.access_token : null };
+}
+
+/**
+ * Which Google account was connected, for Settings ("Connected as owner@shop.com"): the primary calendar's title,
+ * which Google sets to the account's email, read with the events permission the owner just gave (no new scope).
+ * Best effort: a renamed calendar or any failure shows plain "Connected".
+ */
+async function googleAccountLabel(accessToken: string | null): Promise<string | null> {
+  if (!accessToken) return null;
+  try {
+    const response = await withTimeout(fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=summary", {
+      headers: { authorization: `Bearer ${accessToken}` },
+    }), 3_000);
+    if (!response.ok) return null;
+    const summary = ((await response.json().catch(() => ({}))) as { summary?: unknown }).summary;
+    return typeof summary === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(summary) && summary.length <= 254 ? summary : null;
+  } catch {
+    return null;
+  }
 }
 
 function areaCode(phone: string | null): string | null {

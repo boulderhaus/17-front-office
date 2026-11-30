@@ -794,7 +794,7 @@ describe("call steps: answers to the shop's own questions", () => {
     const lines = email.text.split("\n");
     expect(lines.slice(0, 5)).toEqual(["New call: Dana", "- Water heater is leaking", "- 100 Main St, Springfield", "- Do you own or rent the home? We own it", "- How did you hear about us? A neighbor"]);
     expect(lines[5]).toBe("");
-    expect(lines[6]).toMatch(/^Call back: https:\/\/front-office\.example\/c\//);
+    expect(lines[6]).toMatch(/^Call back or read the transcript: https:\/\/front-office\.example\/c\/[A-Za-z0-9_-]{44}[0-9a-z]+$/);
     for (const text of sent.filter((item) => item.channel === "sms")) expect(text.body).not.toContain("own or rent");
     // A label with no question mark gets a colon; a call with no answers is the same email as before.
     expect(parseEmailBody(ownerCallEmail("Otto: New call: Dana\n- No heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings", [{ question: "Gate code", answer: "1234" }])).text.split("\n")[2]).toBe("- Gate code: 1234");
@@ -1183,7 +1183,7 @@ describe("call steps: the Settings card", () => {
 
   it("says bookings wait for the owner's OK when prices are off while the fee question is on", () => {
     const prices = STEP_ROWS.find((row) => row.field === "stepQuotePrices")!;
-    expect(stepState(prices, flags(["stepQuotePrices"], ["requireDiagnosticFeeAcceptance"])).hint).toBe("Otto never gives a price. Bookings wait for your OK while “Get a yes to your service-call fee” is on.");
+    expect(stepState(prices, flags(["stepQuotePrices"], ["requireDiagnosticFeeAcceptance"])).hint).toBe("Otto never gives a price. Bookings wait for your OK while “Caller must agree to your service fee” is on.");
     expect(PRICES_OFF_FEE_ON_HINT).not.toMatch(/\u2014|prompt|model|Telnyx|phone settings|AI\b/i);
     expect(stepState(prices, flags(["stepQuotePrices"])).hint).toBe("Otto never gives a price. It takes a message.");
     // No times offered means no bookings to wait on, and prices on reads the fee as before.

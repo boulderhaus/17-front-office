@@ -34,7 +34,9 @@ export const TRANSFER_ROW: StepRow = { field: "warmTransferEnabled", label: "Put
 export interface StepState { checked: boolean; disabled: boolean; hint: string }
 
 /** The prices row, off, while the service-call fee question (Calendar > Booking) is on. */
-export const PRICES_OFF_FEE_ON_HINT = "Otto never gives a price. Bookings wait for your OK while “Get a yes to your service-call fee” is on."
+/** The service-call fee switch's name in Calendar > Booking (plain words, walk 11-30); the prices hint names it. */
+export const FEE_SWITCH_LABEL = "Caller must agree to your service fee"
+export const PRICES_OFF_FEE_ON_HINT = `Otto never gives a price. Bookings wait for your OK while “${FEE_SWITCH_LABEL}” is on.`
 
 /**
  * A row as it shows: the service-area check needs the address, so it is off and locked while the address is off

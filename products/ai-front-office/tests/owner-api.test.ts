@@ -50,7 +50,7 @@ describe("Owner JSON API and React app serving", () => {
   });
 
   async function signUp(email: string): Promise<{ cookie: string; tenantId: string; csrf: string }> {
-    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email, password: "long-password-for-tests", consent: "yes" }) });
+    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email, password: "long-password-for-tests", consent: "yes" }) });
     expect(response.status).toBe(303);
     const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
     const account = await store.getOwnerAccountByEmail(email);

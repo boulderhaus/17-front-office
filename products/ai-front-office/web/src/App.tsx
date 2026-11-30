@@ -48,6 +48,11 @@ function Workspace({ base }: { base: "/app" | "/demo" }) {
   const mode = useMemo<AppMode>(() => ({ base, preview, member, dashboard: dashboard.data, reload: dashboard.reload }), [base, preview, member, dashboard.data, dashboard.reload])
   useEffect(() => identifyOwner(dashboard.data?.analytics), [dashboard.data?.analytics])
   const ready = (node: React.ReactNode) => (dashboard.data ? node : dashboard.error ? <p className="rounded-xl border bg-card p-4">{dashboard.error}</p> : <Loading />)
+  // Walk 11-30: an owner who signed up but hasn't paid goes to the card step, never the dashboard (the server
+  // redirects a fresh page load; this covers moves inside the app). Settings stays open: the mobile lives there.
+  const location = useLocation()
+  const needsCard = !preview && !member && Boolean(dashboard.data) && dashboard.data!.checkoutConfigured && !dashboard.data!.paid
+  if (needsCard && !/^\/app\/(?:start|settings)(?:\/|$)/.test(location.pathname)) return <Navigate to="/app/start" replace />
   return (
     <ModeContext.Provider value={mode}>
       <Routes>
