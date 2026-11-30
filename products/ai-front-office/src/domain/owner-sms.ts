@@ -188,7 +188,7 @@ export function ownerCallSms(input: OwnerCallTextInput): string {
   if ((kind === "emergency" || kind === "urgent") && input.call.emergency) {
     const what = alertPhrase(input.call.emergency.evidence, kind);
     const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}${name ? ` at ${name}'s` : ""}`;
-    return ownerText(head, [problem?.toLowerCase() === what.toLowerCase() ? null : problem, place, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
+    return ownerText(head, [problem && sameWords(problem) === sameWords(what) ? null : problem, place, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
   }
   if (kind === "owner") {
     return ownerText(`URGENT - ${name ?? "a caller"} wants you`, [askLine(input.call.fields.problemDescription, input.callerQuote), place, wants], "Call back", input.link);
@@ -218,8 +218,8 @@ export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emerge
   // news only when its line reads differently and it says something no alert said.
   const quoted = input.told.split("\n").map((line) => /^"(.+)"$/.exec(line.trim())?.[1] ?? "").filter(Boolean);
   const rest = beyondTheAsk(input.call.fields.problemDescription, quoted);
-  const toldWords = ` ${plainWords(input.told)} `;
-  const saysMore = clauses(rest).some((clause) => !toldWords.includes(` ${plainWords(clause)} `));
+  const toldWords = ` ${sameWords(input.told)} `;
+  const saysMore = clauses(rest).some((clause) => sameWords(clause) !== "" && !toldWords.includes(` ${sameWords(clause)} `));
   const news: OwnerCallNews = {
     problem: saysMore ? fresh(clean(rest, 50) || null) : null,
     place: fresh(place),
@@ -333,8 +333,18 @@ function askLine(problem: string, callerQuote: string | null | undefined): strin
   const quote = callerQuote?.trim() ?? "";
   const rest = beyondTheAsk(problem, quote ? [quote] : []);
   if (rest) return clean(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`, 50) || null;
-  const said = clip(withoutPhoneNumbers(gsm7(quote || problem)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
+  // Only the caller's own words go in quotes: an ask told about them ("Caller wants to talk to someone") just repeats
+  // the headline.
+  const words = quote || (clauses(problem).some((part) => asksForSomeone(part) && !isExplicitHumanRequest(part)) ? "" : problem);
+  const said = clip(withoutPhoneNumbers(gsm7(words)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
   return said ? `"${said}"` : null;
+}
+
+/** The ask for a person, told about the caller: "Caller wants to speak with the owner", "She asked to talk to Brock". */
+function asksForSomeone(part: string): boolean {
+  const who = /\b(?:wants?|wanted|would like|'d like|asked|asks|asking|requested|requests|needs?)\s+to\s+(?:speak|talk)\s+(?:with|to)\s+(?:(?:a|an|the|your|some)\s+)?(\S+)/i.exec(part)?.[1];
+  // A person ("the owner", "someone") or a name ("Brock"); never "her insurance".
+  return Boolean(who && (/^(?:owner|manager|boss|someone|somebody|anyone|anybody|human|person|real|live|representative|operator|technician|tech)\b/i.test(who) || /^[A-Z][a-z]/.test(who)));
 }
 
 /** A problem's parts: its sentences and the pieces between commas. */
@@ -346,8 +356,9 @@ function clauses(text: string): string[] {
 const GREETING = /^(?:hi|hello|hey|thanks|thank you|please|yes|yeah|ok|okay)$|^(?:it s|its|this is|i m|im|i am|my name is)(?: [a-z]+){1,2}$/;
 
 /**
- * What a problem says beyond the caller asking for the owner: the parts that ask for a person (all but what the ask
- * is about), repeat the caller's quoted words, or only greet are dropped ("Can I talk to the owner? No hot water" is
+ * What a problem says beyond the caller asking for the owner: the parts that ask for a person, in the caller's words
+ * or told about them ("Caller wants to speak with the owner"), all but what the ask is about, the parts that repeat
+ * the caller's quoted words, and the parts that only greet are dropped ("Can I talk to the owner? No hot water" is
  * "No hot water"). The problem as written when nothing is dropped; "" when nothing is left.
  */
 function beyondTheAsk(problem: string, quotes: readonly string[]): string {
@@ -355,7 +366,7 @@ function beyondTheAsk(problem: string, quotes: readonly string[]): string {
   const parts = clauses(problem);
   const kept = parts.flatMap((part) => {
     if (said.has(plainWords(part)) || GREETING.test(plainWords(part))) return [];
-    if (!isExplicitHumanRequest(part)) return [part];
+    if (!isExplicitHumanRequest(part) && !asksForSomeone(part)) return [part];
     // "Can I talk to the owner about a leaking water heater": the ask goes, what it's about stays.
     const about = /\b(?:about|regarding|because|since)\s+\S.*$/i.exec(part)?.[0];
     return about ? [about] : [];
@@ -385,6 +396,11 @@ function clean(value: string, max: number): string {
 /** Lower case letters and digits, single spaces: how two pieces of text are compared. */
 function plainWords(value: string): string {
   return gsm7(value).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/** How a problem is held against a headline: plain words without "possible" or "reported" ("Possible gas leak." is "gas leak"). */
+function sameWords(value: string): string {
+  return plainWords(value).replace(/\b(?:possible|reported)\b/g, " ").replace(/ {2,}/g, " ").trim();
 }
 
 /** "Wants a quote" reads "wants a quote" mid-sentence; "AC out" and "I need" stay as they are. */

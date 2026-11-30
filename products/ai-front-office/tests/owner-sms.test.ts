@@ -103,6 +103,44 @@ describe("owner texts, exactly as they read", () => {
     expect(ownerCallSms({ call: { fields: { ...dana, humanRequested: true }, emergency: gasLeak }, callerQuote: "Get me the owner", link: LINK }).split("\n")[0]).toBe("Otto: EMERGENCY - gas leak at Dana's");
   });
 
+  it("line 2 never repeats the headline, and an ask for the owner told about the caller is dropped like the caller's own (review)", () => {
+    // (a) The problem in the headline's words, give or take "possible", "reported" and a full stop.
+    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "No heat." }, emergency: noHeat }, link: LINK }))
+      .toBe(["Otto: URGENT - no heat at Maria's", "41 Palm Ave, Sarasota", "", `Call back: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Possible gas leak" }, emergency: gasLeak }, link: LINK }))
+      .toBe(["Otto: EMERGENCY - gas leak at Maria's", "41 Palm Ave, Sarasota", "", `Call now: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Reported gas leak!" }, emergency: gasLeak }, link: LINK }).split("\n")[1]).toBe("41 Palm Ave, Sarasota");
+    // A problem that says more stays.
+    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Possible gas leak in the garage" }, emergency: gasLeak }, link: LINK }).split("\n")[1]).toBe("Possible gas leak in the garage");
+    // And the end of the call doesn't send the headline back as news.
+    const gas = { ...fields, problemDescription: "Possible gas leak", address: null };
+    expect(ownerCallNews({ call: { fields: gas, emergency: gasLeak }, told: ownerCallSms({ call: { fields: gas, emergency: gasLeak }, link: LINK }) })).toBeNull();
+    const cold = { ...fields, problemDescription: "No heat.", address: null };
+    expect(ownerCallNews({ call: { fields: cold, emergency: noHeat }, told: ownerCallSms({ call: { fields: cold, emergency: noHeat }, link: LINK }) })).toBeNull();
+
+    // (b) "Caller wants to speak with the owner": the ask goes, what it's about stays.
+    const asked = { ...fields, callerName: "Claire", address: null, humanRequested: true };
+    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Caller wants to speak with the owner about a quote" }, emergency: null }, link: LINK }))
+      .toBe(["Otto: URGENT - Claire wants you", "About a quote", "", `Call back: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Customer would like to talk to Brock regarding the bill" }, emergency: null }, link: LINK }).split("\n")[1]).toBe("Regarding the bill");
+    // Only the ask: nothing under the headline, and never quoted as if the caller said it.
+    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Caller wants to talk to someone." }, emergency: null }, link: LINK }))
+      .toBe(["Otto: URGENT - Claire wants you", "", `Call back: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Caller asked to speak with Brock" }, emergency: null }, callerQuote: "Is Brock there?", link: LINK }).split("\n")[1]).toBe('"Is Brock there?"');
+    // The end of the call: only what's new, never the ask told back.
+    const told = ownerCallSms({ call: { fields: { ...asked, problemDescription: "" }, emergency: null }, callerQuote: "May I please speak to Brock?", link: LINK });
+    const update = (problemDescription: string) => {
+      const news = ownerCallNews({ call: { fields: { ...asked, problemDescription }, emergency: null }, told });
+      return news && ownerCallUpdateSms({ call: { fields: asked }, news, toldKind: "owner", link: LINK }).split("\n")[0];
+    };
+    expect(update("Caller wants to speak with the owner, wants a quote")).toBe("Otto: Claire's call ended - wants a quote");
+    expect(update("Caller wants to speak with the owner about a quote")).toBe("Otto: Claire's call ended - about a quote");
+    expect(update("Caller wants to speak with the owner")).toBeNull();
+    expect(update("She wanted to talk to Brock.")).toBeNull();
+    // Someone else entirely is not an ask for the owner.
+    expect(update("Wants to talk to her insurance first")).toBe("Otto: Claire's call ended - wants to talk to her insurance first");
+  });
+
   it("booked by Otto: Booked, who and when, then Details", () => {
     expect(ownerCallSms({ call, booked: "Tue 10am", wants: "Wants Tue 10am", link: LINK }))
       .toBe(["Otto: Booked - Maria, Tue 10am", "No hot water since this morning", "41 Palm Ave, Sarasota", "", `Details: ${LINK}`].join("\n"));
