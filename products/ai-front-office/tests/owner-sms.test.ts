@@ -379,6 +379,32 @@ describe("one call, one text", () => {
     expect(sms[1]!.idempotencyKey).toMatch(/^call-summary:/);
   });
 
+  it("a phone that got only the ask for the owner, never the gas alert, gets the full emergency text at the end (review: a phone could miss an emergency)", async () => {
+    const shop = await ownerShop();
+    await shop.store.saveConfig({ ...(await shop.store.getConfig(shop.tenantId)), ownerNotificationRefs: ["owner-primary", "owner-second"] });
+    await shop.service.queueHumanHandoff({ tenantId: shop.tenantId, providerCallId: "gas-split", fromNumber: "+15555550142", callerName: "Claire", callerQuote: "Can I talk to the owner?", reason: "explicit_request" });
+    const enqueue = shop.store.enqueueNotification.bind(shop.store);
+    shop.store.enqueueNotification = async (notification) => {
+      if (notification.destinationRef === "owner-second" && notification.idempotencyKey.includes(":emergency:")) throw new Error("outbox unavailable");
+      return enqueue(notification);
+    };
+    await expect(shop.service.triageCall({ tenantId: shop.tenantId, providerCallId: "gas-split", fromNumber: "+15555550142", problemDescription: "I smell gas by the water heater" })).rejects.toThrow("outbox unavailable");
+    shop.store.enqueueNotification = enqueue;
+    const ended = await shop.finish("gas-split", { callerName: "Claire", problemDescription: "I smell gas by the water heater", address: null, humanRequested: true }, "I smell gas by the water heater");
+    const sms = () => [...shop.store.notifications.values()].filter((item) => item.channel === "sms" && item.callId === ended.id);
+    expect(sms().map((item) => [item.destinationRef, item.body.split("\n")[0]])).toEqual([
+      ["owner-primary", "Otto: URGENT - Claire wants you"],
+      ["owner-second", "Otto: URGENT - Claire wants you"],
+      ["owner-primary", "Otto: EMERGENCY - gas leak at Claire's"],
+      ["owner-second", "Otto: EMERGENCY - gas leak at Claire's"],
+    ]);
+    expect(sms()[3]!.body).toMatch(lines("Otto: EMERGENCY - gas leak at Claire's", "I smell gas by the water heater", "", `Call now: ${SHORT}`));
+    expect(sms()[3]!.idempotencyKey).toMatch(/^call-summary:/);
+    // A replayed end of call sends nothing more to either phone.
+    await shop.finish("gas-split", { callerName: "Claire", problemDescription: "I smell gas by the water heater", address: null, humanRequested: true }, "I smell gas by the water heater");
+    expect(sms()).toHaveLength(4);
+  });
+
   it("a routine call still gets one full text at its end", async () => {
     const shop = await ownerShop();
     const ended = await shop.finish("routine-1", { requestedStart: "2026-01-15T19:00:00.000Z" });

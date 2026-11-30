@@ -1180,16 +1180,17 @@ export class CallService {
     // A verified booking reads "Booked - Maria, tomorrow 10am"; anything else says what the caller wants.
     const booked = call.outcome === "booked" && when && !Number.isNaN(Date.parse(when)) ? shortWhen(when, this.clock.now(), config.timezone) : null;
     const wants = this.wantsLine(when, config.timezone);
-    // One call, one text: a phone, inbox or device that got an urgent alert during the call gets only what's new at
-    // its end, or nothing; one that didn't (its copy failed, or it was added since) gets the full text. A call that
-    // turned out more pressing than its alert (the transcript shows a gas smell) gets the full text everywhere.
+    // One call, one text: a phone, inbox or device that got the call's strongest alert during the call gets only
+    // what's new at its end, or nothing; one that didn't (its copy failed, it got only an earlier, milder alert, or it
+    // was added since) gets the full text. A call that turned out more pressing than its alert (the transcript shows a
+    // gas smell) gets the full text everywhere.
     const alerts = await this.liveAlerts(call.id);
     const toldKind = liveAlertKind(alerts);
     const escalated = OWNER_ALERT_RANK[ownerAlertKind(call)] > OWNER_ALERT_RANK[toldKind];
     const news = alerts.length > 0 && !escalated ? ownerCallNews({ call, booked, wants, told: alerts.map((alert) => alert.body).join("\n") }) : null;
     let link: Promise<string> | null = null;
     const copyFor = async (keySuffix: string): Promise<OwnerCopy> => {
-      if (escalated || !alerts.some((alert) => alert.idempotencyKey.endsWith(keySuffix))) return { body: ownerCallSms({ call, booked, wants, link: await (link ??= this.ownerCallLink(call)) }), update: false };
+      if (escalated || !alerts.some((alert) => alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}:${toldKind}${keySuffix}`)) return { body: ownerCallSms({ call, booked, wants, link: await (link ??= this.ownerCallLink(call)) }), update: false };
       return news ? { body: ownerCallUpdateSms({ call, news, toldKind, link: await (link ??= this.ownerCallLink(call)) }), update: true } : null;
     };
     // An emergency's follow-up (where it is, say) is as pressing as its alert.
