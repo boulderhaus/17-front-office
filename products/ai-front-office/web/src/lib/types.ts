@@ -281,6 +281,10 @@ export interface ApiSettings {
   integrations: {
     googleAvailable: boolean
     googleConnected: boolean
+    /** The connected Google account's email, when Google said it. */
+    googleAccount?: string | null
+    /** Not connected because Google stopped accepting the connection (revoked or expired). */
+    googleNeedsReconnect?: boolean
     ownerPhoneConfigured: boolean
     /** The saved mobile, masked: "(941) •••-0177". */
     ownerPhoneMasked?: string | null

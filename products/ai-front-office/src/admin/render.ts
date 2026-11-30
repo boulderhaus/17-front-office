@@ -55,7 +55,7 @@ const MAIL_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"
  * shop name sets it.
  */
 /** Signup is the one form page search engines should list. */
-const SIGNUP_HEAD = seoHead({ path: "/signup", title: "Get started · Call Otto", description: "Set up Call Otto for your shop in 3 steps: your shop, your card, then forward your calls." });
+const SIGNUP_HEAD = seoHead({ path: "/signup", title: "Get started · Call Otto", description: "Set up Call Otto for your shop in 4 steps: your shop, your card, forward your calls, then a test call." });
 
 export function renderOwnerSignup(error = "", values: Record<string, string> = {}, options: { supportEmail?: string | null; chargeNote?: string | null; plans?: SignupPlan[]; providers?: SignInProviders; verified?: VerifiedSignupEmail | null; fieldErrors?: SignupFieldErrors; emailLink?: boolean } = {}): string {
   const value = (name: string): string => escapeHtml(values[name] ?? "");

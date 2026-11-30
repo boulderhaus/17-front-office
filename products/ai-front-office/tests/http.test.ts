@@ -1159,7 +1159,7 @@ describe("HTTP boundary", () => {
     // Four steps now: Your shop, Your card, Forward your calls, Test it (the test is its own step, walk 11-30). No hours step.
     expect(signupPage).toContain("Step 1 of 4 · Your shop");
     expect(signupPage).toContain("<li>Forward your calls</li><li>Test it</li></ol>");
-    expect(signupPage).not.toMatch(/<li>Hours<\/li>|of 4/);
+    expect(signupPage).not.toMatch(/<li>Hours<\/li>|of 5/);
     expect(signupPage).not.toContain("Coastal Highway");
     const privacy = await fetch(`${baseUrl}/privacy`);
     expect(privacy.status).toBe(200);

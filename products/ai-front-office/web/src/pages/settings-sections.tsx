@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useSearchParams } from "react-router-dom"
-import { CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Plus, X } from "lucide-react"
+import { CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -23,7 +23,8 @@ import { recordingHint } from "@/lib/recording-hint"
 import { emergencyChoicesFor, joinEmergencies, joinServices, otherServicesProblem, splitEmergencies, splitServices, type Picks } from "@/lib/settings-picks"
 import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVACY, SMS_CONSENT_TERMS } from "@/lib/sms-consent"
 import { forwardingOn } from "@/lib/line-status"
-import { joinQuestions, LOCKED_STEPS, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionRows, questionsLine, STEP_ROWS, stepState, TRANSFER_ROW } from "@/lib/call-steps"
+import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
+import { FEE_SWITCH_LABEL, joinQuestions, LOCKED_STEPS, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionRows, questionsLine, STEP_ROWS, stepState, TRANSFER_ROW } from "@/lib/call-steps"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
@@ -78,21 +79,6 @@ function NativeSelect({ className, children, ...props }: React.ComponentProps<"s
     <span className="relative block min-w-0">
       <select className={cn(selectClass, className)} {...props}>{children}</select>
       <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-3.5 size-5 -translate-y-1/2 text-muted-foreground" />
-    </span>
-  )
-}
-
-/**
- * A date box that says what it wants while empty: iPhone shows an empty date field as a blank white box (walk 11-26),
- * so "Pick a day" and a calendar sit inside it until a day is picked. The phone's own picker opens on tap.
- */
-function DateInput({ className, value, ...props }: React.ComponentProps<"input">) {
-  return (
-    <span className="relative block min-w-0">
-      {/* Chrome's own calendar button is stretched over the box (invisible), so a click anywhere opens the picker. */}
-      <Input type="date" className={cn("peer relative [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:size-full [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0", className, !value && "text-transparent focus:text-foreground")} value={value} {...props} />
-      {!value && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-base text-muted-foreground peer-focus:hidden">Pick a day</span>}
-      <CalendarDays aria-hidden className="pointer-events-none absolute top-1/2 right-3.5 size-5 -translate-y-1/2 text-muted-foreground" />
     </span>
   )
 }
@@ -601,7 +587,6 @@ export function AlertsSection() {
   const urgent = settings.urgentCalls
   return (
     <>
-      <CallAlertsCard className="p-4 md:p-5" />
       <SettingsCard title="Your mobile">
         {mobile && !editingMobile ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -639,11 +624,11 @@ export function AlertsSection() {
         {textsBusy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
         {textsError && <p id="sms-consent-error" role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{textsError}</p>}
         {!texts.live && texts.on && <p className="rounded-md bg-accent px-3 py-2.5 text-sm text-accent-foreground">Texting turns on soon. Your picks below are saved and start then.</p>}
-        <ToggleRow id="ownerRealtimeSmsEnabled" label="A text for every new lead" hint={switchHint("Sent the moment the call ends.")} checked={texts.on && flag("ownerRealtimeSmsEnabled")} disabled={!texts.on} onChange={(value) => set("ownerRealtimeSmsEnabled", value)} />
-        <ToggleRow id="ownerDailySmsEnabled" label="Morning recap" hint={switchHint("Follow-ups and appointments, once a day.")} checked={texts.on && flag("ownerDailySmsEnabled")} disabled={!texts.on} onChange={(value) => set("ownerDailySmsEnabled", value)} />
+        <ToggleRow id="ownerRealtimeSmsEnabled" label="Text me about each new call" hint={switchHint("Right after the call ends.")} checked={texts.on && flag("ownerRealtimeSmsEnabled")} disabled={!texts.on} onChange={(value) => set("ownerRealtimeSmsEnabled", value)} />
+        <ToggleRow id="ownerDailySmsEnabled" label="Morning summary text" hint={switchHint("Who to call back and today’s jobs, once a day.")} checked={texts.on && flag("ownerDailySmsEnabled")} disabled={!texts.on} onChange={(value) => set("ownerDailySmsEnabled", value)} />
         {texts.on && flag("ownerDailySmsEnabled") && (
-          <Field label="Recap time" className="sm:max-w-60">
-            <NativeSelect {...bind("ownerDailySmsHour")}>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(2026, 0, 1, hour)))}</option>)}</NativeSelect>
+          <Field label="Send it at" className="sm:max-w-60">
+            <NativeSelect {...bind("ownerDailySmsHour")}><HourOptions /></NativeSelect>
           </Field>
         )}
       </SettingsCard>
@@ -651,9 +636,17 @@ export function AlertsSection() {
           under Texts (walk 11-26). */}
       {i.weeklyEmailAvailable && (
         <SettingsCard title="Email">
-          <ToggleRow id="ownerWeeklyEmailEnabled" label="Sunday email" hint="Open callbacks and the week ahead." checked={flag("ownerWeeklyEmailEnabled")} onChange={(value) => set("ownerWeeklyEmailEnabled", value)} />
+          <ToggleRow id="ownerWeeklyEmailEnabled" label="Sunday email" hint="Who to call back and next week’s jobs." checked={flag("ownerWeeklyEmailEnabled")} onChange={(value) => set("ownerWeeklyEmailEnabled", value)} />
+          {flag("ownerWeeklyEmailEnabled") && (
+            <Field label="Send it at" className="sm:max-w-60">
+              <NativeSelect {...bind("ownerWeeklyEmailHour")}><HourOptions /></NativeSelect>
+            </Field>
+          )}
         </SettingsCard>
       )}
+      {/* Phone notifications after texts and email: they're the only alerts that need the Home Screen app on an
+          iPhone, and nothing else on this page does (walk 11-30). */}
+      <CallAlertsCard className="my-6 p-4 md:p-5" />
       <SettingsCard title="Running low on calls" description={settings.plan.unlimited && settings.plan.unlimitedOffer ? `One alert when you reach this share of your ${settings.plan.unlimitedOffer.fairUseCalls.toLocaleString("en-US")} fair-use calls, and one if you use them all.` : `One alert when you reach this share of your ${settings.plan.includedCalls} calls, and one if you use them all.`}>
         <Field label="Alert me" className="sm:max-w-60">
           <NativeSelect {...bind("usageAlertPercent")}>
@@ -666,6 +659,11 @@ export function AlertsSection() {
       </SettingsCard>
     </>
   )
+}
+
+/** Every hour of the day, 12 AM to 11 PM: the morning text's and the Sunday email's time. */
+function HourOptions() {
+  return <>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(2026, 0, 1, hour)))}</option>)}</>
 }
 
 /* ---------------------------------------------------------------- Calendar */
@@ -690,18 +688,15 @@ export function CalendarSection() {
     <>
       <SettingsCard title="Google Calendar">
         {i.googleConnected ? (
-          <div className="grid gap-1">
-            <p className="flex items-center gap-2 text-[17px] font-semibold text-emerald-800"><CheckCircle2 className="size-5 shrink-0" />Connected</p>
-            <p className="text-[15px] text-muted-foreground">Otto checks when you’re busy, and confirmed jobs go on your calendar.</p>
-            <p className="flex flex-wrap items-center gap-x-5 text-sm">
-              <a className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" href="/app/integrations/google/start">Reconnect</a>
-              <a className="inline-flex min-h-11 items-center text-muted-foreground underline underline-offset-4" href="/privacy#google-calendar">How Otto uses your calendar</a>
-            </p>
-          </div>
+          // Working: who it's connected as, and Disconnect. Connect shows only when it isn't, or Google stopped it (walk 11-30).
+          <GoogleConnected account={i.googleAccount ?? null} />
         ) : i.googleAvailable ? (
           <>
+            {i.googleNeedsReconnect && (
+              <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-[15px] text-amber-950"><strong className="font-semibold">Your calendar stopped working.</strong> Google ended the connection. Connect it again so Otto sees when you’re busy.</p>
+            )}
             <p className="text-[15px]">Connect the calendar your jobs live on. Otto checks when you’re busy, and confirmed jobs land on it.</p>
-            <Button size="tap" variant="brand" className={actionClass} asChild><a href="/app/integrations/google/start">Connect Google Calendar</a></Button>
+            <Button size="tap" variant="brand" className={actionClass} asChild><a href="/app/integrations/google/start">{i.googleNeedsReconnect ? "Connect it again" : "Connect Google Calendar"}</a></Button>
             <a className="inline-flex min-h-11 w-fit items-center text-sm text-muted-foreground underline underline-offset-4" href="/privacy#google-calendar">How Otto uses your calendar</a>
           </>
         ) : (
@@ -713,7 +708,7 @@ export function CalendarSection() {
           <Field label="First appointment"><NativeSelect name="bookableWeekdayStart" value={text("bookableWeekdayStart")} onChange={(event) => set("bookableWeekdayStart", event.target.value)}>{timeChoices(text("bookableWeekdayStart")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</NativeSelect></Field>
           <Field label="Last one ends by"><NativeSelect name="bookableWeekdayEnd" value={text("bookableWeekdayEnd")} onChange={(event) => set("bookableWeekdayEnd", event.target.value)}>{timeChoices(text("bookableWeekdayEnd")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</NativeSelect></Field>
         </Pair>
-        <ToggleRow id="bookableWeekends" label="Weekend appointments" hint={flag("bookableWeekends") ? "Saturdays and Sundays, same hours." : "Weekdays only."} checked={flag("bookableWeekends")} onChange={(value) => set("bookableWeekends", value)} />
+        <ToggleRow id="bookableWeekends" label="Book weekends too" hint={flag("bookableWeekends") ? "Saturday and Sunday, same hours." : "Monday to Friday only."} checked={flag("bookableWeekends")} onChange={(value) => set("bookableWeekends", value)} />
       </SettingsCard>
       <DaysOffCard />
       <SettingsCard title="Booking">
@@ -726,7 +721,7 @@ export function CalendarSection() {
         {i.directBookingAvailable ? (
           <Field label="When a caller picks a time"><NativeSelect {...bind("bookingMode")}><option value="confirm">Take the details; I’ll confirm</option><option value="direct">Book it on my calendar</option></NativeSelect></Field>
         ) : <p className="text-sm text-muted-foreground">Otto takes the time the caller wants. You confirm it.</p>}
-        <ToggleRow id="requireDiagnosticFeeAcceptance" label="Get a yes to your service-call fee" hint="Otto tells the caller your fee (from Your prices) and books only if they say yes." checked={flag("requireDiagnosticFeeAcceptance")} onChange={(value) => set("requireDiagnosticFeeAcceptance", value)} />
+        <ToggleRow id="requireDiagnosticFeeAcceptance" label={FEE_SWITCH_LABEL} hint="Otto tells them your fee first. No yes, no booking." checked={flag("requireDiagnosticFeeAcceptance")} onChange={(value) => set("requireDiagnosticFeeAcceptance", value)} />
       </SettingsCard>
       <SettingsCard title="Teammates’ calendars" description="Each teammate connects their own calendar and sets their own hours on the Team page.">
         <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/team">Open the Team page</a></Button>
@@ -735,12 +730,55 @@ export function CalendarSection() {
   )
 }
 
-/** The most days off kept at once and the longest stretch: the server refuses more (src/domain/days-off.ts). */
-const MAX_DAYS_OFF = 30
-const MAX_DAYS_OFF_SPAN = 92
-const civil = (key: string) => { const [y, m, d] = key.split("-").map(Number); return new Date(Date.UTC(y!, m! - 1, d!)) }
-const dayLabel = (key: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options }).format(civil(key))
-const spanDays = (start: string, end: string) => Math.round((civil(end).getTime() - civil(start).getTime()) / 86_400_000) + 1
+/**
+ * The shop calendar, working: which account, and Disconnect (asked first). No Reconnect while it works; when Google
+ * stops accepting it, the card shows Connect again with one line on why.
+ */
+function GoogleConnected({ account }: { account: string | null }) {
+  const { patchSettings } = useSettings()
+  const { reload: reloadDashboard } = useMode()
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const disconnect = async () => {
+    setBusy(true)
+    try {
+      await api("/api/app/integrations/google/disconnect", { method: "POST", body: {} })
+      patchSettings((current) => ({ ...current, integrations: { ...current.integrations, googleConnected: false, googleAccount: null, googleNeedsReconnect: false } }))
+      setAsking(false)
+      await reloadDashboard().catch(() => undefined)
+      toast.success("Google Calendar is disconnected.")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "That didn’t work. Please try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="grid gap-1">
+      <p className="flex items-center gap-2 text-[17px] font-semibold text-emerald-800"><CheckCircle2 className="size-5 shrink-0" />Connected</p>
+      {account && <p className="text-[15px] font-medium break-all">{account}</p>}
+      <p className="text-[15px] text-muted-foreground">Otto checks when you’re busy, and confirmed jobs go on your calendar.</p>
+      <p className="flex flex-wrap items-center gap-x-5 text-sm">
+        <button type="button" className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-brand-ink focus-visible:outline-none" onClick={() => setAsking(true)}>Disconnect</button>
+        <a className="inline-flex min-h-11 items-center text-muted-foreground underline underline-offset-4" href="/privacy#google-calendar">How Otto uses your calendar</a>
+      </p>
+      <AlertDialog open={asking} onOpenChange={(open) => { if (!busy) setAsking(open) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disconnect Google Calendar?</AlertDialogTitle>
+            <AlertDialogDescription>Otto stops checking when you’re busy and stops adding jobs to it. Jobs already on it stay.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Keep it</AlertDialogCancel>
+            <Button type="button" variant="destructive" size="tap" disabled={busy} onClick={() => void disconnect()}>{busy ? <Loader2 className="motion-safe:animate-spin" /> : null}Disconnect</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}
+
+const dayLabel = (key: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options }).format(new Date(`${key}T00:00:00Z`))
 function shopToday(timeZone: string): string {
   try {
     const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date())
@@ -750,57 +788,121 @@ function shopToday(timeZone: string): string {
     return new Date().toISOString().slice(0, 10)
   }
 }
-/** "2026-12-24" or "2026-12-24..2026-12-26", one per line: the form's daysOff value, as the server sends it. */
-function splitDaysOff(value: string): Array<{ start: string; end: string }> {
-  return value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => { const [start = "", end = start] = line.split(".."); return { start, end } })
-}
-const joinDaysOff = (list: Array<{ start: string; end: string }>) => list.map(({ start, end }) => (start === end ? start : `${start}..${end}`)).join("\n")
+const WEEKDAYS: Array<[string, string]> = [["S", "Sunday"], ["M", "Monday"], ["T", "Tuesday"], ["W", "Wednesday"], ["T", "Thursday"], ["F", "Friday"], ["S", "Saturday"]]
 
-/** Holidays, a trade show, a week away: whole days Otto books nothing. Saved with the page's Save, like the hours. */
+/**
+ * Holidays, a trade show, a week away: whole days Otto books nothing (walk 11-30: a month calendar, not first and
+ * last day boxes). Tap any days; "Several days in a row" marks a run with two taps. Saved with the page's Save,
+ * like the hours, as the same ranges the server always took.
+ */
 function DaysOffCard() {
-  const { text, set } = useSettings()
+  const { text, set, settings } = useSettings()
   const today = shopToday(text("timezone") || "America/New_York")
-  const list = splitDaysOff(text("daysOff")).filter((entry) => entry.end >= today).sort((left, right) => left.start.localeCompare(right.start))
-  const [first, setFirst] = useState("")
-  const [last, setLast] = useState("")
-  const end = last && last >= first ? last : first
-  // A first-day problem shows under the first day; the rest under the last day.
-  const firstProblem = first && first < today ? "Pick today or a later day." : null
-  const problem = !first || firstProblem ? null
-    : last && last < first ? "The last day is before the first."
-    : spanDays(first, end) > MAX_DAYS_OFF_SPAN ? `Up to ${MAX_DAYS_OFF_SPAN} days in a row.`
-    : list.some((entry) => entry.start === first && entry.end === end) ? "That’s already on your list."
-    : list.length >= MAX_DAYS_OFF ? `You can keep up to ${MAX_DAYS_OFF}. Remove one first.`
-    : null
-  const add = () => {
-    if (!first || firstProblem || problem) return
-    set("daysOff", joinDaysOff([...list, { start: first, end }].sort((left, right) => left.start.localeCompare(right.start))))
-    setFirst("")
-    setLast("")
+  const thisMonth = today.slice(0, 7)
+  const picked = daysFromRanges(splitDaysOff(text("daysOff")), today)
+  const ranges = rangesFromDays(picked)
+  const problem = daysOffProblem(ranges)
+  const unsaved = text("daysOff") !== String(settings.values.daysOff ?? "")
+  const [month, setMonth] = useState(() => [...picked].sort()[0]?.slice(0, 7) ?? thisMonth)
+  const [runMode, setRunMode] = useState(false)
+  const [anchor, setAnchor] = useState<string | null>(null)
+  // The one day button in the tab order (arrow keys move it), APG date grid style.
+  const [focusDay, setFocusDay] = useState<string>(() => (month === thisMonth ? today : `${month}-01`))
+  const gridRef = useRef<HTMLTableElement>(null)
+  const lastMonth = addMonths(thisMonth, MAX_MONTHS_AHEAD)
+  const apply = (next: Set<string>) => set("daysOff", joinDaysOff(rangesFromDays(next)))
+  const tap = (day: string) => {
+    if (day < today) return
+    if (!runMode) { apply(toggleDays(picked, [day], today)); return }
+    if (!anchor) { setAnchor(day); return }
+    apply(toggleDays(picked, daysBetween(anchor, day), today))
+    setAnchor(null)
   }
-  const words = (entry: { start: string; end: string }) => entry.start === entry.end
+  const showMonth = (next: string, focus?: string) => {
+    const bounded = next < thisMonth ? thisMonth : next > lastMonth ? lastMonth : next
+    setMonth(bounded)
+    setFocusDay(focus && focus.slice(0, 7) === bounded ? focus : bounded === thisMonth ? today : `${bounded}-01`)
+  }
+  const moveFocus = (day: string) => {
+    if (day < today || day.slice(0, 7) > lastMonth) return
+    if (day.slice(0, 7) !== month) showMonth(day.slice(0, 7), day)
+    else setFocusDay(day)
+    requestAnimationFrame(() => gridRef.current?.querySelector<HTMLButtonElement>(`[data-day="${day}"]`)?.focus())
+  }
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }
+    if (event.key in steps) { event.preventDefault(); moveFocus(addDays(focusDay, steps[event.key]!)) }
+    else if (event.key === "PageUp" || event.key === "PageDown") { event.preventDefault(); moveFocus(addMonths(focusDay.slice(0, 7), event.key === "PageUp" ? -1 : 1) + focusDay.slice(7)) }
+  }
+  const words = (entry: DayRange) => entry.start === entry.end
     ? dayLabel(entry.start, { weekday: "short", month: "short", day: "numeric" })
     : `${dayLabel(entry.start, { month: "short", day: "numeric" })} – ${dayLabel(entry.end, { month: "short", day: "numeric" })}`
+  const title = dayLabel(`${month}-01`, { month: "long", year: "numeric" })
   return (
-    <SettingsCard title="Days off" description="Otto books nothing on these days. Emergencies still reach you.">
-      {list.length > 0 ? (
-        <ul className="divide-y rounded-lg border bg-card">
-          {list.map((entry) => (
-            <li key={`${entry.start}..${entry.end}`} className="flex min-h-14 items-center justify-between gap-3 py-1 pr-1 pl-4">
-              <span className="grid min-w-0">
-                <span className="tabular text-[15px] font-medium">{words(entry)}</span>
-                {entry.start !== entry.end && <span className="text-sm text-muted-foreground">{spanDays(entry.start, entry.end)} days</span>}
-              </span>
-              <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${words(entry)}`} className="size-11 shrink-0 text-muted-foreground" onClick={() => set("daysOff", joinDaysOff(list.filter((item) => item !== entry)))}><X className="size-5" /></Button>
-            </li>
-          ))}
-        </ul>
+    <SettingsCard title="Days off" description="Tap the days you’re off. Otto books nothing on them. Emergencies still reach you.">
+      <div className="grid gap-3 rounded-xl border bg-card p-3 sm:max-w-md">
+        <div className="flex items-center justify-between gap-2">
+          <Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Previous month" disabled={month <= thisMonth} onClick={() => showMonth(addMonths(month, -1))}><ChevronLeft className="size-5" /></Button>
+          <h4 id="days-off-month" aria-live="polite" className="text-base font-semibold">{title}</h4>
+          <Button type="button" variant="ghost" size="icon" className="size-11" aria-label="Next month" disabled={month >= lastMonth} onClick={() => showMonth(addMonths(month, 1))}><ChevronRight className="size-5" /></Button>
+        </div>
+        <table ref={gridRef} role="grid" aria-labelledby="days-off-month" className="w-full table-fixed border-separate border-spacing-1" onKeyDown={onKeyDown}>
+          <thead>
+            <tr>{WEEKDAYS.map(([short, long], index) => <th key={index} scope="col" abbr={long} className="pb-1 text-center text-[13px] font-medium text-muted-foreground">{short}</th>)}</tr>
+          </thead>
+          <tbody>
+            {monthWeeks(month).map((week, row) => (
+              <tr key={row}>
+                {week.map((day, column) => {
+                  if (!day) return <td key={column} />
+                  const off = picked.has(day)
+                  const past = day < today
+                  const start = anchor === day
+                  return (
+                    <td key={column} className="p-0">
+                      <button type="button" data-day={day} tabIndex={day === focusDay ? 0 : -1} disabled={past} aria-pressed={off}
+                        aria-label={`${dayLabel(day, { weekday: "long", month: "long", day: "numeric" })}${off ? ", day off" : ""}${start ? ", first day of the run" : ""}${day === today ? ", today" : ""}`}
+                        onClick={() => { setFocusDay(day); tap(day) }}
+                        className={cn(
+                          "tabular grid h-11 w-full place-items-center rounded-lg text-[15px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink",
+                          past ? "cursor-default text-muted-foreground/50" : off ? "bg-brand-ink font-semibold text-white" : "hover:bg-muted",
+                          start && !off && "bg-brand-yellow ring-2 ring-brand-ink",
+                          start && off && "ring-2 ring-brand-yellow ring-offset-1",
+                          day === today && !off && !start && "ring-1 ring-brand-ink/40",
+                        )}>
+                        {Number(day.slice(8))}
+                      </button>
+                    </td>
+                  )
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="grid gap-1">
+          <Button type="button" variant="outline" size="tap" aria-pressed={runMode} className={cn("w-full", runMode && "border-2 border-brand-ink bg-accent")} onClick={() => { setRunMode(!runMode); setAnchor(null) }}>
+            {runMode ? <Check /> : <CalendarDays />}Several days in a row
+          </Button>
+          <p className="text-sm text-muted-foreground" role="status">{runMode ? (anchor ? `From ${dayLabel(anchor, { month: "short", day: "numeric" })}. Now tap the last day.` : "Tap the first day, then the last.") : "Tap a day again to clear it."}</p>
+        </div>
+      </div>
+      {problem && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{problem}</p>}
+      {ranges.length > 0 ? (
+        <div className="grid gap-2">
+          <h4 className="text-[15px] font-medium">{unsaved ? "Your days off (not saved yet)" : "Your days off"}</h4>
+          <ul className="divide-y rounded-lg border bg-card">
+            {ranges.map((entry) => (
+              <li key={`${entry.start}..${entry.end}`} className="flex min-h-14 items-center justify-between gap-3 py-1 pr-1 pl-4">
+                <button type="button" className="grid min-w-0 text-left" onClick={() => showMonth(entry.start.slice(0, 7))}>
+                  <span className="tabular text-[15px] font-medium">{words(entry)}</span>
+                  {entry.start !== entry.end && <span className="text-sm text-muted-foreground">{spanDays(entry.start, entry.end)} days</span>}
+                </button>
+                <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${words(entry)}`} className="size-11 shrink-0 text-muted-foreground" onClick={() => apply(toggleDays(picked, daysBetween(entry.start, entry.end).filter((day) => picked.has(day)), today))}><X className="size-5" /></Button>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : <p className="text-[15px] text-muted-foreground">No days off yet.</p>}
-      <Pair>
-        <Field label="First day off" error={firstProblem}><DateInput className={cn(fieldClass, "appearance-none")} min={today} value={first} onChange={(event) => { setFirst(event.target.value); if (last && event.target.value > last) setLast("") }} /></Field>
-        <Field label="Last day off" hint="Leave it empty for one day." error={problem}><DateInput className={cn(fieldClass, "appearance-none")} min={first || today} value={last} onChange={(event) => setLast(event.target.value)} /></Field>
-      </Pair>
-      <Button type="button" variant="outline" size="tap" className={actionClass} disabled={!first || Boolean(firstProblem || problem)} onClick={add}><Plus />Add days off</Button>
     </SettingsCard>
   )
 }
