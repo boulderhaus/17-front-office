@@ -1183,7 +1183,7 @@ describe("call steps: the Settings card", () => {
 
   it("says bookings wait for the owner's OK when prices are off while the fee question is on", () => {
     const prices = STEP_ROWS.find((row) => row.field === "stepQuotePrices")!;
-    expect(stepState(prices, flags(["stepQuotePrices"], ["requireDiagnosticFeeAcceptance"])).hint).toBe("Otto never gives a price. Bookings wait for your OK while “Get a yes to your service-call fee” is on.");
+    expect(stepState(prices, flags(["stepQuotePrices"], ["requireDiagnosticFeeAcceptance"])).hint).toBe("Otto never gives a price. Bookings wait for your OK while “Caller must agree to your service fee” is on.");
     expect(PRICES_OFF_FEE_ON_HINT).not.toMatch(/\u2014|prompt|model|Telnyx|phone settings|AI\b/i);
     expect(stepState(prices, flags(["stepQuotePrices"])).hint).toBe("Otto never gives a price. It takes a message.");
     // No times offered means no bookings to wait on, and prices on reads the fee as before.

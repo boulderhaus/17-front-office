@@ -57,7 +57,7 @@ const deletion = new DataDeletionService(
   runtime.store,
   env.TELNYX_API_KEY ? new TelnyxRecordingClient(env.TELNYX_API_KEY) : null,
 );
-const summaries = new OwnerSummaryService(runtime.store, systemClock, env.PUBLIC_BASE_URL);
+const summaries = new OwnerSummaryService(runtime.store, systemClock, env.PUBLIC_BASE_URL, { emailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) });
 const graceLine = new GraceLineService({ store: runtime.store, env, clock: systemClock, log: logger });
 // Period-end overage: extra answered calls in a closed billing period, billed once as a Stripe invoice.
 const overage = new OverageBillingService(runtime.store, createStripeClient(env, fetch), systemClock, logger);

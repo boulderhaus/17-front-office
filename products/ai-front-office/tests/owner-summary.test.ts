@@ -22,6 +22,7 @@ describe("owner summaries", () => {
       ownerDailySmsEnabled: true,
       ownerDailySmsHour: 7,
       ownerWeeklyEmailEnabled: true,
+      ownerWeeklyEmailHour: 8,
     };
     await store.createOwnerWorkspace({
       config,
@@ -73,6 +74,50 @@ describe("owner summaries", () => {
     expect(await run("active", "canceled")).toBe(0);
     expect(await run("active", "past_due")).toBe(0);
     expect(await run("pending_activation", null)).toBe(0);
+  });
+
+  it("new shops get the morning recap and the Sunday email on at 9 AM; the email waits for 9, email being set up and a paying shop", async () => {
+    const defaults = createDemoConfig("shop-defaults");
+    expect(defaults).toMatchObject({ ownerDailySmsEnabled: true, ownerDailySmsHour: 9, ownerWeeklyEmailEnabled: true, ownerWeeklyEmailHour: 9 });
+    const run = async (at: string, options: { emailAvailable?: boolean; accountStatus?: "active" | "pending_activation"; phone?: string | null } = {}) => {
+      const store = new InMemoryStore();
+      const config = { ...createDemoConfig("shop-defaults"), timezone: "America/New_York" };
+      await store.createOwnerWorkspace({
+        config,
+        ownerPhone: options.phone === undefined ? "+15555550100" : options.phone,
+        account: {
+          id: "00000000-0000-4000-8000-000000000007", tenantId: config.tenantId,
+          email: "defaults@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
+          status: options.accountStatus ?? "active", createdAt: at, updatedAt: at,
+        },
+      });
+      return new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example", options.emailAvailable === undefined ? {} : { emailAvailable: options.emailAvailable }).runOnce();
+    };
+    // Sunday Nov 22, 8:05 AM Eastern: too early for either.
+    expect(await run("2026-11-22T13:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    // 9:05 AM Eastern: both.
+    expect(await run("2026-11-22T14:05:00.000Z")).toEqual({ smsQueued: 1, emailQueued: 1 });
+    // A Monday: the recap only.
+    expect(await run("2026-11-23T14:05:00.000Z")).toEqual({ smsQueued: 1, emailQueued: 0 });
+    // No email set up on the server: the Sunday email waits; an unpaid signup gets neither.
+    expect(await run("2026-11-22T14:05:00.000Z", { emailAvailable: false })).toEqual({ smsQueued: 1, emailQueued: 0 });
+    expect(await run("2026-11-22T14:05:00.000Z", { accountStatus: "pending_activation" })).toEqual({ smsQueued: 0, emailQueued: 0 });
+  });
+
+  it("the morning recap text still needs the owner's text consent: no consented number, no text", async () => {
+    const store = new InMemoryStore();
+    const at = "2026-11-23T14:05:00.000Z";
+    const config = { ...createDemoConfig("shop-no-consent"), timezone: "America/New_York", ownerNotificationRefs: [] };
+    await store.createOwnerWorkspace({
+      config,
+      ownerPhone: null,
+      account: {
+        id: "00000000-0000-4000-8000-000000000008", tenantId: config.tenantId,
+        email: "noconsent@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
+        status: "active", createdAt: at, updatedAt: at,
+      },
+    });
+    expect(await new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce()).toEqual({ smsQueued: 0, emailQueued: 0 });
   });
 
   it("sends owner email as Call Otto from the configured address", () => {

@@ -1160,10 +1160,10 @@ describe("HTTP boundary", () => {
     // Screen 2, once they're in: shop and mobile (plus the two optional, unchecked consent boxes). No trade.
     expect([...signupPage.matchAll(/<input name="(\w+)"/g)].map((match) => match[1]).filter((name) => !["ownerSmsConsent", "ownerCallConsent", "faxNumber"].includes(name!))).toEqual(["businessName", "phone"]);
     expect(signupPage).not.toContain('name="trade"');
-    // Three steps now: Your shop, Your card, Forward your calls. No hours step.
-    expect(signupPage).toContain("Step 1 of 3 · Your shop");
-    expect(signupPage).toContain("<li>Forward your calls</li></ol>");
-    expect(signupPage).not.toMatch(/<li>Hours<\/li>|of 4/);
+    // Four steps now: Your shop, Your card, Forward your calls, Test it (the test is its own step, walk 11-30). No hours step.
+    expect(signupPage).toContain("Step 1 of 4 · Your shop");
+    expect(signupPage).toContain("<li>Forward your calls</li><li>Test it</li></ol>");
+    expect(signupPage).not.toMatch(/<li>Hours<\/li>|of 5/);
     expect(signupPage).not.toContain("Coastal Highway");
     const privacy = await fetch(`${baseUrl}/privacy`);
     expect(privacy.status).toBe(200);

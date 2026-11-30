@@ -54,7 +54,7 @@ describe("public page system", () => {
     const page = renderOwnerSignup("", {}, { verified: { email: "owner@synthetic.example", provider: "password" } });
     expect(page).not.toContain("3.2vw");
     expect(page).not.toContain("white-space:nowrap;line-height:1");
-    expect(page).toContain('<div class="onboard-steps"><span>Step 1 of 3 · Your shop</span>');
+    expect(page).toContain('<div class="onboard-steps"><span>Step 1 of 4 · Your shop</span>');
     expect(page).toContain('<label for="signup-phone">Your mobile number</label><input name="phone" id="signup-phone"');
     expect(page).toContain('placeholder="e.g. (941) 555-0123"');
     expect(page).toMatch(/id="signup-phone" [^>]*aria-describedby="signup-phone-hint">/);

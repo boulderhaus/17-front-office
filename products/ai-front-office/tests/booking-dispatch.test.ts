@@ -130,6 +130,32 @@ describe("Google Calendar insert ids", () => {
   });
 });
 
+describe("a disconnected or replaced Google connection takes effect at once (walk 11-30)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("never reuses a cached access token once the connection is gone or is another account's", async () => {
+    let refreshes = 0;
+    const seen: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).includes("oauth2")) { refreshes += 1; return Response.json({ access_token: `access-${refreshes}`, expires_in: 3600 }); }
+      seen.push(new Headers(init?.headers).get("authorization") ?? "");
+      return new Response("{}", { status: 404 });
+    });
+    let saved: string | null = "refresh-a";
+    const adapter = new GoogleCalendarAdapter({ calendarId: "primary", getCredentials: async () => (saved ? { refreshToken: saved, client: { id: "client", secret: "secret" } } : null) });
+    const attempt = { tenantId: "demo", idempotencyKey: "calendar:demo:call:slot" } as BookingAttempt;
+    await adapter.findEvent(attempt);
+    await adapter.findEvent(attempt);
+    expect(refreshes).toBe(1);
+    saved = "refresh-b";
+    await adapter.findEvent(attempt);
+    expect(refreshes).toBe(2);
+    expect(seen).toEqual(["Bearer access-1", "Bearer access-1", "Bearer access-2"]);
+    saved = null;
+    await expect(adapter.findEvent(attempt)).rejects.toThrow("not connected");
+  });
+});
+
 describe("team calendar assignment", () => {
   function owner(tenantId: string): OwnerAccount {
     return { id: randomUUID(), tenantId, email: "owner@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now, updatedAt: now };

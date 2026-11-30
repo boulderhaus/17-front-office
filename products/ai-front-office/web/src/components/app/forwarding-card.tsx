@@ -8,6 +8,7 @@ import { api } from "@/lib/api"
 import { afterDialLine, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeChunks, copyText, dialHref, dialPlatform, EVERY_CALL_FIX_LINE, forwardingClear, forwardingSteps, keepRingFirstLine, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, VERIZON_RING_LINE } from "@/lib/dial"
 import { formatPhone } from "@/lib/format"
 import { checkStatus } from "@/lib/line-status"
+import { dialKey, dialStepDone, forwardStage, readDialedMark, writeDialedMark, type DialedMark } from "@/lib/dial-done"
 import { useMode } from "@/lib/mode"
 import type { ApiDashboard, CarrierFamily, ForwardingPlan } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -36,7 +37,7 @@ type Choice = "always" | "ring"
  * answering settings show only after a test that the phone itself picked up, under the every-call offer.
  * `footer` lets the setup flow add its own row under the card; `inApp` is the Settings version (no setup wording).
  */
-export function ForwardingCard({ dashboard, footer, inApp = false }: { dashboard: ApiDashboard; footer?: (state: { confirmed: boolean }) => ReactNode; inApp?: boolean }) {
+export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { dashboard: ApiDashboard; footer?: (state: { confirmed: boolean }) => ReactNode; inApp?: boolean; onStage?: (stage: "dial" | "test") => void }) {
   const { reload } = useMode()
   const line = dashboard.line
   const business = line.business
@@ -151,17 +152,40 @@ export function ForwardingCard({ dashboard, footer, inApp = false }: { dashboard
     ? !clearing && copied === ottoDigits && platform !== "desktop"
     : Boolean(dialCode) && copied === dialCode && platform !== "desktop"
 
-  // Back on this page after dialing in the Phone app: the next step is the test, so bring it into view.
+  // Back on this page after dialing in the Phone app (the iPhone's gray box dismissed): the dial step shows done,
+  // grayed, with "Dial it again", and the next step is the test, so bring it into view. Kept for this session.
+  // Never for a clear code: that step has its own "I dialed it" button, one code at a time.
+  const markKey = clearing ? null : dialKey({ number: business.number, code: viaSettings ? ottoDigits : dialCode, viaSwitch: viaSettings })
+  const checkAt = line.check.startedAt
+  const [mark, setMark] = useState<DialedMark | null>(() => readDialedMark(typeof sessionStorage === "undefined" ? null : sessionStorage))
+  const dialDone = dialStepDone({ mark, key: markKey, checkAt, checking })
+  const saveMark = (next: DialedMark | null) => {
+    setMark(next)
+    writeDialedMark(typeof sessionStorage === "undefined" ? null : sessionStorage, next)
+  }
   useEffect(() => {
-    if (!dialed) return
-    const back = () => {
-      if (document.visibilityState !== "visible" || clearing) return
+    if (!dialed || !markKey) return
+    const back = (event: Event) => {
+      if (document.visibilityState !== "visible" || (event.type === "pageshow" && !(event as PageTransitionEvent).persisted)) return
+      saveMark({ key: markKey, checkAt })
       testRef.current?.scrollIntoView({ block: "center" })
       testRef.current?.focus({ preventScroll: true })
     }
     document.addEventListener("visibilitychange", back)
-    return () => document.removeEventListener("visibilitychange", back)
-  }, [dialed, clearing])
+    window.addEventListener("pageshow", back)
+    return () => {
+      document.removeEventListener("visibilitychange", back)
+      window.removeEventListener("pageshow", back)
+    }
+  }, [dialed, markKey, checkAt])
+  // "Dial it again": the code (and its Copy button) shows again; coming back after it marks the step done again.
+  const dialAgain = () => {
+    saveMark(null)
+    setCopied(null)
+    window.setTimeout(() => codeRef.current?.scrollIntoView({ block: "center" }), 50)
+  }
+  const stage = forwardStage({ dialDone, checking, passed: status === "passed" })
+  useEffect(() => { onStage?.(stage) }, [stage, onStage])
 
   // "Call me now" was tapped in the last day (older requests are done with).
   const helpAsked = Boolean(line.helpRequestedAt) && Date.parse(dashboard.now) - Date.parse(line.helpRequestedAt!) < 24 * 60 * 60_000
@@ -255,9 +279,13 @@ export function ForwardingCard({ dashboard, footer, inApp = false }: { dashboard
                   <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
                 </Step>
 
-                {/* Done only once a test passes: a copied number or code isn't forwarding yet (walk 11-26 iPhone). The number
-                    and Change stay on one line together, so Change never sits alone under the dot. */}
-                <Step n={2} done={status === "passed" && !clearing && !noCodes} title={<>{noCodes ? "Let’s set up " : clearing ? "Clear the old forwarding on " : retry === "instead" ? "Try this code instead on " : viaSettings ? "Forward calls on " : plan.on ? "Dial this on " : "Set it up for "}<span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>}>
+                {/* Green only once a test passes: a copied number or code isn't forwarding yet (walk 11-26 iPhone). Back from
+                    the Phone app after a copy, it's a gray check (the owner's part is done; the test proves it, walk 11-30).
+                    The number and Change stay on one line together, so Change never sits alone under the dot. */}
+                <Step n={2} done={(status === "passed" && !clearing && !noCodes) || dialDone} muted={dialDone && status !== "passed"} title={<>{noCodes ? "Let’s set up " : clearing ? "Clear the old forwarding on " : retry === "instead" ? "Try this code instead on " : viaSettings ? "Forward calls on " : plan.on ? "Dial this on " : "Set it up for "}<span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>}>
+                  {dialDone ? (
+                    <Button type="button" variant="link" className={linkButton} onClick={dialAgain}>Dial it again</Button>
+                  ) : <>
                   {forwardsAll && (
                     <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
                       <strong className="font-semibold">{retry && retry !== "clear" ? "Your phone still never rang." : "Your phone never rang."}</strong> Otto answered {line.check.forwardedAfterSec != null ? `in ${Math.max(1, line.check.forwardedAfterSec)} seconds` : "right away"}{retry === "instead" || noCodes ? "." : ", so every call is still being forwarded."}{" "}
@@ -285,6 +313,7 @@ export function ForwardingCard({ dashboard, footer, inApp = false }: { dashboard
                   {hasSwitch && (
                     <Button type="button" variant="link" className={linkButton} aria-expanded={switchWay} onClick={() => setSwitchWay(!switchWay)}>{switchWay ? BACK_TO_CODE_LINK : codeFailedLink}</Button>
                   )}
+                  </>}
                 </Step>
 
                 <Step n={3} last done={status === "passed"} title="Test it">
@@ -399,15 +428,16 @@ export function ForwardingCard({ dashboard, footer, inApp = false }: { dashboard
 }
 
 /** One numbered step: a number in a circle, a green check once it's done. */
-function Step({ n, title, done = false, last = false, children }: { n: number; title: ReactNode; done?: boolean; last?: boolean; children: ReactNode }) {
+function Step({ n, title, done = false, muted = false, last = false, children }: { n: number; title: ReactNode; done?: boolean; muted?: boolean; last?: boolean; children: ReactNode }) {
   return (
-    <li className={cn("grid gap-3 border-t pt-4", !last && "pb-4")}>
+    // muted: done by the owner's own hand (dialed and back), not proven yet: a gray check and a gray title.
+    <li className={cn("grid gap-3 border-t pt-4", !last && "pb-4", muted && "gap-1")}>
       {/* The number sits with the title; what's under it gets the card's full width (the code never wraps on a phone). */}
       <div className="flex items-start gap-3">
-        <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full text-sm font-bold", done ? "bg-emerald-600 text-white" : "border-2 border-brand-ink text-brand-ink")}>
+        <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full text-sm font-bold", muted ? "bg-muted-foreground text-white" : done ? "bg-emerald-600 text-white" : "border-2 border-brand-ink text-brand-ink")}>
           {done ? <Check className="size-4" strokeWidth={3} /> : n}
         </span>
-        <p className="text-base leading-snug font-semibold"><span className="sr-only">Step {n}{done ? ", done" : ""}: </span>{title}</p>
+        <p className={cn("text-base leading-snug font-semibold", muted && "text-muted-foreground")}><span className="sr-only">Step {n}{done ? ", done" : ""}: </span>{title}</p>
       </div>
       <div className="grid min-w-0 gap-2.5">{children}</div>
     </li>

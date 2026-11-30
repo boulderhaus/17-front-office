@@ -9,6 +9,8 @@ export class OwnerSummaryService {
     private readonly store: Store,
     private readonly clock: Clock,
     private readonly publicBaseUrl: string,
+    /** Email can be sent (Resend is set up): the Sunday email is on by default, so it waits until it can go. */
+    private readonly options: { emailAvailable?: boolean } = {},
   ) {}
 
   async runOnce(): Promise<{ smsQueued: number; emailQueued: number }> {
@@ -55,7 +57,8 @@ export class OwnerSummaryService {
       }
     }
 
-    if (config.ownerWeeklyEmailEnabled && local.weekday === "Sun" && local.hour >= 7) {
+    // On by default since 11-30, so like the recap it goes only to live, paying shops (never an unpaid signup).
+    if (paying && this.options.emailAvailable !== false && config.ownerWeeklyEmailEnabled && local.weekday === "Sun" && local.hour >= config.ownerWeeklyEmailHour) {
       const body = formatEmailBody(
         `${config.businessName}: your week ahead`,
         weeklyEmailBody(config, openTasks, upcoming, this.dashboardUrl(), now),
