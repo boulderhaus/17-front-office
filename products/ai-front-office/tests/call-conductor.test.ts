@@ -347,6 +347,9 @@ describe("fix 2: conductor timing and nudges", () => {
     await settle();
     conductor.onItem({ role: "user", text: "And now I smell gas too." });
     await settle();
+    // Another turn while the first alert is still pending never overwrites the gas report.
+    conductor.onItem({ role: "user", text: "Sam Carter." });
+    await settle();
     expect(tries).toEqual(["There is a burst pipe in the basement."]);
     release();
     await settle();
