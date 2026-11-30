@@ -329,7 +329,28 @@ describe("fix 2: conductor timing and nudges", () => {
     await settle();
     conductor.onItem({ role: "user", text: "Sam Carter." });
     await settle();
-    expect(tries).toEqual(["I smell gas in the kitchen.", "Okay, I'm outside now."]);
+    // Retried with the words that raised it, not the small talk after (a later "I'm outside" is no emergency).
+    expect(tries).toEqual(["I smell gas in the kitchen.", "I smell gas in the kitchen."]);
+  });
+
+  it("danger reported while an urgent alert is still being queued is alerted right after it (review fix)", async () => {
+    const scheduler = new ManualScheduler();
+    const messenger = new RecordingMessenger(scheduler);
+    const tries: string[] = [];
+    let release: () => void = () => undefined;
+    const recorder: ConductorRecorder = {
+      saveIntake: async () => undefined, checkServiceArea: async () => null, callerId: async () => CALLER_ID,
+      triage: async (words) => { tries.push(words); if (tries.length === 1) await new Promise<void>((resolve) => { release = resolve; }); return { emergency: true, severity: /gas/.test(words) ? "life_safety" : "urgent" }; },
+    };
+    const conductor = new CallConductor({ callControlId: "v3:lab", tenantId: "shop_conductor", config: shop({ emergencyKeywords: ["burst pipe"] }), messenger, scheduler, recorder });
+    conductor.onItem({ role: "user", text: "There is a burst pipe in the basement." });
+    await settle();
+    conductor.onItem({ role: "user", text: "And now I smell gas too." });
+    await settle();
+    expect(tries).toEqual(["There is a burst pipe in the basement."]);
+    release();
+    await settle();
+    expect(tries).toEqual(["There is a burst pipe in the basement.", "And now I smell gas too."]);
   });
 
   it("the caller's words drop a note still held from the voice's words, and a note never goes once the voice is talking (review fix)", async () => {

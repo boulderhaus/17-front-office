@@ -81,7 +81,10 @@ export function scoreCall(input: CallScoreInput): CallScore {
     for (const step of stepsReportedBy(plan, message.text)) reach(step);
     reach(stepAskedBy(plan, message.text));
   }
-  const outOfOrder = asked.filter((step, index) => index > 0 && (order.get(step) ?? 0) < (order.get(asked[index - 1]!) ?? 0));
+  // The safety line belongs where the danger was reported, which may be after the name and number: it is checked
+  // for being said, never for its place.
+  const placed = asked.filter((step) => step !== "safety");
+  const outOfOrder = placed.filter((step, index) => index > 0 && (order.get(step) ?? 0) < (order.get(placed[index - 1]!) ?? 0));
   const reachedEnd = mode === "emergency" || asked.includes("recap");
   const neverAsked = reachedEnd ? plan.filter((step) => !asked.includes(step.id)).map((step) => step.id) : [];
   const steps: CheckResult = {

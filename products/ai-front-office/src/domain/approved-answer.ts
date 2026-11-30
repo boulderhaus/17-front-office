@@ -11,8 +11,10 @@ function lookupKey(text: string): string {
 
 /** Selection only: callers and the model cannot submit a price, policy, or answer. */
 export function approvedAnswer(config: BusinessConfig, kind: "price" | "answer", key: string): { status: "approved" | "unapproved"; text: string } {
-  const normalized = lookupKey(key);
   const options = kind === "price" ? config.priceSnippets.map((item) => ({ key: item.label, text: item.text })) : config.approvedKnowledge.map((item) => ({ key: item.topic, text: item.text }));
-  const match = options.find((item) => lookupKey(item.key) === normalized);
+  // The owner's exact label first; else the one label that reads the same in ASCII (two that do: neither).
+  const exact = options.find((item) => item.key.trim().toLowerCase() === key.trim().toLowerCase());
+  const folded = options.filter((item) => lookupKey(item.key) === lookupKey(key));
+  const match = exact ?? (folded.length === 1 ? folded[0] : undefined);
   return match ? { status: "approved", text: match.text } : { status: "unapproved", text: "I don’t have an approved answer for that. I can take a message for the owner." };
 }

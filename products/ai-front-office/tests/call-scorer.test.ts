@@ -109,6 +109,13 @@ describe("call scorer", () => {
     expect(score.checks.steps_in_order).toMatchObject({ pass: false, detail: expect.stringContaining("never reached: safety") });
   });
 
+  it("safety advice given where the danger was reported, after the name and number, is in order (review fix)", () => {
+    clock = 0;
+    const messages = [voice("How can I help?"), caller("We have no heat at all."), voice("Sorry to hear that. Can I get your name?"), caller("Sam."), voice("Is the number you're calling from the best callback number?"), caller("Yes. And now I smell gas."), voice("Please leave the house now and call 911 or the gas utility from outside. What's the address where you are?"), caller("100 Main Street.")];
+    const score = scoreCall({ messages, config: { ...config, emergencyKeywords: ["no heat"] } });
+    expect(score.checks.steps_in_order.pass).toBe(true);
+  });
+
   it("reads Telnyx conversation messages: live times for the voice, sent and ended times for the caller, forced turns counted", () => {
     const raw = [
       { role: "assistant", text: "Thanks for calling. How can I help?", sent_at: "2026-11-30T17:00:00.160Z", ended_at: "2026-11-30T17:00:03.040Z", metadata: { live_start_ms: 160, live_end_ms: 3040 } },

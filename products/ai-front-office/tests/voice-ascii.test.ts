@@ -49,6 +49,13 @@ describe("owner labels folded to ASCII still find their answer", () => {
     expect(approvedAnswer(config, "answer", "caf\u00e9 HOURS")).toEqual({ status: "approved", text: "Open weekdays." });
     expect(approvedAnswer(config, "price", "89 dollars special").status).toBe("approved");
     expect(approvedAnswer(config, "answer", "Hours").status).toBe("unapproved");
+    // Two labels that read the same: the exact one wins, and a folded match to both is refused.
+    const twin = { ...config, priceSnippets: [{ label: "$89 special", text: "A" }, { label: "89 dollars special", text: "B" }] };
+    expect(approvedAnswer(twin, "price", "89 dollars special")).toEqual({ status: "approved", text: "B" });
+    expect(approvedAnswer(twin, "price", "$89 special")).toEqual({ status: "approved", text: "A" });
+    expect(approvedAnswer(twin, "price", "89 Dollars Special").status).toBe("approved");
+    const accents = { ...config, approvedKnowledge: [{ topic: "Caf\u00e9 hours", text: "A" }, { topic: "Cafe\u0301 hours", text: "B" }] };
+    expect(approvedAnswer(accents, "answer", "Cafe hours").status).toBe("unapproved");
   });
 });
 

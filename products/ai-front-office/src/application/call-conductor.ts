@@ -152,6 +152,10 @@ export class CallConductor {
   #problemTaken = false;
   #alerted = false;
   #alerting = false;
+  /** The caller's words that raised the emergency: an alert that failed is retried with these, not later small talk. */
+  #alertWords: string | null = null;
+  /** Danger reported while an alert was being queued: queued right after it. */
+  #alertQueued: string | null = null;
   /** The last alert was for a life-safety emergency (an urgent one escalates when danger is reported later). */
   #alertedLifeSafety = false;
   #loops = 0;
@@ -283,8 +287,6 @@ export class CallConductor {
     const mode = this.tracker.mode;
     const lifeSafety = this.tracker.lifeSafety;
     this.tracker.onCaller(text);
-    // An alert that could not be queued is tried again on the caller's next words.
-    if (this.tracker.mode === "emergency" && this.tracker.mode === mode && !this.#alerted) this.#alert(text);
     if (this.tracker.mode !== mode || this.tracker.lifeSafety !== lifeSafety) {
       this.#log("conductor_mode", { mode: this.tracker.mode, lifeSafety: this.tracker.lifeSafety });
       if (this.tracker.mode === "emergency") {
@@ -296,6 +298,8 @@ export class CallConductor {
         return;
       }
     }
+    // An alert that could not be queued is tried again on the caller's next words (with the words that raised it).
+    if (this.tracker.mode === "emergency" && !this.#alerted && this.#alertWords) this.#alert(this.#alertWords);
     if (!this.#problemTaken && !asked && this.tracker.mode === "normal" && wordCount(text) >= 3) {
       // The caller's opening words: the problem, saved and triaged by the server itself.
       this.#problemTaken = true;
@@ -407,21 +411,31 @@ export class CallConductor {
    * pipe", then "now I smell gas"), so the call's record and the owner's alert carry the escalation.
    */
   #alert(words: string): void {
-    if (this.#alerting || (this.#alerted && (this.#alertedLifeSafety || !this.tracker.lifeSafety))) return;
+    if (this.#alerted && (this.#alertedLifeSafety || !this.tracker.lifeSafety)) return;
     const recorder = this.input.recorder;
     if (!recorder) return;
+    // Life-safety words while an urgent alert is still being queued: they go right after it.
+    if (this.#alerting) { if (this.tracker.lifeSafety) this.#alertQueued = words; return; }
+    if (!this.#alertWords || (this.tracker.lifeSafety && !this.#alertedLifeSafety)) this.#alertWords = words;
     this.#alerting = true;
     this.#problemTaken = true;
     const lifeSafety = this.tracker.lifeSafety;
     const at = this.#now() - this.#startedAt;
-    // Counted as sent only once it was queued: a failure is tried again on the caller's next words.
-    void recorder.triage(words).then(() => {
+    // Counted as sent only once the server queued it (its own triage found the emergency): otherwise it is tried
+    // again on the caller's next words.
+    void recorder.triage(words).then((result) => {
+      if (result?.emergency !== true) { this.#log("conductor_alert_failed", { afterMs: at, error: "not_queued" }); return; }
       this.#alerted = true;
-      this.#alertedLifeSafety = lifeSafety;
+      this.#alertedLifeSafety = this.#alertedLifeSafety || lifeSafety;
       this.#log("conductor_alert", { afterMs: at, lifeSafety });
     }, (error: unknown) => {
       this.#log("conductor_alert_failed", { afterMs: at, error: redactError(error) });
-    }).finally(() => { this.#alerting = false; });
+    }).finally(() => {
+      this.#alerting = false;
+      const queued = this.#alertQueued;
+      this.#alertQueued = null;
+      if (queued && !this.#alertedLifeSafety) this.#alert(queued);
+    });
   }
 
   /** Save what the caller just gave for `step`; ask again once when it held nothing usable. */
