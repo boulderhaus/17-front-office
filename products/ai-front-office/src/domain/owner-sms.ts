@@ -2,74 +2,62 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { CallRecord } from "./models.js";
 
 /**
+ * No phone number ever goes in an owner text: the carrier-registered texting campaign says messages carry links but
+ * no embedded phone numbers, and texts that break that may be filtered. Anything that reads like one (a number the
+ * caller said, in the problem or an address) becomes "(number)". Links are allowed.
+ */
+export function withoutPhoneNumbers(text: string): string {
+  return text
+    .replace(/\+\d[\d\s().-]{7,}\d/g, "(number)")
+    .replace(/(?:\b1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g, "(number)")
+    .replace(/\b\d{3}[\s.-]\d{4}\b/g, "(number)");
+}
+
+/**
  * The owner's new-call text. It names the sender first ("Otto: "), then short "- " lines that wrap well on a phone,
- * a blank line, the caller's number to call back (plain, so the phone makes it tappable) and a link to the call in
- * the app (transcript and details). GSM-7 only (no cents sign, no curly quotes, no "·") so it stays cheap and
- * renders everywhere, and the caller's first name only.
+ * a blank line, and one link: a call-back page that opens signed out, with the caller's number as a big Call button
+ * and a button to the full transcript in the app. GSM-7 only (no cents sign, no curly quotes, no "·") so it stays
+ * cheap and renders everywhere, the caller's first name only, and never a phone number (see withoutPhoneNumbers).
  *
  *   Otto: New call: Maria
  *   - AC not cooling
  *   - 41 Palm Ave, Sarasota
  *   - Wants someone today
  *
- *   Call back: (929) 555-0123
- *   Transcript: https://.../app/calls/...
+ *   Call back or read the transcript: https://.../c/...
  *
- * No name: the number takes its place in the first line ("New call: (929) 555-0123") and is not repeated. No number
- * Otto can stand behind (caller ID blocked, no callback given): "No caller ID" instead. A booked call shows
- * "- Booked tomorrow 10a" and "Caller:" instead of "Call back:". A handoff sent while the caller is still on the line
- * links "Details:" (the transcript isn't written yet). Urgent and emergency calls start with an
- * "Otto: URGENT: {reason}" line, then "New call: ..." and the same lines.
+ * No name: the first line is just "New call", never "Unknown caller". A booked call shows "- Booked tomorrow 10a".
+ * A handoff sent while the caller is still on the line says "Call back now:" (the transcript isn't written yet).
+ * Urgent and emergency calls start with an "Otto: URGENT: {reason}" line, then "New call..." and the same lines.
  * The STOP line is added at send time, only on the first owner text a number ever gets (see withOwnerSmsCompliance).
  */
-export function ownerCallSms(input: { call: Pick<CallRecord, "fields" | "emergency" | "fromNumber">; urgentReason?: string | null; wants?: string | null; booked?: string | null; link: string; live?: boolean }): string {
+export function ownerCallSms(input: { call: Pick<CallRecord, "fields" | "emergency">; urgentReason?: string | null; wants?: string | null; booked?: string | null; link: string; live?: boolean }): string {
+  const clean = (value: string, max: number) => clip(withoutPhoneNumbers(gsm7(value)), max);
   const place = streetAndCity(input.call.fields.address);
   const next = input.booked ? `Booked ${gsm7(input.booked)}` : input.wants ? gsm7(input.wants) : null;
   const name = callerFirstName(input.call.fields.callerName);
-  const phone = callerPhoneForText(input.call);
-  // The number to call, under the details. With no name it already leads the first line; with neither, so does "No caller ID".
-  const reach = name && phone ? `${input.booked ? "Caller" : "Call back"}: ${phone}` : name ? NO_CALLER_ID : null;
   const lines = [
-    ...(input.urgentReason ? [`URGENT: ${clip(gsm7(input.urgentReason), 40)}`] : []),
-    `New call: ${name ?? phone ?? NO_CALLER_ID}`,
-    `- ${clip(gsm7(input.call.fields.problemDescription) || "Problem not captured", 40)}`,
-    ...(place ? [`- ${place}`] : []),
+    ...(input.urgentReason ? [`URGENT: ${clean(input.urgentReason, 34)}`] : []),
+    name ? `New call: ${name}` : "New call",
+    `- ${clean(input.call.fields.problemDescription, 40) || "Problem not captured"}`,
+    ...(place ? [`- ${clean(place, 36)}`] : []),
     ...(next ? [`- ${next}`] : []),
     "",
-    ...(reach ? [reach] : []),
-    `${input.live ? "Details" : "Transcript"}: ${input.link}`,
+    `${input.live ? "Call back now" : "Call back or read the transcript"}: ${input.link}`,
   ];
   return `${OWNER_SMS_PREFIX}${lines.join("\n")}`;
 }
 
-/** What an owner text says when Otto has no number for the caller. */
-export const NO_CALLER_ID = "No caller ID";
-
-/**
- * The caller's number as an owner text shows it: the callback number the caller gave, else the number that called
- * (caller ID). US numbers read "(929) 555-0123", which phones turn into a tap-to-call link; other valid numbers stay
- * as +E.164. Null when neither is a real number (blocked or withheld caller ID): never made up.
- */
-export function callerPhoneForText(call: Pick<CallRecord, "fields" | "fromNumber">): string | null {
-  const number = [call.fields.callbackNumber, call.fromNumber].find((value) => value && /^\+[1-9]\d{7,14}$/.test(value.trim()))?.trim();
-  return number ? displayPhone(number) : null;
-}
-
-/** "(929) 555-0123" from "+19295550123"; any other number as given. */
-export function displayPhone(e164: string): string {
-  const match = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164);
-  return match ? `(${match[1]}) ${match[2]}-${match[3]}` : e164;
-}
-
 /**
  * The "your line is live" text. Owners keep their own business number on their cards and trucks and forward missed
- * calls to Otto's number, so the text says which number is Otto's and that customers keep calling theirs:
+ * calls to Otto's line. No phone number in the text (see withoutPhoneNumbers): the link opens the app, which shows
+ * the line and how to forward to it.
  *
- *   Otto: Your Otto line for Suncoast Heating is live: (941) 555-0100. Customers keep calling your own number. Forward missed calls to it.
+ *   Otto: Your Otto line for Suncoast Heating is live. Customers keep calling your number. Forward missed calls to it: https://.../app
  */
-export function lineLiveSms(businessName: string, ottoNumber: string): string {
-  const shop = clip(gsm7(businessName), 30);
-  return `${OWNER_SMS_PREFIX}Your Otto line${shop ? ` for ${shop}` : ""} is live: ${ottoNumber}. Customers keep calling your own number. Forward missed calls to it.`;
+export function lineLiveSms(businessName: string, link: string): string {
+  const shop = clip(withoutPhoneNumbers(gsm7(businessName)), 30);
+  return `${OWNER_SMS_PREFIX}Your Otto line${shop ? ` for ${shop}` : ""} is live. Customers keep calling your number. Forward missed calls to it: ${link}`;
 }
 
 /**
@@ -95,16 +83,13 @@ export function dailyRecapSms(input: { callsToReturn: number; urgent: number; vi
 }
 
 /**
- * A text Otto sent the caller (booking confirmation, "we got disconnected") failed for good, so the owner should call:
+ * A text Otto sent the caller (booking confirmation, "we got disconnected") failed for good, so the owner should call.
+ * No phone number in the text (see withoutPhoneNumbers): the number is on the call in the app.
  *
- *   Otto: Maria didn't get our text. Please call them: (929) 555-0123
+ *   Otto: Maria didn't get our text. Please call them back from the Call Otto app.
  */
-export function customerTextFailedSms(call: Pick<CallRecord, "fields" | "fromNumber">): string {
-  const name = callerFirstName(call.fields.callerName);
-  const phone = callerPhoneForText(call);
-  if (name && phone) return `${OWNER_SMS_PREFIX}${name} didn't get our text. Please call them: ${phone}`;
-  if (phone) return `${OWNER_SMS_PREFIX}${phone} didn't get our text. Please call them.`;
-  return `${OWNER_SMS_PREFIX}${name ?? "A caller"} didn't get our text, and there's no number on the call. Check it in the app.`;
+export function customerTextFailedSms(call: Pick<CallRecord, "fields">): string {
+  return `${OWNER_SMS_PREFIX}${callerFirstName(call.fields.callerName) ?? "A caller"} didn't get our text. Please call them back from the Call Otto app.`;
 }
 
 /** Every owner text names the sender first. */
@@ -213,55 +198,48 @@ function clip(value: string, max: number): string {
   return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[ ,.;:-]+$/, "")}...`;
 }
 
-/**
- * The short link to a call in the owner app, for texts: "/a/" and the call id in 22 characters. It opens nothing by
- * itself: it only redirects to /app/calls/{id}, which still needs the owner signed in (signed out, they sign in and
- * land on the call). Null for an id that isn't a UUID.
- */
-export function shortCallLinkToken(callId: string): string | null {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(callId)
-    ? Buffer.from(callId.replace(/-/g, ""), "hex").toString("base64url")
-    : null;
-}
-
-/** The call id a short link names, or null when it is not one. */
-export function readShortCallLinkToken(token: string): string | null {
-  if (!/^[A-Za-z0-9_-]{22}$/.test(token)) return null;
-  const hex = Buffer.from(token, "base64url").toString("hex");
-  if (hex.length !== 32) return null;
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
 const LINK_DAYS = 7;
 
 /**
- * A call-back link that works from the text without signing in: the call id plus an expiry, signed with the
- * server key over the shop id too, so it only opens that shop's call and stops working after 7 days.
+ * A call-back link that works from the text without signing in: the call id, a signature and an expiry, signed with
+ * the server key over the shop id too, so it only opens that shop's call and stops working after 7 days.
+ * 48 characters: the id (22) and signature (22, 128 bits of HMAC-SHA256) with no separators, then the expiry in
+ * whole hours, base 36 (4). Signed under its own label ("callback-link-h"), so an older token's expiry, counted in
+ * seconds, can never be replayed as hours.
  */
 export function callbackLinkToken(input: { tenantId: string; callId: string; now: Date; key: string }): string {
   const id = Buffer.from(input.callId.replace(/-/g, ""), "hex").toString("base64url");
-  const expires = Math.floor(input.now.getTime() / 1_000 + LINK_DAYS * 86_400).toString(36);
-  return `${id}.${expires}.${signature(input.key, input.tenantId, input.callId, expires)}`;
+  const expires = Math.ceil(input.now.getTime() / 3_600_000 + LINK_DAYS * 24).toString(36);
+  return `${id}${signature(input.key, input.tenantId, input.callId, expires, "hours")}${expires}`;
 }
 
-/** The call id a token names, if it is well formed and not expired. The caller must still check the signature against the call's shop. */
-export function readCallbackLinkToken(token: string, now: Date): { callId: string; expires: string; signature: string } | null {
-  const match = /^([A-Za-z0-9_-]{22})\.([0-9a-z]{1,10})\.([A-Za-z0-9_-]{22})$/.exec(token);
-  if (!match) return null;
-  const hex = Buffer.from(match[1]!, "base64url").toString("hex");
+type CallbackLinkParts = { callId: string; expires: string; signature: string; unit: "hours" | "seconds" };
+
+/**
+ * The call id a token names, if it is well formed and not expired. The caller must still check the signature against
+ * the call's shop. Reads today's tokens and the older "id.expires-in-seconds.signature" ones from texts already sent.
+ */
+export function readCallbackLinkToken(token: string, now: Date): CallbackLinkParts | null {
+  const current = /^([A-Za-z0-9_-]{22})([A-Za-z0-9_-]{22})([0-9a-z]{1,8})$/.exec(token);
+  const older = current ? null : /^([A-Za-z0-9_-]{22})\.([0-9a-z]{1,10})\.([A-Za-z0-9_-]{22})$/.exec(token);
+  const parts = current
+    ? { id: current[1]!, signature: current[2]!, expires: current[3]!, unit: "hours" as const }
+    : older ? { id: older[1]!, expires: older[2]!, signature: older[3]!, unit: "seconds" as const } : null;
+  if (!parts) return null;
+  const hex = Buffer.from(parts.id, "base64url").toString("hex");
   if (hex.length !== 32) return null;
-  if (parseInt(match[2]!, 36) * 1_000 < now.getTime()) return null;
+  if (parseInt(parts.expires, 36) * (parts.unit === "hours" ? 3_600_000 : 1_000) < now.getTime()) return null;
   const callId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  return { callId, expires: match[2]!, signature: match[3]! };
+  return { callId, expires: parts.expires, signature: parts.signature, unit: parts.unit };
 }
 
 /** True when the token was made for this call in this shop with this server's key. */
-export function callbackLinkMatches(parsed: { callId: string; expires: string; signature: string }, tenantId: string, key: string): boolean {
-  const expected = Buffer.from(signature(key, tenantId, parsed.callId, parsed.expires));
+export function callbackLinkMatches(parsed: CallbackLinkParts, tenantId: string, key: string): boolean {
+  const expected = Buffer.from(signature(key, tenantId, parsed.callId, parsed.expires, parsed.unit));
   const given = Buffer.from(parsed.signature);
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
-function signature(key: string, tenantId: string, callId: string, expires: string): string {
-  return createHmac("sha256", key).update(`callback-link:${tenantId}:${callId}:${expires}`).digest().subarray(0, 16).toString("base64url");
+function signature(key: string, tenantId: string, callId: string, expires: string, unit: "hours" | "seconds"): string {
+  return createHmac("sha256", key).update(`${unit === "hours" ? "callback-link-h" : "callback-link"}:${tenantId}:${callId}:${expires}`).digest().subarray(0, 16).toString("base64url");
 }

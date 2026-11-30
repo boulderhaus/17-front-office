@@ -21,7 +21,7 @@ import { buildCallPath, type CallPath } from "../domain/call-path.js";
 import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus } from "../domain/billing.js";
 import { addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
-import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, readCallbackLinkToken, readShortCallLinkToken } from "../domain/owner-sms.js";
+import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, readCallbackLinkToken } from "../domain/owner-sms.js";
 import { callsCsv, callsCsvFileName } from "./calls-csv.js";
 import { hoursFromChoice } from "../domain/hours.js";
 import { SMS_CONSENT_VERSION } from "../admin/footer.js";
@@ -574,6 +574,7 @@ export type FrontOfficeHandler = RequestListener & {
 
 export function createRequestHandler(dependencies: AppDependencies): FrontOfficeHandler {
   const service = new CallService(dependencies.store, dependencies.calendar, dependencies.clock, dependencies.env.PUBLIC_BASE_URL, {
+    callbackLinkKey: dependencies.env.SESSION_SIGNING_KEY ?? null,
     ownerEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
     urgentCallAvailable: urgentOwnerCallsConfigured(dependencies.env),
@@ -954,16 +955,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         preview: true,
       }));
     }
-    // The short link to a call in an owner text: on to the call in the app, which signs the owner in first if needed.
-    const shortCallLink = /^\/a\/([A-Za-z0-9_-]{22})$/.exec(url.pathname);
-    if (method === "GET" && shortCallLink?.[1]) {
-      const callId = readShortCallLinkToken(shortCallLink[1]);
-      if (!callId) throw new HttpError(404, "Not found");
-      response.setHeader("referrer-policy", "no-referrer");
-      return redirect(response, `/app/calls/${callId}`);
-    }
-    // The "Call back" link from owner texts sent before the caller's number went in the text itself: signed for this
-    // call in this shop, 7 days, no sign-in needed. New texts link the call in the app instead; old links keep working.
+    // The "Call back" link from an owner text: signed for this call in this shop, 7 days, no sign-in needed.
     const callbackLink = /^\/c\/([A-Za-z0-9_.-]{20,80})$/.exec(url.pathname);
     if (method === "GET" && callbackLink?.[1]) {
       response.setHeader("cache-control", "private, no-store");
@@ -5205,7 +5197,6 @@ function routeKey(pathname: string): string {
   if (pathname.startsWith("/tools/")) return `tool:${pathname.slice(7)}`;
   if (pathname.startsWith("/admin/calls/")) return "admin:call";
   if (pathname.startsWith("/c/")) return "callback-link";
-  if (pathname.startsWith("/a/")) return "call-link";
   // The live path polls every two seconds; its own bucket keeps it from starving the call page's actions.
   if (/^\/(?:api\/)?app\/calls\/[^/]+\/path$/.test(pathname)) return "owner:call-path";
   if (pathname.startsWith("/app/calls/")) return "owner:call";

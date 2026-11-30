@@ -378,7 +378,7 @@ describe("call outcomes", () => {
       clock.advance(301_000);
     }
     const alert = (await store.listNotifications(call.id)).find((item) => item.idempotencyKey.startsWith("customer-sms-failure:"));
-    expect(alert?.body).toMatch(/^Otto: \S+ didn't get our text\. Please call them: \(\d{3}\) \d{3}-\d{4}$/);
+    expect(alert?.body).toMatch(/^Otto: \S+ didn't get our text\. Please call them back from the Call Otto app\.$/);
   });
 
   async function start(providerCallId: string): Promise<void> {

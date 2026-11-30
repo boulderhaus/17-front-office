@@ -113,7 +113,8 @@ export function lineLiveNotifications(input: { tenantId: string; businessName: s
   }
   for (const destinationRef of input.smsRefs) {
     out.push({ ...common, id: randomUUID(), channel: "sms", destinationRef, idempotencyKey: `${keyBase}:sms:${destinationRef}`,
-      body: lineLiveSms(input.businessName, number) });
+      // No phone number in a text (carrier registration): the app shows the line and how to forward to it.
+      body: lineLiveSms(input.businessName, `${base}/app`) });
   }
   return out;
 }
