@@ -3,7 +3,7 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { asTelnyxConversationEnded, parseTelnyxEnvelope, toTelnyxCallSummary } from "../src/adapters/telnyx.js";
 import { conversationItem, handleConversation } from "../src/adapters/telnyx-conversation-events.js";
 import {
-  ACK_WORDS, AFTER_VOICE_GRACE_MS, CallConductor, GOODBYE_WORDS, HANGUP_AFTER_CALLER_BYE_MS, HANGUP_AFTER_GOODBYE_ITEM_MS, HANGUP_AFTER_GOODBYE_MS, HANGUP_AFTER_HEARD_GOODBYE_MS,
+  ACK_WORDS, AFTER_VOICE_GRACE_MS, CallConductor, HANGUP_AFTER_CALLER_DONE_MS, HANGUP_AFTER_CALLER_BYE_MS, HANGUP_AFTER_GOODBYE_ITEM_MS, HANGUP_AFTER_GOODBYE_MS, HANGUP_AFTER_HEARD_GOODBYE_MS,
   STEER_HOLD_MS, TOOL_RESULT_MAX_MS, VOICE_TURN_MAX_MS, voiceDoneMs, type ConductorFacts, type ConductorMessenger, type ConductorRecorder, type Scheduler,
 } from "../src/application/call-conductor.js";
 import { CallService } from "../src/application/call-service.js";
@@ -428,7 +428,7 @@ describe("fix 4: the server owns the ending", () => {
     await say("user", "No, that's all.");
     expect(conductor.phase).toBe("goodbye");
     expect(messenger.last("system")!.content).toBe(`OFFICE: The caller has nothing else. Say: "${GOODBYE_LINE}"`);
-    await scheduler.advance(voiceDoneMs(GOODBYE_WORDS) - 1);
+    await scheduler.advance(HANGUP_AFTER_CALLER_DONE_MS - 1);
     expect(messenger.last("hangup")).toBeUndefined();
     await scheduler.advance(1);
     // Dec 1 lab call: the caller-role "Okay, that's everything. Goodbye." got "Are you still there?" 13 s later.

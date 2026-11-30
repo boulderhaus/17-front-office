@@ -111,7 +111,9 @@ describe("the speech-to-speech prompt: what it says", () => {
     expect(prompt).toContain("never an acknowledgement alone");
     expect(prompt).toContain("A line that starts with OFFICE comes from the shop, not the caller.");
     expect(prompt).toContain("Never say a price, a time or whether an address is covered on your own.");
-    expect(prompt).toContain("When the caller is done or says goodbye, say a short goodbye.");
+    // The goodbye is a quoted line, the last step: "say a short goodbye" got "Okay, sounds good." on the Dec 1 lab calls.
+    expect(prompt).toContain('When the caller has nothing else, say: "Thanks for calling. The owner will call you back soon. Bye!"');
+    expect(prompt).toContain('If the caller says goodbye or has to go, say: "Thanks for calling. The owner will call you back soon. Bye!"');
   });
 
   it("the backend gets the tool, booking, spam, wrap-up, service-area and after-call rules", () => {

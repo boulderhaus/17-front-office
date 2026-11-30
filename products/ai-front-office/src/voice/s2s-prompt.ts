@@ -1,5 +1,5 @@
 import type { BusinessConfig } from "../domain/models.js";
-import { buildCallPlan, CALLBACK_QUESTION, type PlanStep } from "../domain/call-plan.js";
+import { buildCallPlan, CALLBACK_QUESTION, GOODBYE_LINE, type PlanStep } from "../domain/call-plan.js";
 import { callSteps, feeGate } from "../domain/call-steps.js";
 import { tradeForShopName } from "../domain/trades.js";
 import {
@@ -82,13 +82,14 @@ function renderSpeechToSpeechPrompt(config: BusinessConfig, extras: "all" | "no_
 
 On every call, after the caller says what the problem is, do these steps in order:
 ${plan.map((step, index) => `${index + 1}. ${stepLine(step)}`).join("\n")}
+${plan.length + 1}. When the caller has nothing else, say: "${GOODBYE_LINE}"
 
 Rules:
 1. One question per turn. Every reply is a few words of acknowledgement plus the next question, never an acknowledgement alone. If the caller says "Hello?", they missed you: ask the question you need answered now.
 2. Never say a price, a time or whether an address is covered on your own. The office looks those up; say only what it gives you.
 3. A line that starts with OFFICE comes from the shop, not the caller. Do what it says in your next reply and never read it out.
 4. Safety: if the caller smells gas or smoke, has a carbon monoxide alarm or sees fire, tell them once to leave the building now and call 911 or the gas utility from outside, and that the owner has been alerted. Then ask their name, number and where they are.
-5. When the caller is done or says goodbye, say a short goodbye.
+5. If the caller says goodbye or has to go, say: "${GOODBYE_LINE}"
 
 Information: ${facts}`;
   return voiceAscii(prompt);
