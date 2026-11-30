@@ -82,7 +82,7 @@ describe("Plan and billing on our own page: card, bills, card change, cancel", (
     if (!address || typeof address === "string") throw new Error("no address");
     const baseUrl = `http://127.0.0.1:${address.port}`;
     const shop = async (email: string, status: "active" | "comp" = "active") => {
-      const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email, password: "synthetic-password-42" }) });
+      const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email, password: "synthetic-password-42" }) });
       const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
       const account = (await store.getOwnerAccountByEmail(email))!;
       await store.saveSubscription(status === "comp"
@@ -129,9 +129,9 @@ describe("Plan and billing on our own page: card, bills, card change, cancel", (
     // The subscription's own card wins over the customer's.
     app.stripe.state.subscriptionCard = { id: "pm_sub", card: { brand: "amex", last4: "0005", exp_month: 3, exp_year: 2029 } };
     expect(((await (await owner.get("/api/app/billing/details")).json()) as { card: unknown }).card).toEqual({ brand: "amex", last4: "0005", expMonth: 3, expYear: 2029 });
-    // A refused read shows nothing rather than a guess.
+    // A refused read shows nothing rather than a guess, and says the card couldn't be read (not "no card").
     app.stripe.state.refuse.add("GET subscriptions/sub_synthetic?expand").add("GET customers/").add("GET invoices?customer");
-    expect(await (await owner.get("/api/app/billing/details")).json()).toEqual({ card: null, invoices: [], cardChange: "hosted" });
+    expect(await (await owner.get("/api/app/billing/details")).json()).toEqual({ card: null, invoices: [], cardChange: "hosted", cardUnknown: true });
     expect(app.stripe.requests.filter((request) => request.method === "POST")).toHaveLength(0);
   });
 
@@ -327,7 +327,94 @@ describe("StripeBillingClient card details", () => {
       return new Response(JSON.stringify({ data: [{ id: "in_1", status: "uncollectible", amount_due: 1_000, created: 1_800_000_000 }] }));
     }) as typeof fetch;
     const client = new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo" }, fetcher);
-    expect(await client.paymentDetails("cus_x", "sub_x")).toEqual({ card: { brand: "discover", last4: "1117", expMonth: 12, expYear: 2030 }, invoices: [{ id: "in_1", at: new Date(1_800_000_000_000).toISOString(), amountCents: 1_000, status: "failed", pdfUrl: null }] });
+    expect(await client.paymentDetails("cus_x", "sub_x")).toEqual({ card: { brand: "discover", last4: "1117", expMonth: 12, expYear: 2030 }, invoices: [{ id: "in_1", at: new Date(1_800_000_000_000).toISOString(), amountCents: 1_000, status: "failed", pdfUrl: null }], cardReadErrors: [] });
     expect(urls.every((url) => !url.includes("/charges") && !url.includes("/refunds"))).toBe(true);
+  });
+
+  /**
+   * Walk 11-30: "Why are we showing no card on file when we have a card on file?" Stripe Checkout puts the card on the
+   * subscription (or a Link wallet there) and leaves the customer's default empty. Each shape Stripe can hand back,
+   * stubbed; only reads, and never /charges.
+   */
+  describe("finds the card in every shape Stripe returns (walk 11-30)", () => {
+    const VISA = { brand: "visa", last4: "4242", exp_month: 8, exp_year: 2028 };
+    const WANT = { brand: "visa", last4: "4242", expMonth: 8, expYear: 2028 };
+    /** routes: path prefix (after /v1/) to a JSON body, or a status for a refusal. */
+    const client = (routes: Record<string, unknown>) => {
+      const urls: string[] = [];
+      const methods: string[] = [];
+      const fetcher = (async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        urls.push(url);
+        methods.push(init?.method ?? "GET");
+        const path = url.replace("https://api.stripe.com/v1/", "");
+        if (path.startsWith("invoices?")) return new Response(JSON.stringify({ data: [] }));
+        const key = Object.keys(routes).filter((prefix) => path.startsWith(prefix)).sort((a, b) => b.length - a.length)[0];
+        const value = key === undefined ? { error: { message: "No such route" } } : routes[key];
+        if (typeof value === "number") return new Response(JSON.stringify({ error: { message: "The provided key 'rk_test_***' does not have the required permissions for this endpoint", code: "more_permissions_required" } }), { status: value });
+        return new Response(JSON.stringify(value), { status: key === undefined ? 404 : 200 });
+      }) as typeof fetch;
+      return { stripe: new StripeBillingClient("rk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo" }, fetcher), urls, methods };
+    };
+    const reads = (made: { methods: string[]; urls: string[] }) => {
+      expect(made.methods.every((method) => method === "GET")).toBe(true);
+      expect(made.urls.every((url) => !url.includes("/charges"))).toBe(true);
+    };
+
+    it("a card PaymentMethod on the subscription (Checkout's normal case), customer default empty", async () => {
+      const made = client({ "subscriptions/sub_x?expand": { default_payment_method: { id: "pm_1", type: "card", card: VISA } }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } } });
+      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      reads(made);
+    });
+
+    it("an Apple Pay or Google Pay card (a card with a wallet) reads the same", async () => {
+      const made = client({ "subscriptions/sub_x?expand": { default_payment_method: { id: "pm_1", type: "card", card: { ...VISA, brand: "mastercard", last4: "5555", wallet: { type: "apple_pay" } } } } });
+      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual({ brand: "mastercard", last4: "5555", expMonth: 8, expYear: 2028 });
+    });
+
+    it("the expand refused (a restricted key without PaymentMethods read on expand): reads the id, then the payment method", async () => {
+      const made = client({ "subscriptions/sub_x?expand": 403, "subscriptions/sub_x": { default_payment_method: "pm_1" }, "payment_methods/pm_1": { id: "pm_1", type: "card", card: VISA } });
+      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      reads(made);
+    });
+
+    it("an unexpanded id on the subscription is read on its own", async () => {
+      const made = client({ "subscriptions/sub_x?expand": { default_payment_method: "pm_1" }, "payment_methods/pm_1": { id: "pm_1", type: "card", card: VISA } });
+      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+    });
+
+    it("a legacy card source on the subscription or the customer (brand in words)", async () => {
+      const onSub = client({ "subscriptions/sub_x?expand": { default_payment_method: null, default_source: { id: "card_1", object: "card", brand: "American Express", last4: "0005", exp_month: 3, exp_year: 2029 } } });
+      expect((await onSub.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual({ brand: "amex", last4: "0005", expMonth: 3, expYear: 2029 });
+      const onCustomer = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null }, default_source: { id: "card_2", object: "card", brand: "Visa", last4: "4242", exp_month: 8, exp_year: 2028 } } });
+      expect((await onCustomer.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+    });
+
+    it("no default anywhere: the card saved on the customer", async () => {
+      const made = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [{ id: "pm_1", type: "card", card: VISA }] } });
+      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      reads(made);
+    });
+
+    it("paid with Stripe Link: a real card saved on the customer wins, else the Link wallet by its email", async () => {
+      const link = { id: "pm_link", type: "link", link: { email: "owner@example.test" } };
+      const withCard = client({ "subscriptions/sub_x?expand": { default_payment_method: link }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link, { id: "pm_1", type: "card", card: VISA }] } });
+      expect((await withCard.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      const onlyLink = client({ "subscriptions/sub_x?expand": { default_payment_method: link }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link] } });
+      expect(await onlyLink.stripe.paymentDetails("cus_x", "sub_x")).toEqual({ card: { brand: "link", last4: "", expMonth: 0, expYear: 0, email: "owner@example.test" }, invoices: [], cardReadErrors: [] });
+    });
+
+    it("every card read refused: no card, and Stripe's reason comes back so the page never says 'No card on file'", async () => {
+      const made = client({ "subscriptions/": 403, "customers/": 403 });
+      const result = await made.stripe.paymentDetails("cus_x", "sub_x");
+      expect(result.card).toBeNull();
+      expect(result.cardReadErrors.length).toBeGreaterThan(0);
+      expect(result.cardReadErrors[0]).toContain("does not have the required permissions");
+    });
+
+    it("a shop that truly has no card: no card and no errors", async () => {
+      const made = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [] } });
+      expect(await made.stripe.paymentDetails("cus_x", "sub_x")).toEqual({ card: null, invoices: [], cardReadErrors: [] });
+    });
   });
 });
