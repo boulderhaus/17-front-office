@@ -174,6 +174,8 @@ export interface Store {
   saveCallLink(link: CallLink): Promise<boolean>;
   /** The link with this code, expired or not (the caller checks expiresAt), or null. */
   getCallLink(code: string): Promise<CallLink | null>;
+  /** This call's link in this shop that expires last, if it expires after `expiresAfter`; else null. */
+  getCallLinkForCall(tenantId: string, callId: string, expiresAfter: string): Promise<CallLink | null>;
 }
 
 /** How a word is matched to its clip: no case, single spaces. */

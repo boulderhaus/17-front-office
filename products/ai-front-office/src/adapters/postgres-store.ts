@@ -380,6 +380,16 @@ export class PostgresStore implements Store {
     return { code: String(row.code), tenantId: String(row.tenant_id), callId: String(row.call_id), expiresAt: new Date(row.expires_at).toISOString(), createdAt: new Date(row.created_at).toISOString() };
   }
 
+  async getCallLinkForCall(tenantId: string, callId: string, expiresAfter: string): Promise<CallLink | null> {
+    const result = await this.#pool.query(
+      "SELECT code,tenant_id,call_id,expires_at,created_at FROM call_links WHERE call_id=$1 AND tenant_id=$2 AND expires_at > $3 ORDER BY expires_at DESC, code LIMIT 1",
+      [callId, tenantId, expiresAfter],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return { code: String(row.code), tenantId: String(row.tenant_id), callId: String(row.call_id), expiresAt: new Date(row.expires_at).toISOString(), createdAt: new Date(row.created_at).toISOString() };
+  }
+
   async markRetentionFailed(callId: string, at: string): Promise<void> {
     await this.#pool.query("UPDATE calls SET retention_failed_at=$2 WHERE id=$1", [callId, at]);
   }

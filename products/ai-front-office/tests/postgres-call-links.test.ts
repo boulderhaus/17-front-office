@@ -50,7 +50,7 @@ function callLinkContract(name: string, store: () => Store) {
       expect(await store().getCallLink("ShopGoneAa")).toBeNull();
     });
 
-    it("an owner text's link is a fresh 10-character code that opens that call for 7 days", async () => {
+    it("an owner text's link is a 10-character code that opens that call for 7 days, one per call while it has six days left", async () => {
       const tenantId = `shop_${randomUUID()}`;
       await store().createOwnerWorkspace({
         account: { id: randomUUID(), tenantId, email: `owner-${randomUUID().slice(0, 8)}@example.test`, displayName: "Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: "2026-11-30T15:00:00.000Z", updatedAt: "2026-11-30T15:00:00.000Z" },
@@ -63,8 +63,19 @@ function callLinkContract(name: string, store: () => Store) {
       const first = await ownerCallLink(store(), { publicBaseUrl: "https://callotto.co", tenantId, callId: call.id, now });
       const second = await ownerCallLink(store(), { publicBaseUrl: "https://callotto.co", tenantId, callId: call.id, now });
       expect(first).toMatch(/^https:\/\/callotto\.co\/c\/[0-9A-Za-z]{10}$/);
-      expect(second).not.toBe(first);
+      // A second text about the call the same day reuses the code: one link per call (review: every intake made a row).
+      expect(second).toBe(first);
       expect(await store().getCallLink(first.slice(-10))).toEqual({ code: first.slice(-10), tenantId, callId: call.id, createdAt: "2026-11-30T15:03:00.000Z", expiresAt: "2026-12-07T15:03:00.000Z" });
+      expect(await store().getCallLinkForCall(tenantId, call.id, "2026-12-06T15:00:00.000Z")).toEqual(await store().getCallLink(first.slice(-10)));
+      expect(await store().getCallLinkForCall(tenantId, call.id, "2026-12-07T15:03:00.000Z")).toBeNull();
+      expect(await store().getCallLinkForCall("shop_other", call.id, "2026-12-06T15:00:00.000Z")).toBeNull();
+      // Another call gets its own code; a text more than a day later, a new one, so a link always opens for six days or more.
+      const other = syntheticCall(tenantId);
+      await store().saveCall(other);
+      expect(await ownerCallLink(store(), { publicBaseUrl: "https://callotto.co", tenantId, callId: other.id, now })).not.toBe(first);
+      const later = await ownerCallLink(store(), { publicBaseUrl: "https://callotto.co", tenantId, callId: call.id, now: new Date("2026-12-01T15:04:00.000Z") });
+      expect(later).not.toBe(first);
+      expect(await ownerCallLink(store(), { publicBaseUrl: "https://callotto.co", tenantId, callId: call.id, now: new Date("2026-12-01T16:00:00.000Z") })).toBe(later);
       await store().deleteWorkspace(tenantId);
     });
   });

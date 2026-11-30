@@ -249,6 +249,12 @@ export class InMemoryStore implements Store {
     return link ? { ...link } : null;
   }
 
+  async getCallLinkForCall(tenantId: string, callId: string, expiresAfter: string): Promise<CallLink | null> {
+    const links = [...this.callLinks.values()].filter((link) => link.tenantId === tenantId && link.callId === callId && Date.parse(link.expiresAt) > Date.parse(expiresAfter));
+    const last = links.sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt) || a.code.localeCompare(b.code))[0];
+    return last ? { ...last } : null;
+  }
+
   async markRetentionFailed(callId: string, at: string): Promise<void> {
     if (this.calls.has(callId)) this.retentionFailures.set(callId, at);
   }

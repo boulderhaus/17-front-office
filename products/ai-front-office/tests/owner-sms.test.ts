@@ -601,6 +601,26 @@ describe("short call-back links", () => {
     expect(await ownerCallLink(shop.store, base)).toMatch(/^https:\/\/callotto\.co\/c\/[0-9A-Za-z]{10}$/);
   });
 
+  it("one short link per call: five intakes on an emergency call at a shop with no text phones save one link (review: each made a row)", async () => {
+    const shop = await ownerShop({ ownerEmailAvailable: true });
+    await shop.store.saveConfig({ ...(await shop.store.getConfig(shop.tenantId)), ownerNotificationRefs: [] });
+    const intakes = [{ problemDescription: "I smell gas in the kitchen" }, { callerName: "Dana" }, { address: "8 Bay St, Venice, FL 34285" }, { accessNotes: "Side door" }, { problemDescription: "I smell gas in the kitchen, it's strong" }];
+    for (const intake of intakes) {
+      await shop.service.saveIntake({ tenantId: shop.tenantId, providerCallId: "gas-links", fromNumber: "+15555550142", fields: intake });
+      shop.advance(60_000);
+    }
+    const call = (await shop.store.getCallByProviderId("gas-links"))!;
+    expect(call.emergency?.emergency).toBe(true);
+    const links = [...shop.store.callLinks.values()].filter((link) => link.callId === call.id);
+    expect(links).toHaveLength(1);
+    // The end of the call links the same code.
+    await shop.finish("gas-links", { callerName: "Dana", problemDescription: "I smell gas in the kitchen", address: "8 Bay St, Venice, FL 34285" }, "I smell gas in the kitchen");
+    expect([...shop.store.callLinks.values()].filter((link) => link.callId === call.id)).toHaveLength(1);
+    const emails = [...shop.store.notifications.values()].filter((item) => item.channel === "email" && item.callId === call.id);
+    expect(emails.length).toBeGreaterThan(0);
+    for (const email of emails) expect(email.body).toContain(`/c/${links[0]!.code}`);
+  });
+
   it("a shop with no owner app gets a short link too, whose page opens the call in the admin portal; failing that, the portal", async () => {
     const store = new InMemoryStore();
     await store.saveConfig({ ...createDemoConfig("demo"), ownerNotificationRefs: ["owner-primary"], ownerRealtimeSmsEnabled: true });

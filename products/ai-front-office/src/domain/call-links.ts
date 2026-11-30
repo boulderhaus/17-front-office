@@ -10,6 +10,11 @@ import { randomInt } from "node:crypto";
 export const CALL_LINK_LENGTH = 10;
 /** How long a link opens its call, from the text it went out in. Same as the signed links before it. */
 export const CALL_LINK_TTL_MS = 7 * 24 * 60 * 60_000;
+/**
+ * One link per call: a text about the call within a day of its link reuses that code (the alerts during the call and
+ * its end all link one code), so the link in any text still opens for six days or more.
+ */
+export const CALL_LINK_REUSE_MS = 24 * 60 * 60_000;
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /** A fresh code. `pick(n)` is a uniform random integer below n (crypto.randomInt by default, never Math.random). */

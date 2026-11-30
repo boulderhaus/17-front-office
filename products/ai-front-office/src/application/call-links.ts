@@ -1,4 +1,4 @@
-import { CALL_LINK_TTL_MS, newCallLinkCode } from "../domain/call-links.js";
+import { CALL_LINK_REUSE_MS, CALL_LINK_TTL_MS, newCallLinkCode } from "../domain/call-links.js";
 import type { Store } from "../ports.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -15,6 +15,9 @@ export async function ownerCallLink(store: Store, input: { publicBaseUrl: string
   const portal = `${base}${await store.getOwnerAccountByTenant(input.tenantId) ? "/app" : "/admin"}`;
   if (!UUID.test(input.callId)) return portal;
   try {
+    // The call's own code, made within the last day (see CALL_LINK_REUSE_MS): one link per call, not one per text.
+    const reuse = await store.getCallLinkForCall(input.tenantId, input.callId, new Date(input.now.getTime() + CALL_LINK_TTL_MS - CALL_LINK_REUSE_MS).toISOString()).catch(() => null);
+    if (reuse) return `${base}/c/${reuse.code}`;
     // A taken code (one in about 10^17 per link) just draws another.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const code = newCallLinkCode();
