@@ -43,7 +43,7 @@ import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assis
 import { DataDeletionService } from "../application/data-deletion.js";
 import { TeamService } from "../application/team-service.js";
 import { formatEmailBody } from "../adapters/resend.js";
-import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_CALENDAR_SCOPES, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
+import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import type { Environment } from "../config/environment.js";
 import { createDemoConfig, normalizeServiceAreaInput } from "../domain/config.js";
@@ -1626,6 +1626,27 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       telemetry.capture("push_alerts_on", account.id, account.tenantId);
       return sendJson(response, 200, { on: true, devices: (await listPushSubscriptions(dependencies.store, account.tenantId)).length });
     }
+    if (method === "POST" && url.pathname === "/api/app/integrations/google/disconnect") {
+      if (!owner) throw new HttpError(403, "Only the owner can disconnect the shop calendar");
+      await readApiJson(request, session, 1_000);
+      // Hand the grant back to Google (best effort), then forget it. Booked jobs already on the calendar stay there.
+      const saved = await dependencies.store.getIntegrationSecret(account.tenantId, "google", "refresh_token");
+      const token = (() => {
+        if (!saved) return null;
+        if (!saved.startsWith("{")) return saved;
+        try { const parsed = JSON.parse(saved) as { refreshToken?: unknown }; return typeof parsed.refreshToken === "string" ? parsed.refreshToken : null; } catch { return null; }
+      })();
+      if (token) {
+        await withTimeout(fetch("https://oauth2.googleapis.com/revoke", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token }),
+        }), 5_000).catch(() => undefined);
+      }
+      for (const key of ["refresh_token", GOOGLE_ACCOUNT_KEY, GOOGLE_REVOKED_KEY]) await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", key);
+      log({ level: "info", event: "owner_google_disconnected", tenantId: account.tenantId });
+      return sendJson(response, 200, { googleConnected: await isGoogleConnected(dependencies.env, dependencies.store, account.tenantId) });
+    }
     if (method === "POST" && url.pathname === "/api/app/alerts/urgent-calls") {
       if (!owner) throw new HttpError(403, "Only the owner can change emergency calls");
       const body = await readApiJson(request, session, 1_000) as { on?: unknown };
@@ -2052,6 +2073,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         integrations: {
           googleAvailable: anyGoogleClient(dependencies.env),
           googleConnected,
+          // Connected: which account (when Google told us). Not connected because Google stopped accepting the
+          // connection (revoked or expired): say it needs connecting again.
+          googleAccount: googleConnected ? await dependencies.store.getIntegrationSecret(account.tenantId, "google", GOOGLE_ACCOUNT_KEY) : null,
+          googleNeedsReconnect: !googleConnected && Boolean(await dependencies.store.getIntegrationSecret(account.tenantId, "google", GOOGLE_REVOKED_KEY)),
           ownerPhoneConfigured: Boolean(ownerPhone),
           ownerPhoneMasked: ownerPhone ? maskedPhone(ownerPhone) : null,
           weeklyEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
@@ -2270,7 +2295,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     updated.overageCentsPerCall = current.overageCentsPerCall;
     updated.unlimitedCalls = current.unlimitedCalls === true;
     updated.customerSmsEnabled = current.customerSmsEnabled;
-    if (updated.ownerWeeklyEmailEnabled && !(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL)) {
+    // Only turning it on is refused without email: it is on by default, and saving another setting must still work.
+    if (updated.ownerWeeklyEmailEnabled && !current.ownerWeeklyEmailEnabled && !(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL)) {
       throw new HttpError(503, "Weekly email delivery is not configured yet");
     }
     // Owner call texts and the daily recap are included in every plan: on/off is the owner's choice, never billed.
@@ -2599,8 +2625,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!attempt) throw new HttpError(400, "Google authorization state is invalid or expired");
       const code = url.searchParams.get("code");
       if (!code) throw new HttpError(400, "Google did not return an authorization code");
-      const refreshToken = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result, "/app/integrations/google/callback");
+      const { refreshToken, accessToken } = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result, "/app/integrations/google/callback");
       await dependencies.store.saveIntegrationSecret(account.tenantId, "google", member ? `refresh_token:${account.id}` : "refresh_token", encodeGoogleConnection(refreshToken, attempt.client));
+      if (!member) {
+        // A fresh connection: the "needs reconnecting" note goes, and Settings names the account when Google says it.
+        await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", GOOGLE_REVOKED_KEY);
+        const label = await googleAccountLabel(accessToken);
+        if (label) await dependencies.store.saveIntegrationSecret(account.tenantId, "google", GOOGLE_ACCOUNT_KEY, label);
+        else await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", GOOGLE_ACCOUNT_KEY);
+      }
       response.setHeader("set-cookie", clearGoogleOAuthCookie(dependencies.env.NODE_ENV === "production", cookiePath));
       return redirect(response, "/app/settings");
     }
@@ -4717,7 +4750,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (url.searchParams.has("error")) throw new HttpError(400, "Google authorization was declined");
       const code = url.searchParams.get("code");
       if (!code) throw new HttpError(400, "Google did not return an authorization code");
-      const refreshToken = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result);
+      const { refreshToken } = await exchangeGoogleCode(dependencies.env, attempt.client, code, attempt.result);
       await dependencies.store.saveIntegrationSecret(dependencies.env.DEFAULT_TENANT_ID, "google", "refresh_token", encodeGoogleConnection(refreshToken, attempt.client));
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
       await dependencies.store.saveConfig({ ...config, calendarConnectionRef: "google-oauth" });
@@ -5332,6 +5365,9 @@ function configFromForm(current: BusinessConfig, form: URLSearchParams, surface:
   if (!Number.isInteger(maxCallsPerCallerPerDay) || maxCallsPerCallerPerDay < 1 || maxCallsPerCallerPerDay > 20) throw new HttpError(400, "Caller daily limit must be 1–20 calls");
   const ownerDailySmsHour = Number(form.get("ownerDailySmsHour") ?? current.ownerDailySmsHour);
   if (!Number.isInteger(ownerDailySmsHour) || ownerDailySmsHour < 0 || ownerDailySmsHour > 23) throw new HttpError(400, "Daily summary hour must be 0–23");
+  // Forms without the Sunday email's time (the platform admin page, the old owner page) keep the saved hour.
+  const ownerWeeklyEmailHour = form.has("ownerWeeklyEmailHour") ? Number(form.get("ownerWeeklyEmailHour")) : current.ownerWeeklyEmailHour;
+  if (!Number.isInteger(ownerWeeklyEmailHour) || ownerWeeklyEmailHour < 0 || ownerWeeklyEmailHour > 23) throw new HttpError(400, "Sunday email hour must be 0–23");
   // Forms that don't show the minutes alert (the platform admin page) keep the saved value.
   const usageAlertPercent = form.has("usageAlertPercent") ? Number(form.get("usageAlertPercent")) : current.usageAlertPercent;
   if (!isValidUsageAlertPercent(usageAlertPercent)) throw new HttpError(400, `Minutes alert must be between ${MIN_USAGE_ALERT_PERCENT}% and ${MAX_USAGE_ALERT_PERCENT}%`);
@@ -5404,8 +5440,12 @@ function configFromForm(current: BusinessConfig, form: URLSearchParams, surface:
     }).filter((item) => item.term && item.spokenAs),
     customerSmsEnabled: form.has("customerSmsEnabled"),
     ownerWeeklyEmailEnabled: form.has("ownerWeeklyEmailEnabled"),
+    ownerWeeklyEmailHour,
     ownerDailySmsEnabled: form.has("ownerDailySmsEnabled"),
     ownerDailySmsHour,
+    // Remember an explicit change to the recap or the Sunday email, so their default-on rollout never overrides it.
+    ownerDailySmsSetByOwner: current.ownerDailySmsSetByOwner === true || form.has("ownerDailySmsEnabled") !== current.ownerDailySmsEnabled || ownerDailySmsHour !== current.ownerDailySmsHour,
+    ownerWeeklyEmailSetByOwner: current.ownerWeeklyEmailSetByOwner === true || form.has("ownerWeeklyEmailEnabled") !== current.ownerWeeklyEmailEnabled || ownerWeeklyEmailHour !== current.ownerWeeklyEmailHour,
     ownerRealtimeSmsEnabled: form.has("ownerRealtimeSmsEnabled"),
     // Remember an explicit change, so a later default-on rollout never overrides it.
     ownerRealtimeSmsSetByOwner: current.ownerRealtimeSmsSetByOwner === true || form.has("ownerRealtimeSmsEnabled") !== current.ownerRealtimeSmsEnabled,
@@ -5467,7 +5507,7 @@ async function isGoogleConnected(env: Environment, store: Store, tenantId = env.
   return Boolean(await store.getIntegrationSecret(tenantId, "google", "refresh_token") || (tenantId === env.DEFAULT_TENANT_ID && env.GOOGLE_REFRESH_TOKEN));
 }
 
-async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, code: string, verifier: string, callbackPath = "/admin/integrations/google/callback"): Promise<string> {
+async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, code: string, verifier: string, callbackPath = "/admin/integrations/google/callback"): Promise<{ refreshToken: string; accessToken: string | null }> {
   const callback = `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}${callbackPath}`;
   const response = await withTimeout(fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -5481,7 +5521,7 @@ async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, c
       redirect_uri: callback,
     }),
   }), 5_000);
-  const payload = await response.json().catch(() => ({})) as { refresh_token?: string; scope?: string };
+  const payload = await response.json().catch(() => ({})) as { refresh_token?: string; access_token?: string; scope?: string };
   if (!response.ok || !payload.refresh_token) throw new HttpError(502, "Google did not return a refresh token; reconnect with consent enabled");
   if (missingCalendarPermissions(payload.scope).length > 0) {
     // Don't keep a grant Otto can't use: hand it back to Google, then ask for both boxes.
@@ -5492,7 +5532,26 @@ async function exchangeGoogleCode(env: Environment, client: GoogleOAuthClient, c
     }), 5_000).catch(() => undefined);
     throw new HttpError(400, "Google Calendar isn't connected. Otto needs both calendar permissions, your busy times and adding events, to book jobs. Connect again and leave both boxes ticked.");
   }
-  return payload.refresh_token;
+  return { refreshToken: payload.refresh_token, accessToken: typeof payload.access_token === "string" ? payload.access_token : null };
+}
+
+/**
+ * Which Google account was connected, for Settings ("Connected as owner@shop.com"): the primary calendar's title,
+ * which Google sets to the account's email, read with the events permission the owner just gave (no new scope).
+ * Best effort: a renamed calendar or any failure shows plain "Connected".
+ */
+async function googleAccountLabel(accessToken: string | null): Promise<string | null> {
+  if (!accessToken) return null;
+  try {
+    const response = await withTimeout(fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=summary", {
+      headers: { authorization: `Bearer ${accessToken}` },
+    }), 3_000);
+    if (!response.ok) return null;
+    const summary = ((await response.json().catch(() => ({}))) as { summary?: unknown }).summary;
+    return typeof summary === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(summary) && summary.length <= 254 ? summary : null;
+  } catch {
+    return null;
+  }
 }
 
 function areaCode(phone: string | null): string | null {
