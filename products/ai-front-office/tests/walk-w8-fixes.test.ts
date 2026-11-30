@@ -276,6 +276,15 @@ describe("8, 12, 13. pricing and plain words", () => {
     expect(web("lib/format.ts")).toContain(`export const FAIR_USE_LINE = "${FAIR_USE_LINE}"`);
   });
 
+  it("signup's plan cards say the cap plainly with Unlimited on, never \"Unlimited calls, up to\"", async () => {
+    const { renderOwnerSignup } = await import("../src/admin/render.js");
+    const source = readFileSync(new URL("../src/admin/render.ts", import.meta.url), "utf8");
+    expect(typeof renderOwnerSignup).toBe("function");
+    expect(source).toContain('&nbsp;calls&nbsp;a&nbsp;month, no&nbsp;extra&nbsp;charge</span>');
+    expect(source).not.toContain("Unlimited calls, up&nbsp;to");
+    expect(source).toContain('<span class="addonhead">Optional</span>');
+  });
+
   it("says the extra-call price once with Unlimited on, and the add-on box has one note that never changes height", () => {
     const pricing = html.slice(html.indexOf('<section class="price-section"'), html.indexOf("</section>", html.indexOf('<section class="price-section"')));
     expect(pricing.match(/<span class="unl">[^<]*75¢[^<]*<\/span>/g)).toHaveLength(1);

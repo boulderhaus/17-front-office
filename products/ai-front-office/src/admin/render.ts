@@ -164,7 +164,7 @@ ${planCss}
   // Unlimited calls: an add-on, off unless the owner turns it on (here or on the pricing page). Fair use sits right next to it.
   const unlimitedOn = values.unlimited === "yes";
   // With Unlimited on, a plan's calls line says what they get then, not its included calls.
-  const callsLine = (plan: SignupPlan, standard: string): string => plan.unlimited ? `<span class="std">${standard}</span><span class="unl">${plan.unlimited.fairUseCalls.toLocaleString("en-US")}&nbsp;calls a&nbsp;month, no&nbsp;extra&nbsp;charge</span>` : standard;
+  const callsLine = (plan: SignupPlan, standard: string): string => plan.unlimited ? `<span class="std">${standard}</span><span class="unl">${plan.unlimited.fairUseCalls.toLocaleString("en-US")}&nbsp;calls&nbsp;a&nbsp;month, no&nbsp;extra&nbsp;charge</span>` : standard;
   const several = plans.length > 1;
   const addOnPrices = plans.filter((plan) => plan.unlimited).map((plan) => `<span class="addonprice" data-plan="${escapeHtml(plan.id)}">+${dollars(plan.unlimited!.addOnCents)}/mo</span>`).join("");
   const unlimitedBox = plans.some((plan) => plan.unlimited)
