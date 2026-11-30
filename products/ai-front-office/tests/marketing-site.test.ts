@@ -215,7 +215,9 @@ describe("homepage math, compare and FAQ", () => {
     // A week of calls becomes a month on screen: 3 a week is about 13 a month, and 1 in 10 of those is about one job.
     expect([...math.matchAll(/<li><b>(.*?)<\/b><span>(.*?)<\/span><\/li>/g)].map((match) => `${match[1]} ${match[2]!.replace(/&nbsp;/g, " ")}`)).toEqual(["3 calls a week", "1 in 10 becomes a job", "$100 1 job a month"]);
     expect(Math.floor(3 * 52 / 12 / 10)).toBe(1);
-    expect(math).toContain('<span class="math-otto" style="width:50%"><small>Otto’s month</small><b>$49.99</b></span><span class="math-kept"><small>Left over</small><b>$50.01</b></span>');
+    expect(math).toContain('<span class="math-otto" style="width:50%"><small>Otto’s month</small><b>$49.99</b></span><span class="math-kept"><i class="math-check" aria-hidden="true">');
+    // Left over carries a check mark: the shop came out ahead. Decorative only (screen readers hear the numbers).
+    expect(math).toContain('</svg></i><small>Left over</small><b>$50.01</b></span>');
     expect(text(math)).toContain("Get more calls than that? More left over.");
     expect(text(math)).not.toMatch(/already ahead/i);
     expect(text(withOffer)).not.toMatch(/number that matters|size of the invoice|25% conversion|profit calculator/i);
