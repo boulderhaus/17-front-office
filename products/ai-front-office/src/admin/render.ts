@@ -40,6 +40,12 @@ export const SIGNUP_EMAIL_TAKEN = "That email already has an account.";
 export const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_HINT = `At least ${PASSWORD_MIN_LENGTH} characters.`;
 /** An envelope, drawn like the provider logos beside it. */
+/**
+ * Screen 1 of signup: the one reason to keep going (Brock, walk 11-30: "the money shot benefit... in that one little
+ * section"). The owner's core fear, said once, then what Otto does about it. Copy only: no claim the product can't keep.
+ */
+const SIGNUP_PROMISE = `<aside class="whyotto"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/><path d="M15 3a6 6 0 0 1 6 6"/><path d="M15 7a2 2 0 0 1 2 2"/></svg><p><b>Every missed call is a job someone else gets.</b> Otto answers when you can’t, takes the job details and sends them to you in seconds.</p></aside>`;
+
 const MAIL_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>`;
 
 /**
@@ -92,6 +98,7 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
 .unltoggle input:focus-visible+.switch{outline:2px solid #0b2545;outline-offset:2px}
 .unltoggle .unlname{flex:1}.addonprice{display:none;white-space:nowrap}
 .addon .fair{font:500 14px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
+.whyotto{display:flex;gap:12px;align-items:flex-start;width:100%;max-width:520px;margin:0 auto 16px;padding:14px 16px;border:1px solid #c9c3b0;border-radius:12px;background:#fff}.whyotto svg{flex:none;width:24px;height:24px;margin-top:2px;color:var(--blue)}.whyotto p{margin:0;font:500 15px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif;text-wrap:pretty}.whyotto b{display:block;font-weight:800;font-size:16px;margin-bottom:2px}
 .guarantee{margin:0 0 16px;text-align:center;text-wrap:balance;font:600 14px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}.guarantee b{font-weight:800}
 .quote{display:none;gap:2px;margin:0 0 14px}
 .quote .qlabel{font:600 14px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
@@ -133,7 +140,7 @@ ${planCss}
     const email = providers
       ? `<details class="emailpath"${typed ? " open" : ""}><summary class="emailbtn">${MAIL_ICON}<span>Continue with email</span></summary>${emailForm}</details>`
       : `<div class="emailpath">${emailForm}</div>`;
-    return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro"><h1>Get your calls covered.</h1><p>Start with Google or your email.</p></section>${summary}<div class="publicform signupstart">${providers}${providers ? `<p class="ordivider">or</p>` : ""}${email}</div>${agree}<p class="authnote">Already have an account? <a class="textlink" href="/login">Sign in</a></p></main>`, SIGNUP_HEAD);
+    return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro"><h1>Get your calls covered.</h1><p>Start with Google or your email.</p></section>${summary}${SIGNUP_PROMISE}<div class="publicform signupstart">${providers}${providers ? `<p class="ordivider">or</p>` : ""}${email}</div>${agree}<p class="authnote">Already have an account? <a class="textlink" href="/login">Sign in</a></p></main>`, SIGNUP_HEAD);
   }
 
   // Screen 2, the shop: they're in. Shop name and mobile, the text opt-in, the plan, then the card.
