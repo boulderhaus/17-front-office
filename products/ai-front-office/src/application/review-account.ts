@@ -70,6 +70,9 @@ export function reviewShopConfig(tenantId: string): BusinessConfig {
     customerSmsEnabled: false,
     ownerWeeklyEmailEnabled: false,
     ownerDailySmsEnabled: false,
+    // Off on purpose (a complimentary account): never moved to the on-by-default recap and Sunday email.
+    ownerDailySmsSetByOwner: true,
+    ownerWeeklyEmailSetByOwner: true,
     ownerRealtimeSmsEnabled: false,
   };
 }
