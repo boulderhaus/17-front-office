@@ -80,6 +80,11 @@ export const AFTER_VOICE_GRACE_MS = 3_000;
 export const ACK_WORDS = 3;
 /** The quoted goodbye plus a few words of acknowledgement before it. */
 export const GOODBYE_WORDS = ACK_WORDS + 11;
+/**
+ * After the caller says they are done: the voice's goodbye starts about 2 s later (5 s at p90) and takes about 4 s,
+ * so the server hangs up at 10 s. The Dec 1 lab call's 13 s left 10 s of silence after a short reply.
+ */
+export const HANGUP_AFTER_CALLER_DONE_MS = 10_000;
 /** A recap's length in words: name, problem, address, callback and times, then "Anything else?". */
 export const RECAP_WORDS = 40;
 /** When the voice should have finished saying `words` words, counted from the moment its turn was set off. */
@@ -446,7 +451,7 @@ export class CallConductor {
     // #steer checks the phase before its first await, so the note goes; from here the call is in its goodbye.
     this.#phase = "goodbye";
     this.#goodbyeCueSent = true;
-    this.#arm(voiceDoneMs(GOODBYE_WORDS), "after_caller_done");
+    this.#arm(HANGUP_AFTER_CALLER_DONE_MS, "after_caller_done");
   }
 
   /**
