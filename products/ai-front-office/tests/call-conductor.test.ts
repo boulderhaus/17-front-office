@@ -3,12 +3,12 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { asTelnyxConversationEnded, parseTelnyxEnvelope, toTelnyxCallSummary } from "../src/adapters/telnyx.js";
 import { conversationItem, handleConversation } from "../src/adapters/telnyx-conversation-events.js";
 import {
-  ACK_WORDS, AFTER_VOICE_GRACE_MS, CallConductor, HANGUP_AFTER_CALLER_BYE_MS, HANGUP_AFTER_GOODBYE_ITEM_MS, HANGUP_AFTER_GOODBYE_MS, HANGUP_AFTER_HEARD_GOODBYE_MS,
+  ACK_WORDS, AFTER_VOICE_GRACE_MS, CallConductor, GOODBYE_WORDS, HANGUP_AFTER_CALLER_BYE_MS, HANGUP_AFTER_GOODBYE_ITEM_MS, HANGUP_AFTER_GOODBYE_MS, HANGUP_AFTER_HEARD_GOODBYE_MS,
   STEER_HOLD_MS, TOOL_RESULT_MAX_MS, VOICE_TURN_MAX_MS, voiceDoneMs, type ConductorFacts, type ConductorMessenger, type ConductorRecorder, type Scheduler,
 } from "../src/application/call-conductor.js";
 import { CallService } from "../src/application/call-service.js";
 import {
-  buildCallPlan, CALLBACK_NUMBER_QUESTION, CALLBACK_QUESTION, CALLER_GOODBYE_CUE, CallPlanTracker, callerIsDone, EMERGENCY_ADDRESS_QUESTION, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, isServerNote, MESSAGE_QUESTION, NAME_QUESTION,
+  buildCallPlan, CALLBACK_NUMBER_QUESTION, CALLBACK_QUESTION, CALLER_GOODBYE_CUE, CallPlanTracker, callerIsDone, EMERGENCY_ADDRESS_QUESTION, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, GOODBYE_LINE, isServerNote, MESSAGE_QUESTION, NAME_QUESTION,
   nextStepFromFacts, SERVER_NOTE_PREFIX, stepAskedBy, stepsReportedBy, steeringNote,
 } from "../src/domain/call-plan.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -139,7 +139,7 @@ describe("call plan", () => {
   it("notes are OFFICE system context for one step, never a caller line, never two steps, never \"say exactly\"", () => {
     const callback = buildCallPlan(shop()).find((step) => step.id === "callback")!;
     expect(steeringNote(callback)).toBe(`OFFICE: next, ask the caller: "${CALLBACK_QUESTION}"`);
-    expect(steeringNote(null)).toBe("OFFICE: The caller has nothing else. Say a short goodbye.");
+    expect(steeringNote(null)).toBe(`OFFICE: The caller has nothing else. Say: "${GOODBYE_LINE}"`);
     const safety = buildCallPlan(shop(), "emergency", undefined, { lifeSafety: true })[0]!;
     expect(steeringNote(safety)).toBe("OFFICE: in your very next words, tell the caller to leave the building now and call 911 or the gas utility from outside, and say the owner has been alerted.");
     for (const note of [steeringNote(callback), steeringNote(null), steeringNote(safety)]) {
@@ -238,7 +238,7 @@ describe("fix 2: conductor timing and nudges", () => {
     await scheduler.advance(60_000);
     const callerLines = messenger.all("caller").map((item) => item.content);
     expect(callerLines).toEqual([FORCE_TURN_LINE, FORCE_TURN_LINE, CALLER_GOODBYE_CUE]);
-    expect(messenger.all("system").some((item) => item.content === "OFFICE: the caller has gone quiet, say a short goodbye.")).toBe(true);
+    expect(messenger.all("system").some((item) => item.content === `OFFICE: the caller has gone quiet, say: "${GOODBYE_LINE}"`)).toBe(true);
     const cue = messenger.all("caller")[2]!;
     expect(messenger.last("hangup")!.at - cue.at).toBe(HANGUP_AFTER_GOODBYE_MS);
     // The whole schedule ends well inside Telnyx's idle timeout counted from the caller's last words, so it holds
@@ -288,7 +288,7 @@ describe("fix 2: conductor timing and nudges", () => {
     await say("user", "I will.");
     await say("assistant", "Do that, and I'll be here when you're ready.");
     expect(conductor.phase).toBe("closing");
-    expect(messenger.last("system")!.content).toContain("the owner has been alerted and will call the caller right back");
+    expect(messenger.last("system")!.content).toContain("will call you right back");
     await scheduler.advance(60_000);
     expect(messenger.last("caller")!.content).toBe(CALLER_GOODBYE_CUE);
     expect(messenger.last("hangup")).toBeDefined();
@@ -422,20 +422,30 @@ describe("fix 4: the server owns the ending", () => {
     return harness;
   }
 
-  it("the caller is done: a goodbye note, then the cue once the voice should have finished, then the hang-up (11 s fallback)", async () => {
+  it("the caller is done: a quoted goodbye note, no caller-role cue, then the server's hang-up once the goodbye should be over", async () => {
     const { conductor, scheduler, messenger, say } = await toRecap();
-    expect(messenger.last("system")!.content).toBe("OFFICE: if the caller has nothing else, say a short goodbye.");
+    expect(messenger.last("system")!.content).toBe(`OFFICE: if the caller has nothing else, say: "${GOODBYE_LINE}"`);
     await say("user", "No, that's all.");
-    expect(conductor.phase).toBe("closing");
-    expect(messenger.last("system")!.content).toBe("OFFICE: The caller has nothing else. Say a short goodbye.");
-    expect(messenger.last("caller")).toBeUndefined();
-    await scheduler.advance(voiceDoneMs(6));
-    expect(messenger.last("caller")!.content).toBe(CALLER_GOODBYE_CUE);
-    await scheduler.advance(HANGUP_AFTER_GOODBYE_MS - 1);
+    expect(conductor.phase).toBe("goodbye");
+    expect(messenger.last("system")!.content).toBe(`OFFICE: The caller has nothing else. Say: "${GOODBYE_LINE}"`);
+    await scheduler.advance(voiceDoneMs(GOODBYE_WORDS) - 1);
     expect(messenger.last("hangup")).toBeUndefined();
     await scheduler.advance(1);
+    // Dec 1 lab call: the caller-role "Okay, that's everything. Goodbye." got "Are you still there?" 13 s later.
+    expect(messenger.all("caller")).toHaveLength(0);
     expect(messenger.last("hangup")).toBeDefined();
     expect(conductor.phase).toBe("ended");
+  });
+
+  it("a goodbye back from the caller after the goodbye note hangs up shortly", async () => {
+    const { scheduler, messenger, say } = await toRecap();
+    await say("user", "No, that's all.");
+    await scheduler.advance(4_000);
+    await say("assistant", GOODBYE_LINE);
+    await say("user", "Bye.");
+    await scheduler.advance(HANGUP_AFTER_CALLER_BYE_MS);
+    expect(messenger.last("hangup")).toBeDefined();
+    expect(messenger.all("caller")).toHaveLength(0);
   });
 
   it("the voice's own goodbye, in its own words, is accepted: the hang-up waits for the caller's words, and comes on its own if none do", async () => {
@@ -487,10 +497,10 @@ describe("fix 4: the server owns the ending", () => {
   it("a lookup in closing whose result never comes still ends with the goodbye and the hang-up", async () => {
     const { conductor, scheduler, messenger, say } = await toRecap();
     await say("user", "No, that's all.");
-    expect(conductor.phase).toBe("closing");
+    expect(conductor.phase).toBe("goodbye");
     await say("assistant", "", ["save_intake"]);
     await scheduler.advance(TOOL_RESULT_MAX_MS + HANGUP_AFTER_GOODBYE_MS + 1);
-    expect(messenger.last("caller")!.content).toBe(CALLER_GOODBYE_CUE);
+    expect(messenger.all("caller")).toHaveLength(0);
     expect(messenger.last("hangup")).toBeDefined();
   });
 
@@ -561,7 +571,7 @@ describe("fix 4: the server owns the ending", () => {
     await say("user", "Tomorrow morning.");
     await say("assistant", "So Sam, tomorrow morning, the owner will confirm. Anything else?");
     await say("user", "No, that's all.");
-    expect(conductor.phase).toBe("closing");
+    expect(conductor.phase).toBe("goodbye");
   });
 
   it("once the record shows an emergency, no booking step is ever sent", async () => {
@@ -903,7 +913,7 @@ describe("review round 4: the emergency path, a message for the owner, realistic
     await say("user", "100 Main Street, Springfield.");
     expect(recorder.saves.at(-1)).toEqual({ fields: { address: "100 Main Street, Springfield" } });
     // Everything taken: the owner calls back (never "the caller has nothing else"), then the goodbye and the hang-up.
-    expect(conductor.phase).toBe("closing");
+    expect(conductor.phase).toBe("goodbye");
     expect(messenger.last("system")!.content).toBe(EMERGENCY_DONE_NOTE);
   });
 
@@ -941,7 +951,7 @@ describe("review round 4: the emergency path, a message for the owner, realistic
     expect(messenger.sent.some((item) => item.content.includes("nothing else"))).toBe(false);
     await say("assistant", "Got it. The owner will call you back. Anything else?");
     await say("user", "No, that's all, thanks.");
-    expect(conductor.phase).toBe("closing");
+    expect(conductor.phase).toBe("goodbye");
     await scheduler.advance(voiceDoneMs(6) + HANGUP_AFTER_GOODBYE_MS);
     expect(messenger.last("hangup")).toBeDefined();
   });
@@ -993,7 +1003,7 @@ describe("review round 4: the emergency path, a message for the owner, realistic
     await say("user", "Actually I gotta go, bye.");
     expect(recorder.saves.some((save) => save.fields.address)).toBe(false);
     expect(conductor.phase).toBe("goodbye");
-    expect(messenger.last("system")!.content).toBe("OFFICE: the caller has to go. Tell them the owner will follow up, then say a short goodbye.");
+    expect(messenger.last("system")!.content).toBe(`OFFICE: the caller has to go. Say: "${GOODBYE_LINE}"`);
     await scheduler.advance(HANGUP_AFTER_GOODBYE_MS);
     expect(messenger.all("caller")).toHaveLength(0);
     expect(messenger.all("hangup")).toHaveLength(1);
@@ -1059,7 +1069,7 @@ describe("review round 4: an emergency's last answer", () => {
     await say("assistant", `Okay. ${EMERGENCY_ADDRESS_QUESTION}`);
     await say("user", "It's 12 Oak Lane, Springfield.");
     expect(recorder.saves.at(-1)).toEqual({ fields: { address: "12 Oak Lane, Springfield" } });
-    expect(conductor.phase).toBe("closing");
+    expect(conductor.phase).toBe("goodbye");
     expect(messenger.last("system")!.content).toBe(EMERGENCY_DONE_NOTE);
   });
 });
@@ -1090,7 +1100,7 @@ describe("review round 4: the caller talking while the call closes", () => {
     for (const id of ["name", "callback"] as const) harness.conductor.tracker.done.add(id);
     await harness.say("assistant", "So Sam, the owner will call you back. Anything else?");
     await harness.say("user", "No, that's all.");
-    expect(harness.conductor.phase).toBe("closing");
+    expect(harness.conductor.phase).toBe("goodbye");
     await harness.scheduler.advance(voiceDoneMs(6) - 2_000);
     await harness.say("assistant", "Okay, sounds good.");
     await harness.scheduler.advance(3_000);
