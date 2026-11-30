@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { formatEmailBody } from "../adapters/resend.js";
@@ -6,6 +6,7 @@ import type { Environment } from "../config/environment.js";
 import type { OwnerAccount } from "../domain/models.js";
 import type { Clock, Store } from "../ports.js";
 import { EmailNotProvedError, TeamService } from "../application/team-service.js";
+import { claimDailyAllowance } from "../application/daily-allowance.js";
 import { renderJoinPage } from "../admin/team.js";
 import { PASSWORD_MIN_LENGTH } from "../admin/render.js";
 import { createPasswordResetToken, mintOwnerSession, ownerSessionCookie, type OwnerSession } from "../security/owner-auth.js";
@@ -30,10 +31,38 @@ export async function joinTeam(request: IncomingMessage, response: ServerRespons
 
 const CONFIRM_FIRST = "Confirm your email first: tap Confirm my email on the Team page.";
 
+/** Invitation emails one shop may send in any 24 hours, counted in the database (restarts and replicas included). */
+export const TEAM_INVITES_PER_DAY = 10;
+
+// A scheme or www, an email address, anything shaped like name.tld (two or more letters after a dot), or a dotted word with a path.
+const LINK_WORD = /(?:https?:\/\/|www\.)\S*|\S*@\S*|\S*[a-z0-9]\.[a-z]{2,}\S*|\S+\.\S*\/\S*/gi;
+
+/**
+ * A shop or person name as it may appear in an invitation email (subject and body): no web address, domain, email
+ * address or link of any kind, one line, 60 characters at most. The name is whatever the owner typed at signup,
+ * and this email goes to an address they chose, so it must never carry someone's link ("Join WIN A PRIZE at
+ * evil.example/claim on Call Otto"). When nothing is left, it says "a shop".
+ */
+export function emailSafeName(name: string, fallback = "a shop"): string {
+  const cleaned = name.replace(/[\r\n\t]+/g, " ").replace(LINK_WORD, " ").replace(/[<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim();
+  return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : fallback;
+}
+
+/** The invitation email's subject. */
+export function inviteEmailSubject(shop: string): string {
+  return `Join ${emailSafeName(shop)} on Call Otto`;
+}
+
 /** The invitation email: plain and short, the shop's name and the accept link. */
 export function inviteEmailText(shop: string, ownerName: string, link: string): string {
-  const who = ownerName && ownerName !== "Shop owner" ? `${ownerName} invited you` : "You're invited";
-  return `${who} to join ${shop} on Call Otto, to see the shop's calls and jobs.\n\nAccept the invite (it works once, for 2 days):\n${link}\n\nIf you weren't expecting this, ignore this email.`;
+  const owner = emailSafeName(ownerName, "");
+  const who = owner && owner !== "Shop owner" ? `${owner} invited you` : "You're invited";
+  return `${who} to join ${emailSafeName(shop)} on Call Otto, to see the shop's calls and jobs.\n\nAccept the invite (it works once, for 2 days):\n${link}\n\nIf you weren't expecting this, ignore this email.`;
+}
+
+/** The outbox key for one invitation's email: a hash of the token, never any of the token itself. */
+export function inviteEmailKey(tenantId: string, token: string): string {
+  return `team-invite:${tenantId}:${createHash("sha256").update(`team-invite-email:${token}`).digest("hex").slice(0, 32)}`;
 }
 
 function inviteLink(context: Context, account: OwnerAccount, token: string): string {
@@ -100,6 +129,8 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
     const body = await readJson(2_000) as { email?: unknown };
     const email = z.string().trim().toLowerCase().email().max(254).safeParse(body?.email);
     if (!email.success) throw new HttpError(400, "Enter their email, like name@yourshop.com.");
+    // A cap that survives restarts and replicas: one shop can't use invitations to send mail in bulk.
+    if (!await claimDailyAllowance(store, context.clock, account.tenantId, "team-invite", TEAM_INVITES_PER_DAY)) throw new HttpError(429, "That’s a lot of invitations for one day. Try again tomorrow.");
     const token = await teams.invite(account, email.data).catch((error: unknown) => {
       if (error instanceof EmailNotProvedError) throw new HttpError(403, CONFIRM_FIRST);
       throw new HttpError(409, "That email already has an account, or the team is full.");
@@ -112,9 +143,9 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
       const now = context.clock.now().toISOString();
       emailed = await store.enqueueNotification({
         id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${email.data}`,
-        body: formatEmailBody(`Join ${shop} on Call Otto`, inviteEmailText(shop, account.displayName, link)),
+        body: formatEmailBody(inviteEmailSubject(shop), inviteEmailText(shop, account.displayName, link)),
         priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
-        idempotencyKey: `team-invite:${account.tenantId}:${token.slice(0, 16)}`, providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
+        idempotencyKey: inviteEmailKey(account.tenantId, token), providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
       });
       if (emailed) await teams.markEmailed(account.tenantId, email.data);
     }

@@ -44,7 +44,14 @@ export const CARD_UPDATE_TAG = "card_update";
  * The card on file, as Plan and billing shows it. brand "link" is a Stripe Link wallet: Stripe gives no card number
  * for it, so last4 is empty and email names the Link account instead.
  */
-export interface CardOnFile { brand: string; last4: string; expMonth: number; expYear: number; email?: string }
+export interface CardOnFile {
+  brand: string; last4: string; expMonth: number; expYear: number; email?: string;
+  /**
+   * True when Stripe has no default to bill (none on the subscription, none on the customer) and this is only a
+   * card saved on the account: Stripe will not charge it by itself, so the page must not call it the card on file.
+   */
+  notSetToPay?: true;
+}
 /** One past bill. pdfUrl is Stripe's own invoice PDF. */
 export interface BillLine { id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; pdfUrl: string | null }
 
@@ -385,7 +392,9 @@ export class StripeBillingClient {
       if (customer && card === undefined) {
         const saved = await read<{ data?: unknown[] }>(`customers/${encodeURIComponent(customerId)}/payment_methods?limit=10`);
         const methods = saved?.data ?? [];
-        card = methods.map(cardFrom).find(Boolean) ?? methods.map(linkFrom).find(Boolean) ?? (saved ? undefined : null);
+        // No default anywhere: Stripe has nothing it will bill. A saved card is shown as saved, not as the one that pays.
+        const found = methods.map(cardFrom).find(Boolean) ?? methods.map(linkFrom).find(Boolean);
+        card = found ? { ...found, notSetToPay: true } : (saved ? undefined : null);
       }
     }
     // A default that is set but unreadable is unknown, never a guess and never "no card".

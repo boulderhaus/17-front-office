@@ -11,23 +11,35 @@ class FixedClock implements Clock {
 }
 
 describe("morning recap and Sunday email defaults (walk 11-30)", () => {
-  it("a shop saved before the new defaults that never touched them gets them on at 9 AM", () => {
-    const legacy = { ...createDemoConfig("legacy"), ownerDailySmsEnabled: false, ownerDailySmsHour: 7, ownerWeeklyEmailEnabled: false } as Record<string, unknown>;
-    delete legacy.ownerWeeklyEmailHour;
-    const read = normalizeBusinessConfig(legacy as never);
-    expect(read).toMatchObject({ ownerDailySmsEnabled: true, ownerDailySmsHour: 9, ownerWeeklyEmailEnabled: true, ownerWeeklyEmailHour: 9 });
+  it("a new shop is created with both on at 9 AM, written out so they are stored", () => {
+    expect(createDemoConfig("new")).toMatchObject({ ownerDailySmsEnabled: true, ownerDailySmsHour: 9, ownerWeeklyEmailEnabled: true, ownerWeeklyEmailHour: 9 });
+    expect(normalizeBusinessConfig(createDemoConfig("new"))).toMatchObject({ ownerDailySmsEnabled: true, ownerDailySmsHour: 9, ownerWeeklyEmailEnabled: true, ownerWeeklyEmailHour: 9 });
   });
 
-  it("an owner's own choice stays: switched off, or a recap time they picked", () => {
+  it("a shop that already exists keeps exactly what is stored: nothing is switched on when it is read (review 11-30)", () => {
+    // Off before the new defaults, never touched since: stays off, at its own hour. No daily text starts by itself.
+    const legacy = { ...createDemoConfig("legacy"), ownerDailySmsEnabled: false, ownerDailySmsHour: 7, ownerWeeklyEmailEnabled: false } as Record<string, unknown>;
+    delete legacy.ownerWeeklyEmailHour;
+    delete legacy.ownerDailySmsSetByOwner;
+    delete legacy.ownerWeeklyEmailSetByOwner;
+    expect(normalizeBusinessConfig(legacy as never)).toMatchObject({ ownerDailySmsEnabled: false, ownerDailySmsHour: 7, ownerWeeklyEmailEnabled: false, ownerWeeklyEmailHour: 7 });
+    // The owner who turned "Text me about each new call" off gets no recap either.
+    expect(normalizeBusinessConfig({ ...legacy, ownerRealtimeSmsEnabled: false, ownerRealtimeSmsSetByOwner: true } as never)).toMatchObject({ ownerDailySmsEnabled: false, ownerWeeklyEmailEnabled: false });
+    // A shop saved before the settings existed at all: off, as it was then.
+    expect(normalizeBusinessConfig({ tenantId: "oldest" })).toMatchObject({ ownerDailySmsEnabled: false, ownerDailySmsHour: 7, ownerWeeklyEmailEnabled: false, ownerWeeklyEmailHour: 7 });
+    // Reading twice (a save of what was read) changes nothing.
+    const once = normalizeBusinessConfig(legacy as never);
+    expect(normalizeBusinessConfig(once)).toEqual(once);
+  });
+
+  it("an owner's own choice stays: switched off or on, and the time they picked", () => {
     const base = createDemoConfig("chosen");
     expect(normalizeBusinessConfig({ ...base, ownerDailySmsEnabled: false, ownerDailySmsSetByOwner: true, ownerWeeklyEmailEnabled: false, ownerWeeklyEmailSetByOwner: true }))
       .toMatchObject({ ownerDailySmsEnabled: false, ownerWeeklyEmailEnabled: false });
-    // Off with a time other than the old default: they changed it, so it stays off at that time.
     expect(normalizeBusinessConfig({ ...base, ownerDailySmsEnabled: false, ownerDailySmsHour: 6 })).toMatchObject({ ownerDailySmsEnabled: false, ownerDailySmsHour: 6 });
-    // Already on (they turned it on): their hour stays, even the old default.
     expect(normalizeBusinessConfig({ ...base, ownerDailySmsEnabled: true, ownerDailySmsHour: 7 })).toMatchObject({ ownerDailySmsEnabled: true, ownerDailySmsHour: 7 });
-    // A broken stored hour falls back to 9.
-    expect(normalizeBusinessConfig({ ...base, ownerWeeklyEmailHour: 31 }).ownerWeeklyEmailHour).toBe(9);
+    // A broken stored hour falls back to the hour it always went out, 7 AM.
+    expect(normalizeBusinessConfig({ ...base, ownerWeeklyEmailHour: 31 }).ownerWeeklyEmailHour).toBe(7);
   });
 });
 

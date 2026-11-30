@@ -23,7 +23,7 @@ import { recordingHint } from "@/lib/recording-hint"
 import { emergencyChoicesFor, joinEmergencies, joinServices, otherServicesProblem, splitEmergencies, splitServices, type Picks } from "@/lib/settings-picks"
 import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVACY, SMS_CONSENT_TERMS } from "@/lib/sms-consent"
 import { forwardingOn } from "@/lib/line-status"
-import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
+import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
 import { callFlow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -972,7 +972,9 @@ function GoogleConnected({ account }: { account: string | null }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Disconnect Google Calendar?</AlertDialogTitle>
-            <AlertDialogDescription>Otto stops checking when you’re busy and stops adding jobs to it. Jobs already on it stay.</AlertDialogDescription>
+            <AlertDialogDescription>
+              Otto stops checking when you’re busy and stops adding jobs to it. Jobs already on it stay. Call Otto stays listed in your Google account until you <a className="font-semibold underline underline-offset-4" href="https://myaccount.google.com/permissions" target="_blank" rel="noreferrer">remove it there</a>.
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Keep it</AlertDialogCancel>
@@ -1039,7 +1041,11 @@ function DaysOffCard() {
   const onKeyDown = (event: React.KeyboardEvent) => {
     const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }
     if (event.key in steps) { event.preventDefault(); moveFocus(addDays(focusDay, steps[event.key]!)) }
-    else if (event.key === "PageUp" || event.key === "PageDown") { event.preventDefault(); moveFocus(addMonths(focusDay.slice(0, 7), event.key === "PageUp" ? -1 : 1) + focusDay.slice(7)) }
+    else if (event.key === "PageUp" || event.key === "PageDown") { event.preventDefault(); 
+      // The same day a month away, on a day that month has (the 31st to the 28th), and never before today.
+      const target = sameDayInMonth(focusDay, addMonths(focusDay.slice(0, 7), event.key === "PageUp" ? -1 : 1))
+      moveFocus(target < today ? today : target)
+    }
   }
   const words = (entry: DayRange) => entry.start === entry.end
     ? dayLabel(entry.start, { weekday: "short", month: "short", day: "numeric" })
@@ -1231,6 +1237,8 @@ function CardOnFileCard({ details, onChanged }: { details: BillingDetails | null
               <span className="text-[16px] font-semibold">{words ? words.name : details.cardUnknown ? "We couldn’t load your card" : "No card on file"}</span>
               {!words && details.cardUnknown && <span className="text-[15px] text-muted-foreground">Nothing changed. Try again in a minute.</span>}
               {words && <span className="tabular text-[15px] text-muted-foreground">{words.expires}</span>}
+              {/* Saved on the account, but nothing is set to pay: say so, never call it the card on file. */}
+              {words && details.card?.notSetToPay && <span className="text-[15px] font-medium text-amber-900 text-pretty">Saved, but not set to pay your bills. Tap Change card to set it.</span>}
             </span>
           </div>
         )}

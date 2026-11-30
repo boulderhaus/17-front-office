@@ -2,7 +2,7 @@ import type { CallPath } from "../domain/call-path.js";
 import { ownerTaskReason } from "../domain/task-reason.js";
 import { forwardingInstructions } from "../adapters/telnyx-provisioning.js";
 import { CARRIER_CHOICES, everyCallProven, forwardingChoice, forwardingPlan, mayForwardAll, NOT_FORWARDING_AFTER_MS, ringFirstSeconds, type CarrierInfo, type ForwardingChoice, type ForwardingMode, type ForwardingPlan, type TestedFor } from "../domain/forwarding.js";
-import { hasPlanAccess } from "../domain/billing.js";
+import { hasPlanAccess, isUnpaidSignup } from "../domain/billing.js";
 import { describeHours } from "../domain/hours.js";
 import { formatDaysOff, localDate, upcomingDaysOff, type DayOff } from "../domain/days-off.js";
 import { fairUseCalls, type PlanId, type PriceQuote } from "../domain/plans.js";
@@ -141,6 +141,8 @@ export interface ApiDashboard {
   googleAvailable: boolean;
   paid: boolean;
   checkoutConfigured: boolean;
+  /** A brand-new signup that has not paid: the app sends only this owner to the card step. */
+  needsCard: boolean;
   /** Card status in plain terms: a trial counts as paid; trialEndsAt is when the first charge happens. */
   billing: { status: SubscriptionRecord["status"] | "none"; trialEndsAt: string | null; chargeNote: string | null; planId: PlanId; plans: ApiPlan[]; unlimited: boolean };
   /** The lead guarantee for this shop: watching the first 30 days, eligible for the refund (days 30–37), refunded, or closed. */
@@ -273,6 +275,9 @@ export function apiDashboard(input: {
     // Paid or complimentary (the review account): the app shows no card step either way.
     paid: hasPlanAccess(input.subscription?.status),
     checkoutConfigured: input.checkoutConfigured,
+    // Only a brand-new signup that has not paid is sent to the card step. A lapsed shop (past due, canceled) and a
+    // shop set up by hand reach the dashboard, where "Paused for billing" tells a lapsed owner what to do.
+    needsCard: input.checkoutConfigured && input.account.role !== "member" && isUnpaidSignup(input.account.status, input.subscription?.status),
     billing: {
       status: input.subscription?.status ?? "none",
       trialEndsAt: input.subscription?.status === "trialing" ? input.subscription.currentPeriodEnd : null,

@@ -4,6 +4,7 @@ import type { Clock, Store } from "../ports.js";
 import { formatEmailBody } from "../adapters/resend.js";
 import { isCompStatus, isPaidStatus } from "../domain/billing.js";
 import { dailyRecapSms } from "../domain/owner-sms.js";
+import { withOwnerBookings } from "../domain/task-outcome.js";
 
 export class OwnerSummaryService {
   constructor(
@@ -26,7 +27,7 @@ export class OwnerSummaryService {
 
   private async runTenant(tenantId: string): Promise<{ smsQueued: number; emailQueued: number }> {
     const now = this.clock.now();
-    const [config, account, subscription, tasks, calls] = await Promise.all([
+    const [config, account, subscription, tasks, heardCalls] = await Promise.all([
       this.store.getConfig(tenantId),
       this.store.getOwnerAccountByTenant(tenantId),
       this.store.getSubscription(tenantId),
@@ -35,6 +36,8 @@ export class OwnerSummaryService {
     ]);
     // A complimentary shop (the Google review account) gets no recap or weekly email.
     if (!account || account.status === "suspended" || isCompStatus(subscription?.status)) return { smsQueued: 0, emailQueued: 0 };
+    // Visits the owner booked themselves (Done, then Booked, with a time) count like the ones Otto booked.
+    const calls = withOwnerBookings(heardCalls, tasks);
     const local = localParts(now, config.timezone);
     const openTasks = tasks.filter((task) => task.status === "open" || (task.status === "snoozed" && Date.parse(task.dueAt) <= now.getTime()));
     const upcoming = upcomingBookedCalls(calls, now, 7);

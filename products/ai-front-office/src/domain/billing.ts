@@ -1,4 +1,4 @@
-import type { SubscriptionRecord } from "./models.js";
+import type { OwnerAccount, SubscriptionRecord } from "./models.js";
 import { money, offerWords } from "./plans.js";
 
 /** A free trial started with a card on file is paid access: the line may run. */
@@ -17,6 +17,24 @@ export function isCompStatus(status: SubscriptionRecord["status"] | null | undef
  */
 export function hasPlanAccess(status: SubscriptionRecord["status"] | null | undefined): boolean {
   return isPaidStatus(status) || isCompStatus(status);
+}
+
+/**
+ * A brand-new signup that has not paid: the only owner who is sent to the card step instead of the dashboard.
+ * Everyone else gets in: a paying or trialing shop, a complimentary one, a live shop set up by hand (no
+ * subscription row), and a lapsed one (past due, unpaid, canceled), who must see "Paused for billing" and their calls.
+ */
+export function isUnpaidSignup(accountStatus: OwnerAccount["status"] | null | undefined, status: SubscriptionRecord["status"] | null | undefined): boolean {
+  return accountStatus === "pending_activation" && (status === null || status === undefined || status === "not_started" || status === "incomplete");
+}
+
+/**
+ * May send email or texts to other people, or spend our money, as this shop: on a plan (paid, trialing or
+ * complimentary), or a live shop set up by hand with no subscription row. Never a signup that has not paid, and
+ * never a lapsed shop.
+ */
+export function maySendAsShop(accountStatus: OwnerAccount["status"] | null | undefined, status: SubscriptionRecord["status"] | null | undefined): boolean {
+  return hasPlanAccess(status) || (accountStatus === "active" && (status === null || status === undefined));
 }
 
 /** When a card added now is first charged: now plus the trial, or now with no trial. */

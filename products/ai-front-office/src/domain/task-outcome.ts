@@ -1,4 +1,4 @@
-import { OWNER_OUTCOMES, type OwnerOutcome } from "./models.js";
+import { OWNER_OUTCOMES, type CallbackTask, type CallRecord, type OwnerOutcome } from "./models.js";
 
 /**
  * Calls "Done" (walk 11-30): the owner says what happened instead of a bare Done. Booked (with the visit time when
@@ -18,8 +18,14 @@ const MIN_LATER_MS = 5 * 60_000;
 /** A booked visit may be a little in the past (booked a job for this morning, marked it after). */
 const BOOKED_PAST_MS = 30 * 86_400_000;
 
+/**
+ * An instant with its zone written out: "2026-12-02T19:30:00.000Z" or "...T14:30:00-05:00". A time with no Z or
+ * offset is refused: the server would read it in its own time zone, not the shop's, and book the wrong hour.
+ */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function instant(value: unknown): Date | null {
-  if (typeof value !== "string" || value.length > 40 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return null;
+  if (typeof value !== "string" || value.length > 40 || !INSTANT.test(value)) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
 }
@@ -45,4 +51,18 @@ export function taskChoice(body: { outcome?: unknown; bookedFor?: unknown; until
     choice.until = at.toISOString();
   }
   return choice;
+}
+
+/**
+ * The calls as the owner app shows them (the same rule as web/src/lib/outcome.ts withOwnerBookings): a call the
+ * owner closed as Booked counts as booked, at the time they picked. Booked with no time has none. One entry per
+ * call, so a call Otto booked that the owner also marked Booked is still one visit.
+ */
+export function withOwnerBookings(calls: CallRecord[], tasks: Array<Pick<CallbackTask, "callId" | "status" | "ownerOutcome" | "bookedFor">>): CallRecord[] {
+  const booked = new Map(tasks.filter((task) => task.status === "completed" && task.ownerOutcome === "booked").map((task) => [task.callId, task]));
+  if (!booked.size) return calls;
+  return calls.map((call) => {
+    const task = booked.get(call.id);
+    return task ? { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } } : call;
+  });
 }

@@ -70,10 +70,14 @@ export function createDemoConfig(tenantId = "demo"): BusinessConfig {
   };
 }
 
-/** When the morning recap and the Sunday email go out by default: 9 AM in the shop's time zone. */
+/** When the morning recap and the Sunday email go out by default for a new shop: 9 AM in the shop's time zone. */
 export const DEFAULT_SUMMARY_HOUR = 9;
-/** The recap's default hour before 11-30: a shop still on it, never changed by the owner, moves to the new default. */
-const OLD_DAILY_SMS_HOUR = 7;
+/**
+ * What a shop saved before 11-30 has when a recap setting is missing from what is stored: both off, at 7 AM (the
+ * recap's old default hour, and the hour the Sunday email always went out). New shops are created with every
+ * setting written (createDemoConfig), so the new defaults reach new shops only.
+ */
+const LEGACY_SUMMARY_HOUR = 7;
 const validHour = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 23;
 
 /** Bump only with a one-time move of saved shops in normalizeBusinessConfig. */
@@ -100,12 +104,13 @@ export function normalizeBusinessConfig(value: Partial<BusinessConfig> & Pick<Bu
     bookableHours: { ...defaults.bookableHours, ...value.bookableHours },
     daysOff: Array.isArray(value.daysOff) ? value.daysOff.filter((entry) => typeof entry?.start === "string" && typeof entry?.end === "string" && isCivilDate(entry.start) && isCivilDate(entry.end) && entry.start <= entry.end).map(({ start, end }) => ({ start, end })) : [],
     usageAlertPercent: isValidUsageAlertPercent(Number(value.usageAlertPercent)) ? Number(value.usageAlertPercent) : defaults.usageAlertPercent,
-    ownerWeeklyEmailHour: validHour(value.ownerWeeklyEmailHour) ? value.ownerWeeklyEmailHour : defaults.ownerWeeklyEmailHour,
-    // Saved before the recap and the Sunday email were on by default, and never changed by the owner (the same rule
-    // as ownerRealtimeSmsSetByOwner): they get the new default. An owner's own choice, on or off, stays.
-    ...(value.ownerDailySmsSetByOwner !== true && value.ownerDailySmsEnabled !== true && (value.ownerDailySmsHour === undefined || value.ownerDailySmsHour === OLD_DAILY_SMS_HOUR)
-      ? { ownerDailySmsEnabled: true, ownerDailySmsHour: DEFAULT_SUMMARY_HOUR } : {}),
-    ...(value.ownerWeeklyEmailSetByOwner !== true && value.ownerWeeklyEmailEnabled !== true ? { ownerWeeklyEmailEnabled: true } : {}),
+    // The recap and the Sunday email are read exactly as stored: nothing is switched on, and no hour moved, for a
+    // shop that already exists. A setting missing from an older shop is what it was then (off, 7 AM), never the
+    // new default, so an owner who had them off is not sent a daily text or a Sunday email they never asked for.
+    ownerDailySmsEnabled: value.ownerDailySmsEnabled === true,
+    ownerDailySmsHour: validHour(value.ownerDailySmsHour) ? value.ownerDailySmsHour : LEGACY_SUMMARY_HOUR,
+    ownerWeeklyEmailEnabled: value.ownerWeeklyEmailEnabled === true,
+    ownerWeeklyEmailHour: validHour(value.ownerWeeklyEmailHour) ? value.ownerWeeklyEmailHour : LEGACY_SUMMARY_HOUR,
     // Saved before owners could choose: every one of those was forced to "confirm", so it gets the new default once.
     ...((value.bookingDefaultsVersion ?? 1) < BOOKING_DEFAULTS_VERSION ? { bookingMode: defaults.bookingMode, bookingDefaultsVersion: BOOKING_DEFAULTS_VERSION } : {}),
   };

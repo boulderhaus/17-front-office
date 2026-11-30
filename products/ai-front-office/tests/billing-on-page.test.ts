@@ -390,9 +390,10 @@ describe("StripeBillingClient card details", () => {
       expect((await onCustomer.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
     });
 
-    it("no default anywhere: the card saved on the customer", async () => {
+    it("no default anywhere: the card saved on the customer, marked as not set to pay (review 11-30)", async () => {
       const made = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [{ id: "pm_1", type: "card", card: VISA }] } });
-      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      // Stripe has nothing it will bill by itself, so this is never shown as the card on file.
+      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual({ ...WANT, notSetToPay: true });
       reads(made);
     });
 
@@ -403,9 +404,11 @@ describe("StripeBillingClient card details", () => {
       expect(await withCard.stripe.paymentDetails("cus_x", "sub_x")).toEqual({ card: LINK, invoices: [], cardReadErrors: [] });
       // With no default anywhere, a saved card wins over a saved Link wallet.
       const saved = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link, { id: "pm_1", type: "card", card: VISA }] } });
-      expect((await saved.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      expect((await saved.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual({ ...WANT, notSetToPay: true });
       const onlyLink = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link] } });
-      expect((await onlyLink.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(LINK);
+      expect((await onlyLink.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual({ ...LINK, notSetToPay: true });
+      // A real default is never marked.
+      expect((await withCard.stripe.paymentDetails("cus_x", "sub_x")).card).not.toHaveProperty("notSetToPay");
     });
 
     it("a legacy source named only by its id is read from the customer's sources", async () => {
