@@ -747,10 +747,15 @@ export class CallService {
     await this.store.saveCall(call);
     await this.ensureCallbackTask(call, config, input.urgent ? `Urgent ${input.urgent.severity} call` : "Caller requested a human", true);
     // One alert per call, sent at once: a later one only when it is more pressing (the caller asked for the owner,
-    // then said they smell gas). The owner never gets the same alert twice.
+    // then said they smell gas). The owner never gets the same alert twice: each copy has its own key, so a retry after
+    // a failure part-way through queues only the copies still missing.
     const kind = ownerAlertKind(call);
-    if (OWNER_ALERT_RANK[kind] > OWNER_ALERT_RANK[liveAlertKind(await this.liveAlerts(call.id))]) {
-      const keyBase = `${LIVE_ALERT_PREFIX}:${call.id}:${kind}`;
+    const keyBase = `${LIVE_ALERT_PREFIX}:${call.id}:${kind}`;
+    const alerts = await this.liveAlerts(call.id);
+    const queued = new Set(alerts.map((alert) => alert.idempotencyKey));
+    // The text copies go last, so when every one is queued the alert is complete.
+    const complete = config.ownerNotificationRefs.length > 0 && config.ownerNotificationRefs.every((ref) => queued.has(`${keyBase}:sms:${ref}`));
+    if (OWNER_ALERT_RANK[kind] >= OWNER_ALERT_RANK[liveAlertKind(alerts)] && !complete) {
       const handoffBody = ownerCallSms({
         call,
         callerQuote: input.callerQuote ?? null,

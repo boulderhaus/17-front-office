@@ -204,13 +204,15 @@ export interface OwnerCallNews {
 export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emergency">; wants?: string | null; booked?: string | null; told: string }): OwnerCallNews | null {
   const told = input.told.toLowerCase();
   const fresh = (line: string | null): string | null => line && !told.includes(line.toLowerCase()) ? line : null;
-  const { problem, place } = callDetails(input.call);
-  // The caller's words the alert quoted ("May I please speak to Brock?"): a problem that only repeats them is not news.
-  const quoted = input.told.split("\n").map((line) => /^"(.+)"$/.exec(line.trim())?.[1] ?? "").map(plainWords).filter(Boolean);
-  const repeatsQuote = quoted.some((words) => plainWords(input.call.fields.problemDescription).startsWith(words));
+  const { place } = callDetails(input.call);
+  // The problem past the ask for the owner and the caller's words the alert quoted ("May I please speak to Brock?"):
+  // news only when its line reads differently and it says something no alert said.
+  const quoted = input.told.split("\n").map((line) => /^"(.+)"$/.exec(line.trim())?.[1] ?? "").filter(Boolean);
+  const rest = beyondTheAsk(input.call.fields.problemDescription, quoted);
+  const toldWords = ` ${plainWords(input.told)} `;
+  const saysMore = clauses(rest).some((clause) => !toldWords.includes(` ${plainWords(clause)} `));
   const news: OwnerCallNews = {
-    // A problem that is only the ask for the owner adds nothing to "Claire wants you".
-    problem: isExplicitHumanRequest(input.call.fields.problemDescription) || repeatsQuote ? null : fresh(problem),
+    problem: saysMore ? fresh(clean(rest, 50) || null) : null,
     place: fresh(place),
     when: fresh(input.booked ? `Booked ${clean(input.booked, 24)}` : input.wants ? clean(input.wants, 30) || null : null),
   };
@@ -315,16 +317,35 @@ function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null
 }
 
 /**
- * Line 2 of "Claire wants you": the problem when Otto has one, else the caller's own words in quotes. A problem that
- * is itself the ask ("I want to talk to the owner"), or starts with the caller's words, is the caller's words too.
+ * Line 2 of "Claire wants you": what the problem says beyond the ask for the owner, else the caller's own words in
+ * quotes ("May I please speak to Brock?"), else a problem that is only the ask, in quotes.
  */
 function askLine(problem: string, callerQuote: string | null | undefined): string | null {
   const quote = callerQuote?.trim() ?? "";
-  const asks = isExplicitHumanRequest(problem) || (plainWords(quote) !== "" && plainWords(problem).startsWith(plainWords(quote)));
-  if (problem.trim() && !asks) return clean(problem, 50) || null;
-  const words = quote || (asks ? problem : "");
-  const said = clip(withoutPhoneNumbers(gsm7(words)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
+  const rest = beyondTheAsk(problem, quote ? [quote] : []);
+  if (rest) return clean(rest, 50) || null;
+  const said = clip(withoutPhoneNumbers(gsm7(quote || problem)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
   return said ? `"${said}"` : null;
+}
+
+/** A problem's parts: its sentences and the pieces between commas. */
+function clauses(text: string): string[] {
+  return text.split(/\s*(?:[.;!?]+|,)\s*/).map((part) => part.trim()).filter(Boolean);
+}
+
+/** A part that is only a greeting or an introduction: "Hi", "Thanks", "It's Claire", "This is Pat Rivera". */
+const GREETING = /^(?:hi|hello|hey|thanks|thank you|please|yes|yeah|ok|okay)$|^(?:it s|its|this is|i m|im|i am|my name is)(?: [a-z]+){1,2}$/;
+
+/**
+ * What a problem says beyond the caller asking for the owner: the parts that ask for a person, repeat the caller's
+ * quoted words, or only greet are dropped ("Can I talk to the owner? No hot water" is "No hot water"). The problem
+ * as written when nothing is dropped; "" when nothing is left.
+ */
+function beyondTheAsk(problem: string, quotes: readonly string[]): string {
+  const said = new Set(quotes.flatMap(clauses).map(plainWords));
+  const parts = clauses(problem);
+  const kept = parts.filter((part) => !isExplicitHumanRequest(part) && !said.has(plainWords(part)) && !GREETING.test(plainWords(part)));
+  return kept.length === parts.length ? problem.trim() : kept.join(", ");
 }
 
 /** Emergency evidence in a headline's few words: "possible gas leak" is "gas leak", "loss of heat" is "no heat". */

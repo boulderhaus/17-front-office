@@ -71,9 +71,11 @@ describe("owner texts, exactly as they read", () => {
     const asked = { ...fields, callerName: "Claire", problemDescription: "", address: null, humanRequested: true };
     expect(ownerCallSms({ call: { fields: asked, emergency: null }, callerQuote: "May I please speak to Brock?", link: LINK }))
       .toBe(["Otto: URGENT - Claire wants you", '"May I please speak to Brock?"', "", `Call back: ${LINK}`].join("\n"));
-    // The problem the model wrote was only the caller's words: quoted, cut at the quote.
+    // The problem the model wrote starts with the caller's words: line 2 is what it says past them.
     expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "May I please speak to Brock? Claire from Acme Water" }, emergency: null }, callerQuote: "May I please speak to Brock?", link: LINK }))
-      .toBe(["Otto: URGENT - Claire wants you", '"May I please speak to Brock?"', "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - Claire wants you", "Claire from Acme Water", "", `Call back: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Hi, it's Claire. Can I talk to the owner? No hot water" }, emergency: null }, link: LINK }))
+      .toBe(["Otto: URGENT - Claire wants you", "No hot water", "", `Call back: ${LINK}`].join("\n"));
     // A real problem beats the ask; the place and the time follow it.
     expect(ownerCallSms({ call: { fields: { ...fields, humanRequested: true }, emergency: null }, callerQuote: "Can I talk to the owner?", wants: "Wants someone today", link: LINK }))
       .toBe(["Otto: URGENT - Maria wants you", "No hot water since this morning", "41 Palm Ave, Sarasota", "Wants someone today", "", `Call back: ${LINK}`].join("\n"));
@@ -130,6 +132,14 @@ describe("owner texts, exactly as they read", () => {
     expect(ownerCallNews({ call: { fields: asked, emergency: null }, told })).toBeNull();
     expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "Can I talk to the owner please" }, emergency: null }, told })).toBeNull();
     expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "May I please speak to Brock? It's Claire" }, emergency: null }, told })).toBeNull();
+    // The ask said again with something new: only the new part is news (review: a quote request was dropped).
+    expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "I want to talk to the owner; I need a water-heater quote" }, emergency: null }, told })?.problem).toBe("I need a water-heater quote");
+    expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "May I please speak to Brock? I need a quote for a water heater" }, emergency: null }, told })?.problem).toBe("I need a quote for a water heater");
+    // A problem the alert already showed, past the ask, is not news.
+    const toldProblem = ownerCallSms({ call: { fields: { ...asked, problemDescription: "Can I talk to the owner? AC out. Water leaking" }, emergency: null }, link: LINK });
+    expect(toldProblem.split("\n")[1]).toBe("AC out, Water leaking");
+    expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "Can I talk to the owner? AC out. Water leaking" }, emergency: null }, told: toldProblem })).toBeNull();
+    expect(ownerCallNews({ call: { fields: { ...dana, problemDescription: "Smells gas in the kitchen. Can I talk to the owner" }, emergency: gasLeak }, told: ownerCallSms({ call: { fields: { ...dana, problemDescription: "Smells gas in the kitchen. Can I talk to the owner" }, emergency: gasLeak }, link: LINK }) })).toBeNull();
     // A time is news too.
     expect(ownerCallNews({ call: { fields: asked, emergency: null }, wants: "Wants Tue 10am", told })).toEqual({ problem: null, place: null, when: "Wants Tue 10am" });
   });
@@ -324,6 +334,25 @@ describe("one call, one text", () => {
     const sent = shop.texts(ended.id);
     expect(sent).toHaveLength(2);
     expect(sent[1]).toMatch(lines("Otto: EMERGENCY - gas leak at Claire's", "Water heater issue", "", `Call now: ${SHORT}`));
+  });
+
+  it("a retry after a failure part-way through an alert queues the copies still missing, never a second alert", async () => {
+    const shop = await ownerShop({ ownerEmailAvailable: true });
+    const enqueue = shop.store.enqueueNotification.bind(shop.store);
+    let failed = false;
+    shop.store.enqueueNotification = async (notification) => {
+      if (notification.channel === "sms" && !failed) { failed = true; throw new Error("outbox unavailable"); }
+      return enqueue(notification);
+    };
+    const ask = { tenantId: shop.tenantId, providerCallId: "retry-1", fromNumber: "+15555550142", callerName: "Claire", callerQuote: "May I please speak to Brock?", reason: "explicit_request" as const };
+    await expect(shop.service.queueHumanHandoff(ask)).rejects.toThrow("outbox unavailable");
+    const call = (await shop.store.getCallByProviderId("retry-1"))!;
+    expect(shop.texts(call.id)).toHaveLength(0);
+    await shop.service.queueHumanHandoff(ask);
+    expect(shop.texts(call.id)).toHaveLength(1);
+    expect([...shop.store.notifications.values()].filter((item) => item.callId === call.id && item.channel === "email")).toHaveLength(1);
+    await shop.service.queueHumanHandoff(ask);
+    expect(shop.texts(call.id)).toHaveLength(1);
   });
 
   it("a routine call still gets one full text at its end", async () => {
