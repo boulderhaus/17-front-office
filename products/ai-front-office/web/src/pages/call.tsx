@@ -7,9 +7,10 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, Transcript } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, Transcript } from "@/components/app/call-parts"
 import { CallPathCard, useLiveCallPath } from "@/components/app/call-path"
 import { useTaskTiles } from "./today"
+import { outcomeLabel, withOwnerBookings } from "@/lib/outcome"
 import { api, useApi } from "@/lib/api"
 import { urgency } from "@/lib/derive"
 import { compactDate, notificationWords, outcomeWords } from "@/lib/format"
@@ -52,7 +53,9 @@ export function CallPage() {
   // A failed refresh keeps what's on screen; only a page that never loaded shows the error.
   if (detail.error && !detail.data) return <Card><CardContent className="grid gap-3"><p>{detail.error}</p><Button variant="outline" asChild className="w-fit"><Link to={base}>Back to Calls</Link></Button></CardContent></Card>
   if (!detail.data) return <div className="mx-auto grid max-w-2xl gap-4"><Skeleton className="h-8 w-48" /><Skeleton className="h-5 w-full" /><Skeleton className="h-14 w-full" /><Skeleton className="h-48 w-full" /></div>
-  const { call, task, booking } = detail.data
+  const { task, booking } = detail.data
+  // Marked Booked by the owner (walk 11-30): booked, at the time they picked.
+  const call = withOwnerBookings([detail.data.call], task ? [task] : [])[0]!
   const spam = call.outcome === "ignored_spam"
   const badge = call.emergency?.severity === "life_safety" ? { tone: "danger" as const, label: "Emergency" }
     : call.emergency?.emergency ? { tone: "danger" as const, label: "Urgent" }
@@ -70,7 +73,7 @@ export function CallPage() {
     ...(when ? [[bookedFor ? "Booked for" : "Asked for", compactDate(when, tz)] as [string, string]] : []),
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
-    ...(task ? [["Follow-up", task.reason] as [string, string], [task.status === "completed" ? "Completed" : "Call back by", task.status === "completed" ? compactDate(task.completedAt ?? task.updatedAt, tz) : compactDate(task.dueAt, tz)] as [string, string]] : []),
+    ...(task ? [["Follow-up", task.reason] as [string, string], [task.status === "completed" ? "You marked" : "Call back by", task.status === "completed" ? `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}` : compactDate(task.dueAt, tz)] as [string, string]] : []),
   ]
   const remove = async () => {
     setDeleting(true)
@@ -92,7 +95,8 @@ export function CallPage() {
       <CallHeader page call={call} tone={badge.tone} label={badge.label} />
       <SafetyNote call={call} />
       {spam && <SpamNote />}
-      <ActionBar call={call} extra={spam ? [] : tiles(task, () => detail.reload())} reachNote={<CallBackNote call={call} />} />
+      {!spam && call.fields.requestedStart && call.outcome !== "booked" && task && task.status !== "completed" && task.status !== "cancelled" && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart, tz)} />}
+      <ActionBar call={call} extra={spam ? [] : tiles(task, () => detail.reload(), undefined, call)} reachNote={<CallBackNote call={call} />} />
       {detail.data.path && <CallPathCard path={detail.data.path} stale={pathStale} onRefresh={() => { setPathStale(false); void detail.reload() }} />}
       <Facts rows={facts} />
       <ExtraAnswers call={call} />

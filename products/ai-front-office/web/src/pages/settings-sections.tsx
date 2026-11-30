@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useSearchParams } from "react-router-dom"
-import { CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Plus, X } from "lucide-react"
+import { Check, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -27,6 +27,7 @@ import { joinQuestions, LOCKED_STEPS, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questi
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
+import { DateInput } from "@/components/app/date-input"
 import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
 
@@ -78,21 +79,6 @@ function NativeSelect({ className, children, ...props }: React.ComponentProps<"s
     <span className="relative block min-w-0">
       <select className={cn(selectClass, className)} {...props}>{children}</select>
       <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-3.5 size-5 -translate-y-1/2 text-muted-foreground" />
-    </span>
-  )
-}
-
-/**
- * A date box that says what it wants while empty: iPhone shows an empty date field as a blank white box (walk 11-26),
- * so "Pick a day" and a calendar sit inside it until a day is picked. The phone's own picker opens on tap.
- */
-function DateInput({ className, value, ...props }: React.ComponentProps<"input">) {
-  return (
-    <span className="relative block min-w-0">
-      {/* Chrome's own calendar button is stretched over the box (invisible), so a click anywhere opens the picker. */}
-      <Input type="date" className={cn("peer relative [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:size-full [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0", className, !value && "text-transparent focus:text-foreground")} value={value} {...props} />
-      {!value && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-base text-muted-foreground peer-focus:hidden">Pick a day</span>}
-      <CalendarDays aria-hidden className="pointer-events-none absolute top-1/2 right-3.5 size-5 -translate-y-1/2 text-muted-foreground" />
     </span>
   )
 }

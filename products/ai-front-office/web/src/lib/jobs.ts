@@ -7,7 +7,10 @@ export type JobColumnId = "reply" | "waiting" | "booked" | "done"
 export type JobTone = "danger" | "warn" | "good" | "neutral"
 
 interface JobCall { id: string; startedAt: string; outcome: string; fields: { requestedStart: string | null } }
-interface JobTask { callId: string; priority: string; dueAt: string; completedAt: string | null; updatedAt: string }
+interface JobTask { callId: string; priority: string; dueAt: string; completedAt: string | null; updatedAt: string; ownerOutcome?: string | null }
+
+/** A closed job's word: what the owner said happened (walk 11-30), or Done. Same words as lib/outcome. */
+const CLOSED_LABEL: Record<string, string> = { handled: "Handled", declined: "Not a fit", spam: "Spam" }
 
 export interface JobCard<C> { call: C; label: string; tone: JobTone; when: string; whenLabel: string; action: "call" | null; sortAt: string }
 
@@ -56,12 +59,14 @@ export function jobColumns<C extends JobCall, T extends JobTask>(input: {
   const open = new Set([...reply, ...waiting].map((card) => card.call.id))
   const bookedCalls = [...input.callsById.values()].filter((call) => call.outcome === "booked" && !open.has(call.id))
   const ahead = (call: C) => Boolean(call.fields.requestedStart) && Date.parse(call.fields.requestedStart!) >= input.nowMs
-  const booked = bookedCalls.filter(ahead)
-    .map((call): JobCard<C> => ({ call, label: "Booked", tone: "good", whenLabel: "Visit", when: input.date(call.fields.requestedStart!), action: null, sortAt: call.fields.requestedStart! }))
-    .sort((left, right) => left.sortAt.localeCompare(right.sortAt))
-  const visited = bookedCalls.filter((call) => !ahead(call))
+  // Booked with no time yet (the owner marked it Booked and picked none): still Booked, after the dated visits.
+  const booked = [
+    ...bookedCalls.filter(ahead).map((call): JobCard<C> => ({ call, label: "Booked", tone: "good", whenLabel: "Visit", when: input.date(call.fields.requestedStart!), action: null, sortAt: call.fields.requestedStart! })),
+    ...bookedCalls.filter((call) => !call.fields.requestedStart).map((call): JobCard<C> => ({ call, label: "Booked", tone: "good", whenLabel: "Visit", when: "Time not set", action: null, sortAt: `9999 ${call.startedAt}` })),
+  ].sort((left, right) => left.sortAt.localeCompare(right.sortAt))
+  const visited = bookedCalls.filter((call) => call.fields.requestedStart && !ahead(call))
     .map((call): JobCard<C> => ({ call, label: "Done", tone: "neutral", whenLabel: "Visit", when: input.date(call.fields.requestedStart ?? call.startedAt), action: null, sortAt: call.fields.requestedStart ?? call.startedAt }))
-  const closed = cards(input.handled.filter((task) => !open.has(task.callId)), (task, call) => ({ call, label: "Done", tone: "neutral", whenLabel: "Done", when: input.date(task.completedAt ?? task.updatedAt), action: null, sortAt: task.completedAt ?? task.updatedAt }))
+  const closed = cards(input.handled.filter((task) => !open.has(task.callId)), (task, call) => ({ call, label: CLOSED_LABEL[task.ownerOutcome ?? ""] ?? "Done", tone: "neutral", whenLabel: "Done", when: input.date(task.completedAt ?? task.updatedAt), action: null, sortAt: task.completedAt ?? task.updatedAt }))
   const done = [...new Map([...visited, ...closed].map((card) => [card.call.id, card])).values()].sort((left, right) => right.sortAt.localeCompare(left.sortAt))
   return [
     { id: "reply", title: "Needs reply", empty: "Nobody is waiting on you.", cards: reply },

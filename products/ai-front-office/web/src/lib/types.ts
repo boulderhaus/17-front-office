@@ -31,6 +31,10 @@ export interface ApiTask {
   dueAt: string
   completedAt: string | null
   completionSource: "owner" | "verified_booking" | null
+  /** What the owner said happened (walk 11-30); null for a plain Done. Older servers leave it out. */
+  ownerOutcome?: "booked" | "callback_later" | "handled" | "declined" | "spam" | null
+  /** The visit time the owner picked with Booked. */
+  bookedFor?: string | null
   updatedAt: string
 }
 

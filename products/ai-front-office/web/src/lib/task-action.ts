@@ -3,7 +3,15 @@
  * Pure (no React, no fetch): the page hands in how to post, reload and toast, so the order is tested with fakes.
  */
 
+import { closeToast, type CloseOutcome } from "./outcome"
+
 export type TaskAction = "complete" | "reopen" | "snooze"
+
+/**
+ * What Done meant (walk 11-30): with complete, the outcome (and the visit time with Booked); with snooze, either
+ * `minutes` (a quick pick) or `until` (a time the owner chose). None: a plain Done, as before.
+ */
+export interface TaskOptions { outcome?: CloseOutcome; bookedFor?: string; until?: string }
 
 /**
  * Where the open call goes when a follow-up changes: `leave` runs once Done or Later saves (the panel moves on
@@ -22,7 +30,7 @@ export interface TaskToast {
 export interface TaskGate { enter: () => boolean; leave: () => void }
 
 export interface TaskDeps {
-  post: (callId: string, action: TaskAction, minutes?: number) => Promise<unknown>
+  post: (callId: string, action: TaskAction, minutes?: number, options?: TaskOptions) => Promise<unknown>
   reload: () => Promise<unknown>
   toast: TaskToast
   gate: TaskGate
@@ -55,17 +63,17 @@ export function createTaskGate(now: () => number = Date.now, quietMs = QUIET_MS)
  * call; Undo reloads first, then returns the panel to the call (back). Nothing moves when the save fails.
  * Resolves true when the save went through, false when it failed or was dropped by the gate.
  */
-export async function runTaskAction(deps: TaskDeps, callId: string, action: TaskAction, minutes?: number, moves: TaskMoves = {}): Promise<boolean> {
+export async function runTaskAction(deps: TaskDeps, callId: string, action: TaskAction, minutes?: number, moves: TaskMoves = {}, options: TaskOptions = {}): Promise<boolean> {
   if (!deps.gate.enter()) return false
   try {
-    await deps.post(callId, action, minutes)
+    await deps.post(callId, action, minutes, options)
     if (action !== "reopen") moves.leave?.()
     await deps.reload()
     if (action === "reopen") moves.back?.()
     moves.settle?.()
     if (action === "complete") {
       const undo: TaskMoves = { ...(moves.back ? { back: moves.back } : {}), ...(moves.settle ? { settle: moves.settle } : {}) }
-      deps.toast.success("Marked done.", { duration: UNDO_MS, action: { label: "Undo", onClick: () => void runTaskAction(deps, callId, "reopen", undefined, undo) } })
+      deps.toast.success(closeToast(options.outcome), { duration: UNDO_MS, action: { label: "Undo", onClick: () => void runTaskAction(deps, callId, "reopen", undefined, undo) } })
     } else if (action === "snooze") {
       deps.toast.message("Moved to Waiting.")
     }
@@ -84,11 +92,13 @@ export async function runTaskAction(deps: TaskDeps, callId: string, action: Task
  * reload; only the job's own save decides success, so a retry never trips on a half-done job (Done and Later are safe
  * to repeat). Undo reopens exactly the calls that Done closed with it; `closedWith` remembers them until then.
  */
-export function groupedPost(one: (callId: string, action: TaskAction, minutes?: number) => Promise<unknown>, othersOf: (callId: string) => string[], closedWith: Map<string, string[]>) {
-  return async (callId: string, action: TaskAction, minutes?: number): Promise<unknown> => {
+export function groupedPost(one: (callId: string, action: TaskAction, minutes?: number, options?: TaskOptions) => Promise<unknown>, othersOf: (callId: string) => string[], closedWith: Map<string, string[]>) {
+  return async (callId: string, action: TaskAction, minutes?: number, options: TaskOptions = {}): Promise<unknown> => {
     const others = action === "reopen" ? closedWith.get(callId) ?? [] : othersOf(callId)
-    await Promise.allSettled(others.map((other) => one(other, action, minutes)))
-    const result = await one(callId, action, minutes)
+    // A booking is one visit: the caller's earlier calls close as a plain Done, so the job isn't on the calendar twice.
+    const sibling: TaskOptions = options.outcome === "booked" ? {} : options
+    await Promise.allSettled(others.map((other) => one(other, action, minutes, sibling)))
+    const result = await one(callId, action, minutes, options)
     if (action === "complete") closedWith.set(callId, others)
     else closedWith.delete(callId)
     return result

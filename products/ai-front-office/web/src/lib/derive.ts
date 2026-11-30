@@ -1,13 +1,15 @@
 import type { ApiCall, ApiDashboard, ApiTask } from "./types"
 import { compactDate, dateKey, timeOnly } from "./format"
 import { oneJobPerCaller } from "./jobs"
+import { outcomeLabel, withOwnerBookings } from "./outcome"
 
 export type Tone = "danger" | "warn" | "good" | "neutral"
 
 export function urgency(task: ApiTask | undefined, call: ApiCall | undefined): { tone: Tone; label: string } {
   if (call?.outcome === "ignored_spam") return { tone: "neutral", label: "Likely spam" }
   if (call?.outcome === "in_progress") return { tone: "warn", label: "On the call" }
-  if (task?.status === "completed") return call?.outcome === "booked" ? { tone: "good", label: "Booked" } : { tone: "neutral", label: "Done" }
+  // Closed: what the owner said happened (walk 11-30), or Done for a plain Done.
+  if (task?.status === "completed") return call?.outcome === "booked" ? { tone: "good", label: "Booked" } : { tone: "neutral", label: outcomeLabel(task.ownerOutcome) }
   if (call?.emergency?.severity === "life_safety") return { tone: "danger", label: "Emergency" }
   if (task?.priority === "high" || call?.emergency?.emergency) return { tone: "danger", label: "Urgent" }
   if (call?.outcome === "booked") return { tone: "good", label: "Booked" }
@@ -22,7 +24,9 @@ export function urgency(task: ApiTask | undefined, call: ApiCall | undefined): {
 export function derive(data: ApiDashboard) {
   const nowMs = Date.parse(data.now)
   const tz = data.shop.timezone
-  const callsById = new Map(data.calls.map((call) => [call.id, call]))
+  // A call the owner marked Booked shows as booked everywhere, at the time they picked (walk 11-30).
+  const calls = withOwnerBookings(data.calls, data.tasks)
+  const callsById = new Map(calls.map((call) => [call.id, call]))
   const open = oneJobPerCaller(data.tasks
     .filter((task) => task.status === "open" || (task.status === "snoozed" && Date.parse(task.dueAt) <= nowMs))
     .sort((left, right) => (left.priority === right.priority ? left.dueAt.localeCompare(right.dueAt) : left.priority === "high" ? -1 : 1)), callsById)
@@ -34,7 +38,7 @@ export function derive(data: ApiDashboard) {
   const completed = data.tasks.filter((task) => task.status === "completed")
   const handled = completed.filter((task) => callsById.get(task.callId)?.outcome !== "booked")
   const urgentCount = actionable.filter((task) => task.priority === "high").length
-  const upcoming = data.calls
+  const upcoming = calls
     .filter((call) => call.fields.requestedStart && Date.parse(call.fields.requestedStart) >= nowMs && Date.parse(call.fields.requestedStart) < nowMs + 7 * 86_400_000)
     .sort((left, right) => left.fields.requestedStart!.localeCompare(right.fields.requestedStart!))
   const booked = upcoming.filter((call) => call.outcome === "booked")
@@ -48,7 +52,7 @@ export function derive(data: ApiDashboard) {
     : dateKey(new Date(task.dueAt), tz) === dateKey(new Date(nowMs), tz) ? `Due today ${timeOnly(task.dueAt, tz)}`
       : `Due ${compactDate(task.dueAt, tz)}`)
   const taskFor = (callId: string) => data.tasks.find((task) => task.callId === callId)
-  return { nowMs, tz, callsById, actionable, snoozed, earlier, completed, handled, urgentCount, upcoming, booked, used, included, remaining, extraCalls, due, taskFor }
+  return { nowMs, tz, calls, callsById, actionable, snoozed, earlier, completed, handled, urgentCount, upcoming, booked, used, included, remaining, extraCalls, due, taskFor }
 }
 
 export { forwardingOn, lineStatus as coverageStatus } from "./line-status"

@@ -29,7 +29,10 @@ function minutesIn(value: string, tz: string): number {
 /** "9a", "1:30p": fits a seventh of a phone screen. */
 const shortTime = (minutes: number) => `${Math.floor(minutes / 60) % 12 || 12}${minutes % 60 ? `:${String(minutes % 60).padStart(2, "0")}` : ""}${minutes < 720 ? "a" : "p"}`
 
-/** booked: on the calendar. confirm: the caller asked for this time and nobody has called back yet. done: handled. */
+/**
+ * booked: Otto booked it, or the owner marked it Booked. confirm: the caller asked for this time and Otto didn't book
+ * it; the owner calls to confirm, then Done > Booked. done: closed another way (handled, not a fit).
+ */
 type VisitState = "booked" | "confirm" | "done"
 interface Visit { call: ApiCall; day: string; minutes: number; state: VisitState }
 
@@ -37,7 +40,7 @@ interface Visit { call: ApiCall; day: string; minutes: number; state: VisitState
 const BLOCK: Record<VisitState, string> = { booked: "border-emerald-600 bg-emerald-100 text-emerald-950", confirm: "border-dashed border-amber-600 bg-amber-100 text-amber-950", done: "border-stone-400 bg-stone-100 text-stone-700" }
 /** Not by color alone: a mark before the name says the same thing. */
 const MARK: Record<VisitState, string> = { booked: "✓", confirm: "?", done: "✓" }
-const STATE_WORD: Record<VisitState, string> = { booked: "Booked", confirm: "Call to confirm", done: "Done" }
+const STATE_WORD: Record<VisitState, string> = { booked: "Booked", confirm: "Asked for, not booked", done: "Closed" }
 
 /** Computer: the page header's one action. A phone shows the same link as a row under the calendar, with Google's state. */
 export function CalendarHeaderActions() {
@@ -65,8 +68,9 @@ export function CalendarPage() {
   const daysOff = dashboard.shop.daysOff ?? []
   const isOff = (day: string) => daysOff.some((entry) => entry.start <= day && day <= entry.end)
   const selected = params.get("call") ? d.callsById.get(params.get("call")!) ?? null : null
-  const visits: Visit[] = dashboard.calls
-    .filter((call) => call.fields.requestedStart && call.outcome !== "ignored_spam")
+  // d.calls: a call the owner marked Booked sits at the time they picked (walk 11-30); one marked spam leaves the calendar.
+  const visits: Visit[] = d.calls
+    .filter((call) => call.fields.requestedStart && call.outcome !== "ignored_spam" && d.taskFor(call.id)?.ownerOutcome !== "spam")
     .map((call) => ({ call, day: dateKey(new Date(call.fields.requestedStart!), d.tz), minutes: minutesIn(call.fields.requestedStart!, d.tz), state: (call.outcome === "booked" ? "booked" : d.taskFor(call.id)?.status === "completed" ? "done" : "confirm") as VisitState }))
     .sort((left, right) => left.call.fields.requestedStart!.localeCompare(right.call.fields.requestedStart!))
   const go = (next: { view?: View; date?: string }) => {
@@ -135,8 +139,8 @@ export function CalendarPage() {
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">
           <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-emerald-500 text-[11px] font-bold text-white not-italic">✓</i>Booked</span>
-          <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-amber-400 text-[11px] font-bold text-amber-950 not-italic">?</i>Call to confirm, then tap Done</span>
-          {visits.some((visit) => visit.state === "done") && <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-stone-300 text-[11px] font-bold text-stone-700 not-italic">✓</i>Done</span>}
+          <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-amber-400 text-[11px] font-bold text-amber-950 not-italic">?</i>Caller asked for this time. You call to confirm, then mark it Booked.</span>
+          {visits.some((visit) => visit.state === "done") && <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-stone-300 text-[11px] font-bold text-stone-700 not-italic">✓</i>Closed, no visit</span>}
         </div>
         {/* A jump into Settings: its "‹ Settings" goes to Settings, not back here. */}
         {!member && !preview && <Link to={`${base}/settings/calendar`} state={JUMP} className="flex min-h-14 items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5 lg:hidden">

@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react"
 import { createBrowserRouter, Navigate, Route, RouterProvider, Routes, useLocation } from "react-router-dom"
 import { Toaster } from "@/components/ui/sonner"
+import { OutcomeDialogHost } from "@/components/app/outcome-dialog"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppShell, type BackLink } from "@/components/app/shell"
@@ -86,6 +87,8 @@ function Layout() {
         <Route path="/app/*" element={<Root />} />
         <Route path="*" element={<Navigate to="/app" replace />} />
       </Routes>
+      {/* Every Done asks what happened, in one place (walk 11-30). */}
+      <OutcomeDialogHost />
       {/* One toast host for the whole app, always at the top. */}
       {/* On a phone it sits over the top bar, so it leaves quickly and can be swiped or closed to reach Back. */}
       <Toaster position={phone ? "top-center" : "top-right"} offset={phone ? { top, left: 12, right: 12 } : { top: 16, right: 24 }} mobileOffset={{ top, left: 8, right: 8 }} duration={phone ? 2500 : 4000} richColors closeButton />

@@ -7,12 +7,14 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { CallLink, Empty, ListBox, MoreLink, Muted, SectionTitle, ToneBadge, usePage } from "@/components/app/bits"
-import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, Transcript, type Action } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, Transcript, type Action } from "@/components/app/call-parts"
 import { AlertsOffNotice, LineStatus } from "@/components/app/shell"
 import { api } from "@/lib/api"
 import { derive, forwardingOn, shortAddress, urgency } from "@/lib/derive"
 import { allCallsRowSelected, attentionRowSelected, nextOpenCall, PANEL_EDGE, panelSearch, revealDelta, ROW_FOCUS, rowShowsDone, SELECTED_ROW, stillOpenCalls } from "@/lib/selection"
-import { createTaskGate, groupedPost, QUIET_MS, runTaskAction, type TaskAction, type TaskDeps, type TaskMoves } from "@/lib/task-action"
+import { createTaskGate, groupedPost, QUIET_MS, runTaskAction, type TaskAction, type TaskDeps, type TaskMoves, type TaskOptions } from "@/lib/task-action"
+import { askOutcome } from "@/components/app/outcome-dialog"
+import { outcomeLabel } from "@/lib/outcome"
 import { callerLabel, compactDate, dateKey, money, perCall, timeOnly } from "@/lib/format"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import type { ApiCall, ApiDashboard, ApiTask } from "@/lib/types"
@@ -28,7 +30,7 @@ const closedWith = new Map<string, string[]>()
 
 export function useTaskActions() {
   const { reload, dashboard } = useMode()
-  const one = (callId: string, action: TaskAction, minutes?: number) => api(`/api/app/calls/${encodeURIComponent(callId)}/task`, { method: "POST", body: { action, ...(minutes ? { minutes } : {}) } })
+  const one = (callId: string, action: TaskAction, minutes?: number, options: TaskOptions = {}) => api(`/api/app/calls/${encodeURIComponent(callId)}/task`, { method: "POST", body: { action, ...(minutes ? { minutes } : {}), ...options } })
   const deps: TaskDeps = {
     // One job per caller: Done and Later on it close the caller's other open calls too, so none comes back.
     post: groupedPost(one, (callId) => (dashboard ? derive(dashboard).earlier.get(callId) ?? [] : []), closedWith),
@@ -36,7 +38,22 @@ export function useTaskActions() {
     toast: { success: (message, options) => void toast.success(message, options), message: (message) => void toast(message), error: (message) => void toast.error(message) },
     gate: taskGate,
   }
-  return (callId: string, action: TaskAction, minutes?: number, moves: TaskMoves = {}): Promise<boolean> => runTaskAction(deps, callId, action, minutes, moves)
+  return (callId: string, action: TaskAction, minutes?: number, moves: TaskMoves = {}, options: TaskOptions = {}): Promise<boolean> => runTaskAction(deps, callId, action, minutes, moves, options)
+}
+
+/**
+ * Done asks what happened (walk 11-30): Booked, Call back later, Handled, Not a fit or Spam, then saves it like
+ * Done always did (the panel moves on, Undo in the toast).
+ */
+export function useAskOutcome() {
+  const { dashboard } = useMode()
+  const act = useTaskActions()
+  return (callId: string, call: ApiCall | undefined, run: (action: TaskAction, minutes: number | undefined, options: TaskOptions) => Promise<boolean> = (action, minutes, options) => act(callId, action, minutes, {}, options)) => askOutcome({
+    name: call?.fields.callerName?.trim().split(/\s+/)[0] || null,
+    tz: dashboard?.shop.timezone ?? "America/New_York",
+    requestedStart: call?.fields.requestedStart ?? null,
+    run,
+  })
 }
 
 const LATER: Array<[string, number]> = [["In 1 hour", 60], ["In 4 hours", 240], ["Tomorrow", 1440]]
@@ -45,25 +62,29 @@ const LATER: Array<[string, number]> = [["In 1 hour", 60], ["In 4 hours", 240], 
 export function useTaskTiles() {
   const { preview } = useMode()
   const act = useTaskActions()
+  const ask = useAskOutcome()
   // From the click until the list has reloaded, and a moment longer when the panel moved on to the next caller,
   // the status buttons are disabled: a second click never lands on the next caller's Done.
   const [pending, setPending] = useState(false)
-  return (task: ApiTask | null | undefined, after?: () => Promise<void> | void, moves?: TaskMoves): Action[] => {
+  return (task: ApiTask | null | undefined, after?: () => Promise<void> | void, moves?: TaskMoves, call?: ApiCall): Action[] => {
     if (preview || !task || task.status === "cancelled") return []
-    const run = async (action: TaskAction, minutes?: number) => {
+    const run = async (action: TaskAction, minutes?: number, options: TaskOptions = {}): Promise<boolean> => {
       setPending(true)
       let moved = false
+      let saved = false
       const tracked: TaskMoves | undefined = moves && { ...moves, leave: () => { moved = true; moves.leave?.() } }
       try {
-        if (await act(task.callId, action, minutes, tracked)) await after?.()
+        saved = await act(task.callId, action, minutes, tracked, options)
+        if (saved) await after?.()
       } finally {
         if (moved) window.setTimeout(() => setPending(false), QUIET_MS)
         else setPending(false)
       }
+      return saved
     }
     if (task.status === "completed") return [{ key: "reopen", label: "Reopen", icon: <RotateCcw />, group: "status", disabled: pending, busy: pending, onClick: () => void run("reopen") }]
     return [
-      { key: "done", label: "Done", icon: <Check />, group: "status", disabled: pending, busy: pending, onClick: () => void run("complete") },
+      { key: "done", label: "Done", icon: <Check />, group: "status", disabled: pending, busy: pending, onClick: () => ask(task.callId, call, run) },
       { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menu: LATER.map(([label, minutes]) => ({ label, onSelect: () => void run("snooze", minutes) })) },
     ]
   }
@@ -195,6 +216,7 @@ function Meta({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 function TaskRow({ task, call, due, selected, open, wide, calls = 1 }: { task: ApiTask; call: ApiCall | undefined; due: string; selected: boolean; open: boolean; wide: boolean; calls?: number }) {
   const { preview } = useMode()
   const act = useTaskActions()
+  const ask = useAskOutcome()
   const [pending, setPending] = useState(false)
   const badge = urgency(task, call)
   const address = shortAddress(call)
@@ -219,10 +241,10 @@ function TaskRow({ task, call, due, selected, open, wide, calls = 1 }: { task: A
     // A narrow list (a 1024px screen, beside the open call) has no room for that column: Done goes under the row,
     // at the right, and the open row needs no stand-in.
     const doneClass = "relative z-10 inline-flex h-11 items-center gap-1.5 justify-self-end self-end rounded-lg border border-transparent px-2.5 text-sm font-semibold text-muted-foreground transition-colors group-hover:border-muted-foreground hover:bg-card hover:text-foreground focus-visible:border-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4"
-    const done = () => {
+    const done = () => ask(task.callId, call, async (action, minutes, options) => {
       setPending(true)
-      void act(task.callId, "complete").finally(() => setPending(false))
-    }
+      try { return await act(task.callId, action, minutes, {}, options) } finally { setPending(false) }
+    })
     return (
       <div className={cn("group relative px-4 py-3.5 hover:bg-muted/50", preview ? "grid" : "grid grid-cols-1 gap-2 @sm:grid-cols-[minmax(0,1fr)_auto] @sm:gap-3", selected && SELECTED_ROW)}>
         <CallLink callId={task.callId} aria-current={selected} className="grid grid-cols-1 gap-1.5 outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-brand-ink">{body}</CallLink>
@@ -250,7 +272,7 @@ function TaskRow({ task, call, due, selected, open, wide, calls = 1 }: { task: A
           <Button size="tap" variant="outline" className="w-full" asChild><CallLink callId={task.callId}>Details</CallLink></Button>
         ) : (
           <>
-            <Button size="tap" variant="outline" className="w-full" aria-label={`Mark ${call?.fields.callerName ?? "call"} handled`} onClick={() => void act(task.callId, "complete")}><Check />Done</Button>
+            <Button size="tap" variant="outline" className="w-full" aria-label={`Mark ${call?.fields.callerName ?? "call"} handled`} onClick={() => ask(task.callId, call)}><Check />Done</Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button size="tap" variant="outline" className="w-full"><Clock />Later</Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-44">
@@ -272,7 +294,7 @@ function ComingUp({ dashboard }: { dashboard: ApiDashboard }) {
     <section className="grid gap-2.5">
       <SectionTitle title="Coming up" count={d.upcoming.length} action={<MoreLink to={`${base}/calendar`}>Calendar</MoreLink>} />
       {d.upcoming.length ? (
-        <ListBox>{d.upcoming.slice(0, 3).map((call) => <VisitRow key={call.id} call={call} tz={d.tz} nowMs={d.nowMs} done={d.taskFor(call.id)?.status === "completed"} />)}</ListBox>
+        <ListBox>{d.upcoming.slice(0, 3).map((call) => <VisitRow key={call.id} call={call} tz={d.tz} nowMs={d.nowMs} done={d.taskFor(call.id)?.status === "completed" ? outcomeLabel(d.taskFor(call.id)?.ownerOutcome) : null} />)}</ListBox>
       ) : (
         <ListBox><Muted>Nothing booked or requested in the next 7 days.</Muted></ListBox>
       )}
@@ -291,8 +313,8 @@ export function DateTile({ value, tz, nowMs }: { value: string; tz: string; nowM
   )
 }
 
-/** done: the owner already marked it Done (called to confirm), so it no longer asks for a confirmation. */
-function VisitRow({ call, tz, nowMs, done }: { call: ApiCall; tz: string; nowMs: number; done: boolean }) {
+/** done: what the owner marked it (Handled, Not a fit), so it no longer asks for a confirmation. Booked shows as booked. */
+function VisitRow({ call, tz, nowMs, done }: { call: ApiCall; tz: string; nowMs: number; done: string | null }) {
   const booked = call.outcome === "booked"
   return (
     <CallLink callId={call.id} className="flex min-h-16 items-center gap-3 px-4 py-2.5 hover:bg-muted/50">
@@ -301,7 +323,7 @@ function VisitRow({ call, tz, nowMs, done }: { call: ApiCall; tz: string; nowMs:
         <strong className="tabular text-base font-semibold">{timeOnly(call.fields.requestedStart!, tz)}</strong>
         <span className="truncate text-[15px] text-muted-foreground">{callerLabel(call)}</span>
       </span>
-      <ToneBadge tone={booked ? "good" : done ? "neutral" : "warn"}>{booked ? "Booked" : done ? "Done" : "Confirm time"}</ToneBadge>
+      <ToneBadge tone={booked ? "good" : done ? "neutral" : "warn"}>{booked ? "Booked" : done ?? "Confirm time"}</ToneBadge>
     </CallLink>
   )
 }
@@ -502,6 +524,8 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
     ...(call.fields.requestedStart ? [[call.outcome === "booked" ? "Booked for" : "Asked for", compactDate(call.fields.requestedStart, tz)] as [string, string]] : []),
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
+    // What the owner said happened (walk 11-30).
+    ...(task?.status === "completed" ? [["You marked", `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}`] as [string, string]] : []),
   ]
   const callId = call.id
   const moves: TaskMoves | undefined = wide && next ? {
@@ -524,7 +548,8 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
       ) : <CallHeader call={call} tone={badge.tone} label={badge.label} />}
       <SafetyNote call={call} />
       {spam && <SpamNote />}
-      <ActionBar call={call} extra={spam ? [] : tiles(task, undefined, moves)} reachNote={<CallBackNote call={call} />} />
+      {!spam && call.fields.requestedStart && call.outcome !== "booked" && task && task.status !== "completed" && task.status !== "cancelled" && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart, tz)} />}
+      <ActionBar call={call} extra={spam ? [] : tiles(task, undefined, moves, call)} reachNote={<CallBackNote call={call} />} />
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
       <div className="grid gap-3">
