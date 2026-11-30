@@ -23,6 +23,7 @@ import type { Clock } from "../src/ports.js";
 import { buildTelnyxTools, buildVoiceSystemPrompt, FEE_OWNER_CONFIRMS_LINE, NO_ADDRESS_EMERGENCY_LINE, RECORDING_HANGUP_LINE } from "../src/voice/system-prompt.js";
 import { FAILED_TOOL_STATUSES, SWITCHED_OFF_STATUS, toolSwitchedOff } from "../src/voice/tool-results.js";
 import { buildShopAssistantPayload, S2S_INSTRUCTION_LIMIT_CHARS, speechToSpeechInstructionsFit, type SpeechToSpeechSettings } from "../src/voice/voice-mode.js";
+import { buildSpeechToSpeechPrompt, S2S_PROMPT_MAX_CHARS } from "../src/voice/s2s-prompt.js";
 import { EXPECTED_TOOL_EVENTS, toolEventResults, toolResults, verdict } from "../scripts/selftest-call.js";
 import { cleanQuestion, joinQuestions, LOCKED_STEPS, PRICES_OFF_FEE_ON_HINT, MAX_QUESTION_LENGTH as WEB_MAX_QUESTION_LENGTH, MAX_QUESTIONS as WEB_MAX_QUESTIONS, questionLength, questionProblem, questionRows, questionsLine, STEP_ROWS, stepState, TRANSFER_ROW } from "../web/src/lib/call-steps.js";
 import { DEFAULT_SHOPS } from "./support/call-step-shops.js";
@@ -387,13 +388,17 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
       answer: await post("/tools/approved-answer", { provider_call_id: id, kind: "answer", key: "Brands" }),
     };
     for (const [name, answer] of Object.entries(answers)) {
-      expect(Object.keys(answer).sort(), name).toEqual(REFUSAL_KEYS);
+      // The say line ends with the plan's next question when there is one (it rides along as next_question).
+      expect(Object.keys(answer).filter((key) => key !== "next_question").sort(), name).toEqual(REFUSAL_KEYS);
+      if (answer.next_question) expect(String(answer.say), name).toContain(/"([^"]+)"/.exec(String(answer.next_question))![1]!);
       expect(answer, name).toMatchObject({ ok: false, status: "switched_off", wrap_up: false });
       expect(String(answer.say).length, name).toBeGreaterThan(3);
     }
     expect(answers.spam!.instruction).toContain("do not hang up on a live person");
-    expect(answers.times!.say).toBe("The owner will call you back to set up a time.");
-    expect(answers.price!.say).toBe("The owner will go over pricing when they call you back.");
+    expect(answers.times!.say).toMatch(/^The owner will call you back to set up a time\./);
+    expect(answers.price!.say).toMatch(/^The owner will go over pricing when they call you back\./);
+    // Back to the plan: the caller gave a name but never confirmed a number, so that is what comes next.
+    expect(answers.price!.say).toContain("Is the number you're calling from the best callback number?");
     expect(JSON.stringify(answers)).not.toContain("$89");
     expect(JSON.stringify(answers)).not.toContain("All major brands");
     // Nothing happened: not spam, no booking, no calendar event, no lookup, no area check, no failed-tool row.
@@ -667,14 +672,15 @@ describe("call steps: answers to the shop's own questions", () => {
     const { store, intake } = await app();
     const first = await intake({ provider_call_id: "q1", caller_name: "Dana Miller", extra_answer_1: "We own it" });
     expect(first.status).toBe("saved");
-    expect(first.missing).toEqual(["service_address", "service_category", "extra_answer_2", "extra_answer_3"]);
+    // The callback number is missing until the caller confirms one: the caller ID alone never counts (fix 1).
+    expect(first.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_2", "extra_answer_3"]);
     // A later save adds one, corrects one, and a null (Telnyx sends null for an unset field), a number and an
     // over-long value never fail the save.
     const second = await intake({ provider_call_id: "q1", extra_answer_1: "Actually we rent", extra_answer_2: null, extra_answer_3: `Saw\u0007 your\ntruck ${"z".repeat(5_000)}` });
     expect(second.status).toBe("saved");
     const third = await intake({ provider_call_id: "q1", extra_answer_2: 7, extra_answer_3: "  Saw your truck  " });
     expect(third.status).toBe("saved");
-    expect(third.missing).toEqual(["service_address", "service_category", "extra_answer_2"]);
+    expect(third.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_2"]);
     const call = (await store.getCallByProviderId("q1"))!;
     expect(call.fields.extraAnswers).toEqual([{ question: QUESTIONS[0], answer: "Actually we rent" }, { question: QUESTIONS[2], answer: "Saw your truck" }]);
     expect(call.fields.callerName).toBe("Dana Miller");
@@ -685,7 +691,7 @@ describe("call steps: answers to the shop's own questions", () => {
   it("a shop with no questions keeps no such field, and an answer sent anyway is dropped", async () => {
     const { store, intake } = await app({ customQuestions: [] });
     const saved = await intake({ provider_call_id: "none", caller_name: "Dana Miller", extra_answer_1: "Own" });
-    expect(saved.missing).toEqual(["service_address", "service_category"]);
+    expect(saved.missing).toEqual(["callback_number", "service_address", "service_category"]);
     const call = (await store.getCallByProviderId("none"))!;
     expect(call.fields).not.toHaveProperty("extraAnswers");
     expect(apiCall(call).fields.extraAnswers).toEqual([]);
@@ -722,7 +728,7 @@ describe("call steps: answers to the shop's own questions", () => {
     await store.saveConfig({ ...(await store.getConfig("demo")), customQuestions: edited });
     // Otto still has the list the call started with: answer 2 is "Is anyone home", never the new second question.
     const second = await intake({ provider_call_id: "v3:edit", extra_answer_2: "Yes, all day" });
-    expect(second.missing).toEqual(["service_address", "service_category", "extra_answer_3"]);
+    expect(second.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_3"]);
     let call = (await store.getCallByProviderId("v3:edit"))!;
     expect(call.fields.extraAnswers).toEqual([{ question: QUESTIONS[0], answer: "We own it" }, { question: QUESTIONS[1], answer: "Yes, all day" }]);
     // The owner clears every question before the call's end arrives: nothing is lost, and the end-of-call answers
@@ -763,7 +769,7 @@ describe("call steps: answers to the shop's own questions", () => {
     await store.saveCall({ ...started, fields });
     await store.saveConfig({ ...(await store.getConfig("demo")), customQuestions: ["Gate code?", QUESTIONS[0]!] });
     const saved = await intake({ provider_call_id: "v3:old", extra_answer_1: "1234" });
-    expect(saved.missing).toEqual(["service_address", "service_category", "extra_answer_2"]);
+    expect(saved.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_2"]);
     const call = (await store.getCallByProviderId("v3:old"))!;
     expect(call.fields.extraAnswers).toEqual([{ question: "Gate code?", answer: "1234" }]);
     expect(call.fields).not.toHaveProperty("askedQuestions");
@@ -991,12 +997,11 @@ describe("call steps: the owner settings API", () => {
     expect((await store.getConfig(shopOwner.tenantId)).warmTransferEnabled).toBe(false);
   });
 
-  it("refuses a save that would push a speech-to-speech shop past what the voice reads, and says why", async () => {
+  it("never refuses a speech-to-speech shop's save for length: the voice reads its own short prompt, the backend gets the answers", async () => {
     await start({ TELNYX_VOICE_MODE: "speech_to_speech", TELNYX_S2S_MODEL: "synthetic/speech-model", TELNYX_S2S_VOICE: "SyntheticVoice.One", TELNYX_S2S_BACKEND_MODEL: "synthetic/text-model" });
     const shopOwner = await signUp();
     const base = await store.getConfig(shopOwner.tenantId);
-    // Fill the shop's answers until only a little room is left under the limit.
-    // The one cut the speaking voice allows (the "HOW YOU SOUND" style section) is counted as room too.
+    // Answers that once filled the voice's whole prompt, and three of the longest questions on top.
     const room = S2S_INSTRUCTION_LIMIT_CHARS - buildVoiceSystemPrompt(base).length + section(buildVoiceSystemPrompt(base), "HOW YOU SOUND").length - 400;
     const sentence = "Our crews are licensed and insured in every county we serve. ";
     const answers: string[] = [];
@@ -1007,53 +1012,21 @@ describe("call steps: the owner settings API", () => {
     }
     const nearLimit = { ...shopOwner.settings.values, approvedKnowledge: answers.join("\n"), operationMode: "overflow" };
     expect((await shopOwner.put(nearLimit)).status).toBe(200);
+    const questions = await shopOwner.put({ ...nearLimit, customQuestions: [LONGEST("First"), LONGEST("Second"), LONGEST("Third")].join("\n") });
+    expect(questions.status).toBe(200);
     const saved = await store.getConfig(shopOwner.tenantId);
-    expect(speechToSpeechInstructionsFit(buildVoiceSystemPrompt(saved))).toBe(true);
-    // Three long questions no longer fit: refused in plain words, nothing saved.
-    const tooMuch = await shopOwner.put({ ...nearLimit, customQuestions: [LONGEST("First"), LONGEST("Second"), LONGEST("Third")].join("\n") });
-    expect(tooMuch.status).toBe(400);
-    const message = (await tooMuch.json() as { error: string }).error;
-    expect(message).toBe(TOO_MUCH_FOR_A_CALL);
-    expect(message).toBe("That’s more than Otto can keep in mind on a call. Shorten your questions, then save again.");
-    expect(message).not.toMatch(/prompt|model|Telnyx|token|character|\u2014/i);
-    expect(await store.getConfig(shopOwner.tenantId)).toEqual(saved);
-    // Refused before anything is written: the same save also asked for another answering mode and a new mobile.
-    const mobileBefore = await store.getIntegrationSecret(shopOwner.tenantId, "notifications", "owner-primary");
-    const alsoOther = await shopOwner.put({ ...nearLimit, customQuestions: [LONGEST("First"), LONGEST("Second"), LONGEST("Third")].join("\n"), operationMode: "always", answerAfterRings: 5, ownerPhone: "(941) 555-0177" });
-    expect(alsoOther.status).toBe(400);
-    expect(saved.operationMode).toBe("overflow");
-    expect(await store.getIntegrationSecret(shopOwner.tenantId, "forwarding", "mode_before_every_call")).toBeNull();
-    expect(await store.getIntegrationSecret(shopOwner.tenantId, "notifications", "owner-primary")).toBe(mobileBefore);
-    expect(await store.getConfig(shopOwner.tenantId)).toEqual(saved);
-    // One short question fits, and so does switching steps off (which only shortens it).
-    expect((await shopOwner.put({ ...nearLimit, customQuestions: "Own or rent?" })).status).toBe(200);
-    expect((await shopOwner.put({ ...nearLimit, customQuestions: [LONGEST("First"), LONGEST("Second"), LONGEST("Third")].join("\n"), stepOfferTimes: false, stepScreenSalesCalls: false })).status).toBe(200);
-  });
-
-  it("only ever refuses a change to the call steps or questions: any other save goes as it always has", async () => {
-    await start({ TELNYX_VOICE_MODE: "speech_to_speech", TELNYX_S2S_MODEL: "synthetic/speech-model", TELNYX_S2S_VOICE: "SyntheticVoice.One", TELNYX_S2S_BACKEND_MODEL: "synthetic/text-model" });
-    const shopOwner = await signUp();
-    const long = "Our crews are licensed and insured in every county we serve. ".repeat(60).slice(0, 900).trim();
-    const answers = (count: number) => Array.from({ length: count }, (_, index) => `Topic ${index}: ${long}`).join("\n");
-    // A shop that never touches the card adds answers until it is past the limit: saved, as on main (it falls
-    // back to the standard voice by itself), and never told to shorten questions it doesn't have.
-    const withQuestion = { ...shopOwner.settings.values, customQuestions: "Own or rent?" };
-    expect((await shopOwner.put(withQuestion)).status).toBe(200);
-    expect(speechToSpeechInstructionsFit(buildVoiceSystemPrompt(await store.getConfig(shopOwner.tenantId)))).toBe(true);
-    const past = await shopOwner.put({ ...withQuestion, approvedKnowledge: answers(8) });
-    expect(past.status).toBe(200);
-    expect(speechToSpeechInstructionsFit(buildVoiceSystemPrompt(await store.getConfig(shopOwner.tenantId)))).toBe(false);
-    // Back under it with prices switched off and a long price list saved.
-    const prices = Array.from({ length: 8 }, (_, index) => `Price ${index}: ${long}`).join("\n");
-    const pricesOff = { ...shopOwner.settings.values, customQuestions: "", stepQuotePrices: false, priceSnippets: prices };
-    expect((await shopOwner.put(pricesOff)).status).toBe(200);
-    expect(speechToSpeechInstructionsFit(buildVoiceSystemPrompt(await store.getConfig(shopOwner.tenantId)))).toBe(true);
-    // Switching prices back on is a call-steps change that no longer fits: refused, naming what there is to shorten.
-    const backOn = await shopOwner.put({ ...pricesOff, stepQuotePrices: true });
-    expect(backOn.status).toBe(400);
-    expect((await backOn.json() as { error: string }).error).toBe(TOO_MUCH_WITHOUT_QUESTIONS);
+    expect(saved.customQuestions).toHaveLength(3);
+    const voice = buildSpeechToSpeechPrompt(saved);
+    expect(voice.length).toBeLessThanOrEqual(S2S_PROMPT_MAX_CHARS);
+    expect(speechToSpeechInstructionsFit(voice)).toBe(true);
+    // Still the speaking voice: the answers are the backend's to read, never the voice's.
+    const built = buildShopAssistantPayload(saved, BASE, { speechToSpeech: { tenantIds: [], model: "synthetic/speech-model", voice: "SyntheticVoice.One", backendModel: "synthetic/text-model", defaultMode: "speech_to_speech" } });
+    expect(built.mode).toBe("speech_to_speech");
+    expect(String(built.payload.instructions)).not.toContain("Topic 0");
+    expect(String((built.payload.delegation_settings as { instructions: string }).instructions)).toContain("Topic 0");
+    // The refusal's words stay as they were, should the backstop ever fire.
+    expect(TOO_MUCH_FOR_A_CALL).toBe("That’s more than Otto can keep in mind on a call. Shorten your questions, then save again.");
     expect(TOO_MUCH_WITHOUT_QUESTIONS).toBe("That’s more than Otto can keep in mind on a call. Shorten your prices or answers, then save again.");
-    expect((await store.getConfig(shopOwner.tenantId)).callSteps).toMatchObject({ quotePrices: false });
   });
 
   it("never refuses for a shop that isn't really on the speaking voice", async () => {

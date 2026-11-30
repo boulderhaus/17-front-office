@@ -31,6 +31,8 @@ server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxRequestsPerSocket = 1_000;
 
+// The call service the background jobs and the speech-to-speech conductor share.
+const recovery = new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, { callbackLinkKey: env.SESSION_SIGNING_KEY ?? null, ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), urgentCallAvailable: urgentOwnerCallsConfigured(env) });
 // Speech-to-speech calls: Telnyx streams each conversation here (assistant websocket_settings) and the call's
 // conductor keeps the voice on the shop's step plan (application/call-conductor.ts).
 const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
@@ -46,6 +48,25 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
         const call = await runtime.store.getCallByProviderId(callControlId).catch(() => null);
         return { tenantId, config, questions: conductorQuestions(call?.tenantId === tenantId ? call : null, config) };
       },
+      // The server saves each answer, triages the problem (an emergency alerts the owner at once) and checks the
+      // address itself, through the same paths the voice tools use, so the voice never stops for them.
+      recorder: ({ tenantId, callControlId }) => {
+        const fromNumber = async () => (await runtime.store.getCallByProviderId(callControlId).catch(() => null))?.fromNumber ?? "unknown";
+        return {
+          saveIntake: async ({ fields, extraAnswerSlots }) => {
+            await recovery.saveIntake({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), fields, ...(extraAnswerSlots ? { extraAnswerSlots } : {}) });
+          },
+          triage: async (words) => {
+            const result = await recovery.triageCall({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), problemDescription: words });
+            return { emergency: result.emergency, severity: result.severity };
+          },
+          checkServiceArea: async (address) => recovery.checkServiceArea({ tenantId, providerCallId: callControlId, address }),
+          callerId: async () => {
+            const number = await fromNumber();
+            return /^\+1[2-9]\d{2}[2-9]\d{6}$/.test(number) ? number : null;
+          },
+        };
+      },
       loadFacts: async (callControlId) => {
         const call = await runtime.store.getCallByProviderId(callControlId);
         if (!call) return { call: null, toolEvents: [], booked: false };
@@ -56,7 +77,6 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
   : null;
 
 const worker = new OutboxWorker(runtime.store, runtime.sender, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL, callbackLinkKey: env.SESSION_SIGNING_KEY ?? null });
-const recovery = new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, { callbackLinkKey: env.SESSION_SIGNING_KEY ?? null, ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), urgentCallAvailable: urgentOwnerCallsConfigured(env) });
 // A call whose end-of-call callback never arrives is finished from Telnyx's own conversation history, so its
 // transcript, summary, usage count and callback task are kept. Claimed per call in the shared ledger and
 // finalized under the call's lock, so every replica may run it.

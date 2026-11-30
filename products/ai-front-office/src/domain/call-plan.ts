@@ -2,6 +2,7 @@ import type { BusinessConfig, CallRecord, ToolEvent } from "./models.js";
 import { callSteps, normalizeCustomQuestions } from "./call-steps.js";
 import { isExplicitHumanRequest } from "./human-request.js";
 import { triageEmergency } from "./triage.js";
+import { isNonAnswer } from "./intake-extract.js";
 
 /**
  * The call's step plan, owned by the server. A speech-to-speech voice (Telnyx NemotronLabs VoiceChat) reads a long
@@ -30,15 +31,10 @@ export interface PlanStep {
 
 export type PlanMode = "normal" | "emergency" | "human";
 
-/** The fixed closing line the server asks for when a call is done. */
-export const CLOSING_LINE = "Thanks for calling. The owner will be in touch. Goodbye.";
-/** In an emergency: the owner was alerted; nothing about a time. */
-export const EMERGENCY_CLOSING_LINE = "The owner has been alerted and will call you back as soon as possible. Please stay safe. Goodbye.";
-/** After the caller stayed silent through two check-ins. */
-export const IDLE_CLOSING_LINE = "I'll let you go. The owner will call you back. Goodbye.";
-
 export const NAME_QUESTION = "Can I get your name?";
 export const CALLBACK_QUESTION = "Is the number you're calling from the best callback number?";
+/** After the caller said the number they are calling from is not the best one. */
+export const CALLBACK_NUMBER_QUESTION = "What's the best number to call you back?";
 export const ADDRESS_QUESTION = "What's the address where you need the service?";
 export const EMERGENCY_ADDRESS_QUESTION = "What's the address where you are?";
 
@@ -62,7 +58,7 @@ export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "custom
     ask("name", NAME_QUESTION),
     ask("callback", CALLBACK_QUESTION),
     ...(steps.askAddress ? [ask("address", ADDRESS_QUESTION)] : []),
-    ...(steps.checkServiceArea ? [{ id: "area" as const, kind: "check" as const, action: "check the service area for the address the caller gave and tell them the result" }] : []),
+    ...(steps.checkServiceArea ? [{ id: "area" as const, kind: "check" as const, action: "have the office check the service area for the address the caller gave and tell them the result" }] : []),
     ...own.map((question, index) => ask(`question_${index + 1}` as PlanStepId, question)),
     ...(steps.offerTimes ? [{ id: "times" as const, kind: "check" as const, action: "check the schedule for open times and offer them; if there are none, ask what day and time suits them and say the owner will confirm" }] : []),
     { id: "recap", kind: "recap", action: "give a one-sentence recap of what you took down, then ask: \"Anything else?\"" },
@@ -77,7 +73,7 @@ function contentWords(text: string): string[] {
 const ASKS: Partial<Record<PlanStepId, RegExp>> = {
   name: /\bname\b/i,
   callback: /\bcallback\b|call you back at|best (?:phone )?number|number you(?:'re| are) calling|number to reach|reach you at|your (?:phone )?number/i,
-  address: /\baddress\b|where (?:are you|is the (?:house|home|property))|what street/i,
+  address: /\baddress\b|where (?:are you|is the (?:house|home|property))|what street|what city|zip code/i,
   recap: /anything else/i,
 };
 /** Words that show the voice reported a lookup's result to the caller. */
@@ -147,6 +143,8 @@ export class CallPlanTracker {
   asked: PlanStepId | null = null;
   /** The caller answered "Anything else?" with nothing more. */
   callerDone = false;
+  /** The caller said the number they are calling from is not the best one: the callback step asks for a number. */
+  callbackDeclined = false;
   readonly #questions: string[];
 
   constructor(private readonly config: Pick<BusinessConfig, "callSteps" | "customQuestions" | "emergencyKeywords" | "emergencyThreshold">, questions?: readonly string[]) {
@@ -177,6 +175,8 @@ export class CallPlanTracker {
     if (decision.emergency) this.switchMode("emergency", decision.severity === "life_safety");
     else if (this.mode === "normal" && isExplicitHumanRequest(said)) this.switchMode("human");
     if (!this.asked) return;
+    // "Hello?", "Are you there?", a filler: the line is still open, nothing was answered.
+    if (isNonAnswer(said)) return;
     if (this.asked === "recap") {
       // "Anything else?" answered with more (a question, a new detail): the recap comes round again after it.
       this.callerDone = callerIsDone(said);
@@ -196,10 +196,32 @@ export class CallPlanTracker {
    */
   onToolResult(tool: string, body: Record<string, unknown>): void {
     if (tool === "check_service_area") { this.done.add("area"); this.#reach("area"); }
-    if (tool === "check_availability" && body.status !== "invalid_window" && this.plan.some((step) => step.id === "times") && !this.done.has("times")) this.asked = "times";
+    // Never over a question the caller is still answering (a lookup can finish while they talk: Nov 30 lab call).
+    if (tool === "check_availability" && body.status !== "invalid_window" && this.plan.some((step) => step.id === "times") && !this.done.has("times") && (this.asked === null || this.asked === "times")) this.asked = "times";
     if (tool === "book_slot") this.done.add("times");
     if ((tool === "triage_call" || tool === "save_intake") && body.emergency === true) this.switchMode("emergency", body.severity === "life_safety");
     if (tool === "request_human" && this.mode === "normal") this.switchMode("human");
+  }
+
+  /**
+   * Take a step as done without its answer: the loop guard moves the plan on when the voice repeats itself, and a
+   * step whose answer could not be read is not asked forever.
+   */
+  skip(id: PlanStepId): void {
+    if (!this.plan.some((step) => step.id === id)) return;
+    this.done.add(id);
+    this.#reach(id);
+    if (this.asked === id) this.asked = null;
+  }
+
+  /** Ask `id` again: its answer held nothing the server could save. */
+  reopen(id: PlanStepId): void {
+    this.done.delete(id);
+  }
+
+  /** The step as the voice should ask it now (the callback step asks for a number once the caller said no). */
+  stepFor(step: PlanStep): PlanStep {
+    return step.id === "callback" && this.callbackDeclined ? { ...step, question: CALLBACK_NUMBER_QUESTION, action: `ask: "${CALLBACK_NUMBER_QUESTION}"` } : step;
   }
 
   /** What the server's own record says is done. */
@@ -213,7 +235,8 @@ export class CallPlanTracker {
     const answered = new Set((fields.extraAnswers ?? []).map((item) => item.question));
     this.#questions.forEach((question, index) => { if (answered.has(question)) this.done.add(`question_${index + 1}` as PlanStepId); });
     for (const event of facts.toolEvents ?? []) {
-      if (event.tool === "coverage.check") this.done.add("area");
+      // An address was checked: it was given, and the area step is done (unless it lacked a city or ZIP code).
+      if (event.tool === "coverage.check" && event.metadata?.status !== "incomplete") { this.done.add("area"); this.done.add("address"); }
       // Checked, and not waiting on the caller's pick: the times step is behind us.
       if (event.tool === "calendar.availability" && this.asked !== "times") this.done.add("times");
       if (event.tool === "tool.failed" && event.metadata?.tool === "check_service_area") this.done.add("area");
@@ -248,10 +271,6 @@ export class CallPlanTracker {
     return this.plan.slice(index + 1).find(work) ?? this.plan.slice(0, index + 1).find(work) ?? this.plan.find(open) ?? null;
   }
 
-  closingLine(): string {
-    return this.mode === "emergency" ? EMERGENCY_CLOSING_LINE : CLOSING_LINE;
-  }
-
   private switchMode(mode: PlanMode, lifeSafety = false): void {
     // An emergency only ever escalates: urgent can become life-safety, never the other way, and never back to normal.
     if (this.mode === "emergency" && (mode !== "emergency" || this.lifeSafety || !lifeSafety)) return;
@@ -270,50 +289,67 @@ export class CallPlanTracker {
 }
 
 /**
- * The plan note added while the caller answers (or while a lookup's result is on its way): context for the voice's
- * next turn, never a turn of its own. `when` says which turn it is for.
+ * The plan's next step for a tool's answer (save_intake, triage_call, check_service_area, an approved answer, a
+ * failure), from the server's own record of the call: the same plan and the same tracker the call's conductor steers
+ * by, so the tool and the conductor never name two different next questions (on the Nov 30 lab calls the tool said
+ * "address" while the conductor said "callback number", and the voice followed the tool). In an emergency the safety
+ * words ride on the tool's own instruction, so the next step is the name, the number and where they are.
  */
-export function steeringNote(next: PlanStep | null, closing: string, when: "after_answer" | "after_result" = "after_answer", then?: PlanStep | null): string {
-  if (!next) return `Plan note: when the caller says they have nothing else, your whole reply must be exactly: "${closing}"`;
-  if (next.kind === "say") return `Plan note: in your very next words, ${next.action}.`;
-  const lead = when === "after_result" ? "right after you give the caller this result" : "once the caller answers";
-  // A short answer ("Sam Carter.") gives a note little time to land before the voice's next turn, so each note also
-  // names the step after: the voice already has it when its turn comes.
-  const after = then && then.kind !== "recap" && then.kind !== "say" ? ` When they have answered that, ${then.action}.` : "";
-  return `Plan note: ${lead}, ${next.action}.${after} Do that before anything else, unless the caller asks something or reports danger.`;
+export function nextStepFromFacts(config: Pick<BusinessConfig, "callSteps" | "customQuestions" | "emergencyKeywords" | "emergencyThreshold">, questions: readonly string[], facts: CallFacts): PlanStep | null {
+  const tracker = new CallPlanTracker(config, questions);
+  tracker.applyFacts(facts);
+  tracker.done.add("safety");
+  return tracker.next();
+}
+
+/** Lines the server adds to a live call for the voice to act on start with this (the voice's prompt says so). */
+export const OFFICE_PREFIX = "OFFICE:";
+
+/**
+ * The plan note: system context for the voice's next turn, never a turn of its own (and never in the caller's role:
+ * dressed as the caller, notes were answered like a caller, "Okay, I'll be here."). One step only: a note naming two
+ * steps let the voice skip one. `lead` says why ("before you say goodbye"); `heard` is what the office found for
+ * the step just answered (the service-area check), for the voice to pass on first.
+ */
+export function steeringNote(next: PlanStep | null, options: { lead?: string; heard?: string } = {}): string {
+  const heard = options.heard ? `${options.heard} Tell the caller that, then ` : "";
+  if (!next) {
+    if (options.lead) return `${OFFICE_PREFIX} ${options.lead}, say a short goodbye.`;
+    return `${OFFICE_PREFIX} ${options.heard ? `${options.heard} Tell the caller that. ` : ""}The caller has nothing else. Say a short goodbye.`;
+  }
+  if (next.kind === "say") return `${OFFICE_PREFIX} in your very next words, ${next.action}, and say the owner has been alerted.`;
+  const what = next.kind === "ask" ? `ask the caller: "${next.question}"` : next.action;
+  if (heard) return `${OFFICE_PREFIX} ${heard}${what}.`;
+  return `${OFFICE_PREFIX} ${options.lead ? `${options.lead}, ` : "next, "}${what}${next.kind === "ask" ? "" : "."}`;
 }
 
 /**
- * Words the server adds to a live call as if the caller said them, the only way that starts a turn on this voice
- * (a system message with trigger_response does not). They carry this prefix so the transcript, the owner's summary
- * and the safety triage leave them out (adapters/telnyx.ts), and they never contain a safety keyword.
+ * Old notes went in the caller's role with this prefix (they were answered as caller speech). None are sent now;
+ * transcripts of calls from before still leave them out.
  */
 export const SERVER_NOTE_PREFIX = "[Otto system note";
 
-export function serverNote(content: string): string {
-  return `${SERVER_NOTE_PREFIX}, not the caller: ${content}]`;
-}
+/**
+ * The one caller-role line the server sends to make the voice take a turn (a system message starts none on this
+ * voice). Its prompt says what "Hello?" means: ask the question you need answered now, which the OFFICE note sent
+ * just before names. A real caller's "Hello?" means the same, so neither is ever an answer to a step.
+ */
+export const FORCE_TURN_LINE = "Hello?";
 
 /**
- * The closing cue. Asked to "say exactly" a goodbye, the voice answered "Sounds good, I'll be here." on lab calls;
- * a caller's goodbye it answers with one. So once the caller has said they have nothing else (or stayed silent
- * through two check-ins), the server adds this line in the caller's role. Like a serverNote it is left out of the
- * transcript and the caller's words.
+ * The closing cue. Asked to "say exactly" a goodbye, the voice answered "Sounds good, I'll be here." on lab calls; a
+ * caller's goodbye it answers with one in its own words. So once the plan is done, the server adds this line in the
+ * caller's role, then hangs up itself.
  */
 export const CALLER_GOODBYE_CUE = "Okay, that's everything. Goodbye.";
 
-/** True for a message the server added to the call (serverNote, the goodbye cue), never something the caller said. */
+/**
+ * True for a line the server added to the call (the forced-turn "Hello?", the goodbye cue, an old system note), never
+ * something to keep in the transcript, the owner's summary or the caller's words. A caller's own bare "Hello?" goes
+ * too: it carries nothing.
+ */
 export function isServerNote(text: string | null | undefined): boolean {
-  return typeof text === "string" && (text.trimStart().startsWith(SERVER_NOTE_PREFIX) || text.trim() === CALLER_GOODBYE_CUE);
-}
-
-/** The caller has been quiet for a while: whatever the voice said last, this gets the call moving again. */
-export function stallNote(step: PlanStep | null, closing: string): string {
-  if (!step) return `the caller is waiting. If you have not said goodbye, say exactly: "${closing}"`;
-  if (step.kind === "ask") return `the caller is waiting. If you just asked them something, say "Are you still there?" and ask it again. Otherwise ask now: "${step.question}"`;
-  return `the caller is waiting. Now ${step.action}.`;
-}
-
-export function closingNote(line: string): string {
-  return `the call is done. Say exactly: "${line}"`;
+  if (typeof text !== "string") return false;
+  const said = text.trim();
+  return said.startsWith(SERVER_NOTE_PREFIX) || said.startsWith("[Note from the system") || said === CALLER_GOODBYE_CUE || said === FORCE_TURN_LINE;
 }

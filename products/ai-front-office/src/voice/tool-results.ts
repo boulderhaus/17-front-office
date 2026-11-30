@@ -87,7 +87,7 @@ const FALLBACK: Readonly<Record<VoiceToolName, { say: string; instruction: strin
     instruction: "The call was not marked as spam. Do not hang up; continue the normal intake.",
   },
   save_intake: {
-    say: "Got it.",
+    say: "Got it, I've noted that.",
     instruction: "Saving failed; do not retry save_intake right now. Keep going and finish the call normally.",
   },
 };
@@ -102,9 +102,19 @@ export function toolLimitReached(tool: VoiceToolName): ToolFailure {
   return {
     ok: false,
     status: "limit_reached",
-    say: tool === "save_intake" ? "Got it." : "Let me have the owner follow up on that; the owner will get back to you.",
+    say: tool === "save_intake" ? "Got it, I've noted that." : "Let me have the owner follow up on that; the owner will get back to you.",
     instruction: `Do not call ${tool} again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up.`,
   };
+}
+
+/**
+ * A say line that ends with the plan's next question, so the voice never stops on an acknowledgement (Nov 30: "Got
+ * it." and then silence). `next` is call-service's nextQuestionLine; the question is the part in quotes.
+ */
+export function withNextQuestion<T extends { say: string; instruction?: string }>(result: T, next: string | undefined): T & { next_question?: string } {
+  const question = next ? /"([^"]+)"/.exec(next)?.[1] : undefined;
+  if (!next || !question) return result;
+  return { ...result, say: `${result.say} ${question}`, next_question: next };
 }
 
 /** The status of a tool whose step the shop switched off: an ok=false answer that is not a failure. */
@@ -117,7 +127,7 @@ const SWITCHED_OFF: Readonly<Record<ToolStepKey, { say: string; instruction: str
     instruction: "This shop takes a message from every caller. The call was not marked as spam: do not call mark_spam_call again, and do not hang up on a live person. Take a name, a number and a short message, and save it with save_intake. Only a recording with no live person on the line gets a short goodbye and the built-in hangup.",
   },
   checkServiceArea: {
-    say: "Okay.",
+    say: "The owner will confirm the address.",
     instruction: "This shop does not check its service area. Do not call check_service_area again and never say an address is outside the area; continue the intake.",
   },
   offerTimes: {

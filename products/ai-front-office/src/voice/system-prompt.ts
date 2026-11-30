@@ -226,7 +226,7 @@ export function buildTelnyxOutboundTestCall(input: {
     AIAssistantId: input.assistantId,
     AIAssistantDynamicVariables: {
       call_direction: "outbound_test",
-      opening_greeting: `Hi—this is a test call from ${input.businessName}. What would you like to try?`,
+      opening_greeting: `Hi, this is a test call from ${input.businessName}. What would you like to try?`,
       caller_phone: input.to,
     },
   };

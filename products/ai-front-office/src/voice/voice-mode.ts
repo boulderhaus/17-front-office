@@ -2,6 +2,10 @@ import type { Environment } from "../config/environment.js";
 import type { BusinessConfig } from "../domain/models.js";
 import { buildTelnyxAssistantUpdate } from "./system-prompt.js";
 import { conversationEventsUrl } from "./conversation-events-url.js";
+import { plainAscii, voiceAscii } from "./voice-ascii.js";
+import { speechToSpeechPrompts, type SpeechToSpeechPrompts } from "./s2s-prompt.js";
+
+export { plainAscii, voiceAscii } from "./voice-ascii.js";
 
 /**
  * Speech-to-speech voice (Telnyx AI Assistants speech-to-speech mode), as the default for every shop or for chosen shops.
@@ -38,6 +42,13 @@ export const BACKEND_TOOL_REMINDER = "You run the tools for a live phone call. T
  * accepted but the middle is dropped. Kept under that so the safety and booking rules are always read.
  */
 export const S2S_INSTRUCTION_LIMIT_CHARS = 10_000;
+
+/**
+ * A shop's speech-to-speech call ends on caller silence only after this long. The server's conductor owns silence
+ * (check-ins, then the goodbye and the hang-up: application/call-conductor.ts); Telnyx's 10 s minimum hung up on real
+ * callers who paused. The standard voice keeps USER_IDLE_TIMEOUT_SECONDS.
+ */
+export const S2S_USER_IDLE_TIMEOUT_SECONDS = 30;
 
 export type DefaultVoiceMode = "standard" | "speech_to_speech";
 
@@ -155,7 +166,7 @@ export interface ShopAssistantPayload {
  */
 export function buildShopAssistantPayload(config: BusinessConfig, publicBaseUrl: string, options: { voice?: string | undefined; speechToSpeech?: SpeechToSpeechSettings | undefined; existing?: Record<string, unknown> | null | undefined }): ShopAssistantPayload {
   const standard = buildTelnyxAssistantUpdate(config, publicBaseUrl, { voice: options.voice });
-  return assistantVoicePayload(standard, { tenantId: config.tenantId, speechToSpeech: options.speechToSpeech, existing: options.existing });
+  return assistantVoicePayload(standard, { tenantId: config.tenantId, speechToSpeech: options.speechToSpeech, existing: options.existing, speech: speechToSpeechPrompts(config) });
 }
 
 /**
@@ -163,12 +174,12 @@ export function buildShopAssistantPayload(config: BusinessConfig, publicBaseUrl:
  * voice and delegation. Standard is the payload as given, plus the text model and delegation off when `existing` (the
  * assistant now, or the template a new one copies its model from) is in speech-to-speech mode.
  */
-export function assistantVoicePayload(standard: Record<string, unknown>, options: { tenantId: string; speechToSpeech?: SpeechToSpeechSettings | undefined; existing?: Record<string, unknown> | null | undefined }): ShopAssistantPayload {
+export function assistantVoicePayload(standard: Record<string, unknown>, options: { tenantId: string; speechToSpeech?: SpeechToSpeechSettings | undefined; existing?: Record<string, unknown> | null | undefined; speech?: SpeechToSpeechPrompts | undefined }): ShopAssistantPayload {
   let mode = resolveVoiceMode(options.speechToSpeech, options.tenantId, options.existing);
   if (mode.kind === "speech_to_speech") {
     // A listed tenant over the limit throws inside speechToSpeechPayload; a default one falls back to standard.
-    if (voiceRequest(options.speechToSpeech, options.tenantId).strict || fitInstructions(String(standard.instructions ?? "")).fits) {
-      const { payload, cut } = speechToSpeechPayload(standard, mode);
+    if (voiceRequest(options.speechToSpeech, options.tenantId).strict || fitInstructions(options.speech?.instructions ?? String(standard.instructions ?? "")).fits) {
+      const { payload, cut } = speechToSpeechPayload(standard, mode, options.speech);
       return { mode: mode.kind, payload, cut, rollback: false };
     }
     mode = { kind: "standard", fallback: "instructions_too_long" };
@@ -198,24 +209,6 @@ export function isPayloadRejection(status: number | undefined): boolean {
   return status !== undefined && status >= 400 && status < 500 && ![401, 403, 408, 409, 429].includes(status);
 }
 
-/**
- * NVIDIA's model card says the speaking model takes ASCII instructions. Owners type curly quotes, dashes and accents
- * (an iPhone keyboard does it by default: "Mike\u2019s Plumbing"), so those are folded to plain characters and anything
- * else outside ASCII is dropped. Standard assistants keep the text as typed.
- */
-export function plainAscii(text: string): string {
-  return text
-    .replace(/[\u2018\u2019\u201A\u2032]/g, "'")
-    .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
-    .replace(/[\u2010-\u2015\u2212]/g, "-")
-    .replace(/\u2026/g, "...")
-    .replace(/[\u203A\u2192]/g, ">")
-    .replace(/[\u00A0\u2009\u202F]/g, " ")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^\x09\x0A\x0D\x20-\x7E]/g, "");
-}
-
 /** The instructions as the speaking model gets them: whole, or without the "HOW YOU SOUND" style section when over the limit. */
 function fitInstructions(text: string): { instructions: string; cut: string[]; fits: boolean } {
   let instructions = plainAscii(text);
@@ -239,25 +232,38 @@ export function speechToSpeechInstructionsFit(instructions: string): boolean {
 }
 
 /**
- * Today's payload with the speaking model, its paired voice and delegation to the backend text model. Instructions,
- * greeting, tools, webhooks, dynamic variables, telephony (recording, idle and time limits) and speech settings are
- * the same. Only if the instructions pass the documented limit is the "HOW YOU SOUND" style section cut (the
- * speaking model sets its own rhythm); identity, safety, emergency, booking and ending rules are never cut.
+ * Today's payload with the speaking model, its paired voice and delegation to the backend text model.
+ *
+ * A shop (`speech` given: s2s-prompt.ts) gets the voice's own short prompt, the business and tool rules as the
+ * backend's delegation instructions, post-conversation processing (the backend's last turn saves the intake from the
+ * whole transcript), an idle timeout the server's conductor stays inside, and ASCII greeting and variables. Tools,
+ * webhooks, recording, time limit and speech settings are the standard payload's.
+ *
+ * Without `speech` (the setup helper) the standard instructions are sent as before: folded to ASCII, and only if they
+ * pass the documented limit is the "HOW YOU SOUND" style section cut; identity, safety, emergency, booking and ending
+ * rules are never cut.
  */
-export function speechToSpeechPayload(standard: Record<string, unknown>, mode: Extract<VoiceMode, { kind: "speech_to_speech" }>): { payload: Record<string, unknown>; cut: string[] } {
-  const { instructions, cut, fits } = fitInstructions(String(standard.instructions ?? ""));
+export function speechToSpeechPayload(standard: Record<string, unknown>, mode: Extract<VoiceMode, { kind: "speech_to_speech" }>, speech?: SpeechToSpeechPrompts): { payload: Record<string, unknown>; cut: string[] } {
+  const { instructions, cut, fits } = fitInstructions(speech?.instructions ?? String(standard.instructions ?? ""));
   if (!fits) {
     throw new VoiceModeError(`Speech-to-speech instructions are ${instructions.length} characters, over the ${S2S_INSTRUCTION_LIMIT_CHARS} the model reads; shorten the shop's prices or answers`);
   }
   const voiceSettings = objectOf(standard.voice_settings);
+  const shop = speech ? {
+    greeting: typeof standard.greeting === "string" ? voiceAscii(standard.greeting) : standard.greeting,
+    dynamic_variables: asciiValues(objectOf(standard.dynamic_variables)),
+    telephony_settings: { ...objectOf(standard.telephony_settings), user_idle_timeout_secs: S2S_USER_IDLE_TIMEOUT_SECONDS },
+    post_conversation_settings: { enabled: true },
+  } : {};
   return {
     payload: {
       ...standard,
+      ...shop,
       instructions,
       model: mode.model,
       // The speaking model's own voice; voice_speed is a text-to-speech setting, so it is left out.
       voice_settings: { voice: mode.voice, ...(voiceSettings.tool_call_audio ? { tool_call_audio: voiceSettings.tool_call_audio } : {}) },
-      delegation_settings: { enabled: true, mode: "telnyx", model: mode.backendModel, speak_results: true, instructions: BACKEND_TOOL_REMINDER },
+      delegation_settings: { enabled: true, mode: "telnyx", model: mode.backendModel, speak_results: true, instructions: speech?.backendInstructions ?? BACKEND_TOOL_REMINDER },
       // The conversation event stream the conductor runs on. It only observes and adds notes: a stream that is down
       // never touches the call.
       ...(mode.eventStreamUrl ? { websocket_settings: { enabled: true, url: mode.eventStreamUrl } } : {}),
@@ -276,7 +282,14 @@ export function rollbackFields(existing: Record<string, unknown> | null | undefi
   if (!model) throw new VoiceModeError("The speech-to-speech assistant has no backend text model to roll back to");
   // The standard voice keeps its own idle and turn handling: the speech-to-speech conductor's stream goes off.
   const stream = objectOf(unwrap(existing).websocket_settings).enabled === true ? { websocket_settings: { enabled: false } } : {};
-  return { model, delegation_settings: { enabled: false }, ...stream };
+  // Post-conversation processing is the speech-to-speech shop's backstop save; the standard voice saves as it goes.
+  const after = objectOf(unwrap(existing).post_conversation_settings).enabled === true ? { post_conversation_settings: { enabled: false } } : {};
+  return { model, delegation_settings: { enabled: false }, ...stream, ...after };
+}
+
+/** Dynamic variables the voice reads (the greeting, the shop's name), as ASCII it can speak. Other values stay as they are. */
+function asciiValues(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, typeof value === "string" ? voiceAscii(value) : value]));
 }
 
 function unwrap(value: unknown): Record<string, unknown> {

@@ -8,7 +8,8 @@ import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import type { BusinessConfig, SubscriptionRecord } from "../src/domain/models.js";
 import { buildTelnyxAssistantUpdate } from "../src/voice/system-prompt.js";
-import { buildShopAssistantPayload, rollbackFields, S2S_INSTRUCTION_LIMIT_CHARS, speechToSpeechPayload, VoiceModeError, type SpeechToSpeechSettings } from "../src/voice/voice-mode.js";
+import { buildShopAssistantPayload, rollbackFields, S2S_INSTRUCTION_LIMIT_CHARS, S2S_USER_IDLE_TIMEOUT_SECONDS, speechToSpeechPayload, VoiceModeError, type SpeechToSpeechSettings } from "../src/voice/voice-mode.js";
+import { buildBackendInstructions, buildSpeechToSpeechPrompt } from "../src/voice/s2s-prompt.js";
 import { planAssistantPushes } from "../scripts/configure-telnyx.js";
 import { applyLabLine, createLabTenant, labShopConfig, LabRefusal, planLabLine, removeLabLine, type LabDeps } from "../scripts/voice-lab-line.js";
 
@@ -49,14 +50,22 @@ describe("opt-in speech-to-speech voice mode", () => {
     const payload = built.payload;
     expect(payload.model).toBe(S2S.model);
     expect(payload.voice_settings).toEqual({ voice: S2S.voice, tool_call_audio: (today.voice_settings as Record<string, unknown>).tool_call_audio });
-    // Tools run through delegation to the text model the shop already uses.
-    expect(payload.delegation_settings).toEqual({ enabled: true, mode: "telnyx", model: TEXT_MODEL, speak_results: true, instructions: BACKEND_TOOL_REMINDER });
+    // Tools run through delegation to the text model the shop already uses, with the business and tool rules as the
+    // backend's own instructions (voice/s2s-prompt.ts): the voice gets a short prompt of its own.
+    expect(payload.delegation_settings).toEqual({ enabled: true, mode: "telnyx", model: TEXT_MODEL, speak_results: true, instructions: buildBackendInstructions(config) });
+    expect(payload.instructions).toBe(buildSpeechToSpeechPrompt(config));
+    expect(payload.post_conversation_settings).toEqual({ enabled: true });
     expect(toolNames(payload)).toEqual(toolNames(today));
     expect(toolNames(payload)).toEqual(["get_approved_answer", "save_intake", "triage_call", "check_service_area", "check_availability", "book_slot", "request_human", "mark_spam_call", "transfer", "hangup"]);
-    for (const key of ["instructions", "greeting", "tools", "tool_ids", "dynamic_variables_webhook_url", "dynamic_variables_webhook_timeout_ms", "dynamic_variables", "telephony_settings", "transcription", "interruption_settings", "promote_to_main"]) {
+    for (const key of ["greeting", "tools", "tool_ids", "dynamic_variables_webhook_url", "dynamic_variables_webhook_timeout_ms", "dynamic_variables", "transcription", "interruption_settings", "promote_to_main"]) {
       expect(payload[key], key).toEqual(today[key]);
     }
+    // The server owns silence on a speech-to-speech call: Telnyx's idle hang-up waits 30 s, everything else is today's.
+    expect(payload.telephony_settings).toEqual({ ...(today.telephony_settings as Record<string, unknown>), user_idle_timeout_secs: S2S_USER_IDLE_TIMEOUT_SECONDS });
+    expect(S2S_USER_IDLE_TIMEOUT_SECONDS).toBe(30);
     expect(String(payload.instructions).length).toBeLessThan(S2S_INSTRUCTION_LIMIT_CHARS);
+    // The setup helper (no shop prompts) keeps the old reminder.
+    expect(BACKEND_TOOL_REMINDER).toContain("triage_call");
     // An env backend model wins over the shop's own.
     expect(buildShopAssistantPayload(config, BASE, { speechToSpeech: { ...S2S, backendModel: "synthetic/other-text" }, existing: standardAssistant }).payload.delegation_settings).toMatchObject({ model: "synthetic/other-text" });
     // Rerunning on an assistant already in speech-to-speech keeps its backend model.

@@ -1,4 +1,5 @@
 import { redactError, withTimeout } from "../application/retry.js";
+import type { SpeechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { assistantVoicePayload, isPayloadRejection, isSpeechToSpeechAssistant, standardVoicePayload, voiceRequest, type ShopAssistantPayload, type SpeechToSpeechSettings } from "../voice/voice-mode.js";
 
 /**
@@ -129,9 +130,10 @@ export class TelnyxProvisioner {
    * payload (fallback "provider_rejected"), and `onVoice` hears that build too. A tenant on the opt-in list keeps
    * the error.
    */
-  async createAssistant(input: { tenantId: string; businessName: string; assistantUpdate: Record<string, unknown>; speechToSpeech?: SpeechToSpeechSettings | undefined; onVoice?: ((voice: Omit<ShopAssistantPayload, "payload">) => void) | undefined }): Promise<string> {
+  async createAssistant(input: { tenantId: string; businessName: string; assistantUpdate: Record<string, unknown>; speechToSpeech?: SpeechToSpeechSettings | undefined; speech?: SpeechToSpeechPrompts | undefined; onVoice?: ((voice: Omit<ShopAssistantPayload, "payload">) => void) | undefined }): Promise<string> {
     const template = objectData(await this.request(`/ai/assistants/${encodeURIComponent(this.options.templateAssistantId)}`));
-    const options = { tenantId: input.tenantId, speechToSpeech: input.speechToSpeech, existing: template };
+    // `speech`: the shop's own speech-to-speech prompts (voice/s2s-prompt.ts), used when the shop is made speech-to-speech.
+    const options = { tenantId: input.tenantId, speechToSpeech: input.speechToSpeech, existing: template, speech: input.speech };
     const create = async ({ payload: built, ...voice }: ShopAssistantPayload, idempotencyKey: string): Promise<Record<string, unknown>> => {
       const inherited = Object.fromEntries(
         ["model", "voice_settings", "llm_api_key_ref", "enabled_features", "insight_settings", "privacy_settings"]

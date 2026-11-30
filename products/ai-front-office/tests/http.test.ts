@@ -208,7 +208,9 @@ describe("HTTP boundary", () => {
     expect(await handoff.json()).toMatchObject({ status: "handoff_queued" });
     const call = await store.getCallByProviderId("kept-number");
     expect(call?.fromNumber).toBe("+15555550110");
-    expect(call?.fields.callbackNumber).toBe("+15555550110");
+    // The caller ID stays the call's number (every alert and page falls back to it); the callback number is only one
+    // the caller confirmed, so the plan still asks for it.
+    expect(call?.fields.callbackNumber).toBeNull();
   });
 
   it("reads a null optional field as not given", async () => {

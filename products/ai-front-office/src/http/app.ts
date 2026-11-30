@@ -55,9 +55,10 @@ import type { OwnerSession } from "../security/owner-auth.js";
 import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, PASSWORDLESS_HASH, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
 import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, verifiedSignupEmail, type PendingSignup } from "./owner-sign-in.js";
 import { buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE } from "../voice/system-prompt.js";
-import { speechToSpeechInstructionsFit, speechToSpeechSettings } from "../voice/voice-mode.js";
+import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
+import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { isVoiceLabTenant } from "../application/voice-lab.js";
-import { FAILED_TOOL_STATUSES, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
+import { FAILED_TOOL_STATUSES, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, withNextQuestion, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
 import { callScreeningSetting, ensureCallEndCallback, ensureInboundCallScreening, NumberUnavailableError, TelnyxProvisioner } from "../adapters/telnyx-provisioning.js";
 import { AMD_ENDED_EVENT, FORWARDING_CHECK_SPEECH, forwardingCheckState, GREETING_ENDED_EVENT, SCREENING_DETECTED_EVENT, TelnyxForwardingClient } from "../adapters/telnyx-forwarding.js";
 import { SETUP_CALL_TIME_LIMIT_SECS, SETUP_CALLS_PER_DAY, SETUP_HELP_TOOL_NAMES, SETUP_HELP_TOOL_PREFIX, setupHelpState, setupSorrySpeech, TelnyxSetupCaller, type SetupCallFacts, type SetupHelpToolName, type SetupTestSummary } from "../adapters/telnyx-setup-call.js";
@@ -687,7 +688,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     void handle(request, response).catch((error: unknown) => {
       const requestId = response.getHeader("x-request-id") ?? request.headers["x-request-id"] ?? "unassigned";
       const tool = request.method === "POST" ? toolForPath(new URL(request.url ?? "/", "http://localhost").pathname) : null;
-      if (tool) return answerToolError(tool, error, response, String(requestId), request);
+      if (tool) {
+        void answerToolError(tool, error, response, String(requestId), request).catch(() => { if (!response.headersSent) sendJson(response, 200, toolFailure(tool)); });
+        return;
+      }
       const status = error instanceof HttpError ? error.status : error instanceof z.ZodError ? 400 : 500;
       const message = error instanceof HttpError || error instanceof z.ZodError ? error.message : "Internal server error";
       log({ level: status >= 500 ? "error" : "warn", event: "request_failed", requestId, status, error: safeError(error) });
@@ -708,7 +712,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * is logged here only. Error text (validation messages can quote the caller) never reaches the model.
    * The failure is also kept on the call's own record (recordToolFailure), after the answer has gone out.
    */
-  function answerToolError(tool: VoiceToolName, error: unknown, response: ServerResponse, requestId: string, request: IncomingMessage): void {
+  async function answerToolError(tool: VoiceToolName, error: unknown, response: ServerResponse, requestId: string, request: IncomingMessage): Promise<void> {
     let reason: string;
     if (error instanceof ToolLimitError) {
       log({ level: "warn", event: "tool_call_limited", requestId, tool, reason: error.reason });
@@ -719,9 +723,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (status >= 500) telemetry.captureException(error, { route: `tool:${tool}`, method: "POST", status, requestId });
       reason = `http_${status}`;
     }
-    if (response.headersSent) response.end();
-    else sendJson(response, 200, error instanceof ToolLimitError ? toolLimitReached(tool) : toolFailure(tool));
     const callId = signedToolCalls.get(request);
+    if (response.headersSent) response.end();
+    else {
+      // The say line ends with the plan's next question when the call is known (looked up briefly: the answer must
+      // beat the provider's 5 s webhook timeout), never on a bare acknowledgement.
+      const fixed = error instanceof ToolLimitError ? toolLimitReached(tool) : toolFailure(tool);
+      const next = callId ? await withinMs(service.nextQuestionForCall(callId), TOOL_NEXT_QUESTION_MS) : undefined;
+      const answer = withNextQuestion(fixed, next);
+      sendJson(response, 200, callId && await withinMs(speaksAscii(callId), TOOL_NEXT_QUESTION_MS) ? asciiForVoice(answer) : answer);
+    }
     if (callId) void recordToolFailure(tool, callId, reason);
   }
 
@@ -1337,7 +1348,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const context: ToolRequest = { name: tool, rawBody, callId, signal };
     const result = await toolResult(url.pathname, context);
     signal.throwIfAborted();
-    if (!response.headersSent) sendJson(response, 200, result);
+    // A speech-to-speech shop's voice reads ASCII only: owner answers, prices, say lines and questions are folded.
+    const ascii = await speaksAscii(callId);
+    if (!response.headersSent) sendJson(response, 200, ascii ? asciiForVoice(result) : result);
   }
 
   async function toolResult(pathname: string, tool: ToolRequest): Promise<unknown> {
@@ -1351,7 +1364,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (off) return off;
       const answer = approvedAnswer(await dependencies.store.getConfig(tenantId), input.kind, input.key);
       await service.recordAnswerLookup({ tenantId, providerCallId: input.provider_call_id, kind: input.kind, approved: answer.status === "approved" });
-      return { ...answer, wrap_up: await service.wrapUp(input.provider_call_id) };
+      // Back to the plan after the answer: its next question rides along.
+      const next = await service.nextQuestionForCall(input.provider_call_id);
+      return { ...answer, wrap_up: await service.wrapUp(input.provider_call_id), ...(next ? { next_question: next } : {}) };
     }
     if (pathname === "/tools/check-service-area") return handleServiceArea(tool);
     if (pathname === "/tools/check-availability") return handleAvailability(tool);
@@ -1379,7 +1394,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const step = switchedOffStep(await dependencies.store.getConfig(tenantId), tool, kind);
     if (!step) return null;
     log({ level: "warn", event: "tool_switched_off", tenantId, tool, step });
-    return { ...toolSwitchedOff(step), wrap_up: await service.wrapUp(providerCallId) };
+    return { ...withNextQuestion(toolSwitchedOff(step), await service.nextQuestionForCall(providerCallId)), wrap_up: await service.wrapUp(providerCallId) };
   }
 
   /**
@@ -2304,18 +2319,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const updated = configFromForm(current, form, "owner", dependencies.clock.now());
     if (!dependencies.env.DIRECT_BOOKING_BETA) updated.bookingMode = "confirm";
     if (!dependencies.env.WARM_TRANSFER_BETA) updated.warmTransferEnabled = false;
-    // Before anything is written. The speaking voice reads about 10,000 characters of instructions
-    // (S2S_INSTRUCTION_LIMIT_CHARS). Only a save that changes "What Otto does on a call" (a switch or a question)
-    // is ever refused for that, and only when all of this holds: the shop really is on the speaking voice, its
-    // instructions fit today, and they would not fit after. The refusal names what to shorten. Every other save
-    // goes as it always has (past the limit, the shop falls back to the standard voice by itself).
+    // Before anything is written. The speaking voice reads its own short prompt (voice/s2s-prompt.ts: the steps and
+    // a few rules; prices and answers go to its backend), which stays inside S2S_INSTRUCTION_LIMIT_CHARS for any shop
+    // (tests/s2s-prompt.test.ts), so this refusal is a backstop that should never fire. Only a save that changes
+    // "What Otto does on a call" (a switch or a question) could be refused, and only when the shop really is on the
+    // speaking voice and its prompt fits today but would not after. Every other save goes as it always has.
     const savedSteps = normalizeCallSteps(current.callSteps);
     const newSteps = normalizeCallSteps(updated.callSteps);
     const newQuestions = normalizeCustomQuestions(updated.customQuestions);
     const callStepsChanged = CALL_STEP_KEYS.some((key) => savedSteps[key] !== newSteps[key])
       || normalizeCustomQuestions(current.customQuestions).join("\n") !== newQuestions.join("\n");
     if (callStepsChanged
-      && speechToSpeechInstructionsFit(buildVoiceSystemPrompt(current)) && !speechToSpeechInstructionsFit(buildVoiceSystemPrompt(updated))
+      && speechToSpeechInstructionsFit(buildSpeechToSpeechPrompt(current)) && !speechToSpeechInstructionsFit(buildSpeechToSpeechPrompt(updated))
       && await resolvesToSpeechToSpeech(dependencies.store, dependencies.env, account.tenantId, dependencies.fetcher)) {
       throw new HttpError(400, newQuestions.length > 0 ? TOO_MUCH_FOR_A_CALL : TOO_MUCH_WITHOUT_QUESTIONS);
     }
@@ -3165,7 +3180,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           assistantId = await dependencies.store.getIntegrationSecret(account.tenantId, "telnyx", "provisioned_assistant_id");
           if (!assistantId) {
             assistantId = await provisioner.createAssistant({
-              tenantId: account.tenantId, businessName: config.businessName, assistantUpdate: buildTelnyxAssistantUpdate(config, dependencies.env.PUBLIC_BASE_URL, { voice: dependencies.env.TELNYX_VOICE }), speechToSpeech: speechToSpeechSettings(dependencies.env),
+              tenantId: account.tenantId, businessName: config.businessName, assistantUpdate: buildTelnyxAssistantUpdate(config, dependencies.env.PUBLIC_BASE_URL, { voice: dependencies.env.TELNYX_VOICE }), speechToSpeech: speechToSpeechSettings(dependencies.env), speech: speechToSpeechPrompts(config),
               // Which voice the new shop got: a shop the default can't make speech-to-speech is standard, with the reason
               // (heard a second time, with what Telnyx answered, when it refuses the speech-to-speech assistant).
               onVoice: (voice) => { if (voice.mode !== "standard" || voice.fallback || voice.rollback) log({ level: voice.fallback ? "warn" : "info", event: "assistant_voice_mode", tenantId: account.tenantId, mode: voice.mode, fallback: voice.fallback ?? null, rollback: voice.rollback, cut: voice.cut, ...(voice.providerError ? { providerError: voice.providerError } : {}) }); },
@@ -4579,12 +4594,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         consentState: config.recordingDisclosure.trim() ? "disclosed" : "unknown",
       });
       const localContext = formatLocalCallContext(dependencies.clock.now(), config.timezone);
+      // The speech-to-speech voice speaks the greeting as written and reads ASCII only (voiceAscii).
+      const spoken = isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId) ? voiceAscii : (text: string) => text;
       return sendJson(response, 200, {
         dynamic_variables: {
           tenant_id: config.tenantId,
-          business_name: config.businessName,
+          business_name: spoken(config.businessName),
           call_direction: "inbound",
-          opening_greeting: buildTelnyxGreeting(config),
+          opening_greeting: spoken(buildTelnyxGreeting(config)),
           caller_phone: initialization.data.payload.telnyx_end_user_target ?? "unknown",
           current_local_date: localContext.date,
           current_local_time: localContext.time,
@@ -5150,6 +5167,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!limiter.allow(`provider:${callId}:${route}`, 240, 60_000)) throw new HttpError(429, "Too many authenticated provider requests");
   }
 
+  /** True when the call's shop is on the speech-to-speech voice (TELNYX_VOICE_MODE and the tenant lists). */
+  async function speaksAscii(providerCallId: string): Promise<boolean> {
+    const settings = speechToSpeechSettings(dependencies.env);
+    if (settings.defaultMode !== "speech_to_speech" && settings.tenantIds.length === 0) return false;
+    const call = await dependencies.store.getCallByProviderId(providerCallId).catch(() => null);
+    return Boolean(call && isSpeechToSpeechTenant(settings, call.tenantId));
+  }
+
   async function tenantForCall(providerCallId: string): Promise<string> {
     const call = await dependencies.store.getCallByProviderId(providerCallId);
     if (!call && dependencies.env.DEMO_MODE) return dependencies.env.DEFAULT_TENANT_ID;
@@ -5200,6 +5225,27 @@ const OWNER_SETUP_STUCK = "We couldn’t finish setting up your line. We’ve be
 
 function toolForPath(pathname: string): VoiceToolName | null {
   return pathname.startsWith("/tools/") ? TOOL_ROUTES[pathname.slice(7)] ?? null : null;
+}
+
+/** How long a failed tool's answer waits for the call's next question (or its voice mode) before it goes without. */
+const TOOL_NEXT_QUESTION_MS = 400;
+
+/** The promise's value, or undefined if it fails or takes longer than `ms`. */
+async function withinMs<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise.catch(() => undefined), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Every text in a tool's answer as the speech-to-speech voice can read it (voiceAscii: "$89" -> "89 dollars"). */
+export function asciiForVoice<T>(value: T): T {
+  if (typeof value === "string") return voiceAscii(value) as T;
+  if (Array.isArray(value)) return value.map((item) => asciiForVoice(item)) as T;
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, asciiForVoice(item)])) as T;
+  return value;
 }
 
 /** Null, or the words "null" / "undefined" as text: how a model or the provider writes a field it has nothing for. */
