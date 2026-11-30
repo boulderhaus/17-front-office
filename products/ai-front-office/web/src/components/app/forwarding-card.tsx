@@ -213,7 +213,8 @@ export function ForwardingCard({ dashboard, footer, onStage }: { dashboard: ApiD
   const asking = !editing && !business.number && Boolean(business.suggested)
   const startTest = () => void post("check", "/api/app/line/check")
   const cancelTest = () => void post("check", "/api/app/line/check/cancel")
-  const testLabel = status === "idle" ? "Test it" : "Test again"
+  // After a change the old pass was for another choice: this is the first test of the new one.
+  const testLabel = status === "idle" || (status === "passed" && Boolean(business.update)) ? "Test it" : "Test again"
   const fixOffer = plan ? showFix(status, plan) : false
   const changeButton = (label: string, inline = false) => <button type="button" aria-label="Change your business number" className={cn(inline && "-my-2.5 align-middle", "inline-flex min-h-11 min-w-11 items-center font-semibold whitespace-nowrap text-brand-ink underline underline-offset-4 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-brand-ink focus-visible:outline-none")} onClick={() => setEditing(true)}>{label}</button>
   // In a title line: still a 44px target, without making the line taller.

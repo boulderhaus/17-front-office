@@ -74,18 +74,20 @@ export function pendingWords(rows: WordRow[], clipTerms: string[] = []): string[
     .filter((term) => !seen.has(wordKey(term)) && Boolean(seen.add(wordKey(term))))
 }
 
-export function readPendingWords(storage: Pick<Storage, "getItem"> | null | undefined): string[] {
+/** Kept per shop: another account signed in on the same tab never sees these words. */
+export function readPendingWords(storage: Pick<Storage, "getItem"> | null | undefined, shop: string): string[] {
   try {
-    const value: unknown = JSON.parse(storage?.getItem(WORDS_PENDING_KEY) ?? "[]")
+    const stored = JSON.parse(storage?.getItem(WORDS_PENDING_KEY) ?? "null") as { shop?: unknown; terms?: unknown } | null
+    const value = stored && stored.shop === shop ? stored.terms : null
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 120).slice(0, 100) : []
   } catch {
     return []
   }
 }
 
-export function writePendingWords(storage: Pick<Storage, "setItem" | "removeItem"> | null | undefined, terms: string[]): void {
+export function writePendingWords(storage: Pick<Storage, "setItem" | "removeItem"> | null | undefined, terms: string[], shop: string): void {
   try {
-    if (terms.length) storage?.setItem(WORDS_PENDING_KEY, JSON.stringify(terms))
+    if (terms.length) storage?.setItem(WORDS_PENDING_KEY, JSON.stringify({ shop, terms }))
     else storage?.removeItem(WORDS_PENDING_KEY)
   } catch {
     // Storage blocked: the row still shows its message for this visit.

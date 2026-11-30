@@ -44,18 +44,20 @@ export interface SayItProps {
   /** The server saved this clip (and maybe its "sounds like"): show it as saved. local is the list with what was heard. */
   onSaid: (result: SaidResult, local: string) => void
   onUnsaid: (term: string) => void
+  /** The shop these words belong to: words still waiting on how they sound are kept on this phone per shop. */
+  shop: string
 }
 
 /**
  * Settings > Names and words (walk 11-26, SET-05): the owner says the word, we keep it and turn it into the
  * "sounds like" text Otto reads (Otto's voice can't play a clip). The typed "sounds like" stays as the fallback.
  */
-export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid }: SayItProps) {
+export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid, shop }: SayItProps) {
   const clipTerms = clips.map((clip) => clip.term)
   // Words still waiting on how they sound come back too (kept on this phone), each saying what it needs.
-  const [rows, setRows] = useState<WordRow[]>(() => withOneRow(rowsFrom(text, [...clipTerms, ...readPendingWords(sessionStore())])))
+  const [rows, setRows] = useState<WordRow[]>(() => withOneRow(rowsFrom(text, [...clipTerms, ...readPendingWords(sessionStore(), shop)])))
   const pending = pendingWords(rows, clipTerms)
-  useEffect(() => { writePendingWords(sessionStore(), pending) }, [pending.join("\n")]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { writePendingWords(sessionStore(), pending, shop) }, [pending.join("\n"), shop]) // eslint-disable-line react-hooks/exhaustive-deps
   // The rows as they are now, for answers that arrive later (a clip saving, a recording removed).
   const latest = useRef(rows)
   latest.current = rows

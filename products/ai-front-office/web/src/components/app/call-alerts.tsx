@@ -152,13 +152,15 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
       const worker = registration ? await currentWorker(registration).catch(() => null) : null
       const known = worker ? await askWorker(worker, "state").catch(() => null) : null
       const endpoint = known?.subscription?.endpoint ?? rememberedEndpoint(localStore())
+      // Nothing answered and nothing remembered: this phone may still be subscribed, so never say it's off.
+      if (!known && !endpoint) throw new SlowCheck("quiet")
       if (endpoint) await api("/api/app/push/unsubscribe", { method: "POST", body: { endpoint } })
       if (worker && known?.subscription) await askWorker(worker, "unsubscribe").catch(() => undefined)
       rememberEndpoint(localStore(), null)
       setState("off")
       toast.success(`Alerts are off for this ${deviceWord()}.`)
-    } catch {
-      toast.error("That didn’t work. Please try again.")
+    } catch (error) {
+      toast.error(error instanceof SlowCheck ? "This phone didn’t answer. Close Call Otto, open it again and try once more." : "That didn’t work. Please try again.")
     } finally {
       setBusy(false)
     }

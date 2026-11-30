@@ -61,8 +61,10 @@ export function CallPage() {
     : call.emergency?.emergency ? { tone: "danger" as const, label: "Urgent" }
     : spam ? { tone: "neutral" as const, label: "Likely spam" }
     : urgency(task ?? undefined, call)
-  const when = booking?.requestedStart ?? call.fields.requestedStart
-  const bookedFor = booking?.requestedStart ? booking.status === "confirmed" : call.outcome === "booked"
+  // A job the owner marked Booked shows the time they set (Change time moves it), never an older booking's time.
+  const ownerBooked = task?.status === "completed" && task.ownerOutcome === "booked"
+  const when = ownerBooked ? call.fields.requestedStart : booking?.requestedStart ?? call.fields.requestedStart
+  const bookedFor = ownerBooked ? true : booking?.requestedStart ? booking.status === "confirmed" : call.outcome === "booked"
   const facts: Array<[string, string]> = [
     phoneFact(call),
     ...addressFact(call, dashboard?.shop.asksAddress),

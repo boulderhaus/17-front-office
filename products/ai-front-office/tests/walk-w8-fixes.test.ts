@@ -85,6 +85,11 @@ describe("1. the phone-alerts card can't freeze the page (walk 11-30)", () => {
     await expect(currentWorker({ active: null, installing: null, waiting: null }, 20)).rejects.toBeInstanceOf(SlowCheck);
   });
 
+  it("never says alerts are off when the worker is quiet and no address was remembered", () => {
+    const card = web("components/app/call-alerts.tsx");
+    expect(card).toContain('if (!known && !endpoint) throw new SlowCheck("quiet")');
+  });
+
   it("remembers this phone's push address so alerts can be turned off even when the worker is quiet", () => {
     const storage = memory();
     expect(rememberedEndpoint(storage)).toBeNull();
@@ -119,20 +124,22 @@ describe("2. How calls are answered: one save model, and unsaved edits survive a
     expect(applyDraft({ serviceState: "active" }, draft)).toEqual({ serviceState: "active" });
     expect(applyDraft(saved, { changes: { recordingNotice: "yes" }, from: { recordingNotice: false } })).toEqual(saved);
     const storage = memory();
-    writeDraft(storage, draft);
-    expect(readDraft(storage)).toEqual(draft);
-    writeDraft(storage, null);
-    expect(readDraft(storage)).toBeNull();
+    writeDraft(storage, draft, "shop_a");
+    expect(readDraft(storage, "shop_a")).toEqual(draft);
+    // Another account signed in on the same tab never gets this shop's draft.
+    expect(readDraft(storage, "shop_b")).toBeNull();
+    writeDraft(storage, null, "shop_a");
+    expect(readDraft(storage, "shop_a")).toBeNull();
     storage.setItem("otto.settings.draft", "{not json");
-    expect(readDraft(storage)).toBeNull();
-    storage.setItem("otto.settings.draft", JSON.stringify({ changes: { a: 1 }, from: {} }));
-    expect(readDraft(storage)).toBeNull();
+    expect(readDraft(storage, "shop_a")).toBeNull();
+    storage.setItem("otto.settings.draft", JSON.stringify({ shop: "shop_a", changes: { a: 1 }, from: {} }));
+    expect(readDraft(storage, "shop_a")).toBeNull();
   });
 
   it("the settings area restores the draft on first load and still asks before leaving", () => {
     const area = web("pages/settings.tsx");
-    expect(area).toContain("applyDraft(settings.data.values, readDraft(sessionStore()))");
-    expect(area).toContain("writeDraft(sessionStore(), draftOf(values, settings.data.values))");
+    expect(area).toContain("applyDraft(settings.data.values, readDraft(sessionStore(), settings.data.shopId))");
+    expect(area).toContain("writeDraft(sessionStore(), draftOf(values, settings.data.values), settings.data.shopId)");
     expect(area).toContain('window.addEventListener("beforeunload", hold)');
     expect(area).toContain("useBlocker(({ nextLocation }) => dirty && leavesSettings(nextLocation))");
   });
@@ -290,14 +297,16 @@ describe("8, 12, 13. pricing and plain words", () => {
     const rows = [{ id: "1", term: "Myakka", soundsLike: "my-AK-ka" }, { id: "2", term: "Osprey", soundsLike: "" }, { id: "3", term: "Nokomis", soundsLike: " " }, { id: "4", term: "osprey", soundsLike: "" }, { id: "5", term: "", soundsLike: "" }];
     expect(pendingWords(rows, ["Nokomis"])).toEqual(["Osprey"]);
     const storage = memory();
-    writePendingWords(storage, ["Osprey"]);
-    expect(readPendingWords(storage)).toEqual(["Osprey"]);
+    writePendingWords(storage, ["Osprey"], "shop_a");
+    expect(readPendingWords(storage, "shop_a")).toEqual(["Osprey"]);
+    // Another account signed in on the same tab never sees them.
+    expect(readPendingWords(storage, "shop_b")).toEqual([]);
     // Back on the page: the word has its row again, still waiting on how it sounds.
-    expect(rowsFrom("Myakka: my-AK-ka", readPendingWords(storage)).map((row) => [row.term, row.soundsLike])).toEqual([["Myakka", "my-AK-ka"], ["Osprey", ""]]);
-    writePendingWords(storage, []);
-    expect(readPendingWords(storage)).toEqual([]);
+    expect(rowsFrom("Myakka: my-AK-ka", readPendingWords(storage, "shop_a")).map((row) => [row.term, row.soundsLike])).toEqual([["Myakka", "my-AK-ka"], ["Osprey", ""]]);
+    writePendingWords(storage, [], "shop_a");
+    expect(readPendingWords(storage, "shop_a")).toEqual([]);
     storage.setItem("otto.words.pending", "nope");
-    expect(readPendingWords(storage)).toEqual([]);
+    expect(readPendingWords(storage, "shop_a")).toEqual([]);
     expect(WORD_NEEDS_SOUND).toBe("Not saved yet. Type how it sounds, or tap Record.");
     expect(web("components/app/say-it.tsx")).toContain("{WORD_NEEDS_SOUND}");
   });

@@ -120,12 +120,12 @@ export function SettingsArea() {
     // First load after a reload: unsaved edits from before it come back, with the Save bar (see settings-draft).
     const first = !loaded.current
     loaded.current = true
-    setValues(first ? applyDraft(settings.data.values, readDraft(sessionStore())) : settings.data.values)
+    setValues(first ? applyDraft(settings.data.values, readDraft(sessionStore(), settings.data.shopId)) : settings.data.values)
   }, [settings.data?.values]) // eslint-disable-line react-hooks/exhaustive-deps
   // Every unsaved edit is kept for a reload; saving or discarding clears it.
   useEffect(() => {
     if (!settings.data || !values) return
-    writeDraft(sessionStore(), draftOf(values, settings.data.values))
+    writeDraft(sessionStore(), draftOf(values, settings.data.values), settings.data.shopId)
   }, [values, settings.data])
   const section = SECTIONS.find((item) => item.id === sectionId) ?? null
 

@@ -210,7 +210,7 @@ function NamesAndWordsField() {
   const { text, set, settings, markSaved, patchSettings } = useSettings()
   const clips = settings.wordClips ?? []
   return (
-    <NamesAndWords text={text("pronunciations")} onText={(value) => set("pronunciations", value)} clips={clips}
+    <NamesAndWords shop={settings.shopId} text={text("pronunciations")} onText={(value) => set("pronunciations", value)} clips={clips}
       onSaid={(result, local) => {
         const clip = { term: result.term, heard: result.heard, savedAt: result.savedAt }
         const withClip = (current: ApiSettings) => ({ ...current, wordClips: [...(current.wordClips ?? []).filter((item) => wordKey(item.term) !== wordKey(result.term)), clip] })
