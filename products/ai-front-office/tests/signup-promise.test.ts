@@ -6,6 +6,7 @@ describe("signup screen 1 says why to keep going", () => {
     const start = renderOwnerSignup();
     expect(start).toContain('<aside class="whyotto">');
     expect(start).toContain("Every missed call is a job someone else gets.");
+    expect(start).toContain('<p class="whyhead">');
     expect(start).toContain("One booked job a month can cover Otto.");
     expect((start.match(/class="tick"/g) ?? []).length).toBe(3);
     expect(start.indexOf("whyotto\">")).toBeLessThan(start.indexOf("publicform signupstart"));
