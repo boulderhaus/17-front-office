@@ -4,7 +4,7 @@ import { asTelnyxConversationEnded, parseTelnyxEnvelope, toTelnyxCallSummary } f
 import { conversationItem, handleConversation } from "../src/adapters/telnyx-conversation-events.js";
 import { CallConductor, CLOSING_MS, HANGUP_AFTER_GOODBYE_MS, STALL_AFTER_RESULT_MS, STALL_MS, type ConductorMessenger, type Scheduler } from "../src/application/call-conductor.js";
 import { CallService } from "../src/application/call-service.js";
-import { buildCallPlan, CallPlanTracker, callerIsDone, CLOSING_LINE, isServerNote, serverNote, stepAskedBy, stepsReportedBy } from "../src/domain/call-plan.js";
+import { buildCallPlan, CALLER_GOODBYE_CUE, CallPlanTracker, callerIsDone, CLOSING_LINE, isServerNote, serverNote, stepAskedBy, stepsReportedBy } from "../src/domain/call-plan.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { conversationEventsToken, conversationEventsUrl } from "../src/voice/conversation-events-url.js";
 import { buildShopAssistantPayload, rollbackFields, speechToSpeechSettings } from "../src/voice/voice-mode.js";
@@ -154,7 +154,8 @@ describe("call conductor", () => {
     await say("user", "No, that's all.");
     // The goodbye is asked for at once; the hang-up follows if the caller stays on the line.
     expect(conductor.phase).toBe("goodbye");
-    expect(messenger.last("caller")!.content).toContain(CLOSING_LINE);
+    expect(messenger.last("caller")!.content).toBe(CALLER_GOODBYE_CUE);
+    expect(isServerNote(CALLER_GOODBYE_CUE)).toBe(true);
     await scheduler.advance(HANGUP_AFTER_GOODBYE_MS - 1);
     expect(messenger.last("hangup")).toBeUndefined();
     await scheduler.advance(1);
@@ -172,7 +173,7 @@ describe("call conductor", () => {
     expect(notes).toHaveLength(2);
     expect(notes[1]!.content).toContain("Are you still there?");
     await scheduler.advance(STALL_MS);
-    expect(messenger.last("caller")!.content).toContain("I'll let you go");
+    expect(messenger.last("caller")!.content).toBe(CALLER_GOODBYE_CUE);
     await scheduler.advance(HANGUP_AFTER_GOODBYE_MS);
     expect(messenger.last("hangup")).toBeDefined();
   });

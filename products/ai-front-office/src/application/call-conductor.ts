@@ -1,6 +1,6 @@
 import type { BusinessConfig, CallRecord, ToolEvent } from "../domain/models.js";
 import { askedQuestions } from "../domain/call-steps.js";
-import { CallPlanTracker, closingNote, IDLE_CLOSING_LINE, isServerNote, saysGoodbye, serverNote, stallNote, steeringNote, type PlanStep } from "../domain/call-plan.js";
+import { CALLER_GOODBYE_CUE, CallPlanTracker, isServerNote, saysGoodbye, serverNote, stallNote, steeringNote, type PlanStep } from "../domain/call-plan.js";
 import { redactError } from "./retry.js";
 
 /**
@@ -54,10 +54,10 @@ export const STALL_AFTER_RESULT_MS = 12_000;
 /** After the caller said they have nothing else: time for the voice's own goodbye before the server asks for it. */
 export const CLOSING_MS = 7_000;
 /**
- * After the server asked for the goodbye: the call is ended if the caller is still on the line. The voice answers
- * a caller-role note 5 to 9 s later (lab calls), so this leaves it time to say the line.
+ * After the server's goodbye cue: the call is ended if the caller is still on the line. The voice answers a
+ * caller-role message 2 to 9 s later (lab calls), so this leaves it time to say goodbye.
  */
-export const HANGUP_AFTER_GOODBYE_MS = 14_000;
+export const HANGUP_AFTER_GOODBYE_MS = 11_000;
 /** After the voice's own goodbye reached the stream (the caller spoke over or after it). */
 export const HANGUP_AFTER_HEARD_GOODBYE_MS = 4_000;
 /** Server notes in a row with no word from the caller before the call is closed. */
@@ -160,7 +160,7 @@ export class CallConductor {
         this.#phase = "goodbye";
         this.#goodbyeSaid = true;
         this.#nudges += 1;
-        void this.#send("nudge", { step: "goodbye", why: "caller_done" }, () => this.input.messenger.addCallerNote(this.input.callControlId, serverNote(closingNote(this.tracker.closingLine())), this.#commandId("nudge")));
+        void this.#send("nudge", { step: "goodbye", why: "caller_done" }, () => this.input.messenger.addCallerNote(this.input.callControlId, CALLER_GOODBYE_CUE, this.#commandId("nudge")));
         this.#arm(HANGUP_AFTER_GOODBYE_MS, "after_goodbye");
         return;
       }
@@ -227,11 +227,10 @@ export class CallConductor {
     const phase = this.#phase as Phase;
     if (phase === "passive" || phase === "ended" || phase === "goodbye" || this.#toolsInFlight > 0 || this.#timer !== null) return;
     if (this.#phase === "closing" || this.#silentNudges >= MAX_SILENT_NUDGES) {
-      const line = this.#phase === "closing" ? this.tracker.closingLine() : IDLE_CLOSING_LINE;
       this.#phase = "goodbye";
       this.#goodbyeSaid = true;
       this.#nudges += 1;
-      await this.#send("nudge", { step: "goodbye", why }, () => this.input.messenger.addCallerNote(this.input.callControlId, serverNote(closingNote(line)), this.#commandId("nudge")));
+      await this.#send("nudge", { step: "goodbye", why }, () => this.input.messenger.addCallerNote(this.input.callControlId, CALLER_GOODBYE_CUE, this.#commandId("nudge")));
       this.#arm(HANGUP_AFTER_GOODBYE_MS, "after_goodbye");
       return;
     }
