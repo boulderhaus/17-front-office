@@ -1644,8 +1644,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         }), 5_000).catch(() => undefined);
       }
       for (const key of ["refresh_token", GOOGLE_ACCOUNT_KEY, GOOGLE_REVOKED_KEY]) await dependencies.store.deleteIntegrationSecret(account.tenantId, "google", key);
+      // The operator's own shop can run on a calendar set on the server (GOOGLE_REFRESH_TOKEN): never claim it's off.
+      if (await isGoogleConnected(dependencies.env, dependencies.store, account.tenantId)) throw new HttpError(409, "This calendar is set up on our side. Email us to disconnect it.");
       log({ level: "info", event: "owner_google_disconnected", tenantId: account.tenantId });
-      return sendJson(response, 200, { googleConnected: await isGoogleConnected(dependencies.env, dependencies.store, account.tenantId) });
+      return sendJson(response, 200, { googleConnected: false });
     }
     if (method === "POST" && url.pathname === "/api/app/alerts/urgent-calls") {
       if (!owner) throw new HttpError(403, "Only the owner can change emergency calls");
