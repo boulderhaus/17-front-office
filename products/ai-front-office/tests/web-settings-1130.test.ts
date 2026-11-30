@@ -101,8 +101,8 @@ describe("Alerts: the Home Screen is only for phone notifications (walk 11-30)",
   it("says texts and emails need nothing, and the iPhone step is only for notifications", () => {
     const card = source("components/app/call-alerts.tsx");
     expect(card).toContain("Optional. Texts and emails don’t need it.");
-    expect(card).toContain("For notifications, add Call Otto to your Home Screen");
-    expect(card).toContain("Only for these notifications: iPhones show them only from a Home Screen app.");
+    expect(card).toContain("For alerts on this phone, add Call Otto to your Home Screen");
+    expect(card).toContain("Only for these alerts: iPhones show them only from a Home Screen app.");
     expect(card).toContain("Needs iOS 16.4 or newer.");
     expect(card).not.toContain("First, add Call Otto to your Home Screen");
   });

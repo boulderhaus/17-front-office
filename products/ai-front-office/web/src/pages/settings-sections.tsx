@@ -20,11 +20,11 @@ import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
 import { ringChoicesWith, VERIZON_RING_LINE } from "@/lib/dial"
 import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
-import { emergencyChoicesFor, joinEmergencies, joinServices, otherServicesProblem, splitEmergencies, splitServices, type Picks } from "@/lib/settings-picks"
+import { alertPercents, emergencyChoicesFor, joinEmergencies, joinServices, otherServicesProblem, splitEmergencies, splitServices, type Picks } from "@/lib/settings-picks"
 import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVACY, SMS_CONSENT_TERMS } from "@/lib/sms-consent"
 import { forwardingOn } from "@/lib/line-status"
 import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
-import { callFlow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
+import { callFlow, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
@@ -38,9 +38,7 @@ const fieldClass = "h-12 bg-card"
 const areaClass = "bg-card"
 /** Card actions: full width on a phone; on a computer every button in a card is the same width, left-aligned. */
 const actionClass = "w-full sm:w-60"
-// The server accepts any whole percent from 50 to 95; 75 (the default) and 90 are the easy picks.
-const EASY_ALERT_PERCENTS = [75, 90]
-const OTHER_ALERT_PERCENTS = [50, 55, 60, 65, 70, 80, 85, 95]
+// The server accepts any whole percent from 50 to 95 (75 is the default): see alertPercents in lib/settings-picks.
 const unique = (list: number[]) => list.filter((value, index, all) => all.indexOf(value) === index).sort((left, right) => left - right)
 
 /**
@@ -212,7 +210,7 @@ function NamesAndWordsField() {
   const { text, set, settings, markSaved, patchSettings } = useSettings()
   const clips = settings.wordClips ?? []
   return (
-    <NamesAndWords text={text("pronunciations")} onText={(value) => set("pronunciations", value)} clips={clips}
+    <NamesAndWords shop={settings.shopId} text={text("pronunciations")} onText={(value) => set("pronunciations", value)} clips={clips}
       onSaid={(result, local) => {
         const clip = { term: result.term, heard: result.heard, savedAt: result.savedAt }
         const withClip = (current: ApiSettings) => ({ ...current, wordClips: [...(current.wordClips ?? []).filter((item) => wordKey(item.term) !== wordKey(result.term)), clip] })
@@ -321,11 +319,11 @@ export function AnsweringSection() {
 /**
  * What Otto does on a call, drawn as the call itself (walk 11-30: "make it visually look like a call flow coming
  * through"): every step in call order on one line, from pickup to your alert. Each step the owner can switch off
- * has its switch; a step switched off shows as skipped. The switches save with the page's Save button, as before;
- * the questions save on their own.
+ * has its switch; a step switched off shows as skipped. Each switch saves at once with its own "Saved", like the
+ * questions (walk 11-30: two save models on one page, and a switch lost on reload). Nothing here waits on Save.
  */
 function CallStepsCard() {
-  const { flag, set, settings, text } = useSettings()
+  const { settings, text } = useSettings()
   // Live transfer shows only where it is turned on: never a switch that does nothing.
   const flow = callFlow(Boolean(settings.integrations.warmTransferAvailable))
   const greeting = text("greeting").trim()
@@ -337,13 +335,7 @@ function CallStepsCard() {
           // Steps between pickup and wrap-up are numbered in call order; the two ends get an icon.
           const number = <span className="tabular text-xs font-bold">{index}</span>
           if (node.kind === "switch") {
-            const state = stepState(node.row, flag)
-            return (
-              <FlowStep key={node.key} last={last} skipped={!state.checked} icon={number}>
-                <ToggleRow id={node.row.field} label={node.row.label} hint={state.hint} checked={state.checked} disabled={state.disabled} onChange={(value) => set(node.row.field, value)}
-                  saved={!state.checked ? <span className="text-xs font-semibold text-muted-foreground uppercase">Skipped</span> : undefined} />
-              </FlowStep>
-            )
+            return <StepSwitch key={node.key} row={node.row} last={last} icon={number} />
           }
           if (node.kind === "locked") {
             return (
@@ -380,6 +372,32 @@ function CallStepsCard() {
         })}
       </ol>
     </SettingsCard>
+  )
+}
+
+/**
+ * One call step's switch. It saves the moment it is flipped, on its own (every other field stays as last saved), and
+ * shows "Saved" beside it. While the save is out the switch shows the new side; a refused save puts it back and says why.
+ */
+function StepSwitch({ row, last, icon }: { row: StepRow; last: boolean; icon: ReactNode }) {
+  const { flag, saveField } = useSettings()
+  const [pending, setPending] = useState<boolean | null>(null)
+  const [mark, flash] = useSavedMark()
+  // The row as it will be once the save lands (the service-area row follows the address switch).
+  const state = stepState(row, (field) => (field === row.field && pending !== null ? pending : flag(field)))
+  const change = async (value: boolean) => {
+    if (pending !== null) return
+    setPending(value)
+    const problem = await saveField(row.field, value)
+    setPending(null)
+    if (problem) toast.error(problem)
+    else flash()
+  }
+  return (
+    <FlowStep last={last} skipped={!state.checked} icon={icon}>
+      <ToggleRow id={row.field} label={row.label} hint={state.hint} checked={state.checked} disabled={state.disabled} onChange={(value) => void change(value)}
+        saved={<>{mark}{!state.checked ? <span className="text-xs font-semibold text-muted-foreground uppercase">Skipped</span> : null}</>} />
+    </FlowStep>
   )
 }
 
@@ -553,10 +571,14 @@ function EmergenciesSection() {
           ))}
         </RadioGroup>
       </fieldset></div>
-      <Link className="group flex min-h-12 items-center justify-between gap-3 border-t pt-3 text-[15px]" to="/app/settings/alerts">
-        <span className="grid"><strong className="font-semibold group-hover:underline">Want a phone call too?</strong><span className="text-sm text-muted-foreground">{settings.integrations.ownerPhoneConfigured ? "Turn on emergency calls in Alerts." : "Add your mobile in Alerts first."}</span></span>
-        <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
-      </Link>
+      {/* Only where the Emergency calls switch exists in Alerts (the server can place the call): never a link to
+          a switch that isn't there (walk 11-30). */}
+      {settings.urgentCalls?.available && (
+        <Link className="group flex min-h-12 items-center justify-between gap-3 border-t pt-3 text-[15px]" to="/app/settings/alerts">
+          <span className="grid"><strong className="font-semibold group-hover:underline">Want a phone call too?</strong><span className="text-sm text-muted-foreground">{settings.integrations.ownerPhoneConfigured ? "Turn on emergency calls in Alerts." : "Add your mobile in Alerts first."}</span></span>
+          <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
+        </Link>
+      )}
     </SettingsCard>
   )
 }
@@ -853,13 +875,11 @@ export function AlertsSection() {
       {/* Phone notifications after texts and email: they're the only alerts that need the Home Screen app on an
           iPhone, and nothing else on this page does (walk 11-30). */}
       <CallAlertsCard className="my-6 p-4 md:p-5" />
-      <SettingsCard title="Running low on calls" description={settings.plan.unlimited && settings.plan.unlimitedOffer ? `One alert when you reach this share of your ${settings.plan.unlimitedOffer.fairUseCalls.toLocaleString("en-US")} fair-use calls, and one if you use them all.` : `One alert when you reach this share of your ${settings.plan.includedCalls} calls, and one if you use them all.`}>
+      <SettingsCard title="Running low on calls" description={settings.plan.unlimited && settings.plan.unlimitedOffer ? `One alert when you reach this share of your ${settings.plan.unlimitedOffer.fairUseCalls.toLocaleString("en-US")} calls a month, and one if you use them all.` : `One alert when you reach this share of your ${settings.plan.includedCalls} calls, and one if you use them all.`}>
         <Field label="Alert me" className="sm:max-w-60">
           <NativeSelect {...bind("usageAlertPercent")}>
-            {EASY_ALERT_PERCENTS.map((percent) => <option key={percent} value={percent}>At {percent}% used</option>)}
-            <optgroup label="Other">
-              {unique([...OTHER_ALERT_PERCENTS, Number(text("usageAlertPercent"))]).filter((percent) => percent >= 50 && percent <= 95 && !EASY_ALERT_PERCENTS.includes(percent)).map((percent) => <option key={percent} value={percent}>At {percent}% used</option>)}
-            </optgroup>
+            {/* One list, smallest first (walk 11-30: 75 and 90 sat above 50). */}
+            {alertPercents(Number(text("usageAlertPercent"))).map((percent) => <option key={percent} value={percent}>At {percent}% used</option>)}
           </NativeSelect>
         </Field>
       </SettingsCard>
@@ -1011,8 +1031,8 @@ function DaysOffCard() {
   const ranges = rangesFromDays(picked)
   const problem = daysOffProblem(ranges)
   const unsaved = text("daysOff") !== String(settings.values.daysOff ?? "")
-  // Opens on the first day off, else this month; in a month's last week, next month (Prev still shows this one).
-  const [month, setMonth] = useState(() => [...picked].sort()[0]?.slice(0, 7) ?? (addDays(today, 7).slice(0, 7) > thisMonth ? addMonths(thisMonth, 1) : thisMonth))
+  // Always opens on this month (walk 11-30: on the 30th it opened on next month, with today nowhere in sight).
+  const [month, setMonth] = useState(thisMonth)
   const [runMode, setRunMode] = useState(false)
   const [anchor, setAnchor] = useState<string | null>(null)
   // The one day button in the tab order (arrow keys move it), APG date grid style.
@@ -1312,7 +1332,7 @@ function CancelCard({ summary, tz, onSummary }: { summary: BillingSummary | null
   }
   if (!summary) return null
   return (
-    <SettingsCard title={endsAt ? `Ends ${shortDay(endsAt, tz)}` : "Cancel plan"} description={endsAt ? "Otto answers until then. You won’t be charged again." : undefined}>
+    <SettingsCard title={endsAt ? `Ends ${shortDay(endsAt, tz)}` : "Stop Call Otto"} description={endsAt ? "Otto answers until then. You won’t be charged again." : "Otto keeps answering until your paid month ends."}>
       {endsAt
         ? <Button size="tap" variant="brand" className={actionClass} disabled={busy} onClick={() => void send("/api/app/billing/keep")}>{busy ? <Loader2 className="animate-spin" /> : null}Keep my plan</Button>
         : <Button size="tap" variant="outline" className={cn(actionClass, "text-red-700")} disabled={busy} onClick={() => setConfirmOpen(true)}>Cancel plan</Button>}
@@ -1446,7 +1466,7 @@ export function PlanSection() {
     }
   }
   const facts: Array<[string, string]> = [
-    [plan.unlimited ? "Fair-use calls" : "Answered calls included", (plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.fairUseCalls : plan.includedCalls).toLocaleString("en-US")],
+    [plan.unlimited ? "Calls with no extra charge" : "Answered calls included", (plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.fairUseCalls : plan.includedCalls).toLocaleString("en-US")],
     ["Each extra call", perCall(plan.overageCentsPerCall)],
     ...(usage ? [["Answered this period", usage.countedCalls.toLocaleString("en-US")] as [string, string], ["Period ends", new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(usage.periodEnd))] as [string, string]] : []),
     ...(leads !== null ? [["Real leads so far", String(leads)] as [string, string]] : []),
@@ -1616,7 +1636,7 @@ export function DataSection() {
     <>
       <SettingsCard title="Download your data" description="We keep every call until you delete it. Files save straight to this phone or computer.">
         <DownloadRow title="Calls spreadsheet (.csv)" text="Every call: date, caller, callback number, address, problem and outcome. Opens in Excel or Google Sheets." href={`/api/app/shops/${encodeURIComponent(settings.shopId)}/calls.csv`} />
-        <DownloadRow title="Everything (.json)" text="Settings, calls, transcripts, follow-ups and appointments in one file, for moving to another system. Recordings aren’t included." href="/app/account/export" />
+        <DownloadRow title="Everything in one file" text="Your settings, calls, what was said on each call, call backs and appointments, to keep or hand to someone else. Recordings aren’t included." href="/app/account/export" />
       </SettingsCard>
       <SettingsCard title="Sign out">
         <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-6">

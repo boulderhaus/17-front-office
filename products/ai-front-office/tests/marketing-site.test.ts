@@ -102,7 +102,10 @@ describe("homepage trades and steps", () => {
     expect(css).toContain(".setup li{border-bottom:0!important;border-top:2px solid var(--blue);padding:22px 0 0!important;margin:0!important}");
     // The phone layout used to wipe the last step's border.
     expect(css).not.toMatch(/\.setup li:last-child\{[^}]*border:0/);
-    expect(section(withOffer, '<section class="setup wrap section"').match(/<li>/g)).toHaveLength(3);
+    // Four steps, the same four as signup's counter: Your shop, Your card, Forward your calls, Test it (walk 11-30).
+    const setup = section(withOffer, '<section class="setup wrap section"');
+    expect(setup.match(/<li>/g)).toHaveLength(4);
+    expect([...setup.matchAll(/<strong>Step (\d) · ([^<]+)<\/strong>/g)].map((match) => match[2])).toEqual(["Your shop", "Your card", "Forward your calls", "Test it"]);
   });
 });
 
@@ -116,7 +119,7 @@ describe("homepage pricing", () => {
     expect(plans).toBeGreaterThan(-1);
     expect(addOn).toBeGreaterThan(lastPlan);
     expect(pricing.indexOf('id="unlimited-toggle"')).toBeGreaterThan(addOn);
-    expect(pricing).toContain('<div class="addon"><span class="addon-tag">Add-on</span><div class="unl-toggle">');
+    expect(pricing).toContain('<div class="addon"><span class="addon-tag">Optional</span><div class="unl-toggle">');
     // Three equal cards in one row on desktop, stacked on a phone.
     expect(css).toContain(".plan-list{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}");
     expect(css).toMatch(/@media\(max-width:640px\)\{\.plan-list\{grid-template-columns:1fr;/);

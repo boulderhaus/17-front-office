@@ -72,6 +72,23 @@
     });
   });
 
+  // A field's error is about what was typed before. Once the field is edited the red line under it goes, so a
+  // fixed email never keeps "Enter an email like..." until the next send (walk 11-30). The server checks again.
+  document.querySelectorAll('.publicform input[aria-invalid="true"]').forEach((input) => {
+    input.addEventListener("input", () => {
+      if (input.getAttribute("aria-invalid") !== "true") return;
+      input.removeAttribute("aria-invalid");
+      const kept = [];
+      (input.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).forEach((id) => {
+        const note = document.getElementById(id);
+        if (note && note.className.split(" ").includes("fielderror")) note.remove();
+        else kept.push(id);
+      });
+      if (kept.length) input.setAttribute("aria-describedby", kept.join(" "));
+      else input.removeAttribute("aria-describedby");
+    });
+  });
+
   const form = document.querySelector(".publicform");
   const steps = form?.querySelectorAll("fieldset");
   if (!form || !steps || steps.length < 2) return;

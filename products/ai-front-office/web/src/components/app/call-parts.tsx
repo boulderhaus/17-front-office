@@ -5,7 +5,7 @@ import { useMode } from "@/lib/mode"
 import { ToneBadge } from "./bits"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Tone } from "@/lib/derive"
-import { callerLabel, formatPhone, mapsUrl } from "@/lib/format"
+import { callerLabel, formatPhone, mapsUrl, visitWords } from "@/lib/format"
 import { smsDraft, smsHref } from "@/lib/sms-draft"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -87,7 +87,7 @@ export function CallBackNote({ call }: { call: ApiCall }) {
 export interface Action {
   key: string; label: string; icon: ReactNode; href?: string; external?: boolean; onClick?: () => void; primary?: boolean; disabled?: boolean
   /**
-   * Reach out (Call, Text) and look up (Map) share the top row, each in its own color; status (Done, Later, Reopen)
+   * Reach out (Call, Text) and look up (Map) share the top row, each in its own color; status (Done, Later, Change time, Reopen)
    * sits below a divider, "After the call".
    */
   group: "reach" | "look" | "status"
@@ -113,7 +113,9 @@ export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extr
     // Three equal buttons in a phone row leave no room for a name: "Call" there, "Call Linda" when it's Call and Text.
     actions.push({ key: "call", label: address ? "Call" : callLabel(call), icon: <Phone />, ...(preview ? { onClick: demo("calls") } : { href: `tel:${call.phone}` }), primary: true, group: "reach" })
     // A draft written from the call ("Hi Linda, this is ... Saw you called about ..."): the owner only taps Send.
-    const draft = smsDraft({ callerName: call.fields.callerName, problem: call.fields.problemDescription, shop: dashboard?.shop.businessName ?? null })
+    // A booked visit: the draft confirms its time instead of asking for one.
+    const bookedFor = call.outcome === "booked" && call.fields.requestedStart ? visitWords(call.fields.requestedStart, dashboard?.shop.timezone ?? "America/New_York") : null
+    const draft = smsDraft({ callerName: call.fields.callerName, problem: call.fields.problemDescription, shop: dashboard?.shop.businessName ?? null, bookedFor })
     const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
     actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...(preview ? { onClick: demo("texts") } : { href: smsHref(call.phone, draft, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac) }), group: "reach" })
   }

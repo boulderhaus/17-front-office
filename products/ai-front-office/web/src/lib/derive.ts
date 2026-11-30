@@ -16,7 +16,7 @@ export function urgency(task: ApiTask | undefined, call: ApiCall | undefined): {
   if (call?.fields.requestedStart) return { tone: "warn", label: "Confirm time" }
   // No open follow-up: the call was answered and nothing is waiting on the owner.
   if (!task || task.status === "cancelled") return { tone: "neutral", label: "Answered" }
-  if (task.status === "snoozed") return { tone: "neutral", label: "Later" }
+  if (task.status === "snoozed") return { tone: "neutral", label: "Waiting" }
   return { tone: "neutral", label: "Call back" }
 }
 

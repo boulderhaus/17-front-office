@@ -25,7 +25,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_OVERAGE_CENTS_PER_CALL, DEFAULT_PLANS, FAIR_USE_LINE, FAIR_USE_MULTIPLIER, SOLD_PLAN_IDS, perCall, type PlanId } from "../src/domain/plans.js";
+import { DEFAULT_OVERAGE_CENTS_PER_CALL, DEFAULT_PLANS, FAIR_USE_MULTIPLIER, SOLD_PLAN_IDS, perCall, type PlanId } from "../src/domain/plans.js";
 
 export type ProductKey = PlanId | "unlimited";
 /** image: one https URL shown on checkout and receipts, the same on all four products (null: leave images alone). */
@@ -66,7 +66,7 @@ export function planStripeSetup(env: Record<string, string | undefined>): Stripe
       description: `Up to ${plan.includedCalls} answered calls a month, then ${perCall(overage)} per extra call.`,
       image,
     })),
-    { key: "unlimited", name: "Unlimited calls", description: `No extra-call charges on your Call Otto plan. ${FAIR_USE_LINE}`, image },
+    { key: "unlimited", name: "Unlimited calls", description: "No extra-call charges on your Call Otto plan. Fair use: up to 3× your plan’s calls.", image },
   ];
   const prices: PlannedPrice[] = [
     ...plans.map((plan): PlannedPrice => ({

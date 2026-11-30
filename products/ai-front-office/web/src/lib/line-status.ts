@@ -50,6 +50,14 @@ export function forwardingOn(line: LineInput | undefined): boolean {
   return Boolean(line?.confirmedAt) && ["idle", "passed", "calling"].includes(checkStatus(line!))
 }
 
+/**
+ * Setup's forwarding step is finished: the last test passed for today's choice, with no change waiting on a new
+ * code. The same rule moves setup on to "You're set" and shows its counter complete.
+ */
+export function setupProven(line: LineInput | undefined): boolean {
+  return Boolean(line?.confirmedAt) && line!.check.status === "passed" && !line!.business.update
+}
+
 export function lineStatus(data: LineStatusInput): LineStatus {
   const forward = "/app/start?step=forward"
   if (data.preview) return { tone: "on", label: "Answering every call", detail: "Call Otto answers every call to your business number.", to: "/demo" }

@@ -36,7 +36,7 @@ import { MAX_USAGE_ALERT_PERCENT, MIN_USAGE_ALERT_PERCENT, currentBillingPeriod,
 
 export { currentBillingPeriod };
 import { localDate, parseDaysOff } from "../domain/days-off.js";
-import { apiCall, apiDashboard, apiSettings, apiTask, CALL_STEP_FIELDS, maskedPhone, settingsForm, textsOn, type ApiCallDetail, type ApiPlan } from "./owner-api-model.js";
+import { apiCall, apiDashboard, apiSettings, apiTask, CALL_STEP_FIELDS, maskedPhone, ownerMobileShown, settingsForm, textsOn, type ApiCallDetail, type ApiPlan } from "./owner-api-model.js";
 import { approvedAnswer } from "../domain/approved-answer.js";
 import { isExplicitHumanRequest } from "../domain/human-request.js";
 import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assistant-config.js";
@@ -605,13 +605,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     };
   };
   /** Owner texts: live (carrier approval recorded), on (consent on file and a mobile), and the mobile they go to. */
-  const textsState = async (tenantId: string): Promise<{ live: boolean; on: boolean; mobile: string | null }> => {
+  const textsState = async (tenantId: string, full = false): Promise<{ live: boolean; on: boolean; mobile: string | null }> => {
     const [config, consent, phone] = await Promise.all([
       dependencies.store.getConfig(tenantId),
       dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner_sms_consent"),
       dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary"),
     ]);
-    return { live: dependencies.env.TELNYX_MESSAGING_APPROVED, on: textsOn(config, Boolean(consent)) && Boolean(phone), mobile: phone ? maskedPhone(phone) : null };
+    return { live: dependencies.env.TELNYX_MESSAGING_APPROVED, on: textsOn(config, Boolean(consent)) && Boolean(phone), mobile: phone ? ownerMobileShown(phone, full) : null };
   };
   const recordingClient = dependencies.env.TELNYX_API_KEY ? new TelnyxRecordingClient(dependencies.env.TELNYX_API_KEY, dependencies.fetcher ?? fetch) : null;
   const routingClient = dependencies.env.TELNYX_API_KEY && dependencies.env.TELNYX_FROM_NUMBER && dependencies.env.TELNYX_ASSISTANT_ID
@@ -1718,7 +1718,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       if (optedInPhone) await queueOwnerOptInConfirmation(account.tenantId, optedInPhone, `owner-optin:${account.tenantId}:${dependencies.clock.now().toISOString()}`);
       log({ level: "info", event: body.on ? "owner_texts_opted_in" : "owner_texts_opted_out", tenantId: account.tenantId, source: "settings" });
-      return sendJson(response, 200, { texts: await textsState(account.tenantId) });
+      return sendJson(response, 200, { texts: await textsState(account.tenantId, owner) });
     }
     if (method === "POST" && url.pathname === "/api/app/push/unsubscribe") {
       const body = await readApiJson(request, session, 4_000) as { endpoint?: unknown };
@@ -2063,7 +2063,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return sendJson(response, 200, {
         csrf: session.csrf,
         urgentCalls: await urgentCallsState(account.tenantId),
-        texts: await textsState(account.tenantId),
+        texts: await textsState(account.tenantId, owner),
         values: apiSettings(config, dependencies.clock.now()),
         // Names and words: the words the owner said ("Say it"), for the green check and Play.
         wordClips: (await dependencies.store.listWordClips(account.tenantId)).map((clip) => ({ term: clip.term, heard: clip.heard, savedAt: clip.createdAt })),
@@ -2109,7 +2109,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           googleAccount: googleConnected ? await dependencies.store.getIntegrationSecret(account.tenantId, "google", GOOGLE_ACCOUNT_KEY) : null,
           googleNeedsReconnect: !googleConnected && Boolean(await dependencies.store.getIntegrationSecret(account.tenantId, "google", GOOGLE_REVOKED_KEY)),
           ownerPhoneConfigured: Boolean(ownerPhone),
-          ownerPhoneMasked: ownerPhone ? maskedPhone(ownerPhone) : null,
+          // In full for the owner (their own number); a teammate sees it masked.
+          ownerPhoneMasked: ownerPhone ? ownerMobileShown(ownerPhone, owner) : null,
           weeklyEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
           directBookingAvailable: dependencies.env.DIRECT_BOOKING_BETA,
           // "Put the caller through to me" shows only where live transfer is turned on for this deployment.
@@ -2395,7 +2396,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     let next: CallbackTask;
     if (action === "complete") {
       // A second Done for the same call (a double-click, a second tab) changes nothing: the first completion stands.
-      if (task.status === "completed") return task;
+      // The one change allowed: "Change time" on a job the owner marked Booked sets a new visit time (or none).
+      const newTime = task.status === "completed" && task.ownerOutcome === "booked" && choice.outcome === "booked" && (choice.bookedFor ?? null) !== (task.bookedFor ?? null);
+      if (task.status === "completed" && !newTime) return task;
+      if (newTime) {
+        next = { ...task, bookedFor: choice.bookedFor ?? null, updatedAt: now.toISOString() };
+        await dependencies.store.saveCallbackTask(next);
+        return next;
+      }
       // What happened (walk 11-30): Booked (maybe with a time), handled with no job, not a fit, or spam. None: a plain Done.
       next = { ...task, status: "completed", completedAt: now.toISOString(), completionSource: "owner", ownerOutcome: choice.outcome ?? null, bookedFor: choice.outcome === "booked" ? choice.bookedFor ?? null : null, updatedAt: now.toISOString() };
     } else if (action === "reopen") {

@@ -124,10 +124,13 @@ ${planCss}
   const emailTaken = fieldErrors.email === SIGNUP_EMAIL_TAKEN;
   const takenHtml = `${escapeHtml(SIGNUP_EMAIL_TAKEN)} <a href="/login">Sign in instead</a>`;
   const fieldProps = (name: SignupField): { id: string; name: SignupField; error: string | null; errorHtml?: string; autofocus: boolean } => ({ id: SIGNUP_FIELD_IDS[name], name, error: fieldErrors[name] ?? null, ...(name === "email" && emailTaken ? { errorHtml: takenHtml } : {}), autofocus: firstBad === name });
-  const summary = errorSummary("signup-error", [
+  // Each error shows once, next to its field (walk 11-30: the same sentence sat in a red box, under the field and in
+  // the hint). The box at the top stays for what has no field of its own, and when more than one field needs fixing.
+  const summaryItems = [
     ...SIGNUP_FIELDS.filter((name) => fieldErrors[name] && (screenFields.includes(name) || (name === "email" && emailTaken))).map((name) => name === "email" && emailTaken ? { message: `${SIGNUP_EMAIL_TAKEN} Sign in instead.`, href: "/login" } : { message: fieldErrors[name]!, field: SIGNUP_FIELD_IDS[name] }),
     ...(error ? [{ message: error }] : []),
-  ], !firstBad);
+  ];
+  const summary = summaryItems.length > 1 || summaryItems.some((item) => !("field" in item)) ? errorSummary("signup-error", summaryItems, !firstBad) : "";
   const agree = `<p class="agree">By continuing you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy notice</a>.</p>`;
   const linkPicks = new URLSearchParams();
   if (values.plan) linkPicks.set("plan", values.plan);
@@ -161,11 +164,11 @@ ${planCss}
   // Unlimited calls: an add-on, off unless the owner turns it on (here or on the pricing page). Fair use sits right next to it.
   const unlimitedOn = values.unlimited === "yes";
   // With Unlimited on, a plan's calls line says what they get then, not its included calls.
-  const callsLine = (plan: SignupPlan, standard: string): string => plan.unlimited ? `<span class="std">${standard}</span><span class="unl">Unlimited calls, up&nbsp;to&nbsp;${plan.unlimited.fairUseCalls.toLocaleString("en-US")}&nbsp;a&nbsp;month</span>` : standard;
+  const callsLine = (plan: SignupPlan, standard: string): string => plan.unlimited ? `<span class="std">${standard}</span><span class="unl">${plan.unlimited.fairUseCalls.toLocaleString("en-US")}&nbsp;calls&nbsp;a&nbsp;month, no&nbsp;extra&nbsp;charge</span>` : standard;
   const several = plans.length > 1;
   const addOnPrices = plans.filter((plan) => plan.unlimited).map((plan) => `<span class="addonprice" data-plan="${escapeHtml(plan.id)}">+${dollars(plan.unlimited!.addOnCents)}/mo</span>`).join("");
   const unlimitedBox = plans.some((plan) => plan.unlimited)
-    ? `<div class="addon"><span class="addonhead">Add-on</span><label class="unltoggle" for="unlimited"><input type="checkbox" role="switch" id="unlimited" name="unlimited" value="yes"${unlimitedOn ? " checked" : ""}><span class="switch" aria-hidden="true"></span><span class="unlname">Unlimited calls</span>${addOnPrices}</label><span class="fair">${escapeHtml(FAIR_USE_LINE)} Off anytime in Settings.</span></div>`
+    ? `<div class="addon"><span class="addonhead">Optional</span><label class="unltoggle" for="unlimited"><input type="checkbox" role="switch" id="unlimited" name="unlimited" value="yes"${unlimitedOn ? " checked" : ""}><span class="switch" aria-hidden="true"></span><span class="unlname">Unlimited calls</span>${addOnPrices}</label><span class="fair">${escapeHtml(FAIR_USE_LINE)} Off anytime in Settings.</span></div>`
     : "";
   // Every price on this screen is priceQuote's: what Stripe charges today, the regular price struck, then the monthly.
   const now = new Date();
@@ -312,8 +315,8 @@ export function authPage(title: string, input: { header: "signup" | "login"; eye
  * aria-invalid on error. `attrs` goes on the input right after its name (tests read `<input name="…"`).
  */
 function field(input: { id: string; name: string; label: string; attrs: string; hint?: string; hintHtml?: string; error?: string | null; errorHtml?: string; autofocus?: boolean; password?: boolean }): string {
-  // A password's rule ("At least 8 characters.") is what its error repeats, so the error takes its place.
-  const hintId = (input.hint || input.hintHtml) && !(input.password && input.error) ? `${input.id}-hint` : null;
+  // The error names the fix, so it takes the hint's place: never the same thing said twice under one field.
+  const hintId = (input.hint || input.hintHtml) && !input.error ? `${input.id}-hint` : null;
   const errorId = input.error ? `${input.id}-error` : null;
   const describedBy = [errorId, hintId].filter(Boolean).join(" ");
   const control = `<input name="${input.name}" id="${input.id}" ${input.attrs}${describedBy ? ` aria-describedby="${describedBy}"` : ""}${input.error ? ` aria-invalid="true"` : ""}${input.autofocus ? " autofocus" : ""}>`;

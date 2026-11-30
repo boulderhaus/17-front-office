@@ -208,6 +208,46 @@ describe("Owner JSON API and React app serving", () => {
     expect((await (await fetch(url, json(owner, "POST", { action: "complete" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ status: "completed", ownerOutcome: null });
   });
 
+  it("changes the visit time on a job the owner marked Booked, and leaves every other finished job alone (walk 11-30)", async () => {
+    const owner = await signUp("a@synthetic.example");
+    await seedCall(owner.tenantId);
+    const url = `${baseUrl}/api/app/calls/${CALL_ID}/task`;
+    const first = await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "booked", bookedFor: "2026-01-16T14:00:00.000Z" }))).json() as { task: { completedAt: string } };
+    // Change time: the same job, still completed at the same moment, with the new visit time.
+    const moved = await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "booked", bookedFor: "2026-01-17T15:30:00.000Z" }))).json() as { task: Record<string, unknown> };
+    expect(moved.task).toMatchObject({ status: "completed", ownerOutcome: "booked", bookedFor: "2026-01-17T15:30:00.000Z", completedAt: first.task.completedAt });
+    // "Save with no time" clears it.
+    expect((await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "booked" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ status: "completed", ownerOutcome: "booked", bookedFor: null });
+    // A second Done with another outcome still changes nothing: the first completion stands.
+    expect((await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "spam" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ ownerOutcome: "booked" });
+    // A job closed as Not a fit can't be turned into a booking by a late request.
+    await fetch(url, json(owner, "POST", { action: "reopen" }));
+    await fetch(url, json(owner, "POST", { action: "complete", outcome: "declined" }));
+    expect((await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "booked", bookedFor: "2026-01-17T15:30:00.000Z" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ ownerOutcome: "declined", bookedFor: null });
+  });
+
+  it("saves one call-step switch at once, with every other setting as it was (walk 11-30)", async () => {
+    const owner = await signUp("a@synthetic.example");
+    const current = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: owner.cookie } })).json() as { values: Record<string, string | boolean> };
+    expect(current.values.stepAskAddress).toBe(true);
+    // What the switch sends: the saved values with its own field flipped.
+    const saved = await fetch(`${baseUrl}/api/app/settings`, json(owner, "PUT", { ...current.values, stepAskAddress: false }));
+    expect(saved.status).toBe(200);
+    const next = await saved.json() as { values: Record<string, string | boolean> };
+    expect(next.values.stepAskAddress).toBe(false);
+    for (const key of Object.keys(current.values)) if (key !== "stepAskAddress" && key !== "stepCheckServiceArea") expect(next.values[key], key).toEqual(current.values[key]);
+  });
+
+  it("shows the owner their own mobile in full, and the emergency-call switch only where the server can place the call (walk 11-30)", async () => {
+    const owner = await signUp("a@synthetic.example");
+    await store.saveIntegrationSecret(owner.tenantId, "notifications", "owner-primary", "+19415550177");
+    const settings = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: owner.cookie } })).json() as { integrations: { ownerPhoneMasked: string }; texts: { mobile: string }; urgentCalls: { available: boolean } };
+    expect(settings.integrations.ownerPhoneMasked).toBe("(941) 555-0177");
+    expect(settings.texts.mobile).toBe("(941) 555-0177");
+    // What decides the Emergency calls switch (and the link to it from How calls are answered).
+    expect(typeof settings.urgentCalls.available).toBe("boolean");
+  });
+
   it("saves settings with the form's validation and drops fields owners may not send", async () => {
     const owner = await signUp("a@synthetic.example");
     const current = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: owner.cookie } })).json() as { values: Record<string, string | boolean> };
