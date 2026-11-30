@@ -156,10 +156,17 @@ export class CallPlanTracker {
 
   /** The voice spoke. Returns the step it asked, if any. */
   onAssistant(text: string): PlanStepId | null {
-    for (const id of stepsReportedBy(this.plan, text)) this.done.add(id);
+    for (const id of stepsReportedBy(this.plan, text)) { this.done.add(id); this.#reach(id); }
     const asked = stepAskedBy(this.plan, text);
-    if (asked) this.asked = asked;
+    if (asked) { this.asked = asked; this.#reach(asked); }
     return asked;
+  }
+
+  /** How far into the plan the voice has got: a step it skipped is asked later, before the recap, not right away. */
+  #furthest = -1;
+  #reach(id: PlanStepId): void {
+    const index = this.plan.findIndex((step) => step.id === id);
+    if (index > this.#furthest && this.plan[index]?.kind !== "recap") this.#furthest = index;
   }
 
   /** The caller spoke. A caller question ("how much is it?") does not answer the step asked before it. */
@@ -179,6 +186,7 @@ export class CallPlanTracker {
     }
     if (/\?\s*$/.test(said) && said.split(/\s+/).length > 2) return;
     this.done.add(this.asked);
+    this.#reach(this.asked);
     this.asked = null;
   }
 
@@ -187,7 +195,7 @@ export class CallPlanTracker {
    * that step then waits for the caller's pick like a question.
    */
   onToolResult(tool: string, body: Record<string, unknown>): void {
-    if (tool === "check_service_area") this.done.add("area");
+    if (tool === "check_service_area") { this.done.add("area"); this.#reach("area"); }
     if (tool === "check_availability" && body.status !== "invalid_window" && this.plan.some((step) => step.id === "times") && !this.done.has("times")) this.asked = "times";
     if (tool === "book_slot") this.done.add("times");
     if ((tool === "triage_call" || tool === "save_intake") && body.emergency === true) this.switchMode("emergency", body.severity === "life_safety");
@@ -216,13 +224,23 @@ export class CallPlanTracker {
 
   /** The first step not yet done, or null when only the goodbye is left. */
   next(): PlanStep | null {
-    return this.plan.find((step) => !this.done.has(step.id)) ?? null;
+    return this.#from(this.#furthest);
   }
 
-  /** The step to do once the caller answers `asked` (the first one not done after it), or null. */
+  /** The step to do once the caller answers `asked`, or null. */
   after(asked: PlanStepId): PlanStep | null {
-    const index = this.plan.findIndex((step) => step.id === asked);
-    return this.plan.slice(index + 1).find((step) => !this.done.has(step.id)) ?? null;
+    return this.#from(Math.max(this.#furthest, this.plan.findIndex((step) => step.id === asked)));
+  }
+
+  /**
+   * The first step not done after `index`; then one the voice skipped on the way (asked before the recap, so the
+   * call keeps moving instead of going back); then the recap.
+   */
+  #from(index: number): PlanStep | null {
+    // The step the caller is answering now is never "next".
+    const open = (step: PlanStep) => !this.done.has(step.id) && step.id !== this.asked;
+    const work = (step: PlanStep) => open(step) && step.kind !== "recap";
+    return this.plan.slice(index + 1).find(work) ?? this.plan.slice(0, index + 1).find(work) ?? this.plan.find(open) ?? null;
   }
 
   closingLine(): string {
@@ -242,6 +260,7 @@ export class CallPlanTracker {
     for (const id of done) if (this.plan.some((step) => step.id === id)) this.done.add(id);
     if (this.asked && !this.plan.some((step) => step.id === this.asked)) this.asked = null;
     if (mode === "emergency") this.callerDone = false;
+    this.#furthest = -1;
   }
 }
 
@@ -250,7 +269,7 @@ export class CallPlanTracker {
  * next turn, never a turn of its own. `when` says which turn it is for.
  */
 export function steeringNote(next: PlanStep | null, closing: string, when: "after_answer" | "after_result" = "after_answer"): string {
-  if (!next) return `Plan note: if the caller has nothing else, say exactly: "${closing}"`;
+  if (!next) return `Plan note: when the caller says they have nothing else, your whole reply must be exactly: "${closing}"`;
   if (next.kind === "say") return `Plan note: in your very next words, ${next.action}.`;
   const lead = when === "after_result" ? "right after you give the caller this result" : "once the caller answers";
   return `Plan note: ${lead}, ${next.action}. Do that before anything else, unless the caller asks something or reports danger.`;
