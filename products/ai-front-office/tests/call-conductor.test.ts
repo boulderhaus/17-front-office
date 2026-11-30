@@ -356,6 +356,22 @@ describe("fix 2: conductor timing and nudges", () => {
     expect(tries).toEqual(["There is a burst pipe in the basement.", "And now I smell gas too."]);
   });
 
+  it("a life-safety escalation that failed is retried on the caller's next words (review fix)", async () => {
+    const scheduler = new ManualScheduler();
+    const messenger = new RecordingMessenger(scheduler);
+    const tries: string[] = [];
+    const recorder: ConductorRecorder = {
+      saveIntake: async () => undefined, checkServiceArea: async () => null, callerId: async () => CALLER_ID,
+      triage: async (words) => { tries.push(words); if (tries.length === 2) throw new Error("database down"); return { emergency: true, severity: /gas/.test(words) ? "life_safety" : "urgent" }; },
+    };
+    const conductor = new CallConductor({ callControlId: "v3:lab", tenantId: "shop_conductor", config: shop({ emergencyKeywords: ["burst pipe"] }), messenger, scheduler, recorder });
+    for (const words of ["There is a burst pipe in the basement.", "And now I smell gas too.", "Sam Carter.", "Yes."]) {
+      conductor.onItem({ role: "user", text: words });
+      await settle();
+    }
+    expect(tries).toEqual(["There is a burst pipe in the basement.", "And now I smell gas too.", "And now I smell gas too."]);
+  });
+
   it("the caller's words drop a note still held from the voice's words, and a note never goes once the voice is talking (review fix)", async () => {
     const { conductor, scheduler, messenger } = conductorFor();
     conductor.tracker.done.add("name");

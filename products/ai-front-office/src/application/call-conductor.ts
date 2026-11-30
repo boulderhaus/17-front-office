@@ -98,6 +98,8 @@ export const HANGUP_AFTER_HEARD_GOODBYE_MS = 5_000;
 export const HANGUP_AFTER_CALLER_BYE_MS = 2_500;
 /** Forced turns in a row with no word from the caller before the call is closed (each one sets off the voice, which restarts Telnyx's 30 s idle clock). */
 export const MAX_SILENT_NUDGES = 2;
+/** Tries at queuing the owner's emergency alert from the conductor (the backend's after-call triage is the backstop). */
+export const MAX_ALERT_TRIES = 4;
 /** Bounds the forced turns one call can get. */
 export const MAX_NUDGES = 8;
 /** A spoken line, repeated, that counts as a loop: statements at once, a question the third time. */
@@ -156,6 +158,7 @@ export class CallConductor {
   #alertWords: string | null = null;
   /** Danger reported while an alert was being queued: queued right after it. */
   #alertQueued: string | null = null;
+  #alertTries = 0;
   /** The last alert was for a life-safety emergency (an urgent one escalates when danger is reported later). */
   #alertedLifeSafety = false;
   #loops = 0;
@@ -299,7 +302,9 @@ export class CallConductor {
       }
     }
     // An alert that could not be queued is tried again on the caller's next words (with the words that raised it).
-    if (this.tracker.mode === "emergency" && !this.#alerted && !this.#alerting && this.#alertWords) this.#alert(this.#alertWords);
+    // A life-safety escalation that did not go through is retried the same way; a few tries at most.
+    const owed = !this.#alerted || (this.tracker.lifeSafety && !this.#alertedLifeSafety);
+    if (this.tracker.mode === "emergency" && owed && !this.#alerting && this.#alertWords && this.#alertTries < MAX_ALERT_TRIES) this.#alert(this.#alertWords);
     if (!this.#problemTaken && !asked && this.tracker.mode === "normal" && wordCount(text) >= 3) {
       // The caller's opening words: the problem, saved and triaged by the server itself.
       this.#problemTaken = true;
@@ -418,6 +423,7 @@ export class CallConductor {
     if (this.#alerting) { if (this.tracker.lifeSafety && !this.#alertQueued) this.#alertQueued = words; return; }
     if (!this.#alertWords || (this.tracker.lifeSafety && !this.#alertedLifeSafety)) this.#alertWords = words;
     this.#alerting = true;
+    this.#alertTries += 1;
     this.#problemTaken = true;
     const at = this.#now() - this.#startedAt;
     // Counted as sent only once the server queued it (its own triage found the emergency): otherwise it is tried
