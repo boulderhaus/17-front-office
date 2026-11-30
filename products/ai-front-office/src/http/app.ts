@@ -724,16 +724,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       reason = `http_${status}`;
     }
     const callId = signedToolCalls.get(request);
-    if (response.headersSent) response.end();
-    else {
-      // The say line ends with the plan's next question when the call is known (looked up briefly: the answer must
-      // beat the provider's 5 s webhook timeout), never on a bare acknowledgement.
-      const fixed = error instanceof ToolLimitError ? toolLimitReached(tool) : toolFailure(tool);
-      const next = callId ? await withinMs(service.nextQuestionForCall(callId), TOOL_NEXT_QUESTION_MS) : undefined;
-      const answer = withNextQuestion(fixed, next);
-      sendJson(response, 200, callId && await withinMs(speaksAscii(callId), TOOL_NEXT_QUESTION_MS) ? asciiForVoice(answer) : answer);
-    }
     if (callId) void recordToolFailure(tool, callId, reason);
+    if (response.headersSent) { response.end(); return; }
+    // The say line ends with the plan's next question when the call is known (looked up briefly: the answer must
+    // beat the provider's 5 s webhook timeout), never on a bare acknowledgement.
+    const fixed = error instanceof ToolLimitError ? toolLimitReached(tool) : toolFailure(tool);
+    const next = callId ? await withinMs(service.nextQuestionForCall(callId), TOOL_NEXT_QUESTION_MS) : undefined;
+    const answer = withNextQuestion(fixed, next);
+    const ascii = callId ? await withinMs(speaksAscii(callId), TOOL_NEXT_QUESTION_MS) : false;
+    if (response.headersSent) response.end();
+    else sendJson(response, 200, ascii ? asciiForVoice(answer) : answer);
   }
 
   /**
@@ -1350,6 +1350,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     signal.throwIfAborted();
     // A speech-to-speech shop's voice reads ASCII only: owner answers, prices, say lines and questions are folded.
     const ascii = await speaksAscii(callId);
+    // The deadline may have fired during that read: its answer (the error path) owns the response then.
+    signal.throwIfAborted();
     if (!response.headersSent) sendJson(response, 200, ascii ? asciiForVoice(result) : result);
   }
 

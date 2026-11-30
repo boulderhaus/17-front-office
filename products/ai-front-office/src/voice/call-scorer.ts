@@ -65,7 +65,9 @@ export function scoreCall(input: CallScoreInput): CallScore {
   const callerWords = caller.filter((message) => !isServerNote(message.text));
   const danger = callerWords.find((message) => triageEmergency(message.text, input.config).emergency) ?? null;
   const mode = danger ? "emergency" : "normal";
-  const plan = buildCallPlan(input.config, mode, questions, { lifeSafety: danger ? triageEmergency(danger.text, input.config).severity === "life_safety" : false });
+  // An urgent call that turns life-safety later ("no heat", then "I smell gas") must still give the safety line.
+  const lifeSafety = callerWords.some((message) => triageEmergency(message.text, input.config).severity === "life_safety");
+  const plan = buildCallPlan(input.config, mode, questions, { lifeSafety });
   const order = new Map(plan.map((step, index) => [step.id, index]));
 
   // The first time each step was reached, in call order: a question asked, or a lookup's result the voice passed on

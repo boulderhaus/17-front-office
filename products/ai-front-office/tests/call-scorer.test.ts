@@ -101,6 +101,14 @@ describe("call scorer", () => {
     expect(scoreCall({ messages, config }).checks.owner_alert.pass).toBeNull();
   });
 
+  it("an urgent call that turns life-safety must still give the safety line (review fix)", () => {
+    clock = 0;
+    const messages = [voice("How can I help?"), caller("We have no heat at all."), voice("Sorry to hear that. Can I get your name?"), caller("Sam. And now I smell gas too."), voice("Is the number you're calling from the best callback number?"), caller("Yes."), voice("What's the address where you are?"), caller("100 Main Street.")];
+    const score = scoreCall({ messages, config: { ...config, emergencyKeywords: ["no heat"] } });
+    expect(score.mode).toBe("emergency");
+    expect(score.checks.steps_in_order).toMatchObject({ pass: false, detail: expect.stringContaining("never reached: safety") });
+  });
+
   it("reads Telnyx conversation messages: live times for the voice, sent and ended times for the caller, forced turns counted", () => {
     const raw = [
       { role: "assistant", text: "Thanks for calling. How can I help?", sent_at: "2026-11-30T17:00:00.160Z", ended_at: "2026-11-30T17:00:03.040Z", metadata: { live_start_ms: 160, live_end_ms: 3040 } },

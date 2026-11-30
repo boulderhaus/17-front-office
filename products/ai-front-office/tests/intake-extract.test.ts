@@ -36,6 +36,8 @@ describe("intake extraction", () => {
     expect(extractAddress("One zero zero Main Street, Lakeview Springs.")).toBe("100 Main Street, Lakeview Springs");
     expect(extractAddress("It's eleven hundred Main Street, Springfield")).toBe("1100 Main Street, Springfield");
     expect(extractAddress("forty two Elm Road")).toBe("42 Elm Road");
+    expect(extractAddress("one thousand two hundred Main Street, Springfield")).toBe("1200 Main Street, Springfield");
+    expect(extractAddress("two hundred and five Oak Lane")).toBe("205 Oak Lane");
     expect(extractAddress("Sure, 9 Oak Court, Springfield IL 62701.")).toBe("9 Oak Court, Springfield IL 62701");
     expect(extractAddress("Why do you need my address?")).toBeNull();
     expect(extractAddress("Springfield")).toBeNull();

@@ -41,6 +41,17 @@ describe("voiceAscii", () => {
   });
 });
 
+describe("owner labels folded to ASCII still find their answer", () => {
+  it("the backend reads \"Cafe hours\" and \"89 dollars special\"; the lookup matches the owner's own \"Caf\u00e9 hours\" and \"$89 special\" (review fix)", async () => {
+    const { approvedAnswer } = await import("../src/domain/approved-answer.js");
+    const config = { ...createDemoConfig(), approvedKnowledge: [{ topic: "Caf\u00e9 hours", text: "Open weekdays." }], priceSnippets: [{ label: "$89 special", text: "$89 for the first hour." }] };
+    expect(approvedAnswer(config, "answer", "Cafe hours")).toEqual({ status: "approved", text: "Open weekdays." });
+    expect(approvedAnswer(config, "answer", "caf\u00e9 HOURS")).toEqual({ status: "approved", text: "Open weekdays." });
+    expect(approvedAnswer(config, "price", "89 dollars special").status).toBe("approved");
+    expect(approvedAnswer(config, "answer", "Hours").status).toBe("unapproved");
+  });
+});
+
 describe("tool say lines", () => {
   const tools: VoiceToolName[] = ["save_intake", "get_approved_answer", "check_service_area", "check_availability", "triage_call", "book_slot", "request_human", "mark_spam_call"];
 

@@ -151,6 +151,7 @@ export class CallConductor {
   #voiceGoodbye = false;
   #problemTaken = false;
   #alerted = false;
+  #alerting = false;
   /** The last alert was for a life-safety emergency (an urgent one escalates when danger is reported later). */
   #alertedLifeSafety = false;
   #loops = 0;
@@ -247,21 +248,20 @@ export class CallConductor {
 
   #onCaller(text: string): void {
     this.#voiceSpeaking = false;
-    if (text === FORCE_TURN_LINE && this.#forcedPending === 0) {
-      // The caller's own "Hello?": they are there and waiting. It answers nothing, but it is not silence.
-      this.#silentNudges = 0;
-      if (this.#phase === "intake") this.#arm(voiceDoneMs(ACK_WORDS + 8), "after_caller");
-      return;
-    }
+    // The caller's words settle what comes next; a note still held from the voice's words would be stale.
+    this.#dropHeld();
+    // The caller's own "Hello?" (not one of ours coming back): they are there and waiting. It answers nothing, but it
+    // is not silence, and after a goodbye it means they are still on the line.
+    const callersHello = text === FORCE_TURN_LINE && this.#forcedPending === 0;
     // The server's own "Hello?" and goodbye cue, and old notes, carry nothing.
-    if (!text || isServerNote(text)) {
+    if (!callersHello && (!text || isServerNote(text))) {
       if (text === FORCE_TURN_LINE) this.#forcedPending -= 1;
       return;
     }
     this.#silentNudges = 0;
     if (this.#phase === "passive") return;
     if (this.#phase === "closing" || this.#phase === "goodbye") {
-      const leaving = callerIsDone(text) || saysGoodbye(text);
+      const leaving = !callersHello && (callerIsDone(text) || saysGoodbye(text));
       if (leaving && !this.#emergencyIn(text)) {
         // Goodbye back: hang up shortly once the voice has said its own (or was cued to).
         if (this.#voiceGoodbye || this.#goodbyeCueSent) this.#arm(HANGUP_AFTER_CALLER_BYE_MS, "caller_bye");
@@ -278,11 +278,13 @@ export class CallConductor {
       this.tracker.done.delete("recap");
       this.#log("conductor_reopened", {});
     }
-    if (isNonAnswer(text)) { this.#arm(voiceDoneMs(ACK_WORDS + 8), "after_caller"); return; }
+    if (callersHello || isNonAnswer(text)) { this.#arm(voiceDoneMs(ACK_WORDS + 8), "after_caller"); return; }
     const asked = this.tracker.asked;
     const mode = this.tracker.mode;
     const lifeSafety = this.tracker.lifeSafety;
     this.tracker.onCaller(text);
+    // An alert that could not be queued is tried again on the caller's next words.
+    if (this.tracker.mode === "emergency" && this.tracker.mode === mode && !this.#alerted) this.#alert(text);
     if (this.tracker.mode !== mode || this.tracker.lifeSafety !== lifeSafety) {
       this.#log("conductor_mode", { mode: this.tracker.mode, lifeSafety: this.tracker.lifeSafety });
       if (this.tracker.mode === "emergency") {
@@ -328,7 +330,7 @@ export class CallConductor {
       this.#dropHeld();
       this.#held = this.#scheduler().set(() => {
         this.#held = null;
-        if (this.#phase !== "intake" || this.#toolsInFlight > 0) return;
+        if (this.#phase !== "intake" || this.#toolsInFlight > 0 || this.#voiceSpeaking) return;
         const next = asked ? this.tracker.after(asked) : this.tracker.next();
         if (asked === "recap") void this.#steer(null, "recap", { lead: "if the caller has nothing else" });
         // The area is checked by the server once the caller gives the address; the note goes with its result.
@@ -405,15 +407,21 @@ export class CallConductor {
    * pipe", then "now I smell gas"), so the call's record and the owner's alert carry the escalation.
    */
   #alert(words: string): void {
-    if (this.#alerted && (this.#alertedLifeSafety || !this.tracker.lifeSafety)) return;
-    this.#alerted = true;
-    this.#alertedLifeSafety = this.tracker.lifeSafety;
+    if (this.#alerting || (this.#alerted && (this.#alertedLifeSafety || !this.tracker.lifeSafety))) return;
+    const recorder = this.input.recorder;
+    if (!recorder) return;
+    this.#alerting = true;
     this.#problemTaken = true;
+    const lifeSafety = this.tracker.lifeSafety;
     const at = this.#now() - this.#startedAt;
-    void this.#record("alert", async (recorder) => {
-      await recorder.triage(words);
-      this.#log("conductor_alert", { afterMs: at, lifeSafety: this.tracker.lifeSafety });
-    });
+    // Counted as sent only once it was queued: a failure is tried again on the caller's next words.
+    void recorder.triage(words).then(() => {
+      this.#alerted = true;
+      this.#alertedLifeSafety = lifeSafety;
+      this.#log("conductor_alert", { afterMs: at, lifeSafety });
+    }, (error: unknown) => {
+      this.#log("conductor_alert_failed", { afterMs: at, error: redactError(error) });
+    }).finally(() => { this.#alerting = false; });
   }
 
   /** Save what the caller just gave for `step`; ask again once when it held nothing usable. */

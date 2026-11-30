@@ -115,31 +115,23 @@ function spokenHouseNumber(text: string): string {
   while (index < lower.length && DIGIT_WORDS[lower[index]!] !== undefined && lower[index] !== "o") { digits += DIGIT_WORDS[lower[index]!]; index += 1; }
   if (digits.length >= 2) return [digits, ...words.slice(index)].join(" ");
   index = 0;
+  const unit = (word: string) => (DIGIT_WORDS[word] !== undefined && word !== "o" && word !== "oh" ? Number(DIGIT_WORDS[word]) : undefined);
+  /** One to ninety-nine at `index` ("seven", "twelve", "forty two"), or null. */
+  const small = (): number | null => {
+    const word = lower[index] ?? "";
+    const value = TEENS[word] ?? TENS[word] ?? unit(word);
+    if (value === undefined) return null;
+    index += 1;
+    if (TENS[word] !== undefined && unit(lower[index] ?? "") !== undefined) { index += 1; return value + unit(lower[index - 1]!)!; }
+    return value;
+  };
+  // "[X thousand] [Y hundred] [and] [Z]": "one thousand two hundred", "eleven hundred", "forty two".
   let value = 0;
   let matched = false;
-  const unit = (word: string) => (DIGIT_WORDS[word] !== undefined && word !== "o" && word !== "oh" ? Number(DIGIT_WORDS[word]) : undefined);
-  const head = lower[index]!;
-  if (TEENS[head] !== undefined || TENS[head] !== undefined || unit(head) !== undefined) {
-    value = TEENS[head] ?? TENS[head] ?? unit(head)!;
-    index += 1;
-    matched = true;
-    if (TENS[head] !== undefined && unit(lower[index] ?? "") !== undefined) { value += unit(lower[index]!)!; index += 1; }
-    if (lower[index] === "hundred") {
-      value *= 100;
-      index += 1;
-      const rest = lower[index] ?? "";
-      if (rest === "and") index += 1;
-      const tail = lower[index] ?? "";
-      if (TEENS[tail] !== undefined || TENS[tail] !== undefined || unit(tail) !== undefined) {
-        value += TEENS[tail] ?? TENS[tail] ?? unit(tail)!;
-        index += 1;
-        if (TENS[tail] !== undefined && unit(lower[index] ?? "") !== undefined) { value += unit(lower[index]!)!; index += 1; }
-      }
-    } else if (lower[index] === "thousand") {
-      value *= 1000;
-      index += 1;
-    }
-  }
+  let part = small();
+  if (part !== null && lower[index] === "thousand") { value += part * 1000; index += 1; matched = true; part = small(); }
+  if (part !== null && lower[index] === "hundred") { value += part * 100; index += 1; matched = true; if (lower[index] === "and") index += 1; part = small(); }
+  if (part !== null) { value += part; matched = true; }
   // A lone small word ("one Main Street") is a house number only when a street name follows.
   if (!matched || index >= words.length) return text;
   return [String(value), ...words.slice(index)].join(" ");

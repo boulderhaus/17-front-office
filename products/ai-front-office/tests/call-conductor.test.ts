@@ -314,6 +314,39 @@ describe("fix 2: conductor timing and nudges", () => {
     expect(messenger.last("hangup")).toBeDefined();
   });
 
+  it("an alert that could not be queued is tried again on the caller's next words (review fix)", async () => {
+    const scheduler = new ManualScheduler();
+    const messenger = new RecordingMessenger(scheduler);
+    const tries: string[] = [];
+    const recorder: ConductorRecorder = {
+      saveIntake: async () => undefined, checkServiceArea: async () => null, callerId: async () => CALLER_ID,
+      triage: async (words) => { tries.push(words); if (tries.length === 1) throw new Error("database down"); return { emergency: true, severity: "life_safety" }; },
+    };
+    const conductor = new CallConductor({ callControlId: "v3:lab", tenantId: "shop_conductor", config: shop(), messenger, scheduler, recorder });
+    conductor.onItem({ role: "user", text: "I smell gas in the kitchen." });
+    await settle();
+    conductor.onItem({ role: "user", text: "Okay, I'm outside now." });
+    await settle();
+    conductor.onItem({ role: "user", text: "Sam Carter." });
+    await settle();
+    expect(tries).toEqual(["I smell gas in the kitchen.", "Okay, I'm outside now."]);
+  });
+
+  it("the caller's words drop a note still held from the voice's words, and a note never goes once the voice is talking (review fix)", async () => {
+    const { conductor, scheduler, messenger } = conductorFor();
+    conductor.tracker.done.add("name");
+    conductor.onItem({ role: "assistant", text: CALLBACK_QUESTION });
+    conductor.onItem({ role: "user", text: "No, use my cell." });
+    await settle();
+    await scheduler.advance(STEER_HOLD_MS * 2);
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "${CALLBACK_NUMBER_QUESTION}"`);
+    const quiet = conductorFor();
+    quiet.conductor.onItem({ role: "assistant", text: "Can I get your name?" });
+    quiet.conductor.onVoiceTurn("start");
+    await quiet.scheduler.advance(STEER_HOLD_MS * 2);
+    expect(quiet.messenger.all("system")).toHaveLength(0);
+  });
+
   it("an idle timeout of 30 s for the speaking voice: the server owns silence", () => {
     const env = { TELNYX_S2S_TENANT_IDS: [], TELNYX_S2S_MODEL: "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B", TELNYX_S2S_VOICE: "NemotronVoiceChat.Aria", TELNYX_S2S_BACKEND_MODEL: "zai-org/GLM-5.3-Flash", TELNYX_VOICE_MODE: "speech_to_speech" as const, PUBLIC_BASE_URL: "https://callotto.example", TOOL_TOKEN: "t".repeat(32) };
     const s2s = buildShopAssistantPayload(shop(), "https://callotto.example", { speechToSpeech: speechToSpeechSettings(env) });
@@ -383,6 +416,16 @@ describe("fix 4: the server owns the ending", () => {
     await say("user", "Oh wait, one more thing, can you also look at my water heater?");
     expect(conductor.phase).toBe("intake");
     await scheduler.advance(HANGUP_AFTER_HEARD_GOODBYE_MS * 3);
+    expect(messenger.last("hangup")).toBeUndefined();
+  });
+
+  it("the caller's own \"Hello?\" after the goodbye cancels the hang-up: they are still on the line (review fix)", async () => {
+    const { conductor, scheduler, messenger, say } = await toRecap();
+    await say("user", "No, that's all.");
+    await say("assistant", "Thanks for calling, goodbye!");
+    await say("user", FORCE_TURN_LINE);
+    expect(conductor.phase).toBe("intake");
+    await scheduler.advance(HANGUP_AFTER_HEARD_GOODBYE_MS * 2);
     expect(messenger.last("hangup")).toBeUndefined();
   });
 
