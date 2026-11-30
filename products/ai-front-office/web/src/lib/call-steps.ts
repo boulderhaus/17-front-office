@@ -95,3 +95,47 @@ export function questionProblem(text: string, max: number = MAX_QUESTION_LENGTH)
 export function questionsLine(max: number, asksAddress: boolean, offersTimes: boolean): string {
   return `Up to ${max} short questions. Otto asks them after ${asksAddress ? "the address" : "the callback number"}${offersTimes ? ", before offering times" : ""}.`
 }
+
+/**
+ * The card as a call flow (walk 11-30: "make it visually look like a call flow coming through"): every step in the
+ * order Otto takes it on a call, from pickup to your alert. The same switches and saves as the rows above; this only
+ * puts them in call order. `transfer` shows only where live transfer is turned on for the account.
+ */
+export type FlowNode =
+  | { kind: "fixed"; key: string; label: string; line: string }
+  | { kind: "locked"; key: string; label: string; line: string }
+  | { kind: "switch"; key: string; row: StepRow }
+  | { kind: "questions"; key: "questions"; label: string }
+
+export function callFlow(transfer: boolean): FlowNode[] {
+  const row = (field: string): FlowNode => ({ kind: "switch", key: field, row: STEP_ROWS.find((item) => item.field === field)! })
+  const locked = (key: string): FlowNode => ({ kind: "locked", ...LOCKED_STEPS.find((step) => step.key === key)! })
+  return [
+    { kind: "fixed", key: "ring", label: "A call comes in", line: "Otto picks up in a few seconds." },
+    { kind: "fixed", key: "greeting", label: "Greeting", line: "Otto says your greeting." },
+    row("stepScreenSalesCalls"),
+    locked("safety"),
+    locked("caller"),
+    row("stepAskAddress"),
+    row("stepCheckServiceArea"),
+    { kind: "questions", key: "questions", label: "Your questions" },
+    row("stepOfferTimes"),
+    row("stepQuotePrices"),
+    row("stepAnswerQuestions"),
+    ...(transfer ? [{ kind: "switch", key: TRANSFER_ROW.field, row: TRANSFER_ROW } as FlowNode] : []),
+    { kind: "fixed", key: "end", label: "Wrap-up and your alert", line: "Otto tells the caller what happens next and ends the call. The call shows in Calls, and we alert you." },
+  ]
+}
+
+/** One question saved or changed at `index` (past the end: added). Empty text removes it. */
+export function withQuestion(saved: string[], index: number, text: string): string[] {
+  const next = [...saved]
+  if (index >= next.length) next.push(text)
+  else next[index] = text
+  return next.map((item) => item.replace(/\s+/g, " ").trim()).filter(Boolean)
+}
+
+/** The saved questions as a list (none: an empty list, so the card shows Add a question). */
+export function savedQuestions(stored: string): string[] {
+  return stored.split("\n").map((line) => line.trim()).filter(Boolean)
+}

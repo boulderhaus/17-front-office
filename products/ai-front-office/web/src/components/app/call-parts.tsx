@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { ChevronDown, MapPin, MessageSquare, Phone, ShieldAlert, TriangleAlert } from "lucide-react"
+import { CalendarClock, ChevronDown, MapPin, MessageSquare, Phone, ShieldAlert, TriangleAlert } from "lucide-react"
 import { toast } from "sonner"
 import { useMode } from "@/lib/mode"
 import { ToneBadge } from "./bits"
@@ -43,6 +43,21 @@ export function SpamNote() {
     <p className="flex items-start gap-2 rounded-lg bg-secondary px-3 py-2.5 text-[15px] text-foreground/85">
       <ShieldAlert className="mt-0.5 size-4 shrink-0" />
       <span>Call Otto flagged this as likely spam. It doesn’t count toward your calls and needs no call back.</span>
+    </p>
+  )
+}
+
+/**
+ * A time the caller asked for that nobody has confirmed (walk 11-30: "does the user have to call to confirm, then
+ * tap Done?"). Yes, and it says so: Otto didn't book it, the owner calls the customer, then Done > Booked puts it on
+ * the calendar. We can't see calls made from the owner's own phone, so nothing marks it by itself.
+ */
+export function ConfirmNote({ call, when }: { call: ApiCall; when: string }) {
+  const name = call.fields.callerName?.trim().split(/\s+/)[0] ?? "The caller"
+  return (
+    <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-[15px] text-amber-950 ring-1 ring-amber-200 ring-inset">
+      <CalendarClock className="mt-0.5 size-4 shrink-0" />
+      <span>{name} asked for {when}. Otto didn’t book it. Call {name === "The caller" ? "them" : name} to confirm, then tap Done and pick Booked.</span>
     </p>
   )
 }

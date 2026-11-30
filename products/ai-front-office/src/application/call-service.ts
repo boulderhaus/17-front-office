@@ -1075,12 +1075,15 @@ export class CallService {
     const now = this.clock.now();
     const proposedDue = new Date(now.getTime() + (highPriority ? 5 : 30) * 60_000).toISOString();
     const dueAt = existing && Date.parse(existing.dueAt) < Date.parse(proposedDue) ? existing.dueAt : proposedDue;
+    const status = existing?.status === "snoozed" && !highPriority && Date.parse(existing.dueAt) > now.getTime() ? "snoozed" : "open";
     const task: CallbackTask = {
       id: existing?.id ?? randomUUID(), tenantId: call.tenantId, callId: call.id, ownerRef,
       reason, priority: highPriority || existing?.priority === "high" ? "high" : "normal",
-      status: existing?.status === "snoozed" && !highPriority && Date.parse(existing.dueAt) > now.getTime() ? "snoozed" : "open",
+      status,
       dueAt,
       completedAt: null, completionSource: null,
+      // The owner's "Call back later" stays only while the follow-up stays put off.
+      ownerOutcome: status === "snoozed" ? existing?.ownerOutcome ?? null : null, bookedFor: null,
       createdAt: existing?.createdAt ?? now.toISOString(), updatedAt: now.toISOString(),
     };
     await this.store.saveCallbackTask(task);
@@ -1096,6 +1099,9 @@ export class CallService {
       status: "completed",
       completedAt: now,
       completionSource: source,
+      // A verified booking speaks for itself: no owner choice is left on it.
+      ownerOutcome: null,
+      bookedFor: null,
       updatedAt: now,
     });
   }

@@ -86,7 +86,7 @@ function Cards({ column }: { column: JobColumn<ApiCall> }) {
   const { shown, hidden } = cappedCards(column.cards, BOARD_CAP, all)
   return (
     <ul ref={list} className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
-      {shown.map((card) => <li key={card.call.id} className="min-w-0"><Card card={card} status={column.id === "reply"} /></li>)}
+      {shown.map((card) => <li key={card.call.id} className="min-w-0"><Card card={card} status={column.id === "reply" || column.id === "done"} /></li>)}
       {hidden > 0 && <li><ShowAll count={column.cards.length} onClick={showAll} /></li>}
     </ul>
   )
@@ -100,7 +100,7 @@ function Rows({ column }: { column: JobColumn<ApiCall> }) {
   return (
     <div className="grid gap-2">
       <ul ref={list} className="grid grid-cols-[minmax(0,1fr)] divide-y overflow-hidden rounded-xl border bg-card shadow-xs">
-        {shown.map((card) => <li key={card.call.id} className="min-w-0"><Row card={card} status={column.id === "reply"} /></li>)}
+        {shown.map((card) => <li key={card.call.id} className="min-w-0"><Row card={card} status={column.id === "reply" || column.id === "done"} /></li>)}
       </ul>
       {hidden > 0 && <ShowAll count={column.cards.length} onClick={showAll} />}
     </div>
@@ -139,7 +139,8 @@ function useJob(card: JobCard<ApiCall>, status: boolean) {
     to: `${base}/calls/${encodeURIComponent(call.id)}`,
     state: { origin: callOrigin({ base, pathname: location.pathname, search: location.search }) },
     dial: Boolean(card.action === "call" && call.phone && call.outcome !== "ignored_spam" && !preview),
-    badge: status && card.label !== "Call back" ? <ToneBadge tone={card.tone} className="h-5.5 shrink-0 px-1.5 text-xs">{card.label}</ToneBadge> : null,
+    // Needs reply: why (Urgent, Confirm time). Done: what the owner said happened (Handled, Not a fit, Spam; walk 11-30).
+    badge: status && card.label !== "Call back" && card.label !== "Done" ? <ToneBadge tone={card.tone} className="h-5.5 shrink-0 px-1.5 text-xs">{card.label}</ToneBadge> : null,
     calls: calls > 1 ? <span className="tabular shrink-0 text-sm text-muted-foreground">{calls} calls</span> : null,
   }
 }

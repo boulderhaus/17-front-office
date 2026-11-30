@@ -180,6 +180,34 @@ describe("Owner JSON API and React app serving", () => {
     expect(snoozed.task).toMatchObject({ status: "snoozed", dueAt: "2026-01-15T12:00:00.000Z" });
   });
 
+  it("records what Done meant: Booked with a time, Call back later at a chosen time, Not a fit, Spam (walk 11-30)", async () => {
+    const owner = await signUp("a@synthetic.example");
+    await seedCall(owner.tenantId);
+    const url = `${baseUrl}/api/app/calls/${CALL_ID}/task`;
+    // Bad choices are refused and change nothing.
+    for (const body of [{ action: "complete", outcome: "maybe" }, { action: "complete", outcome: "callback_later" }, { action: "complete", outcome: "declined", bookedFor: "2026-01-16T14:00:00.000Z" }, { action: "complete", outcome: "booked", bookedFor: "next tuesday" }, { action: "complete", outcome: "booked", bookedFor: "2029-01-16T14:00:00.000Z" }, { action: "snooze", until: "2026-01-15T08:01:00.000Z" }, { action: "snooze", until: "soon" }]) {
+      expect((await fetch(url, json(owner, "POST", body))).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(await store.getCallbackTaskForCall(CALL_ID)).toMatchObject({ status: "open" });
+    expect((await store.getCallbackTaskForCall(CALL_ID))?.ownerOutcome ?? null).toBeNull();
+    // Booked, with the visit time the owner picked: on the dashboard for Coming up and the Booked column.
+    const booked = await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "booked", bookedFor: "2026-01-16T14:00:00.000Z" }))).json() as { task: Record<string, unknown> };
+    expect(booked.task).toMatchObject({ status: "completed", completionSource: "owner", ownerOutcome: "booked", bookedFor: "2026-01-16T14:00:00.000Z" });
+    const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: owner.cookie } })).json() as { tasks: Array<Record<string, unknown>> };
+    expect(dashboard.tasks[0]).toMatchObject({ ownerOutcome: "booked", bookedFor: "2026-01-16T14:00:00.000Z" });
+    // Undo clears the choice.
+    expect((await (await fetch(url, json(owner, "POST", { action: "reopen" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ status: "open", ownerOutcome: null, bookedFor: null });
+    // Call back later at a time the owner picked.
+    const later = await (await fetch(url, json(owner, "POST", { action: "snooze", until: "2026-01-15T17:30:00.000Z" }))).json() as { task: Record<string, unknown> };
+    expect(later.task).toMatchObject({ status: "snoozed", dueAt: "2026-01-15T17:30:00.000Z", ownerOutcome: "callback_later" });
+    // Not a fit, with no time; a plain Done from an older app still works and says nothing.
+    expect((await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "declined" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ status: "completed", ownerOutcome: "declined", bookedFor: null });
+    await fetch(url, json(owner, "POST", { action: "reopen" }));
+    expect((await (await fetch(url, json(owner, "POST", { action: "complete", outcome: "spam" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ ownerOutcome: "spam" });
+    await fetch(url, json(owner, "POST", { action: "reopen" }));
+    expect((await (await fetch(url, json(owner, "POST", { action: "complete" }))).json() as { task: Record<string, unknown> }).task).toMatchObject({ status: "completed", ownerOutcome: null });
+  });
+
   it("saves settings with the form's validation and drops fields owners may not send", async () => {
     const owner = await signUp("a@synthetic.example");
     const current = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: owner.cookie } })).json() as { values: Record<string, string | boolean> };

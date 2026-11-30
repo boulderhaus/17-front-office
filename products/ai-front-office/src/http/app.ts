@@ -107,7 +107,8 @@ import {
 import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptionFromStripeEvent, verifyStripeWebhook, type BillLine, type CardOnFile } from "../adapters/stripe.js";
 import { noopTelemetry, type Telemetry } from "../adapters/posthog.js";
 import { TelnyxTranscriber, type Transcriber } from "../adapters/telnyx-transcribe.js";
-import { cleanHeard, parseClipUpload, withPronunciation, WORD_CLIP_MAX_BYTES } from "../domain/word-clips.js";
+import { cleanHeard, parseClipUpload, respell, withPronunciation, wordFromHeard, WORD_CLIP_MAX_BYTES } from "../domain/word-clips.js";
+import { taskChoice, type TaskChoice } from "../domain/task-outcome.js";
 import { injectAnalytics, POSTHOG_PROXY_PREFIX, proxyToPostHog } from "./posthog-proxy.js";
 import {
   adminCookie,
@@ -1542,6 +1543,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // base64 grows the clip by a third.
     const upload = parseClipUpload(await readApiJson(request, session, Math.ceil(WORD_CLIP_MAX_BYTES * 4 / 3) + 2_000));
     if ("error" in upload) throw new HttpError(upload.status, upload.error);
+    // Recorded before the word was typed (walk 11-30): only speech-to-text can say which word it is.
+    if (!upload.term && !transcriber) throw new HttpError(400, "Type the word first, then record it.");
     let heard: string | null = null;
     if (transcriber) {
       try {
@@ -1551,12 +1554,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         log({ level: "warn", event: "word_clip_transcribe_failed", tenantId, error: safeError(error) });
       }
     }
+    const term = upload.term || wordFromHeard(heard);
+    if (!term) throw new HttpError(400, "We didn’t catch the word. Type it, then record again.");
+    // What Otto reads: a dictionary-style respelling of what was heard ("my-AK-ka"), which the owner can edit.
+    const soundsLike = respell(heard);
     const now = dependencies.clock.now().toISOString();
     const saved = await dependencies.store.withLock(`config:${tenantId}`, async () => {
-      await dependencies.store.saveWordClip({ tenantId, term: upload.term, mimeType: upload.mimeType, audio: upload.audio, heard, createdAt: now });
-      if (!heard) return null;
+      await dependencies.store.saveWordClip({ tenantId, term, mimeType: upload.mimeType, audio: upload.audio, heard, createdAt: now });
+      if (!soundsLike) return null;
       const config = await dependencies.store.getConfig(tenantId);
-      const updated = { ...config, pronunciations: withPronunciation(config.pronunciations, upload.term, heard) };
+      const updated = { ...config, pronunciations: withPronunciation(config.pronunciations, term, soundsLike) };
       // Same path as Save: the live assistant gets the new "sounds like" before it shows as saved.
       try {
         await saveAssistantConfig(dependencies.store, dependencies.env, updated, dependencies.fetcher, log);
@@ -1569,7 +1576,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     });
     log({ level: "info", event: "word_clip_saved", tenantId, heard: Boolean(heard) });
     return sendJson(response, 200, {
-      term: upload.term, heard, savedAt: now,
+      term, heard, soundsLike, savedAt: now,
       // The saved "Word: sounds like" lines, so the page shows the new text as saved.
       pronunciations: saved ? apiSettings(saved, dependencies.clock.now()).pronunciations : null,
     });
@@ -2114,10 +2121,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     const taskMatch = /^\/api\/app\/calls\/([0-9a-f-]{36})\/task$/i.exec(url.pathname);
     if (method === "POST" && taskMatch?.[1]) {
-      const body = await readApiJson(request, session, 4_000) as { action?: unknown; minutes?: unknown };
+      const body = await readApiJson(request, session, 4_000) as { action?: unknown; minutes?: unknown; outcome?: unknown; bookedFor?: unknown; until?: unknown };
       const action = body.action === "complete" || body.action === "reopen" || body.action === "snooze" ? body.action : null;
       if (!action) throw new HttpError(400, "Choose complete, reopen or snooze");
-      const task = await ownerTaskAction(account, taskMatch[1], action, typeof body.minutes === "number" ? body.minutes : undefined);
+      const choice = taskChoice(body, action, dependencies.clock.now());
+      if ("error" in choice) throw new HttpError(400, choice.error);
+      const task = await ownerTaskAction(account, taskMatch[1], action, typeof body.minutes === "number" ? body.minutes : undefined, choice);
       return sendJson(response, 200, { task: apiTask(task) });
     }
     const callMatch = /^\/api\/app\/calls\/([0-9a-f-]{36})$/i.exec(url.pathname);
@@ -2351,7 +2360,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /** Owner follow-up actions, shared by the form posts and the JSON API. Another shop's call is a 404. */
-  async function ownerTaskAction(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes?: number): Promise<CallbackTask> {
+  async function ownerTaskAction(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes?: number, choice: TaskChoice = {}): Promise<CallbackTask> {
     const task = await dependencies.store.getCallbackTaskForCall(callId);
     if (!task || task.tenantId !== account.tenantId) throw new HttpError(404, "Task not found");
     const now = dependencies.clock.now();
@@ -2359,15 +2368,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (action === "complete") {
       // A second Done for the same call (a double-click, a second tab) changes nothing: the first completion stands.
       if (task.status === "completed") return task;
-      next = { ...task, status: "completed", completedAt: now.toISOString(), completionSource: "owner", updatedAt: now.toISOString() };
+      // What happened (walk 11-30): Booked (maybe with a time), handled with no job, not a fit, or spam. None: a plain Done.
+      next = { ...task, status: "completed", completedAt: now.toISOString(), completionSource: "owner", ownerOutcome: choice.outcome ?? null, bookedFor: choice.outcome === "booked" ? choice.bookedFor ?? null : null, updatedAt: now.toISOString() };
     } else if (action === "reopen") {
       if (task.status !== "completed") throw new HttpError(404, "Completed task not found");
       // Undo puts the follow-up back exactly as it was: Complete never touches dueAt, so its "Call back by" time returns.
-      next = { ...task, status: "open", completedAt: null, completionSource: null, updatedAt: now.toISOString() };
+      next = { ...task, status: "open", completedAt: null, completionSource: null, ownerOutcome: null, bookedFor: null, updatedAt: now.toISOString() };
     } else {
       if (task.status === "completed" || task.status === "cancelled") throw new HttpError(404, "Task not found");
-      if (minutes === undefined || ![60, 240, 1_440].includes(minutes)) throw new HttpError(400, "Choose a valid reminder time");
-      next = { ...task, status: "snoozed", dueAt: new Date(now.getTime() + minutes * 60_000).toISOString(), completedAt: null, completionSource: null, updatedAt: now.toISOString() };
+      // Call back later: a quick pick (1 hour, 4 hours, tomorrow) or a time the owner chose.
+      const dueAt = choice.until ?? (minutes !== undefined && [60, 240, 1_440].includes(minutes) ? new Date(now.getTime() + minutes * 60_000).toISOString() : null);
+      if (!dueAt) throw new HttpError(400, "Choose a valid reminder time");
+      next = { ...task, status: "snoozed", dueAt, completedAt: null, completionSource: null, ownerOutcome: "callback_later", bookedFor: null, updatedAt: now.toISOString() };
     }
     await dependencies.store.saveCallbackTask(next);
     return next;

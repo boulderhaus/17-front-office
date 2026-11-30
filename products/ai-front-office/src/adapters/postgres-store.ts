@@ -435,13 +435,14 @@ export class PostgresStore implements Store {
 
   async saveCallbackTask(task: CallbackTask): Promise<void> {
     await this.#pool.query(
-      `INSERT INTO callback_tasks(id,tenant_id,call_id,owner_ref,reason,priority,status,due_at,completed_at,completion_source,created_at,updated_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      `INSERT INTO callback_tasks(id,tenant_id,call_id,owner_ref,reason,priority,status,due_at,completed_at,completion_source,created_at,updated_at,owner_outcome,booked_for)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        ON CONFLICT (call_id) DO UPDATE SET owner_ref=EXCLUDED.owner_ref,reason=EXCLUDED.reason,priority=EXCLUDED.priority,
          status=EXCLUDED.status,due_at=EXCLUDED.due_at,completed_at=EXCLUDED.completed_at,
-         completion_source=EXCLUDED.completion_source,updated_at=EXCLUDED.updated_at`,
+         completion_source=EXCLUDED.completion_source,updated_at=EXCLUDED.updated_at,
+         owner_outcome=EXCLUDED.owner_outcome,booked_for=EXCLUDED.booked_for`,
       [task.id, task.tenantId, task.callId, task.ownerRef, task.reason, task.priority, task.status, task.dueAt,
-        task.completedAt, task.completionSource, task.createdAt, task.updatedAt],
+        task.completedAt, task.completionSource, task.createdAt, task.updatedAt, task.ownerOutcome ?? null, task.bookedFor ?? null],
     );
   }
 
@@ -969,6 +970,8 @@ function mapCallbackTask(row: Row): CallbackTask {
     reason: String(row.reason), priority: row.priority as CallbackTask["priority"], status: row.status as CallbackTask["status"],
     dueAt: iso(row.due_at), completedAt: row.completed_at ? iso(row.completed_at) : null,
     completionSource: row.completion_source ? row.completion_source as CallbackTask["completionSource"] : null,
+    ownerOutcome: row.owner_outcome ? row.owner_outcome as NonNullable<CallbackTask["ownerOutcome"]> : null,
+    bookedFor: row.booked_for ? iso(row.booked_for) : null,
     createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
   };
 }
