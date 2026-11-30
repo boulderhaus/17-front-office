@@ -21,9 +21,14 @@ function aboutProblem(raw: string | null, name?: string): string | null {
   return /^[A-Z][a-z]+$/.test(first) && first !== name ? problem[0]!.toLowerCase() + problem.slice(1) : problem
 }
 
-export function smsDraft(input: { callerName: string | null; problem: string | null; shop: string | null }): string {
+/**
+ * `bookedFor` ("Dec 1, 2:00 PM"): the visit is already set, so the draft confirms it instead of asking for a time
+ * (walk 11-30: a booked call's Text asked "When's a good time for us to come by?").
+ */
+export function smsDraft(input: { callerName: string | null; problem: string | null; shop: string | null; bookedFor?: string | null }): string {
   const first = input.callerName?.trim().split(/\s+/)[0]
   const shop = input.shop?.trim()
+  if (input.bookedFor) return `${first ? `Hi ${first}` : "Hi"}${shop ? `, this is ${shop}.` : "."} Confirming your visit on ${input.bookedFor}. See you then.`
   const problem = aboutProblem(input.problem, first)
   const hello = first ? `Hi ${first}` : "Hi"
   const from = shop ? `, this is ${shop}.` : "."

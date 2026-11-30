@@ -11,7 +11,7 @@ import { cents, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/comp
 import { api } from "@/lib/api"
 import { formatPhone, LEAD_GUARANTEE, money, perCall } from "@/lib/format"
 import { useMode } from "@/lib/mode"
-import { forwardingOn, provenTestLine } from "@/lib/line-status"
+import { forwardingOn, provenTestLine, setupProven } from "@/lib/line-status"
 import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
@@ -45,7 +45,14 @@ export function StartPage() {
   // On the forwarding screen: dialing (step 3) or testing (step 4), as the card reports it.
   const [stage, setStage] = useState<"dial" | "test">("dial")
   const started = useRef(false)
-  const sessionId = params.get("session_id")
+  // Read once: the address bar drops ?checkout=...&session_id=... as soon as they are read (walk 11-30: they stayed
+  // through the rest of setup, so a reload or a shared link replayed the card step).
+  const [fromStripe] = useState(() => ({ sessionId: params.get("session_id"), cancelled: params.get("checkout") === "cancelled" }))
+  const sessionId = fromStripe.sessionId
+  useEffect(() => {
+    if (!params.has("session_id") && !params.has("checkout")) return
+    setParams((previous) => { const next = new URLSearchParams(previous); next.delete("session_id"); next.delete("checkout"); return next }, { replace: true })
+  }, [params, setParams])
 
   // Back from Stripe (or reopening setup after paying): turn the line on, no button.
   const activate = async () => {
@@ -108,6 +115,10 @@ export function StartPage() {
   const back: Step | "calls" | null = step === "done" ? "forward" : step === "forward" ? "calls" : null
   // "All set" only once calls really reach Call Otto (or the line is still waiting on approval).
   const done = step === "done" && (forwardingOn(dashboard.line) || !dashboard.line.number)
+  // Back on the forwarding step after a passed test for today's choice: the counter shows complete, never
+  // "Step 4 of 4" with an empty last bar next to the card's "Forwarding works" (walk 11-30).
+  const proven = step === "forward" && setupProven(dashboard.line)
+  const complete = done || proven
 
   return (
     <div className="min-h-svh bg-brand-paper">
@@ -121,18 +132,18 @@ export function StartPage() {
           </span>
           <span className="truncate text-[13px] font-medium text-muted-foreground">{dashboard.shop.businessName}</span>
         </div>
-        <div className="mx-auto grid max-w-xl gap-1.5 px-4 pb-3" aria-label={done ? "Setup complete" : `Step ${current.n} of ${STEP_COUNT}: ${current.label}`}>
-          <span className={cn("flex items-center gap-1.5 text-[13px] font-semibold", done && "text-emerald-800")}>
-            {done ? <><span className="grid size-[18px] place-items-center rounded-full bg-emerald-600 text-white"><Check className="size-3" strokeWidth={3.5} /></span>All set</> : step === "done" ? `Step ${STEP_COUNT} of ${STEP_COUNT} · Forwarding not on yet` : `Step ${current.n} of ${STEP_COUNT} · ${current.label}`}
+        <div className="mx-auto grid max-w-xl gap-1.5 px-4 pb-3" aria-label={complete ? "Setup complete" : `Step ${current.n} of ${STEP_COUNT}: ${current.label}`}>
+          <span className={cn("flex items-center gap-1.5 text-[13px] font-semibold", complete && "text-emerald-800")}>
+            {complete ? <><span className="grid size-[18px] place-items-center rounded-full bg-emerald-600 text-white"><Check className="size-3" strokeWidth={3.5} /></span>{done ? "All set" : "Forwarding works"}</> : step === "done" ? `Step ${STEP_COUNT} of ${STEP_COUNT} · Forwarding not on yet` : `Step ${current.n} of ${STEP_COUNT} · ${current.label}`}
           </span>
           <ol className="grid grid-cols-4 gap-1.5" aria-hidden>
             {/* "Forwarding not on yet" never sits next to a full bar: the last step isn’t done. */}
-            {Array.from({ length: STEP_COUNT }, (_, index) => index + 1).map((n) => <li key={n} className={cn("h-1.5 rounded-full", done ? "bg-emerald-600" : n < current.n ? "bg-brand-ink" : n === current.n && step !== "done" ? "bg-brand-ink/45" : "bg-brand-ink/15")} />)}
+            {Array.from({ length: STEP_COUNT }, (_, index) => index + 1).map((n) => <li key={n} className={cn("h-1.5 rounded-full", complete ? "bg-emerald-600" : n < current.n ? "bg-brand-ink" : n === current.n && step !== "done" ? "bg-brand-ink/45" : "bg-brand-ink/15")} />)}
           </ol>
         </div>
       </header>
       <main className="mx-auto grid max-w-xl content-start gap-5 px-4 pt-7 pb-16">
-        {step === "card" && <CardStep dashboard={dashboard} confirming={confirming} cancelled={params.get("checkout") === "cancelled"} note={activation && activation !== "running" && activation.status !== "live" ? activation.message : null} />}
+        {step === "card" && <CardStep dashboard={dashboard} confirming={confirming} cancelled={fromStripe.cancelled} note={activation && activation !== "running" && activation.status !== "live" ? activation.message : null} />}
         {step === "forward" && activation && <ActivationNote activation={activation} dashboard={dashboard} retry={() => void activate()} />}
         {step === "forward" && <ForwardStep dashboard={dashboard} next={() => go("done")} onStage={setStage} />}
         {step === "done" && <DoneStep dashboard={dashboard} activation={activation} toForward={() => go("forward")} />}
@@ -180,7 +191,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
           {plan?.unlimited && <UnlimitedAddOn id="card-unlimited" plan={plan} checked={unlimited} onCheckedChange={setUnlimited} />}
           <ul className="grid gap-1.5 text-[15px]">
             <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Keep your number</li>
-            <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Cancel anytime from your dashboard</li>
+            <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Cancel anytime in Settings</li>
           </ul>
           <p className="border-l-4 border-brand-yellow pl-3 text-[13px] text-brand-ink"><strong className="font-semibold">Lead guarantee.</strong> {LEAD_GUARANTEE}</p>
           <p className="text-[13px] text-muted-foreground">Secure checkout by Stripe. We never see your card number.</p>
@@ -249,7 +260,7 @@ function ActivationNote({ activation, dashboard, retry }: { activation: Activati
 
 function ForwardStep({ dashboard, next, onStage }: { dashboard: ApiDashboard; next: () => void; onStage: (stage: "dial" | "test") => void }) {
   // The test just passed for today's choice: straight to "You're set" (green check, full bar), no extra tap.
-  const proven = dashboard.line.check.status === "passed" && Boolean(dashboard.line.confirmedAt) && !dashboard.line.business.update
+  const proven = setupProven(dashboard.line)
   const was = useRef(proven)
   useEffect(() => {
     if (proven && !was.current) next()
@@ -296,7 +307,7 @@ function DoneStep({ dashboard, activation, toForward }: { dashboard: ApiDashboar
     ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: dashboard.shop.timezone }).format(new Date(dashboard.billing.trialEndsAt))
     : null
   const rows: Array<{ icon: typeof Phone; label: string; value: ReactNode }> = [
-    { icon: Phone, label: "Your line", value: waiting ? (activation !== "running" && activation?.status === "waiting" ? "On its way: carriers usually approve it in 1 to 3 business days" : "Turning on") : formatPhone(dashboard.line.number!) },
+    { icon: Phone, label: "Your Call Otto line", value: waiting ? (activation !== "running" && activation?.status === "waiting" ? "On its way: carriers usually approve it in 1 to 3 business days" : "Turning on") : formatPhone(dashboard.line.number!) },
     { icon: MessageSquareText, label: "It answers", value: `“${dashboard.shop.greeting}”` },
     { icon: CalendarClock, label: "Jobs", value: <>{dashboard.shop.hours}. Callers pick a time; you confirm it. <Link className="py-3 font-semibold whitespace-nowrap text-brand-ink underline underline-offset-4" to="/app/settings/calendar">Change hours</Link></> },
     ...(trialEnds ? [{ icon: CheckCircle2, label: "Free trial", value: `Free until ${trialEnds}, then ${money(dashboard.shop.flatMonthlyPriceCents)}/month` }] : []),
@@ -335,9 +346,11 @@ function DoneStep({ dashboard, activation, toForward }: { dashboard: ApiDashboar
           ))}
         </CardContent>
       </Card>
-      <CallAlertsCard />
-      {/* With forwarding off, "Turn on forwarding" above is the one main button; this one steps back. */}
+      {/* The one main button comes first, above the fold; phone notifications are optional and sit under it, short
+          (walk 11-30: a long Add to Home Screen block pushed "See my calls" off the screen).
+          With forwarding off, "Turn on forwarding" above is the one main button; this one steps back. */}
       <Button size="tap" variant={notForwarding ? "outline" : "brand"} className={cn("h-14 w-full text-base lg:h-12", notForwarding && "border-2 border-brand-ink bg-card text-brand-ink")} disabled={busy} onClick={() => void finish()}>{busy ? <Loader2 className="animate-spin" /> : null}See my calls<ArrowRight /></Button>
+      <CallAlertsCard compact />
       <p className="text-sm text-muted-foreground">Change your greeting, service area or hours anytime in <Link className="py-3 font-semibold underline underline-offset-4" to="/app/settings">Settings</Link>.</p>
     </>
   )

@@ -2,6 +2,13 @@ export function compactDate(value: string, tz: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(value))
 }
 
+/** A visit time as said in a text: "Tue, Dec 1 at 2:00 PM". */
+export function visitWords(value: string, tz: string): string {
+  const at = new Date(value)
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric" }).format(at)
+  return `${day} at ${timeOnly(value, tz)}`
+}
+
 export function timeOnly(value: string, tz: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(new Date(value))
 }
@@ -56,4 +63,4 @@ export function perCall(cents: number): string {
 export const LEAD_GUARANTEE = "If Call Otto doesn’t send you at least one real customer lead in your first 30 days, reply to your receipt (or tap Request refund) and we’ll refund your first month."
 
 /** Shown right next to every Unlimited toggle, word for word (src/domain/plans.ts FAIR_USE_LINE). */
-export const FAIR_USE_LINE = "Fair use: up to 3× your plan’s calls."
+export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s calls."

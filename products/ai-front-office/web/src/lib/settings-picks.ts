@@ -88,3 +88,13 @@ export function otherServiceProblem(list: string[]): string | null {
 export function otherServicesProblem(other: string): string | null {
   return otherServiceProblem(items(other))
 }
+
+/**
+ * "Running low on calls": the shares to pick from, smallest first, plus a saved value that isn't one of them. The
+ * server takes any whole percent from 50 to 95.
+ */
+const ALERT_PERCENTS = [50, 55, 60, 65, 70, 75, 80, 85, 90, 95]
+export function alertPercents(current: number): number[] {
+  const all = Number.isInteger(current) && current >= 50 && current <= 95 ? [...ALERT_PERCENTS, current] : ALERT_PERCENTS
+  return all.filter((value, index) => all.indexOf(value) === index).sort((left, right) => left - right)
+}

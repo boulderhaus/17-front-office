@@ -340,7 +340,7 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
   it("signs up with Unlimited from the pricing page and checks out with the add-on and the half-off coupon", async () => {
     const page = await shopStepPage(baseUrl, "unlimited=1");
     expect(page).toMatch(/<input[^>]*id="unlimited"[^>]*checked/);
-    expect(page).toContain("Fair use: up to 3× your plan’s calls.");
+    expect(page).toContain("No extra-call charges up to 3× your plan’s calls.");
     expect(await shopStepPage(baseUrl)).not.toMatch(/<input[^>]*id="unlimited"[^>]*checked/);
     const { response, account } = await signup({ unlimited: "yes" });
     expect(response.headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_test_synthetic");
@@ -428,7 +428,7 @@ describe("homepage pricing and terms", () => {
     const html = renderMarketing(config, [], { plans });
     expect(html).toMatch(/<input[^>]*id="unlimited-toggle"[^>]*>/);
     expect(html).not.toMatch(/<input[^>]*id="unlimited-toggle"[^>]*checked/);
-    expect(html).toMatch(/Unlimited calls<\/span><\/label><span class="fair">Fair use: up to 3× your plan’s calls\.<\/span>/);
+    expect(html).toMatch(/Unlimited calls<\/span><\/label><span class="fair">No extra-call charges up to 3× your plan’s calls\.<\/span>/);
     expect(html).not.toContain(">Pro<");
     for (const price of ["$49.99", "$149.99", "$349.99", "$99.99", "$224.99", "$474.99"]) expect(html).toContain(price);
     // Nothing is half off without the coupon.

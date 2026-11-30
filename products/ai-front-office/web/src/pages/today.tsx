@@ -1,7 +1,7 @@
 import { SETUP_STEPS } from "@/lib/dial-done"
 import { useState, type ReactNode } from "react"
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom"
-import { ArrowRight, Check, ChevronRight, Clock, Loader2, MapPin, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
+import { ArrowRight, CalendarClock, Check, ChevronRight, Clock, Loader2, MapPin, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -61,7 +61,7 @@ const LATER: Array<[string, number]> = [["In 1 hour", 60], ["In 4 hours", 240], 
 
 /** Done / Later for an open follow-up, Reopen for a handled one: the same tiles everywhere a call is shown. */
 export function useTaskTiles() {
-  const { preview } = useMode()
+  const { preview, dashboard, reload } = useMode()
   const act = useTaskActions()
   const ask = useAskOutcome()
   // From the click until the list has reloaded, and a moment longer when the panel moved on to the next caller,
@@ -83,7 +83,33 @@ export function useTaskTiles() {
       }
       return saved
     }
-    if (task.status === "completed") return [{ key: "reopen", label: "Reopen", icon: <RotateCcw />, group: "status", disabled: pending, busy: pending, onClick: () => void run("reopen") }]
+    if (task.status === "completed") {
+      const reopen: Action = { key: "reopen", label: "Reopen", icon: <RotateCcw />, group: "status", disabled: pending, busy: pending, onClick: () => void run("reopen") }
+      // A job the owner marked Booked: the visit time can change without reopening it (the same Booked time picker).
+      if (task.ownerOutcome !== "booked") return [reopen]
+      const changeTime = () => askOutcome({
+        name: call?.fields.callerName?.trim().split(/\s+/)[0] || null,
+        tz: dashboard?.shop.timezone ?? "America/New_York",
+        requestedStart: task.bookedFor ?? null,
+        changeTime: true,
+        run: async (_action, _minutes, options) => {
+          setPending(true)
+          try {
+            await api(`/api/app/calls/${encodeURIComponent(task.callId)}/task`, { method: "POST", body: { action: "complete", ...options } })
+            await reload()
+            await after?.()
+            toast.success(options.bookedFor ? "Time changed." : "Time cleared.")
+            return true
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "That didn’t save. Please try again.")
+            return false
+          } finally {
+            setPending(false)
+          }
+        },
+      })
+      return [{ key: "change-time", label: "Change time", icon: <CalendarClock />, group: "status", disabled: pending, busy: pending, onClick: changeTime }, reopen]
+    }
     return [
       { key: "done", label: "Done", icon: <Check />, group: "status", disabled: pending, busy: pending, onClick: () => ask(task.callId, call, run) },
       { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menu: LATER.map(([label, minutes]) => ({ label, onSelect: () => void run("snooze", minutes) })) },
@@ -129,7 +155,7 @@ export function TodayPage() {
         {owner && <SetupCard dashboard={dashboard} />}
         {/* Callers first: the line's state is one row under them, never a screen of setup above them. */}
         <section aria-labelledby="attention" className="grid gap-2.5 scroll-mt-20" id="attention-list">
-          <SectionTitle id="attention" title="Needs your attention" count={d.actionable.length} urgent={d.urgentCount > 0} />
+          <SectionTitle id="attention" title="Needs reply" count={d.actionable.length} urgent={d.urgentCount > 0} />
           {d.actionable.length ? (
             <ListBox className="@container">{d.actionable.map((task) => <TaskRow key={task.callId} task={task} call={d.callsById.get(task.callId)} due={d.due(task)} calls={1 + (d.earlier.get(task.callId)?.length ?? 0)} selected={attentionRowSelected({ wide, panelId: panelCall?.id, callId: task.callId, from })} open={wide && panelCall?.id === task.callId} wide={wide} />)}</ListBox>
           ) : (
@@ -173,7 +199,7 @@ function Summary({ dashboard }: { dashboard: ApiDashboard }) {
     <div className="grid gap-2.5">
       <nav aria-label="Shop overview" className="grid grid-cols-3 divide-x overflow-hidden rounded-xl border bg-card">
         <a href="#attention-list" className={cell}>
-          <span className={label}>To call back</span>
+          <span className={label}>Needs reply</span>
           <strong className={cn(number, d.urgentCount > 0 && "text-red-700")}>{d.actionable.length}</strong>
         </a>
         <Link to={`${base}/calendar`} className={cell}>
@@ -450,7 +476,7 @@ function GuaranteeCard({ dashboard }: { dashboard: ApiDashboard }) {
         <p className="text-[15px]">No real customer leads came in during your first 30 days. That’s on us: your first month is refundable{until ? ` until ${until}` : ""}.</p>
       </div>
       <Button size="tap" variant="brand" className={tapWidth} disabled={busy} onClick={() => void refund()}>{busy ? <Loader2 className="animate-spin" /> : null}Refund my first month</Button>
-      <p className="text-sm text-muted-foreground">Your line keeps working. Cancel anytime from Settings, Plan &amp; billing.</p>
+      <p className="text-sm text-muted-foreground">Your line keeps working. Cancel anytime in Settings, under Plan and billing.</p>
     </section>
   )
 }

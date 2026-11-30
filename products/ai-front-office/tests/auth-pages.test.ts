@@ -82,7 +82,7 @@ describe("public page system", () => {
     const solo = { id: "solo", label: "Solo", priceCents: 4_999, firstMonthCents: 2_499, includedCalls: 60, blurb: "", who: "One person", chargeNote: "", unlimited: unlimited(4_999, 5_000) };
     const team = { ...solo, id: "team", label: "Team", priceCents: DEFAULT_PLANS.team.priceCents, firstMonthCents: firstMonthCents(DEFAULT_PLANS.team.priceCents, 50), includedCalls: 250, who: "About 5 people", unlimited: unlimited(DEFAULT_PLANS.team.priceCents, 7_500) };
     const page = renderOwnerSignup("", { unlimited: "yes", plan: "team" }, { plans: [solo, team], verified: { email: "owner@synthetic.example", provider: "google" } });
-    expect(page).toMatch(/<div class="addon"><span class="addonhead">Add-on<\/span><label class="unltoggle" for="unlimited"><input type="checkbox" role="switch" id="unlimited" name="unlimited" value="yes" checked>/);
+    expect(page).toMatch(/<div class="addon"><span class="addonhead">Optional<\/span><label class="unltoggle" for="unlimited"><input type="checkbox" role="switch" id="unlimited" name="unlimited" value="yes" checked>/);
     expect(page).toMatch(/<input type="radio" name="plan" id="plan-team" value="team" checked>/);
     for (const key of ["solo", "solo+unlimited", "team", "team+unlimited"]) expect(page).toContain(`<div class="quote" data-plan="${key}">`);
     // Team with Unlimited: $224.99 a month, half off today ($112.49, as the coupon rounds).
@@ -216,7 +216,10 @@ describe("signup errors", () => {
     const response = await signup({ step: "account", email: "", password: "" });
     expect(response.status).toBe(400);
     const page = await response.text();
-    expect(page).toContain('<div class="formerror" role="alert" id="signup-error"><p><a href="#signup-email">Enter an email like you@yourshop.com.</a></p></div>');
+    // One problem: it shows once, next to its field, with no box at the top repeating it (walk 11-30).
+    expect(page).toContain('<span class="fielderror" id="signup-email-error">Enter an email like you@yourshop.com.</span>');
+    expect(page).not.toContain('id="signup-error"');
+    expect(page.match(/Enter an email like you@yourshop\.com\./g)).toHaveLength(1);
     expect(page).not.toContain("Make your password at least");
   });
 
@@ -225,8 +228,12 @@ describe("signup errors", () => {
     const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", phone: "555" }) });
     expect(response.status).toBe(400);
     const page = await response.text();
-    expect(page).toContain('<div class="formerror" role="alert" id="signup-error"><p><a href="#signup-phone">Enter a 10-digit US mobile number.</a></p></div>');
-    expect(page).toMatch(/<input name="phone" id="signup-phone" [^>]*value="555" required aria-describedby="signup-phone-error signup-phone-hint" aria-invalid="true" autofocus>/);
+    // Once, next to the field: no box at the top, and the error takes the hint's place under the field.
+    expect(page).toContain('<span class="fielderror" id="signup-phone-error">Enter a 10-digit US mobile number.</span>');
+    expect(page).not.toContain('id="signup-error"');
+    expect(page).not.toContain('id="signup-phone-hint"');
+    expect(page.match(/Enter a 10-digit US mobile number\./g)).toHaveLength(1);
+    expect(page).toMatch(/<input name="phone" id="signup-phone" [^>]*value="555" required aria-describedby="signup-phone-error" aria-invalid="true" autofocus>/);
     expect(page).toContain('value="Synthetic Air"');
     expect(page).not.toContain("signup-shop-error");
     expect(page).not.toContain('name="password"');
@@ -248,9 +255,11 @@ describe("signup errors", () => {
       const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", phone, timezone: "America/New_York" }) });
       expect(response.status).toBe(400);
       const page = await response.text();
-      // The error sits under the field, the summary links to it, focus starts there, and the shop name stays.
+      // The error sits under the field, once (no box repeating it, no hint under it), focus starts there, and the shop name stays.
       expect(page).toContain(`<span class="fielderror" id="signup-phone-error">${SIGNUP_PHONE_MISSING}</span>`);
-      expect(page).toContain(`<div class="formerror" role="alert" id="signup-error"><p><a href="#signup-phone">${SIGNUP_PHONE_MISSING}</a></p></div>`);
+      expect(page).not.toContain('id="signup-error"');
+      expect(page.split(SIGNUP_PHONE_MISSING)).toHaveLength(2);
+      expect(page).not.toContain('id="signup-phone-hint"');
       expect(page).toMatch(/<input name="phone" id="signup-phone" [^>]*aria-invalid="true" autofocus>/);
       expect(page).toContain('value="Synthetic Air"');
       expect(response.headers.get("location")).toBeNull();

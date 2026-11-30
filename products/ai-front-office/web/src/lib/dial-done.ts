@@ -57,3 +57,12 @@ export const SETUP_STEPS = ["Your shop", "Your card", "Forward your calls", "Tes
 export function forwardStage(input: { dialDone: boolean; checking: boolean; passed: boolean }): "dial" | "test" {
   return input.dialDone || input.checking || input.passed ? "test" : "dial"
 }
+
+/**
+ * A passed test counts as proof only for today's choice. After the owner changes how calls are answered there is a
+ * new code to dial, so the old pass never shows a done check on "Test it" (walk 11-30: a green check next to "After
+ * both codes, test again").
+ */
+export function testProven(input: { status: string; changing: boolean }): boolean {
+  return input.status === "passed" && !input.changing
+}

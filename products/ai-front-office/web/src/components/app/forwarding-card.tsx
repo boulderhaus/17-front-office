@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react"
-import { CalendarClock, Check, Copy, LifeBuoy, Loader2, Mail, Phone, PhoneCall, PhoneForwarded } from "lucide-react"
+import { CalendarClock, Check, Copy, Hash, LifeBuoy, Loader2, Mail, Phone, PhoneCall, PhoneForwarded, PhoneIncoming, type LucideIcon } from "lucide-react"
 import { QrCode } from "@/components/app/qr-code"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -8,7 +8,7 @@ import { api } from "@/lib/api"
 import { afterDialLine, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeChunks, copyText, dialHref, dialPlatform, EVERY_CALL_FIX_LINE, forwardingClear, forwardingSteps, keepRingFirstLine, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, VERIZON_RING_LINE } from "@/lib/dial"
 import { formatPhone } from "@/lib/format"
 import { checkStatus } from "@/lib/line-status"
-import { dialKey, dialStepDone, forwardStage, readDialedMark, writeDialedMark, type DialedMark } from "@/lib/dial-done"
+import { dialKey, dialStepDone, forwardStage, readDialedMark, testProven, writeDialedMark, type DialedMark } from "@/lib/dial-done"
 import { useMode } from "@/lib/mode"
 import type { ApiDashboard, CarrierFamily, ForwardingPlan } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -30,14 +30,15 @@ type Status = ApiDashboard["line"]["check"]["status"]
 type Choice = "always" | "ring"
 
 /**
- * The one screen a non-technical owner needs, as three numbered steps: 1 pick how calls work, 2 dial the one code
- * for it, 3 test it. Carrier, code and proof are our job. One code on screen at a time: the clear-it code shows only
+ * The one screen a non-technical owner needs, as three steps: pick how calls work, dial the one code for it, test
+ * it. The steps carry an icon and a check, never their own numbers: setup's header is the only counter (walk 11-30:
+ * "Step 3 of 4" above a card numbered 1/2/3). Carrier, code and proof are our job. One code on screen at a time: the clear-it code shows only
  * when our test found every call still forwarded (or a test proved the every call they're leaving), then the shop's
  * code again. Never phone Settings up front: the iPhone's switch sits behind "Code didn't work?", and the phone's own
  * answering settings show only after a test that the phone itself picked up, under the every-call offer.
  * `footer` lets the setup flow add its own row under the card; `inApp` is the Settings version (no setup wording).
  */
-export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { dashboard: ApiDashboard; footer?: (state: { confirmed: boolean }) => ReactNode; inApp?: boolean; onStage?: (stage: "dial" | "test") => void }) {
+export function ForwardingCard({ dashboard, footer, onStage }: { dashboard: ApiDashboard; footer?: (state: { confirmed: boolean }) => ReactNode; inApp?: boolean; onStage?: (stage: "dial" | "test") => void }) {
   const { reload } = useMode()
   const line = dashboard.line
   const business = line.business
@@ -52,6 +53,8 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
   const [picked, setPicked] = useState(false)
   // The owner tapped "Code didn't work?" under this step's code: the iPhone's own switch instead, until they go back.
   const [switchWay, setSwitchWay] = useState(false)
+  // The same link where no switch exists (Verizon, ring first): the fixes that need no phone settings.
+  const [codeHelp, setCodeHelp] = useState(false)
   const codeRef = useRef<HTMLDivElement>(null)
   const testRef = useRef<HTMLButtonElement>(null)
   const checking = line.check.status === "calling"
@@ -143,7 +146,7 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
   const offViaSettings = Boolean(steps?.iphoneSwitch.off) && switchWay
   const codeFailedLink = platform === "desktop" ? CODE_FAILED_LINK_DESKTOP : CODE_FAILED_LINK
   // Every new code starts on the code: the switch is a choice made for one step, never carried to the next.
-  useEffect(() => { setSwitchWay(false) }, [dialCode])
+  useEffect(() => { setSwitchWay(false); setCodeHelp(false) }, [dialCode])
   // A new choice starts its clear step over: "I turned it off" for one switch-away doesn't count for the next.
   const planForwardsAll = plan?.forwardsAll
   useEffect(() => { setCleared(null) }, [planForwardsAll])
@@ -184,7 +187,9 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
     setCopied(null)
     window.setTimeout(() => codeRef.current?.scrollIntoView({ block: "center" }), 50)
   }
-  const stage = forwardStage({ dialDone, checking, passed: status === "passed" })
+  // A pass counts only for today's choice: after a change (a new code to dial), the old pass proves nothing.
+  const passed = testProven({ status, changing: Boolean(business.update) })
+  const stage = forwardStage({ dialDone, checking, passed })
   useEffect(() => { onStage?.(stage) }, [stage, onStage])
 
   // "Call me now" was tapped in the last day (older requests are done with).
@@ -226,7 +231,7 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
       <div className="grid gap-4 px-5 py-5">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid gap-0.5">
-            <small className="text-[13px] font-medium text-muted-foreground">Otto’s line</small>
+            <small className="text-[13px] font-medium text-muted-foreground">Your Call Otto line</small>
             {line.number ? (
               <strong className="tabular text-xl font-semibold tracking-tight whitespace-nowrap"><Phone className="mr-1.5 inline size-4 align-[-2px]" />{formatPhone(line.number)}</strong>
             ) : (
@@ -275,14 +280,14 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
 
             {showSteps && plan && (
               <ol className="grid gap-0">
-                <Step n={1} done={picked || Boolean(copied) || status !== "idle" || Boolean(line.confirmedAt)} title="How should calls work?">
+                <Step icon={PhoneIncoming} done={picked || Boolean(copied) || status !== "idle" || Boolean(line.confirmedAt)} title="How should calls work?">
                   <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
                 </Step>
 
                 {/* Green only once a test passes: a copied number or code isn't forwarding yet (walk 11-26 iPhone). Back from
                     the Phone app after a copy, it's a gray check (the owner's part is done; the test proves it, walk 11-30).
                     The number and Change stay on one line together, so Change never sits alone under the dot. */}
-                <Step n={2} done={(status === "passed" && !clearing && !noCodes) || dialDone} muted={dialDone && status !== "passed"} title={<>{noCodes ? "Let’s set up " : clearing ? "Clear the old forwarding on " : retry === "instead" ? "Try this code instead on " : viaSettings ? "Forward calls on " : plan.on ? "Dial this on " : "Set it up for "}<span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>}>
+                <Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone} muted={dialDone && !passed} title={<>{noCodes ? "Let’s set up " : clearing ? "Clear the old forwarding on " : retry === "instead" ? "Try this code instead on " : viaSettings ? "Forward calls on " : plan.on ? "Dial this on " : "Set it up for "}<span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>}>
                   {dialDone ? (
                     <Button type="button" variant="link" className={linkButton} onClick={dialAgain}>Dial it again</Button>
                   ) : <>
@@ -313,10 +318,23 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
                   {hasSwitch && (
                     <Button type="button" variant="link" className={linkButton} aria-expanded={switchWay} onClick={() => setSwitchWay(!switchWay)}>{switchWay ? BACK_TO_CODE_LINK : codeFailedLink}</Button>
                   )}
+                  {/* No switch for this step (Verizon, ring first, a new code after a change): the same quiet link,
+                      with the fixes that need no phone settings. */}
+                  {!hasSwitch && Boolean(dialCode) && !noCodes && (
+                    <>
+                      <Button type="button" variant="link" className={linkButton} aria-expanded={codeHelp} onClick={() => setCodeHelp(!codeHelp)}>{CODE_FAILED_LINK}</Button>
+                      {codeHelp && (
+                        <div className="grid gap-1.5 text-sm">
+                          <p className="font-medium">{RETRY_CODE_LINE}</p>
+                          <p className="text-muted-foreground">Still stuck? {tapWord} <strong className="font-semibold text-foreground">Call me now</strong> below and we walk you through it.</p>
+                        </div>
+                      )}
+                    </>
+                  )}
                   </>}
                 </Step>
 
-                <Step n={3} last done={status === "passed"} title="Test it">
+                <Step icon={PhoneCall} last done={passed} title="Test it">
                   {checking ? (
                     <div className="grid gap-2">
                       <p className="flex items-start gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950" role="status">
@@ -352,9 +370,10 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
             {current && (
               <div className="grid gap-3 text-sm">
                 <p className="text-[15px]">{proofLine(business, dashboard.shop.timezone)}</p>
-                {inApp && <p className="-mb-1 text-[15px] font-semibold">How calls work</p>}
-                {inApp && <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />}
-                <span className={inApp ? undefined : "-mt-2"}>{changeButton("Change number")}</span>
+                {/* On setup too (walk 11-30: the two choices vanished after a pass, though Settings shows them). */}
+                <p className="-mb-1 text-[15px] font-semibold">How calls work</p>
+                <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
+                <span>{changeButton("Change number")}</span>
                 {plan?.off && (
                   <details className="group">
                     <summary className="cursor-pointer font-semibold underline underline-offset-4">How to turn forwarding off</summary>
@@ -427,17 +446,17 @@ export function ForwardingCard({ dashboard, footer, inApp = false, onStage }: { 
   )
 }
 
-/** One numbered step: a number in a circle, a green check once it's done. */
-function Step({ n, title, done = false, muted = false, last = false, children }: { n: number; title: ReactNode; done?: boolean; muted?: boolean; last?: boolean; children: ReactNode }) {
+/** One step: its icon in a circle, a green check once it's done. No numbers: setup's header is the only counter. */
+function Step({ icon: Icon, title, done = false, muted = false, last = false, children }: { icon: LucideIcon; title: ReactNode; done?: boolean; muted?: boolean; last?: boolean; children: ReactNode }) {
   return (
     // muted: done by the owner's own hand (dialed and back), not proven yet: a gray check and a gray title.
     <li className={cn("grid gap-3 border-t pt-4", !last && "pb-4", muted && "gap-1")}>
-      {/* The number sits with the title; what's under it gets the card's full width (the code never wraps on a phone). */}
+      {/* The mark sits with the title; what's under it gets the card's full width (the code never wraps on a phone). */}
       <div className="flex items-start gap-3">
-        <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full text-sm font-bold", muted ? "bg-muted-foreground text-white" : done ? "bg-emerald-600 text-white" : "border-2 border-brand-ink text-brand-ink")}>
-          {done ? <Check className="size-4" strokeWidth={3} /> : n}
+        <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full", muted ? "bg-muted-foreground text-white" : done ? "bg-emerald-600 text-white" : "border-2 border-brand-ink text-brand-ink")}>
+          {done ? <Check className="size-4" strokeWidth={3} /> : <Icon className="size-3.5" strokeWidth={2.5} />}
         </span>
-        <p className={cn("text-base leading-snug font-semibold", muted && "text-muted-foreground")}><span className="sr-only">Step {n}{done ? ", done" : ""}: </span>{title}</p>
+        <p className={cn("text-base leading-snug font-semibold", muted && "text-muted-foreground")}>{done ? <span className="sr-only">Done: </span> : null}{title}</p>
       </div>
       <div className="grid min-w-0 gap-2.5">{children}</div>
     </li>
@@ -489,7 +508,7 @@ function proofLine(business: ApiDashboard["line"]["business"], timeZone: string)
   if (!test) return `Calls to ${number} reach Otto.`
   const when = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone }).format(new Date(test.at))
   // "Won't ring" only when our own timed call showed it; a test from another phone only shows calls reach Otto.
-  if (test.mode === "every-call") return test.timed ? `Tested ${when}: Otto answered every call to ${number}. Your phone won’t ring for these.` : `Tested ${when}: calls to ${number} reach Otto.`
+  if (test.mode === "every-call") return test.timed ? `Tested ${when}: Otto answers every call to ${number}. Your phone won’t ring for these.` : `Tested ${when}: calls to ${number} reach Otto.`
   return test.rangSeconds
     ? `Tested ${when}: your phone rang about ${test.rangSeconds} seconds, then Otto answered.`
     : `Tested ${when}: calls you miss on ${number} go to Otto.`

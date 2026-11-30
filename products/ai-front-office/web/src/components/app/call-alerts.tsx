@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { api } from "@/lib/api"
 import { useMode } from "@/lib/mode"
 import { installHelp, SlowCheck, withinTime } from "@/lib/install"
+import { askWorker, currentWorker, pushCardState, rememberEndpoint, rememberedEndpoint } from "@/lib/push-worker"
 import { cn, tapWidth } from "@/lib/utils"
 
 /**
@@ -48,6 +49,10 @@ function supported(): boolean {
   return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window
 }
 
+function localStore(): Storage | null {
+  try { return window.localStorage } catch { return null }
+}
+
 function applicationServerKey(base64url: string): Uint8Array<ArrayBuffer> {
   const base64 = (base64url + "=".repeat((4 - (base64url.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/")
   const raw = atob(base64)
@@ -62,7 +67,7 @@ function applicationServerKey(base64url: string): Uint8Array<ArrayBuffer> {
  * iOS 16.4 or newer); Android and computers are one tap. Only these notifications need it: texts and emails work
  * with nothing installed, and the card says so (walk 11-30: "Does the user actually need to add it?").
  */
-export function CallAlertsCard({ className }: { className?: string }) {
+export function CallAlertsCard({ className, compact = false }: { className?: string; compact?: boolean }) {
   const { dashboard, preview } = useMode()
   const publicKey = dashboard?.push?.publicKey ?? null
   const [state, setState] = useState<State>("checking")
@@ -79,14 +84,20 @@ export function CallAlertsCard({ className }: { className?: string }) {
     let cancelled = false
     const check = async () => {
       if (!supported()) return setState(isIphone() && !isInstalled() ? "iphone-install" : "unsupported")
-      if (Notification.permission === "denied") return setState("blocked")
-      // Registered up front so the tap below can ask for permission straight away (iPhone requires that).
-      const registration = await withinTime(navigator.serviceWorker.register("/app/sw.js", { scope: SCOPE }))
-      const existing = await withinTime(registration.pushManager.getSubscription())
-      if (!cancelled) setState(existing && Notification.permission === "granted" ? "on" : "off")
+      const permission = Notification.permission
+      // No permission yet means off: nothing to ask, so nothing can stall. The tap registers the worker itself.
+      if (permission !== "granted") return setState(permission === "denied" ? "blocked" : "off")
+      // The page never calls the push manager here (in WebKit that can freeze the page for good): the service
+      // worker answers instead, and a worker that stays quiet only times out.
+      const next = await pushCardState({
+        permission,
+        remembered: rememberedEndpoint(localStore()) !== null,
+        ask: async () => askWorker(await currentWorker(await withinTime(navigator.serviceWorker.register("/app/sw.js", { scope: SCOPE }))), "state"),
+      })
+      if (!cancelled) setState(next)
     }
-    // A phone that never answers (seen on an iPhone Home Screen app) shows the button after a few seconds, never a
-    // spinner forever: the tap says plainly if it can't turn on.
+    // A phone that never answers (seen on an iPhone Home Screen app) shows the button, never a spinner forever:
+    // the tap says plainly if it can't turn on.
     check().catch((error) => { if (!cancelled) setState(error instanceof SlowCheck ? "off" : "unsupported") })
     return () => { cancelled = true }
   }, [publicKey, preview])
@@ -103,15 +114,19 @@ export function CallAlertsCard({ className }: { className?: string }) {
         return
       }
       const registration = await withinTime(navigator.serviceWorker.getRegistration(SCOPE)) ?? await withinTime(navigator.serviceWorker.register("/app/sw.js", { scope: SCOPE }))
-      await withinTime(navigator.serviceWorker.ready)
+      // The worker is asked first, off the page. If the phone's push service doesn't answer it, stop here: the
+      // same call on the page could freeze it.
+      const known = await askWorker(await currentWorker(registration), "state")
       // subscribe is never cut short: one that finishes late would leave this phone subscribed with no alerts saved.
-      const subscription = await withinTime(registration.pushManager.getSubscription())
-        ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: applicationServerKey(publicKey) })
-      await api("/api/app/push/subscribe", { method: "POST", body: subscription.toJSON() })
+      const subscription = known.subscription?.endpoint
+        ? known.subscription
+        : (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: applicationServerKey(publicKey) })).toJSON()
+      await api("/api/app/push/subscribe", { method: "POST", body: subscription })
+      rememberEndpoint(localStore(), subscription.endpoint ?? null)
       setState("on")
-      toast.success(`Notifications are on for this ${deviceWord()}.`)
+      toast.success(`Alerts are on for this ${deviceWord()}.`)
     } catch (error) {
-      toast.error(error instanceof SlowCheck ? "This phone didn’t answer. Close Call Otto, open it again and try once more." : error instanceof Error && error.message ? error.message : "Notifications didn’t turn on. Please try again.")
+      toast.error(error instanceof SlowCheck ? "This phone didn’t answer. Close Call Otto, open it again and try once more." : error instanceof Error && error.message ? error.message : "Alerts didn’t turn on. Please try again.")
     } finally {
       setBusy(false)
     }
@@ -131,14 +146,17 @@ export function CallAlertsCard({ className }: { className?: string }) {
   const turnOff = async () => {
     setBusy(true)
     try {
-      const registration = await navigator.serviceWorker.getRegistration(SCOPE)
-      const subscription = await registration?.pushManager.getSubscription()
-      if (subscription) {
-        await api("/api/app/push/unsubscribe", { method: "POST", body: { endpoint: subscription.endpoint } })
-        await subscription.unsubscribe()
-      }
+      // Asked through the worker, like the check above. A worker that stays quiet still turns alerts off on our
+      // side, by the address this phone saved when it turned them on.
+      const registration = await withinTime(navigator.serviceWorker.getRegistration(SCOPE)).catch(() => undefined)
+      const worker = registration ? await currentWorker(registration).catch(() => null) : null
+      const known = worker ? await askWorker(worker, "state").catch(() => null) : null
+      const endpoint = known?.subscription?.endpoint ?? rememberedEndpoint(localStore())
+      if (endpoint) await api("/api/app/push/unsubscribe", { method: "POST", body: { endpoint } })
+      if (worker && known?.subscription) await askWorker(worker, "unsubscribe").catch(() => undefined)
+      rememberEndpoint(localStore(), null)
       setState("off")
-      toast.success(`Notifications are off for this ${deviceWord()}.`)
+      toast.success(`Alerts are off for this ${deviceWord()}.`)
     } catch {
       toast.error("That didn’t work. Please try again.")
     } finally {
@@ -151,7 +169,7 @@ export function CallAlertsCard({ className }: { className?: string }) {
       <div className="flex items-start gap-3">
         <BellRing className="mt-0.5 size-5 shrink-0 text-brand-ink" />
         <div className="grid gap-1">
-          <strong className="text-[15px] font-semibold">Notifications on this {device}</strong>
+          <strong className="text-[15px] font-semibold">Alerts on this {device}</strong>
           <span className="text-[14px] text-muted-foreground">{device === "phone" ? "Your phone buzzes the moment Otto takes a call." : "A pop-up the moment Otto takes a call."} Optional. Texts and emails don’t need it.</span>
         </div>
       </div>
@@ -160,21 +178,21 @@ export function CallAlertsCard({ className }: { className?: string }) {
         <>
           {/* The browser asks right after the tap; say so first, so its box isn't a surprise. */}
           <p className="text-[14px]">Your browser will ask. {device === "phone" ? "Tap" : "Click"} <strong className="font-semibold">Allow</strong>.</p>
-          <Button type="button" size="tap" variant="outline" className="h-12 w-full bg-card text-base" disabled={busy} onClick={() => void turnOn()}>{busy ? <Loader2 className="animate-spin" /> : <BellRing />}Turn on notifications</Button>
+          <Button type="button" size="tap" variant="outline" className="h-12 w-full bg-card text-base" disabled={busy} onClick={() => void turnOn()}>{busy ? <Loader2 className="animate-spin" /> : <BellRing />}Turn on alerts</Button>
         </>
       )}
       {state === "on" && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="flex items-center gap-2 text-[15px] font-semibold text-emerald-800"><CheckCircle2 className="size-5" />Notifications are on for this {device}</p>
+          <p className="flex items-center gap-2 text-[15px] font-semibold text-emerald-800"><CheckCircle2 className="size-5" />Alerts are on for this {device}</p>
           <Button type="button" variant="link" className="h-11 px-0" disabled={busy} onClick={() => void turnOff()}>Turn off</Button>
         </div>
       )}
-      {state === "iphone-install" && <IphoneSteps />}
+      {state === "iphone-install" && <IphoneSteps compact={compact} />}
       {canPrompt && state !== "iphone-install" && (
         <Button type="button" size="tap" variant="outline" className={cn(tapWidth, "bg-card")} onClick={() => void install()}><Download />Add Call Otto to your home screen</Button>
       )}
-      {state === "blocked" && <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">Notifications are blocked for Call Otto on this {device}. Allow them in your {device}’s settings, then come back here. Texts and emails still work.</p>}
-      {state === "unsupported" && <p className="text-[14px] text-muted-foreground">This browser can’t show notifications. Texts and emails still work. On Android, use Chrome.</p>}
+      {state === "blocked" && <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">Alerts are blocked for Call Otto on this {device}. Allow notifications for it in your {device}’s settings, then come back here. Texts and emails still work.</p>}
+      {state === "unsupported" && <p className="text-[14px] text-muted-foreground">This browser can’t show alerts. Texts and emails still work. On Android, use Chrome.</p>}
     </div>
   )
 }
@@ -184,25 +202,35 @@ export function CallAlertsCard({ className }: { className?: string }) {
  * (Chrome has Add to Home Screen in its Share menu, top right; Safari in its Share menu, behind ··· or ≡ in the bottom
  * bar on newer iPhones, then under View More).
  */
-function IphoneSteps() {
+function IphoneSteps({ compact = false }: { compact?: boolean }) {
   const help = installHelp({ userAgent: navigator.userAgent, touchMac: touchMac(), standalone: isInstalled(), canPrompt: false })
   const share = <Share className="inline size-4 align-[-2px]" aria-label="Share" />
+  const steps = help === "iphone-other" ? (
+    <p>Open this page in Safari or Chrome, then add it to your Home Screen from the Share menu.</p>
+  ) : (
+    <ol className="grid list-decimal gap-1.5 pl-5">
+      {help === "iphone-chrome"
+        ? <li>Tap Share {share} at the top right, next to the address.</li>
+        : <li>Tap Share {share}. No Share button? Tap <strong className="font-semibold">···</strong> or <strong className="font-semibold">≡</strong> at the bottom first.</li>}
+      <li>Tap <strong className="font-semibold">Add to Home Screen</strong> (under <strong className="font-semibold">View More</strong>), then <strong className="font-semibold">Add</strong>.</li>
+      {/* The Home Screen app doesn't share Safari's sign-in: say so, so the sign-in screen isn't a surprise. */}
+      <li>Open Call Otto from your Home Screen, sign in, and turn on alerts here.</li>
+    </ol>
+  )
+  // Setup's last screen: one line and the steps behind a tap, so the block stays short under "See my calls".
+  if (compact) {
+    return (
+      <details className="group rounded-lg bg-brand-paper px-3 text-[15px]">
+        <summary className="flex min-h-11 cursor-pointer items-center font-semibold underline underline-offset-4">On iPhone, add Call Otto to your Home Screen first</summary>
+        <div className="grid gap-2 pb-3">{steps}<span className="text-[13px] text-muted-foreground">Needs iOS 16.4 or newer.</span></div>
+      </details>
+    )
+  }
   return (
     <div className="grid gap-2 rounded-lg bg-brand-paper px-3 py-3 text-[15px]">
-      <strong className="font-semibold">For notifications, add Call Otto to your Home Screen</strong>
-      <span className="text-[14px]">Only for these notifications: iPhones show them only from a Home Screen app.</span>
-      {help === "iphone-other" ? (
-        <p>Open this page in Safari or Chrome, then add it to your Home Screen from the Share menu.</p>
-      ) : (
-        <ol className="grid list-decimal gap-1.5 pl-5">
-          {help === "iphone-chrome"
-            ? <li>Tap Share {share} at the top right, next to the address.</li>
-            : <li>Tap Share {share}. No Share button? Tap <strong className="font-semibold">···</strong> or <strong className="font-semibold">≡</strong> at the bottom first.</li>}
-          <li>Tap <strong className="font-semibold">Add to Home Screen</strong> (under <strong className="font-semibold">View More</strong>), then <strong className="font-semibold">Add</strong>.</li>
-          {/* The Home Screen app doesn't share Safari's sign-in: say so, so the sign-in screen isn't a surprise. */}
-          <li>Open Call Otto from your Home Screen, sign in, and turn on notifications here.</li>
-        </ol>
-      )}
+      <strong className="font-semibold">For alerts on this phone, add Call Otto to your Home Screen</strong>
+      <span className="text-[14px]">Only for these alerts: iPhones show them only from a Home Screen app.</span>
+      {steps}
       <span className="text-[13px] text-muted-foreground">Needs iOS 16.4 or newer.</span>
     </div>
   )

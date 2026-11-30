@@ -68,12 +68,14 @@ export function CallPage() {
     ...addressFact(call, dashboard?.shop.asksAddress),
     ["Called", compactDate(call.startedAt, tz)],
     ["Length", minutes(call.durationSeconds)],
-    ...(spam ? [] : [["Category", call.fields.serviceCategory ?? "Not classified"] as [string, string]]),
+    ...(spam ? [] : [["Job type", call.fields.serviceCategory ?? "Not sure"] as [string, string]]),
     ["Outcome", outcomeWords(call.outcome)],
     ...(when ? [[bookedFor ? "Booked for" : "Asked for", compactDate(when, tz)] as [string, string]] : []),
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
-    ...(task ? [["Follow-up", task.reason] as [string, string], [task.status === "completed" ? "You marked" : "Call back by", task.status === "completed" ? `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}` : compactDate(task.dueAt, tz)] as [string, string]] : []),
+    // What's left to do shows only while it is left: a booked or closed call never says "Call back" (walk 11-30).
+    ...(task && task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" ? [["Next step", task.reason] as [string, string]] : []),
+    ...(task ? [[task.status === "completed" ? "You marked" : "Call back by", task.status === "completed" ? `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}` : compactDate(task.dueAt, tz)] as [string, string]] : []),
   ]
   const remove = async () => {
     setDeleting(true)

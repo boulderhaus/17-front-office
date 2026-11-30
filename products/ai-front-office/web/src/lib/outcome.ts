@@ -18,8 +18,11 @@ export const OUTCOME_CHOICES: OutcomeChoice[] = [
   { id: "spam", label: "Spam", line: "A sales call, robocall or wrong number." },
 ]
 
-/** The word on a closed call's badge, card and detail page. A plain Done (older app) stays "Done". */
-export const OUTCOME_LABEL: Record<OwnerOutcome, string> = { booked: "Booked", callback_later: "Later", handled: "Handled", declined: "Not a fit", spam: "Spam" }
+/**
+ * The word on a closed call's badge, card and detail page. A plain Done (older app) stays "Done". A call put off is
+ * "Waiting", the Jobs board's name for it, everywhere (walk 11-30: "Later" on Calls, "Waiting" on Jobs).
+ */
+export const OUTCOME_LABEL: Record<OwnerOutcome, string> = { booked: "Booked", callback_later: "Waiting", handled: "Handled", declined: "Not a fit", spam: "Spam" }
 
 export function outcomeLabel(outcome: OwnerOutcome | null | undefined): string {
   return outcome ? OUTCOME_LABEL[outcome] : "Done"

@@ -433,7 +433,8 @@ describe("owner app fixes (walk 70039f169)", () => {
     const saved = await fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ ...current.values, ownerPhone: "(941) 555-0199" }) });
     expect(saved.status).toBe(200);
     const body = await saved.json() as { integrations: { ownerPhoneMasked: string }; texts: { on: boolean } };
-    expect(body.integrations.ownerPhoneMasked).toBe("(941) •••-0199");
+    // The owner sees their own mobile in full (walk 11-30).
+    expect(body.integrations.ownerPhoneMasked).toBe("(941) 555-0199");
     expect(body.texts.on).toBe(false);
     expect((await store.getConfig(account.tenantId)).ownerNotificationRefs).toEqual([]);
   });

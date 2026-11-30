@@ -86,8 +86,8 @@ describe("the dial step after the owner comes back from the Phone app (walk 11-3
     expect(card).toContain('document.addEventListener("visibilitychange", back)');
     expect(card).toContain('window.addEventListener("pageshow", back)');
     expect(card).toContain("testRef.current?.focus({ preventScroll: true })");
-    const stepTwo = card.slice(card.indexOf("<Step n={2}"), card.indexOf("<Step n={3}"));
-    expect(stepTwo).toContain("|| dialDone} muted={dialDone && status !== \"passed\"}");
+    const stepTwo = card.slice(card.indexOf("<Step icon={Hash}"), card.indexOf("<Step icon={PhoneCall}"));
+    expect(stepTwo).toContain("|| dialDone} muted={dialDone && !passed}");
     expect(stepTwo).toContain(">Dial it again</Button>");
     // A copy on a computer still never counts as a dial.
     expect(card).toContain('Boolean(dialCode) && copied === dialCode && platform !== "desktop"');

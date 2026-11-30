@@ -102,7 +102,8 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
       inRotation: own ? own.enabled : !member,
       hours: member ? (own?.hours ?? config.bookableHours) : null,
       timezone: config.timezone,
-      people: people.map((person) => ({ id: person.id, name: person.displayName, role: person.role === "member" ? "member" : "owner", active: person.status !== "suspended", you: person.id === account.id })),
+      // email: the Team page shows it for someone with no name on file (walk 11-30: "Shop owner (you)", avatar "S").
+      people: people.map((person) => ({ id: person.id, name: person.displayName, email: person.email, role: person.role === "member" ? "member" : "owner", active: person.status !== "suspended", you: person.id === account.id })),
       // Invitations not yet accepted, so the owner sees who was asked (walk 11-30).
       invites: member ? [] : await teams.pendingInvites(account.tenantId),
     });
@@ -159,6 +160,13 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
       if (emailed) await teams.markEmailed(account.tenantId, email.data);
     }
     return sendJson(response, 200, { inviteUrl: link, email: email.data, emailed, invites: await teams.pendingInvites(account.tenantId) });
+  }
+  // "Cancel" on a waiting invitation. "Resend" is the invite route above again, so every limit on sending counts it.
+  if (url.pathname === "/api/app/team/invite/cancel") {
+    const body = await readJson(2_000) as { email?: unknown };
+    const email = z.string().trim().toLowerCase().email().max(254).safeParse(body?.email);
+    if (!email.success || !await teams.cancelInvite(account.tenantId, email.data)) throw new HttpError(404, "That invitation is already gone.");
+    return sendJson(response, 200, { cancelled: true, invites: await teams.pendingInvites(account.tenantId) });
   }
   if (url.pathname === "/api/app/team/remove") {
     const body = await readJson(2_000) as { accountId?: unknown };

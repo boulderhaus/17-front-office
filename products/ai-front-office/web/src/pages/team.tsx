@@ -12,6 +12,7 @@ import { ToneBadge } from "@/components/app/bits"
 import { api, useApi } from "@/lib/api"
 import { useMode } from "@/lib/mode"
 import { JUMP } from "@/lib/nav"
+import { initials, personLabel } from "@/lib/team"
 import { cn } from "@/lib/utils"
 
 interface TeamData {
@@ -24,7 +25,7 @@ interface TeamData {
   /** A teammate's own hours (they have no Settings); null for the owner, whose hours are Settings › Hours. */
   hours: { weekdayStart: string; weekdayEnd: string; weekends: boolean } | null
   timezone: string
-  people: Array<{ id: string; name: string; role: "owner" | "member"; active: boolean; you: boolean }>
+  people: Array<{ id: string; name: string; email?: string | null; role: "owner" | "member"; active: boolean; you: boolean }>
   /** Invitations not yet accepted (owner only). */
   invites?: PendingInvite[]
 }
@@ -169,9 +170,10 @@ function People({ data, onChanged }: { data: TeamData; onChanged: () => void }) 
         {active.map((person) => (
           <li key={person.id} className="flex min-h-16 items-center justify-between gap-3 px-4 py-3">
             <span className="flex min-w-0 items-center gap-3">
-              <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-[15px] font-semibold">{person.name.trim().charAt(0).toUpperCase() || "?"}</span>
+              {/* Their name, or their email when no name is on file, with its initials. */}
+              <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-[14px] font-semibold">{initials(personLabel(person))}</span>
               <span className="grid min-w-0">
-                <strong className="truncate text-[15px] font-semibold">{person.name}{person.you && <span className="font-normal text-muted-foreground"> (you)</span>}</strong>
+                <strong className="ph-no-capture truncate text-[15px] font-semibold">{personLabel(person)}{person.you && <span className="font-normal text-muted-foreground"> (you)</span>}</strong>
                 {person.role === "member" && <span className="text-sm text-muted-foreground">Teammate</span>}
               </span>
             </span>
@@ -230,6 +232,7 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
       setBusy(true)
       try {
         await api("/api/app/team/confirm-email", { method: "POST", body: {} })
+        if (sent) toast.success("Sent again. Check your email.")
         setSent(true)
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "That didn’t send. Please try again.")
@@ -237,36 +240,55 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
         setBusy(false)
       }
     }
+    const mine = data.people.find((person) => person.you)?.email ?? null
     return (
       <Section title="Invite a teammate">
-        <div className="grid gap-3 rounded-xl border bg-card p-4">
-          {sent ? (
-            <p role="status" className="flex items-start gap-2.5 text-[15px]"><MailCheck className="mt-0.5 size-5 shrink-0 text-emerald-700" /><span><strong className="font-semibold">Check your email.</strong> Tap the link in it, then come back here.</span></p>
-          ) : (
-            <>
-              <p className="text-[15px]">Confirm your email first, so only you can add people.</p>
-              {data.emailEnabled
-                ? <Button size="tap" variant="brand" className={ACTION} disabled={busy} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <MailCheck />}Confirm my email</Button>
-                : <p className="text-sm text-muted-foreground">Email isn’t switched on yet. Try again soon.</p>}
-            </>
-          )}
+        {/* A clear notice, not one quiet line (walk 11-30), and the email can always be sent again. */}
+        <div role="status" className={cn("grid gap-3 rounded-xl border p-4", sent ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-amber-200 bg-amber-50 text-amber-950")}>
+          <p className="flex items-start gap-2.5 text-[15px]">
+            <MailCheck className="mt-0.5 size-5 shrink-0" />
+            {sent
+              ? <span><strong className="font-semibold">Check your email.</strong> We sent a link{mine ? <> to <span className="ph-no-capture break-all">{mine}</span></> : null}. Tap it, then come back here.</span>
+              : <span><strong className="font-semibold">Confirm your email first.</strong> Then you can invite people. It keeps anyone else from adding people to your shop.</span>}
+          </p>
+          {data.emailEnabled
+            ? <Button size="tap" variant={sent ? "outline" : "brand"} className={cn(ACTION, sent && "bg-card")} disabled={busy} onClick={() => void confirm()}>{busy ? <Loader2 className="animate-spin" /> : <MailCheck />}{sent ? "Send the confirmation email again" : "Send the confirmation email"}</Button>
+            : <p className="text-sm">Email isn’t switched on yet. Try again soon.</p>}
         </div>
       </Section>
     )
   }
-  const invite = async () => {
-    setBusy(true)
+  // One waiting invitation being resent or cancelled at a time.
+  const [rowBusy, setRowBusy] = useState<string | null>(null)
+  // Resend is the same send as a new invite to that email (a fresh link, the same limits).
+  const sendInvite = async (to = email, again = false) => {
+    if (again) setRowBusy(to); else setBusy(true)
     try {
-      const result = await api<{ inviteUrl: string; email: string; emailed: boolean }>("/api/app/team/invite", { method: "POST", body: { email } })
+      const result = await api<{ inviteUrl: string; email: string; emailed: boolean }>("/api/app/team/invite", { method: "POST", body: { email: to } })
       setLink(result.inviteUrl)
       setSentTo({ email: result.email, emailed: result.emailed })
-      setEmail("")
+      if (!again) setEmail("")
       setCopied(false)
+      if (again) toast.success(result.emailed ? `Invite sent again to ${result.email}.` : "New link ready. Copy it below.")
       onInvited()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "That didn’t work. Please try again.")
     } finally {
       setBusy(false)
+      setRowBusy(null)
+    }
+  }
+  const cancelInvite = async (to: string) => {
+    setRowBusy(to)
+    try {
+      await api("/api/app/team/invite/cancel", { method: "POST", body: { email: to } })
+      if (sentTo?.email === to) { setLink(null); setSentTo(null) }
+      toast.success(`Invite to ${to} cancelled. Its link no longer works.`)
+      onInvited()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "That didn’t work. Please try again.")
+    } finally {
+      setRowBusy(null)
     }
   }
   const copy = async () => {
@@ -281,7 +303,7 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
   return (
     <Section title="Invite a teammate">
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 rounded-xl border bg-card p-4">
-        <form className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end" onSubmit={(event) => { event.preventDefault(); void invite() }}>
+        <form className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end" onSubmit={(event) => { event.preventDefault(); void sendInvite() }}>
           <div className="grid gap-1.5">
             <Label htmlFor="invite-email" className="text-[15px]">Their email</Label>
             <Input id="invite-email" type="email" required autoComplete="off" spellCheck={false} autoCapitalize="none" inputMode="email" placeholder="name@yourshop.com" className={FIELD} value={email} onChange={(event) => setEmail(event.target.value)} />
@@ -304,9 +326,15 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
             <h3 className="text-[15px] font-semibold">Waiting to join</h3>
             <ul className="divide-y rounded-lg border">
               {data.invites!.map((invite) => (
-                <li key={invite.email} className="flex min-h-14 items-center justify-between gap-3 px-4 py-2.5">
-                  <span className="ph-no-capture min-w-0 truncate text-[15px]">{invite.email}</span>
-                  <span className="shrink-0 text-sm text-muted-foreground">{invite.emailedAt ? "Emailed" : "Link only"} · until {new Intl.DateTimeFormat("en-US", { timeZone: data.timezone, month: "short", day: "numeric" }).format(new Date(invite.expiresAt))}</span>
+                <li key={invite.email} className="grid gap-1 px-4 py-2.5 sm:flex sm:min-h-14 sm:items-center sm:justify-between sm:gap-3">
+                  <span className="grid min-w-0">
+                    <span className="ph-no-capture truncate text-[15px]">{invite.email}</span>
+                    <span className="text-sm text-muted-foreground">{invite.emailedAt ? "Emailed" : "Link only"} · until {new Intl.DateTimeFormat("en-US", { timeZone: data.timezone, month: "short", day: "numeric" }).format(new Date(invite.expiresAt))}</span>
+                  </span>
+                  <span className="-ml-3 flex shrink-0 items-center gap-1 sm:ml-0">
+                    <Button type="button" variant="ghost" className="h-11 px-3 text-[15px] font-semibold" disabled={rowBusy !== null || busy} aria-label={`Resend the invite to ${invite.email}`} onClick={() => void sendInvite(invite.email, true)}>{rowBusy === invite.email ? <Loader2 className="animate-spin" /> : null}Resend</Button>
+                    <Button type="button" variant="ghost" className="h-11 px-3 text-[15px] font-semibold text-red-700 hover:bg-red-50 hover:text-red-800" disabled={rowBusy !== null || busy} aria-label={`Cancel the invite to ${invite.email}`} onClick={() => void cancelInvite(invite.email)}>Cancel</Button>
+                  </span>
                 </li>
               ))}
             </ul>

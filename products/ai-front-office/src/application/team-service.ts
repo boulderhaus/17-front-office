@@ -9,6 +9,10 @@ const digest = (value: string): string => createHash("sha256").update(value).dig
 const GENERATION = { provider: "team", key: "invite_generation" } as const;
 /** The Team page's list of invitations not yet accepted (the links themselves are stored by token hash only). */
 const PENDING = { provider: "team", key: "pending_invites" } as const;
+/** Invitations the owner cancelled, by email: every link made for that email up to then stops working. */
+const CANCELLED = { provider: "team", key: "cancelled_invites" } as const;
+/** How long an invitation link works. */
+const INVITE_MS = 48 * 60 * 60_000;
 /** An invitation not yet accepted, as the Team page lists it. */
 export interface PendingInvite { email: string; expiresAt: string; emailedAt: string | null }
 interface PendingEntry extends PendingInvite { generation: number }
@@ -30,7 +34,7 @@ export class TeamService {
     if (members.filter((member) => member.status !== "suspended").length >= 10) throw new Error("This shop already has 10 active accounts");
     if (await this.store.getOwnerAccountByEmail(email)) throw new Error("That email already has an account");
     const token = randomBytes(32).toString("base64url");
-    const invitation: Invite = { email, expiresAt: new Date(this.clock.now().getTime() + 48 * 60 * 60_000).toISOString(), used: false, generation: await this.generation(owner.tenantId) };
+    const invitation: Invite = { email, expiresAt: new Date(this.clock.now().getTime() + INVITE_MS).toISOString(), used: false, generation: await this.generation(owner.tenantId) };
     await this.store.saveIntegrationSecret(owner.tenantId, "team_invite", digest(token), JSON.stringify(invitation));
     await this.store.withLock(`team:${owner.tenantId}`, async () => {
       // One row per email: a new link for the same person replaces the old row.
@@ -59,6 +63,35 @@ export class TeamService {
       .map(({ email, expiresAt, emailedAt }) => ({ email, expiresAt, emailedAt }));
   }
 
+  /**
+   * "Cancel" on a waiting invitation: it leaves the list, and every link already made for that email stops working
+   * (links are stored by token hash only, so they are cut off by when they were made). A later invite to the same
+   * email works again. True when there was one to cancel.
+   */
+  async cancelInvite(tenantId: string, email: string): Promise<boolean> {
+    return this.store.withLock(`team:${tenantId}`, async () => {
+      const rows = await this.pendingRows(tenantId);
+      if (!rows.some((row) => row.email === email)) return false;
+      await this.savePending(tenantId, rows.filter((row) => row.email !== email));
+      const now = this.clock.now();
+      const cancelled = await this.cancelledAt(tenantId);
+      // Only what can still matter: a link dies by itself after INVITE_MS.
+      for (const [key, at] of Object.entries(cancelled)) if (!(Date.parse(at) > now.getTime() - INVITE_MS)) delete cancelled[key];
+      cancelled[email] = now.toISOString();
+      await this.store.saveIntegrationSecret(tenantId, CANCELLED.provider, CANCELLED.key, JSON.stringify(cancelled));
+      return true;
+    });
+  }
+
+  private async cancelledAt(tenantId: string): Promise<Record<string, string>> {
+    try {
+      const value = JSON.parse(await this.store.getIntegrationSecret(tenantId, CANCELLED.provider, CANCELLED.key) ?? "{}") as unknown;
+      return value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
+    } catch {
+      return {};
+    }
+  }
+
   private async pendingRows(tenantId: string): Promise<PendingEntry[]> {
     const text = await this.store.getIntegrationSecret(tenantId, PENDING.provider, PENDING.key);
     if (!text) return [];
@@ -82,6 +115,9 @@ export class TeamService {
     if (!text) return null;
     const invitation = JSON.parse(text) as Invite;
     if (invitation.used || !(Date.parse(invitation.expiresAt) > this.clock.now().getTime())) return null;
+    // Cancelled by the owner after this link was made: it no longer works.
+    const cancelledAt = (await this.cancelledAt(tenantId))[invitation.email];
+    if (cancelledAt && Date.parse(invitation.expiresAt) - INVITE_MS <= Date.parse(cancelledAt)) return null;
     return (invitation.generation ?? 0) === await this.generation(tenantId) ? invitation : null;
   }
 
