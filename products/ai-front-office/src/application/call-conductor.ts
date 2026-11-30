@@ -304,7 +304,10 @@ export class CallConductor {
     // An alert that could not be queued is tried again on the caller's next words (with the words that raised it).
     // A life-safety escalation that did not go through is retried the same way; a few tries at most.
     const owed = !this.#alerted || (this.tracker.lifeSafety && !this.#alertedLifeSafety);
-    if (this.tracker.mode === "emergency" && owed && !this.#alerting && this.#alertWords && this.#alertTries < MAX_ALERT_TRIES) this.#alert(this.#alertWords);
+    // The call may already be an emergency from its record (the backend's triage) with no alert of ours: the caller's
+    // own danger words raise it then.
+    const words = this.#emergencyIn(text) ? text : this.#alertWords;
+    if (this.tracker.mode === "emergency" && owed && !this.#alerting && words && this.#alertTries < MAX_ALERT_TRIES) this.#alert(words);
     if (!this.#problemTaken && !asked && this.tracker.mode === "normal" && wordCount(text) >= 3) {
       // The caller's opening words: the problem, saved and triaged by the server itself.
       this.#problemTaken = true;

@@ -372,6 +372,18 @@ describe("fix 2: conductor timing and nudges", () => {
     expect(tries).toEqual(["There is a burst pipe in the basement.", "And now I smell gas too.", "And now I smell gas too."]);
   });
 
+  it("an emergency the record already shows, with no alert from the conductor, is alerted from the caller's danger words (review fix)", async () => {
+    const { conductor, recorder, say } = conductorFor(shop(), {
+      loadFacts: async () => ({ call: { id: "c1", fields: emptyFields(), emergency: { emergency: true, severity: "life_safety" } as never, billingDisposition: "billable" as never }, toolEvents: [], booked: false }),
+    });
+    await say("assistant", "Can I get your name?");
+    await say("user", "Sam Carter.");
+    expect(conductor.tracker.mode).toBe("emergency");
+    expect(recorder.triaged).toEqual([]);
+    await say("user", "I still smell gas, it's getting worse.");
+    expect(recorder.triaged.map((item) => item.words)).toEqual(["I still smell gas, it's getting worse."]);
+  });
+
   it("the caller's words drop a note still held from the voice's words, and a note never goes once the voice is talking (review fix)", async () => {
     const { conductor, scheduler, messenger } = conductorFor();
     conductor.tracker.done.add("name");
