@@ -28,7 +28,7 @@ const gasLeak: EmergencyDecision = { emergency: true, severity: "life_safety", s
 const noHeat: EmergencyDecision = { emergency: true, severity: "urgent", score: 0.9, evidence: ["loss of heat", "vulnerable occupant"], immediateInstruction: null };
 const LINK = "https://callotto.co/c/xK9pQ2mT1a";
 const APP = "https://callotto.co/app";
-/** As long as the longest link a text can carry (a shop with no owner app gets its admin page, 68 characters). */
+/** Longer than any link a text carries (the short link, or /app or /admin when one can't be saved): the old 68-character admin page link. */
 const LONGEST_LINK = "https://callotto.co/admin/calls/0f8fad5b-d9cb-469f-a165-7a8b6c7d2e9f";
 /** Plain GSM-7 (no emoji, no curly quotes, no em dash): anything else turns the text into 70-character segments. */
 const GSM7 = /^[A-Za-z0-9 !"#%&'()*+,\-./:;<=>?@$_\n]+$/;
@@ -548,14 +548,40 @@ describe("short call-back links", () => {
     expect((await fetch(`${origin}/c/${seconds}`)).status).toBe(404);
   });
 
-  it("never holds up an alert: a link that can't be stored links the call in the app; a shop with no app, its admin page", async () => {
+  it("never holds up an alert, and never puts a call id in a text: a link that can't be stored opens the app (review: a UUID is a digit run)", async () => {
     const shop = await ownerShop();
-    const ended = await shop.finish("link-5", {});
-    const base = { publicBaseUrl: "https://callotto.co/", tenantId: shop.tenantId, callId: ended.id, now: shop.clock.now() };
-    expect(await ownerCallLink(shop.store, base)).toMatch(/^https:\/\/callotto\.co\/c\/[0-9A-Za-z]{10}$/);
+    const save = shop.store.saveCallLink.bind(shop.store);
     shop.store.saveCallLink = async () => { throw new Error("call_links unavailable"); };
-    expect(await ownerCallLink(shop.store, base)).toBe(`https://callotto.co/app/calls/${ended.id}`);
-    expect(await ownerCallLink(new InMemoryStore(), { ...base, tenantId: "demo" })).toBe(`https://callotto.co/admin/calls/${ended.id}`);
+    const ended = await shop.finish("link-5", {});
+    const text = shop.texts(ended.id)[0]!;
+    expect(text.split("\n").at(-1)).toBe("Call back: https://front-office.example/app");
+    expectSendable(text);
+    const base = { publicBaseUrl: "https://callotto.co/", tenantId: shop.tenantId, callId: ended.id, now: shop.clock.now() };
+    expect(await ownerCallLink(shop.store, base)).toBe("https://callotto.co/app");
+    expect(await ownerCallLink(shop.store, { ...base, callId: "not-a-call-id" })).toBe("https://callotto.co/app");
+    shop.store.saveCallLink = save;
+    expect(await ownerCallLink(shop.store, base)).toMatch(/^https:\/\/callotto\.co\/c\/[0-9A-Za-z]{10}$/);
+  });
+
+  it("a shop with no owner app gets a short link too, whose page opens the call in the admin portal; failing that, the portal", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...createDemoConfig("demo"), ownerNotificationRefs: ["owner-primary"], ownerRealtimeSmsEnabled: true });
+    const clock = { now: () => new Date("2026-01-15T14:00:00.000Z") };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    const ended = await service.finalize({
+      webhookEventId: "end:admin-1", tenantId: "demo", providerCallId: "admin-1", fromNumber: "+15555550142", startedAt: "2026-01-15T13:55:00.000Z", endedAt: "2026-01-15T14:00:00.000Z", durationSeconds: 95,
+      fields, transcript: "Synthetic", recordingUrl: null, consentState: "disclosed",
+    });
+    const text = [...store.notifications.values()].find((item) => item.channel === "sms" && item.callId === ended.id)!.body;
+    expect(text.split("\n").at(-1)).toMatch(new RegExp(`^Call back: ${SHORT}$`));
+    expectSendable(text);
+    const origin = await serve(store, clock);
+    const html = await (await fetch(`${origin}/c/${text.slice(-10)}`)).text();
+    expect(html).toContain(`href="/admin/calls/${ended.id}">See the full transcript in Call Otto</a>`);
+    store.saveCallLink = async () => { throw new Error("call_links unavailable"); };
+    const other = { ...ended, id: randomUUID(), providerCallId: "admin-2" };
+    await store.saveCall(other);
+    expect(await ownerCallLink(store, { publicBaseUrl: "https://callotto.co", tenantId: "demo", callId: other.id, now: clock.now() })).toBe("https://callotto.co/admin");
   });
 });
 

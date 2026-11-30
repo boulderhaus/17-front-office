@@ -997,7 +997,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!call) return sendHtml(response, 404, renderCallbackLink(null));
       const config = await dependencies.store.getConfig(call.tenantId);
       const phone = [call.fields.callbackNumber, call.fromNumber].find((value) => value && /^\+[1-9]\d{7,14}$/.test(value)) ?? null;
-      return sendHtml(response, 200, renderCallbackLink({ shop: config.businessName, callerName: call.fields.callerName, problem: call.fields.problemDescription, address: call.fields.address, phone, urgent: call.emergency?.emergency === true, callId: call.id }));
+      // A shop without the owner app (the demo) reads its calls in the admin portal.
+      const portal = await dependencies.store.getOwnerAccountByTenant(call.tenantId) ? "/app" : "/admin";
+      return sendHtml(response, 200, renderCallbackLink({ shop: config.businessName, callerName: call.fields.callerName, problem: call.fields.problemDescription, address: call.fields.address, phone, urgent: call.emergency?.emergency === true, callId: call.id, portal }));
     }
     // The link in Brock's follow-up email: book a 10-minute setup call with him. Signed for this shop, 7 days.
     if (url.pathname === "/book-setup" && (method === "GET" || method === "POST")) return handleFounderBooking(request, response, url);
