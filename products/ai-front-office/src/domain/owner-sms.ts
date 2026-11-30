@@ -469,12 +469,18 @@ function localHour(at: Date, timeZone: string): number {
 
 /**
  * "Maria Gonzalez" → "Maria" (first name only); nothing → null. A name is never a phone number: a number said as
- * the name, or after it, is dropped ("941 555 0123" → null, "Maria 9415550123" → "Maria").
+ * the name, or after it, is dropped ("941 555 0123" → null, "Maria 9415550123" → "Maria"). A placeholder put where
+ * no name was given is no name ("Unknown caller", "Caller", "Not provided", "N/A" → null).
  */
 export function callerFirstName(name: string | null): string | null {
-  const first = withoutPhoneNumbers(gsm7(name ?? "")).split(/\s+/).find((word) => /[A-Za-z]/.test(word) && !word.includes("(number)"));
+  const scrubbed = withoutPhoneNumbers(gsm7(name ?? ""));
+  if (NO_NAME.test(plainWords(scrubbed.replace(/\(number\)/g, " ")))) return null;
+  const first = scrubbed.split(/\s+/).find((word) => /[A-Za-z]/.test(word) && !word.includes("(number)"));
   return first ? clip(first, 20) : null;
 }
+
+/** What a model or a form puts where no name was given, in plain words: "unknown caller", "caller", "not provided", "n a". */
+const NO_NAME = /^(?:(?:the|a|an) )?(?:(?:unknown|anonymous|unnamed|unidentified|private|blocked|restricted|no)(?: (?:caller|customer|person|name|number|id))?|caller|customer|client|homeowner|n a|na|none|nil|null|undefined|tbd|not sure|(?:name )?(?:not|never) (?:provided|given|said|stated|known|captured|shared|available)|no name (?:given|provided|left)|name unknown)$/;
 
 /** "41 Palm Ave, Sarasota, FL 34236" → "41 Palm Ave, Sarasota". */
 export function streetAndCity(address: string | null): string | null {

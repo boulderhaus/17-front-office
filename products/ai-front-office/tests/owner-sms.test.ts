@@ -141,6 +141,19 @@ describe("owner texts, exactly as they read", () => {
     expect(update("Wants to talk to her insurance first")).toBe("Otto: Claire's call ended - wants to talk to her insurance first");
   });
 
+  it("a placeholder is not a name: \"Unknown caller\", \"Caller\" and \"Not provided\" read as no name (review)", () => {
+    const placeholders = ["Unknown caller", "Caller", "Not provided", "unknown", "UNKNOWN", "N/A", "n/a", "NA", "None", "Anonymous", "No name", "no name given", "Name not provided", "Not given", "The caller", "Customer", "Unknown name", "Private caller", "Blocked", "Restricted", "-", "?", "null", "undefined", "Unknown Caller.", "Unknown caller 941-555-0123"];
+    for (const callerName of placeholders) {
+      expect(callerFirstName(callerName), callerName).toBeNull();
+      expect(ownerCallSms({ call: { fields: { ...fields, callerName }, emergency: null }, link: LINK }).split("\n")[0], callerName).toBe("Otto: New call");
+    }
+    expect(ownerCallSms({ call: { fields: { ...fields, callerName: "Unknown caller", humanRequested: true }, emergency: null }, link: LINK }).split("\n")[0]).toBe("Otto: URGENT - a caller wants you");
+    expect(customerTextFailedSms({ fields: { ...fields, callerName: "Not provided" } }, LINK).split("\n")[0]).toBe("Otto: A caller didn't get our text");
+    expect(voicemailSms({ callerName: "Caller", transcript: null, transcribed: false, link: LINK }).split("\n")[0]).toBe("Otto: New voicemail");
+    // Real names stay, even ones that start like a placeholder.
+    for (const [name, first] of [["Callie Nguyen", "Callie"], ["Nona Price", "Nona"], ["Una", "Una"], ["Noel", "Noel"]] as const) expect(callerFirstName(name), name).toBe(first);
+  });
+
   it("booked by Otto: Booked, who and when, then Details", () => {
     expect(ownerCallSms({ call, booked: "Tue 10am", wants: "Wants Tue 10am", link: LINK }))
       .toBe(["Otto: Booked - Maria, Tue 10am", "No hot water since this morning", "41 Palm Ave, Sarasota", "", `Details: ${LINK}`].join("\n"));
