@@ -155,8 +155,13 @@ export class CallConductor {
       if (this.#phase === "closing") { this.#arm(CLOSING_MS, "closing"); return; }
       if (this.#phase === "goodbye" && this.#goodbyeSaid) { this.#arm(2_500, "caller_after_goodbye"); return; }
       if (wasRecap && this.tracker.callerDone && this.#phase === "intake") {
-        this.#phase = "closing";
-        this.#arm(CLOSING_MS, "closing");
+        // The voice answered "nothing else" with "Okay, sounds good." on every lab call and never said goodbye, so
+        // the goodbye is asked for right away, in the caller's role, while its reply is starting.
+        this.#phase = "goodbye";
+        this.#goodbyeSaid = true;
+        this.#nudges += 1;
+        void this.#send("nudge", { step: "goodbye", why: "caller_done" }, () => this.input.messenger.addCallerNote(this.input.callControlId, serverNote(closingNote(this.tracker.closingLine())), this.#commandId("nudge")));
+        this.#arm(HANGUP_AFTER_GOODBYE_MS, "after_goodbye");
         return;
       }
       this.#arm(STALL_MS, "after_caller");

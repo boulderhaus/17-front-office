@@ -152,10 +152,12 @@ describe("call conductor", () => {
     await say("assistant", "So Sam, a dripping faucet, and the owner will call you back. Anything else?");
     expect(messenger.last("system")!.content).toContain(CLOSING_LINE);
     await say("user", "No, that's all.");
-    expect(conductor.phase).toBe("closing");
-    await scheduler.advance(CLOSING_MS);
+    // The goodbye is asked for at once; the hang-up follows if the caller stays on the line.
+    expect(conductor.phase).toBe("goodbye");
     expect(messenger.last("caller")!.content).toContain(CLOSING_LINE);
-    await scheduler.advance(HANGUP_AFTER_GOODBYE_MS);
+    await scheduler.advance(HANGUP_AFTER_GOODBYE_MS - 1);
+    expect(messenger.last("hangup")).toBeUndefined();
+    await scheduler.advance(1);
     expect(messenger.last("hangup")).toBeDefined();
     expect(conductor.phase).toBe("ended");
   });
