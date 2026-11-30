@@ -396,12 +396,30 @@ describe("StripeBillingClient card details", () => {
       reads(made);
     });
 
-    it("paid with Stripe Link: a real card saved on the customer wins, else the Link wallet by its email", async () => {
+    it("paid with Stripe Link: the subscription's Link wallet is what bills, so it shows, even with a card saved elsewhere", async () => {
       const link = { id: "pm_link", type: "link", link: { email: "owner@example.test" } };
-      const withCard = client({ "subscriptions/sub_x?expand": { default_payment_method: link }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link, { id: "pm_1", type: "card", card: VISA }] } });
-      expect((await withCard.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
-      const onlyLink = client({ "subscriptions/sub_x?expand": { default_payment_method: link }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link] } });
-      expect(await onlyLink.stripe.paymentDetails("cus_x", "sub_x")).toEqual({ card: { brand: "link", last4: "", expMonth: 0, expYear: 0, email: "owner@example.test" }, invoices: [], cardReadErrors: [] });
+      const LINK = { brand: "link", last4: "", expMonth: 0, expYear: 0, email: "owner@example.test" };
+      const withCard = client({ "subscriptions/sub_x?expand": { default_payment_method: link }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [{ id: "pm_1", type: "card", card: VISA }] } });
+      expect(await withCard.stripe.paymentDetails("cus_x", "sub_x")).toEqual({ card: LINK, invoices: [], cardReadErrors: [] });
+      // With no default anywhere, a saved card wins over a saved Link wallet.
+      const saved = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link, { id: "pm_1", type: "card", card: VISA }] } });
+      expect((await saved.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      const onlyLink = client({ "subscriptions/sub_x?expand": { default_payment_method: null }, "customers/cus_x?": { invoice_settings: { default_payment_method: null } }, "customers/cus_x/payment_methods": { data: [link] } });
+      expect((await onlyLink.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(LINK);
+    });
+
+    it("a legacy source named only by its id is read from the customer's sources", async () => {
+      const made = client({ "subscriptions/sub_x?expand": { default_payment_method: null, default_source: "card_1" }, "customers/cus_x/sources/card_1": { id: "card_1", object: "card", brand: "Visa", last4: "4242", exp_month: 8, exp_year: 2028 } });
+      expect((await made.stripe.paymentDetails("cus_x", "sub_x")).card).toEqual(WANT);
+      reads(made);
+    });
+
+    it("a default that is set but can't be read is unknown: no other card is shown in its place", async () => {
+      const made = client({ "subscriptions/sub_x?expand": { default_payment_method: "pm_denied" }, "payment_methods/pm_denied": 403, "customers/cus_x/payment_methods": { data: [{ id: "pm_1", type: "card", card: VISA }] } });
+      const result = await made.stripe.paymentDetails("cus_x", "sub_x");
+      expect(result.card).toBeNull();
+      expect(result.cardReadErrors).toHaveLength(1);
+      expect(made.urls.some((url) => url.includes("/payment_methods?"))).toBe(false);
     });
 
     it("every card read refused: no card, and Stripe's reason comes back so the page never says 'No card on file'", async () => {

@@ -353,28 +353,43 @@ export class StripeBillingClient {
     ]);
     // Expanding needs PaymentMethods read; the plain subscription still names the payment method's id.
     const subscription = expanded ?? await read<Holder>(`subscriptions/${encodeURIComponent(subscriptionId)}`);
-    /** A payment method as an object: expanded already, or read by its id. */
-    const method = async (value: unknown): Promise<unknown> => typeof value === "string" && value.startsWith("pm_")
-      ? read(`payment_methods/${encodeURIComponent(value)}`)
-      : value;
-    // Walk 11-30: Checkout puts the card on the subscription (or a Link wallet there); the customer's own default is
-    // often empty. So: the subscription's payment method, its legacy source, the customer's default, then any card
-    // saved on the customer. A Link wallet counts only when no real card turns up.
-    let link: CardOnFile | null = null;
-    const pick = (value: unknown): CardOnFile | null => {
-      link ??= linkFrom(value);
-      return cardFrom(value);
+    /**
+     * What a default names, as Plan and billing shows it: undefined when nothing is set there, null when something is
+     * set but Stripe refused to show it. A payment method or a legacy source may come expanded or as a bare id.
+     */
+    const resolve = async (value: unknown): Promise<CardOnFile | null | undefined> => {
+      if (!value) return undefined;
+      let object: unknown = value;
+      if (typeof value === "string") {
+        object = value.startsWith("pm_") ? await read(`payment_methods/${encodeURIComponent(value)}`)
+          : /^(card|src)_/.test(value) ? await read(`customers/${encodeURIComponent(customerId)}/sources/${encodeURIComponent(value)}`)
+            : null;
+      }
+      return cardFrom(object) ?? linkFrom(object) ?? null;
     };
-    let card = pick(await method(subscription?.default_payment_method)) ?? cardFrom(subscription?.default_source);
-    if (!card) {
+    // Walk 11-30: Checkout puts the card on the subscription (or a Link wallet there) and leaves the customer's own
+    // default empty. Stripe's order is the one that bills: the subscription's payment method, its source, then the
+    // customer's default payment method and source. Only when none is set at all, a card saved on the customer.
+    // The first default that is set decides (undefined means "not set here, look further"; null means "set, unreadable").
+    const first = async (values: unknown[]): Promise<CardOnFile | null | undefined> => {
+      for (const value of values) {
+        const found = await resolve(value);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    };
+    let card = await first([subscription?.default_payment_method, subscription?.default_source]);
+    if (card === undefined && subscription) {
       const customer = await read<{ invoice_settings?: { default_payment_method?: unknown }; default_source?: unknown }>(`customers/${encodeURIComponent(customerId)}?expand[]=invoice_settings.default_payment_method`);
-      card = pick(await method(customer?.invoice_settings?.default_payment_method)) ?? cardFrom(customer?.default_source);
+      if (customer) card = await first([customer.invoice_settings?.default_payment_method, customer.default_source]);
+      if (customer && card === undefined) {
+        const saved = await read<{ data?: unknown[] }>(`customers/${encodeURIComponent(customerId)}/payment_methods?limit=10`);
+        const methods = saved?.data ?? [];
+        card = methods.map(cardFrom).find(Boolean) ?? methods.map(linkFrom).find(Boolean) ?? (saved ? undefined : null);
+      }
     }
-    if (!card) {
-      const saved = await read<{ data?: unknown[] }>(`customers/${encodeURIComponent(customerId)}/payment_methods?limit=10`);
-      for (const value of saved?.data ?? []) card ??= pick(value);
-    }
-    card ??= link;
+    // A default that is set but unreadable is unknown, never a guess and never "no card".
+    if (card === undefined && !cardReadErrors.length) card = null;
     const bills = (invoices?.data ?? []).flatMap((invoice): BillLine[] => {
       const status = invoice.status;
       const due = typeof invoice.amount_due === "number" ? invoice.amount_due : 0;
@@ -389,7 +404,7 @@ export class StripeBillingClient {
       const pdf = typeof invoice.invoice_pdf === "string" && invoice.invoice_pdf.startsWith("https://") ? invoice.invoice_pdf : null;
       return [{ id: invoice.id, at: new Date(created * 1_000).toISOString(), amountCents: status === "paid" ? paid : due, status: state, pdfUrl: pdf }];
     }).sort((left, right) => right.at.localeCompare(left.at));
-    return { card, invoices: bills, cardReadErrors: card ? [] : cardReadErrors };
+    return { card: card ?? null, invoices: bills, cardReadErrors: card ? [] : cardReadErrors };
   }
 
   /**

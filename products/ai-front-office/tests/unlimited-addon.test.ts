@@ -446,8 +446,9 @@ describe("homepage pricing and terms", () => {
     }
     expect(html).not.toMatch(/class="plan-row[^"]*"[^>]*aria-label/);
     // Walk 11-30: both links share one grid cell and the hidden one keeps its space, so no card moves on the switch.
-    expect(html).toContain(".plan-list>li>a.plan-row{grid-area:1/1}a.plan-row.unl{visibility:hidden}");
-    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.std{visibility:hidden}");
+    // Hidden, never display:none: the hidden card still sizes the row (the generic .std{display:none} must not reach it).
+    expect(html).toContain(".plan-list>li>a.plan-row{grid-area:1/1}a.plan-row.unl{display:grid;visibility:hidden}");
+    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.std{display:grid;visibility:hidden}");
     expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.unl{visibility:visible}");
     expect(html).not.toContain("a.plan-row.unl{display:none}");
   });
