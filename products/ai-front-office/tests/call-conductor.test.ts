@@ -3,18 +3,18 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { asTelnyxConversationEnded, parseTelnyxEnvelope, toTelnyxCallSummary } from "../src/adapters/telnyx.js";
 import { conversationItem, handleConversation } from "../src/adapters/telnyx-conversation-events.js";
 import {
-  ACK_WORDS, AFTER_VOICE_GRACE_MS, CallConductor, HANGUP_AFTER_CALLER_BYE_MS, HANGUP_AFTER_GOODBYE_MS, HANGUP_AFTER_HEARD_GOODBYE_MS,
-  STEER_HOLD_MS, VOICE_TURN_MAX_MS, voiceDoneMs, type ConductorFacts, type ConductorMessenger, type ConductorRecorder, type Scheduler,
+  ACK_WORDS, AFTER_VOICE_GRACE_MS, CallConductor, HANGUP_AFTER_CALLER_BYE_MS, HANGUP_AFTER_GOODBYE_ITEM_MS, HANGUP_AFTER_GOODBYE_MS, HANGUP_AFTER_HEARD_GOODBYE_MS,
+  STEER_HOLD_MS, TOOL_RESULT_MAX_MS, VOICE_TURN_MAX_MS, voiceDoneMs, type ConductorFacts, type ConductorMessenger, type ConductorRecorder, type Scheduler,
 } from "../src/application/call-conductor.js";
 import { CallService } from "../src/application/call-service.js";
 import {
-  buildCallPlan, CALLBACK_NUMBER_QUESTION, CALLBACK_QUESTION, CALLER_GOODBYE_CUE, CallPlanTracker, callerIsDone, FORCE_TURN_LINE, isServerNote, NAME_QUESTION,
+  buildCallPlan, CALLBACK_NUMBER_QUESTION, CALLBACK_QUESTION, CALLER_GOODBYE_CUE, CallPlanTracker, callerIsDone, EMERGENCY_ADDRESS_QUESTION, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, isServerNote, MESSAGE_QUESTION, NAME_QUESTION,
   nextStepFromFacts, SERVER_NOTE_PREFIX, stepAskedBy, stepsReportedBy, steeringNote,
 } from "../src/domain/call-plan.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import type { BusinessConfig } from "../src/domain/models.js";
 import { conversationEventsToken, conversationEventsUrl } from "../src/voice/conversation-events-url.js";
-import { buildShopAssistantPayload, rollbackFields, speechToSpeechSettings } from "../src/voice/voice-mode.js";
+import { buildShopAssistantPayload, rollbackFields, S2S_USER_IDLE_TIMEOUT_SECONDS, speechToSpeechSettings } from "../src/voice/voice-mode.js";
 
 const PETS = "Do you have pets?";
 const CALLER_ID = "+15555550100";
@@ -90,7 +90,8 @@ describe("call plan", () => {
     expect(buildCallPlan(shop({ callSteps: { offerTimes: false } })).map((step) => step.id)).toEqual(["name", "callback", "address", "area", "question_1", "recap"]);
     expect(buildCallPlan(shop(), "emergency", undefined, { lifeSafety: true }).map((step) => step.id)).toEqual(["safety", "name", "callback", "address"]);
     expect(buildCallPlan(shop(), "emergency").map((step) => step.id)).toEqual(["name", "callback", "address"]);
-    expect(buildCallPlan(shop(), "human").map((step) => step.id)).toEqual(["name", "callback"]);
+    // A caller who asked for a person: a message for the owner, then "Anything else?" (never "nothing else" unasked).
+    expect(buildCallPlan(shop(), "human").map((step) => step.id)).toEqual(["name", "callback", "problem", "recap"]);
   });
 
   it("reads which step a turn asks and which lookups it reported", () => {
@@ -240,16 +241,17 @@ describe("fix 2: conductor timing and nudges", () => {
     expect(messenger.all("system").some((item) => item.content === "OFFICE: the caller has gone quiet, say a short goodbye.")).toBe(true);
     const cue = messenger.all("caller")[2]!;
     expect(messenger.last("hangup")!.at - cue.at).toBe(HANGUP_AFTER_GOODBYE_MS);
-    // Each wait is well inside Telnyx's 30 s idle clock, which each forced turn restarts.
-    const gaps = messenger.all("caller").map((item, index, all) => item.at - (index === 0 ? 0 : all[index - 1]!.at));
-    expect(Math.max(...gaps)).toBeLessThan(30_000);
+    // The whole schedule ends well inside Telnyx's idle timeout counted from the caller's last words, so it holds
+    // whether or not Telnyx restarts its clock for an injected "Hello?" (unconfirmed: Telnyx ticket question 5).
+    expect(messenger.last("hangup")!.at + 15_000).toBeLessThan(S2S_USER_IDLE_TIMEOUT_SECONDS * 1000);
   });
 
   it("never breaks a silence while a lookup runs, and waits for the voice to speak its result", async () => {
     const { scheduler, messenger, say } = conductorFor();
     await say("user", "My faucet drips.");
     await say("assistant", "", ["check_availability"]);
-    await scheduler.advance(60_000);
+    // Lab results came back within 0.1 to 0.8 s; nothing goes for far longer than that.
+    await scheduler.advance(TOOL_RESULT_MAX_MS - 1);
     expect(messenger.last("caller")).toBeUndefined();
     const result = { status: "available", slots: [{}], spokenSummary: "I have tomorrow at 9 AM or Thursday at 1 PM." };
     await say("tool", JSON.stringify(result));
@@ -399,10 +401,11 @@ describe("fix 2: conductor timing and nudges", () => {
     expect(quiet.messenger.all("system")).toHaveLength(0);
   });
 
-  it("an idle timeout of 30 s for the speaking voice: the server owns silence", () => {
+  it("an idle timeout past the conductor's whole silence schedule for the speaking voice: the server owns silence", () => {
     const env = { TELNYX_S2S_TENANT_IDS: [], TELNYX_S2S_MODEL: "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B", TELNYX_S2S_VOICE: "NemotronVoiceChat.Aria", TELNYX_S2S_BACKEND_MODEL: "zai-org/GLM-5.3-Flash", TELNYX_VOICE_MODE: "speech_to_speech" as const, PUBLIC_BASE_URL: "https://callotto.example", TOOL_TOKEN: "t".repeat(32) };
     const s2s = buildShopAssistantPayload(shop(), "https://callotto.example", { speechToSpeech: speechToSpeechSettings(env) });
-    expect((s2s.payload.telephony_settings as Record<string, unknown>).user_idle_timeout_secs).toBe(30);
+    expect((s2s.payload.telephony_settings as Record<string, unknown>).user_idle_timeout_secs).toBe(S2S_USER_IDLE_TIMEOUT_SECONDS);
+    expect(S2S_USER_IDLE_TIMEOUT_SECONDS).toBe(75);
     const standard = buildShopAssistantPayload(shop(), "https://callotto.example", { speechToSpeech: speechToSpeechSettings({ ...env, TELNYX_VOICE_MODE: "standard" }) });
     expect((standard.payload.telephony_settings as Record<string, unknown>).user_idle_timeout_secs).toBe(10);
   });
@@ -435,13 +438,14 @@ describe("fix 4: the server owns the ending", () => {
     expect(conductor.phase).toBe("ended");
   });
 
-  it("the voice's own goodbye, in its own words, is accepted: the hang-up follows 5 s after it", async () => {
+  it("the voice's own goodbye, in its own words, is accepted: the hang-up waits for the caller's words, and comes on its own if none do", async () => {
     const { conductor, scheduler, messenger, say } = await toRecap();
     await say("user", "No, that's all.");
+    // Its goodbye reaches the stream as the caller starts to talk: no hang-up until their words come.
     await say("assistant", "Great, thanks for calling, take care!");
     expect(conductor.phase).toBe("goodbye");
     // (say() already let STEER_HOLD_MS pass.)
-    await scheduler.advance(HANGUP_AFTER_HEARD_GOODBYE_MS - STEER_HOLD_MS - 1);
+    await scheduler.advance(HANGUP_AFTER_GOODBYE_ITEM_MS - STEER_HOLD_MS - 1);
     expect(messenger.last("hangup")).toBeUndefined();
     await scheduler.advance(1);
     expect(messenger.last("hangup")).toBeDefined();
@@ -449,6 +453,45 @@ describe("fix 4: the server owns the ending", () => {
     expect(HANGUP_AFTER_HEARD_GOODBYE_MS).toBeLessThanOrEqual(6_000);
     // No cue was needed.
     expect(messenger.all("caller")).toHaveLength(0);
+  });
+
+  it("a caller who starts a long \"one more thing\" right after the voice's goodbye is never hung up mid-sentence (probe P2)", async () => {
+    const { conductor, scheduler, messenger, say } = await toRecap();
+    await say("user", "No, that's all.");
+    // The voice's goodbye item arrives the moment the caller starts talking; their 7 s sentence lands after.
+    await say("assistant", "Thanks for calling, take care!");
+    await scheduler.advance(7_000);
+    expect(messenger.last("hangup")).toBeUndefined();
+    await say("user", "Oh wait, one more thing, my neighbor also wants a quote for her water heater, can you tell me what that costs?");
+    expect(conductor.phase).toBe("intake");
+    await scheduler.advance(HANGUP_AFTER_GOODBYE_ITEM_MS);
+    expect(messenger.last("hangup")).toBeUndefined();
+  });
+
+  it("a lookup while the call closes delays the hang-up, never cancels it (probe P3)", async () => {
+    const { conductor, scheduler, messenger, say } = await toRecap();
+    await say("user", "No, that's all.");
+    conductor.onVoiceTurn("start");
+    conductor.onVoiceTurn("text", "Thanks for calling, goodbye!");
+    conductor.onVoiceTurn("end");
+    expect(conductor.phase).toBe("goodbye");
+    // The backend saves once more as the call closes.
+    await say("assistant", "", ["save_intake"]);
+    await say("tool", JSON.stringify({ status: "saved", missing: [], wrap_up: false }));
+    await scheduler.advance(60_000);
+    expect(messenger.all("hangup")).toHaveLength(1);
+    expect(messenger.last("hangup")!.at).toBeLessThan(20_000);
+    expect(conductor.phase).toBe("ended");
+  });
+
+  it("a lookup in closing whose result never comes still ends with the goodbye and the hang-up", async () => {
+    const { conductor, scheduler, messenger, say } = await toRecap();
+    await say("user", "No, that's all.");
+    expect(conductor.phase).toBe("closing");
+    await say("assistant", "", ["save_intake"]);
+    await scheduler.advance(TOOL_RESULT_MAX_MS + HANGUP_AFTER_GOODBYE_MS + 1);
+    expect(messenger.last("caller")!.content).toBe(CALLER_GOODBYE_CUE);
+    expect(messenger.last("hangup")).toBeDefined();
   });
 
   it("a goodbye heard as the voice's turn streams starts the hang-up as well", async () => {
@@ -597,7 +640,8 @@ describe("fix 1: one plan, one next question", () => {
     const store = new InMemoryStore();
     await store.saveConfig({ ...config, tenantId: "demo" });
     const now = new Date("2026-01-15T15:00:00.000Z");
-    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example");
+    // A speech-to-speech shop: its tool answers follow the plan (the standard voice's never do; see below).
+    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example", { speechToSpeech: () => true });
     await service.recordStarted({ eventId: "start:plan", tenantId: "demo", providerCallId: "plan", fromNumber: CALLER_ID, startedAt: now.toISOString() });
     const recorder: ConductorRecorder = {
       saveIntake: async ({ fields, extraAnswerSlots }) => { await service.saveIntake({ tenantId: "demo", providerCallId: "plan", fromNumber: CALLER_ID, fields, ...(extraAnswerSlots ? { extraAnswerSlots } : {}) }); },
@@ -691,6 +735,33 @@ describe("fix 1: one plan, one next question", () => {
     const area = await service.checkServiceArea({ tenantId: "demo", providerCallId: "plan", address: "100 Main Street, Springfield IL" });
     expect(area.message).toContain(`ask the caller in these words: "${PETS}"`);
     expect(area.next_question).toBe(`Ask the caller next, in these words: "${PETS}"`);
+  });
+
+  it("the standard voice's tool answers stay as they were: the caller ID is the number, an emergency names no question", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...shop(), tenantId: "demo" });
+    const now = new Date("2026-01-15T15:00:00.000Z");
+    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example");
+    await service.recordStarted({ eventId: "start:std", tenantId: "demo", providerCallId: "std", fromNumber: CALLER_ID, startedAt: now.toISOString() });
+    const triage = await service.triageCall({ tenantId: "demo", providerCallId: "std", fromNumber: CALLER_ID, problemDescription: "Kitchen faucet drips." });
+    expect(triage.next_question).toBe(`Ask the caller next, in these words: "${NAME_QUESTION}"`);
+    const saved = await service.saveIntake({ tenantId: "demo", providerCallId: "std", fromNumber: CALLER_ID, fields: { problemDescription: "Kitchen faucet drips.", callerName: "Sam Carter" } });
+    expect(saved.missing).not.toContain("callback_number");
+    expect(saved.next_question).toBe(`Ask the caller next, in these words: "What's the address where you need the service?"`);
+    const area = await service.checkServiceArea({ tenantId: "demo", providerCallId: "std", address: "100 Main Street, Springfield IL" });
+    expect(area).not.toHaveProperty("next_question");
+    expect(area.message).toContain(`Next, ask the caller in these words: "${PETS}" Ask the shop's questions before any time.`);
+    expect(await service.nextQuestionForCall("std")).toBeUndefined();
+    // An emergency: the alert goes, and no question rides on the answer (its SAFETY rules lead).
+    await service.recordStarted({ eventId: "start:std-gas", tenantId: "demo", providerCallId: "std-gas", fromNumber: CALLER_ID, startedAt: now.toISOString() });
+    const gas = await service.triageCall({ tenantId: "demo", providerCallId: "std-gas", fromNumber: CALLER_ID, problemDescription: "I smell gas in the kitchen." });
+    expect(gas.emergency).toBe(true);
+    expect(gas).not.toHaveProperty("next_question");
+    const gasSave = await service.saveIntake({ tenantId: "demo", providerCallId: "std-gas", fromNumber: CALLER_ID, fields: { problemDescription: "I smell gas in the kitchen.", callerName: "Sam Carter" } });
+    expect(gasSave).not.toHaveProperty("next_question");
+    // A request for a person keeps the caller ID as the callback number, as on main.
+    await service.queueHumanHandoff({ tenantId: "demo", providerCallId: "std", fromNumber: CALLER_ID });
+    expect((await store.getCallByProviderId("std"))?.fields.callbackNumber).toBe(CALLER_ID);
   });
 });
 
@@ -807,3 +878,224 @@ describe("a step the voice skipped", () => {
 function emptyFields() {
   return { callerName: null, companyName: null, callbackNumber: null, address: null, serviceCategory: null, serviceCategoryConfidence: 0, problemDescription: "", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0 };
 }
+
+describe("review round 4: the emergency path, a message for the owner, realistic answers", () => {
+  it("danger reported in answer to the address leaves the address open: after the safety line, \"where are you\" (probe P1)", async () => {
+    const { conductor, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "My kitchen faucet drips.");
+    await say("assistant", "Can I get your name?");
+    await say("user", "Sam Carter.");
+    await say("assistant", "Is the number you're calling from the best callback number?");
+    await say("user", "Yes.");
+    await say("assistant", "What's the address where you need the service?");
+    await say("user", "Wait, I smell gas now, it's really strong.");
+    expect(conductor.tracker.mode).toBe("emergency");
+    expect(conductor.tracker.done.has("address")).toBe(false);
+    expect(recorder.saves.some((save) => save.fields.address)).toBe(false);
+    expect(messenger.last("system")!.content).toContain("call 911 or the gas utility");
+    await say("assistant", "Please leave the house now and call 911 or the gas utility from outside. The owner has been alerted.");
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "${EMERGENCY_ADDRESS_QUESTION}"`);
+    expect(messenger.sent.some((item) => item.content.includes("nothing else"))).toBe(false);
+    await say("user", "Okay, I'm going outside now.");
+    expect(messenger.all("hangup")).toHaveLength(0);
+    await say("assistant", EMERGENCY_ADDRESS_QUESTION);
+    await say("user", "100 Main Street, Springfield.");
+    expect(recorder.saves.at(-1)).toEqual({ fields: { address: "100 Main Street, Springfield" } });
+    // Everything taken: the owner calls back (never "the caller has nothing else"), then the goodbye and the hang-up.
+    expect(conductor.phase).toBe("closing");
+    expect(messenger.last("system")!.content).toBe(EMERGENCY_DONE_NOTE);
+  });
+
+  it("danger reported in answer to the name leaves the name to ask after the safety line (probe P1)", async () => {
+    const { conductor, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "My faucet drips.");
+    await say("assistant", "Can I get your name?");
+    await say("user", "Hold on, there's smoke coming out of the furnace!");
+    expect(conductor.tracker.mode).toBe("emergency");
+    expect(conductor.tracker.done.has("name")).toBe(false);
+    expect(recorder.saves.some((save) => save.fields.callerName)).toBe(false);
+    await say("assistant", "Leave the building now and call 911 from outside. The owner has been alerted.");
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "${NAME_QUESTION}"`);
+  });
+
+  it("a caller who asks for a person at the start leaves a message: name, number, what it's about, then \"Anything else?\" (probe P5)", async () => {
+    const { conductor, scheduler, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "Can I talk to the owner?");
+    expect(conductor.tracker.mode).toBe("human");
+    // The request alone is no problem to save.
+    expect(recorder.saves).toEqual([]);
+    await say("assistant", "The owner can't come to the phone, but I can take a message. Can I get your name?");
+    await say("user", "Sam Carter.");
+    await say("assistant", "Is the number you're calling from the best callback number?");
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "${MESSAGE_QUESTION}"`);
+    await say("user", "Yes.");
+    await say("assistant", MESSAGE_QUESTION);
+    await say("user", "My water heater is leaking in the garage.");
+    expect(recorder.saves).toContainEqual({ fields: { problemDescription: "My water heater is leaking in the garage." } });
+    expect(recorder.triaged.map((item) => item.words)).toContain("My water heater is leaking in the garage.");
+    expect(messenger.last("system")!.content).toBe('OFFICE: next, say the owner will call them back, then ask: "Anything else?".');
+    // Never "the caller has nothing else" before they said so, and no hang-up while the caller is still answering.
+    expect(messenger.sent.some((item) => item.content.includes("nothing else"))).toBe(false);
+    await say("assistant", "Got it. The owner will call you back. Anything else?");
+    await say("user", "No, that's all, thanks.");
+    expect(conductor.phase).toBe("closing");
+    await scheduler.advance(voiceDoneMs(6) + HANGUP_AFTER_GOODBYE_MS);
+    expect(messenger.last("hangup")).toBeDefined();
+  });
+
+  it("a caller who asks for a person and says the problem in the same breath has the problem kept (probe P5)", async () => {
+    const { conductor, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "Hi, can I talk to the owner? My water heater is leaking.");
+    expect(conductor.tracker.mode).toBe("human");
+    expect(recorder.saves[0]).toEqual({ fields: { problemDescription: "My water heater is leaking." } });
+    expect(conductor.tracker.done.has("problem")).toBe(true);
+    expect(conductor.tracker.next()?.id).toBe("name");
+  });
+
+  it("realistic answers: a wait, a non-name and an unsure address are never saved; the real answers are (probes P7, P11)", async () => {
+    const { conductor, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "My kitchen faucet drips.");
+    await say("assistant", "Can I get your name?");
+    // "Hold on": still answering, nothing taken.
+    await say("user", "Yeah, hold on.");
+    expect(conductor.tracker.done.has("name")).toBe(false);
+    await say("user", "It's for my mom's house.");
+    // Not a name: asked again, nothing saved.
+    expect(recorder.saves.some((save) => save.fields.callerName)).toBe(false);
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "${NAME_QUESTION}"`);
+    await say("assistant", "Sure. Can I get your name?");
+    await say("user", "Sam Carter.");
+    expect(recorder.saves.at(-1)).toEqual({ fields: { callerName: "Sam Carter" } });
+    await say("assistant", "Thanks, Sam. Is the number you're calling from the best callback number?");
+    await say("user", "No, that's the best number.");
+    expect(recorder.saves.at(-1)).toEqual({ fields: { callbackNumber: CALLER_ID } });
+    await say("assistant", "What's the address where you need the service?");
+    await say("user", "Hmm let me think, I'm not sure of the exact number.");
+    expect(recorder.saves.some((save) => save.fields.address)).toBe(false);
+    expect(recorder.areas).toEqual([]);
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "What's the address where you need the service?"`);
+    await say("assistant", "No problem. What's the address where you need the service?");
+    await say("user", "Actually it's 200 Main Street in Lakeview Springs.");
+    expect(recorder.saves.at(-1)).toEqual({ fields: { address: "200 Main Street in Lakeview Springs" } });
+    expect(recorder.areas).toEqual(["200 Main Street in Lakeview Springs"]);
+  });
+
+  it("an early \"Actually I gotta go, bye.\" is a goodbye, never the address: no forced turns, the server hangs up (probe P11)", async () => {
+    const { conductor, scheduler, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "My kitchen faucet drips.");
+    await say("assistant", "What's the address where you need the service?");
+    await say("user", "Actually I gotta go, bye.");
+    expect(recorder.saves.some((save) => save.fields.address)).toBe(false);
+    expect(conductor.phase).toBe("goodbye");
+    expect(messenger.last("system")!.content).toBe("OFFICE: the caller has to go. Tell them the owner will follow up, then say a short goodbye.");
+    await scheduler.advance(HANGUP_AFTER_GOODBYE_MS);
+    expect(messenger.all("caller")).toHaveLength(0);
+    expect(messenger.all("hangup")).toHaveLength(1);
+    expect(messenger.last("hangup")!.at).toBeLessThanOrEqual(HANGUP_AFTER_GOODBYE_MS + STEER_HOLD_MS * 4);
+  });
+
+  it("a caller who has to go before the safety line still hears it first", async () => {
+    const { messenger, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "I smell gas in the kitchen.");
+    await say("user", "I have to go, bye.");
+    expect(messenger.last("system")!.content).toContain("tell them to leave the building now and call 911 or the gas utility from outside");
+  });
+
+  it("an urgent call that turns life-safety reaches the owner as a second, more pressing alert (probe P10, owner texts from #118)", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...shop({ emergencyKeywords: ["no heat"] }), tenantId: "demo" });
+    const now = new Date("2026-01-15T15:00:00.000Z");
+    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example", { speechToSpeech: () => true });
+    await service.recordStarted({ eventId: "start:esc", tenantId: "demo", providerCallId: "esc", fromNumber: CALLER_ID, startedAt: now.toISOString() });
+    const recorder: ConductorRecorder = {
+      saveIntake: async ({ fields }) => { await service.saveIntake({ tenantId: "demo", providerCallId: "esc", fromNumber: CALLER_ID, fields }); },
+      triage: async (words) => service.triageCall({ tenantId: "demo", providerCallId: "esc", fromNumber: CALLER_ID, problemDescription: words }),
+      checkServiceArea: (address) => service.checkServiceArea({ tenantId: "demo", providerCallId: "esc", address }),
+      callerId: async () => CALLER_ID,
+    };
+    const scheduler = new ManualScheduler();
+    const messenger = new RecordingMessenger(scheduler);
+    const conductor = new CallConductor({ callControlId: "esc", tenantId: "demo", config: await store.getConfig("demo"), messenger, scheduler, recorder });
+    conductor.onItem({ role: "assistant", text: "Thanks for calling. How can I help?" });
+    await scheduler.advance(STEER_HOLD_MS);
+    conductor.onItem({ role: "user", text: "We have no heat in the house." });
+    await settle();
+    const call = (await store.getCallByProviderId("esc"))!;
+    const texts = async () => (await store.listNotifications(call.id)).filter((item) => item.channel === "sms");
+    expect((await texts()).map((item) => item.idempotencyKey)).toEqual([`human-handoff:${call.id}:urgent:sms:owner-primary`]);
+    conductor.onItem({ role: "user", text: "And now I smell gas too." });
+    await settle();
+    const after = await texts();
+    expect(after.map((item) => item.idempotencyKey)).toEqual([`human-handoff:${call.id}:urgent:sms:owner-primary`, `human-handoff:${call.id}:emergency:sms:owner-primary`]);
+    expect((await store.getCallByProviderId("esc"))!.emergency?.severity).toBe("life_safety");
+    // The same danger said again sends nothing more.
+    conductor.onItem({ role: "user", text: "The gas smell is really strong." });
+    await settle();
+    expect(await texts()).toHaveLength(2);
+  });
+});
+
+describe("review round 4: an emergency's last answer", () => {
+  it("an answer to \"where are you\" that holds no address is asked again, never closed on", async () => {
+    const { conductor, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "I smell gas in the kitchen.");
+    await say("assistant", "Please leave the house now and call 911 or the gas utility from outside. Can I get your name?");
+    await say("user", "Sam Carter.");
+    await say("assistant", "Is the number you're calling from the best callback number?");
+    await say("user", "Yes.");
+    await say("assistant", EMERGENCY_ADDRESS_QUESTION);
+    await say("user", "I'm not sure, it's my mom's place.");
+    expect(conductor.phase).toBe("intake");
+    expect(recorder.saves.some((save) => save.fields.address)).toBe(false);
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "${EMERGENCY_ADDRESS_QUESTION}"`);
+    await say("assistant", `Okay. ${EMERGENCY_ADDRESS_QUESTION}`);
+    await say("user", "It's 12 Oak Lane, Springfield.");
+    expect(recorder.saves.at(-1)).toEqual({ fields: { address: "12 Oak Lane, Springfield" } });
+    expect(conductor.phase).toBe("closing");
+    expect(messenger.last("system")!.content).toBe(EMERGENCY_DONE_NOTE);
+  });
+});
+
+describe("review round 4: the caller talking while the call closes", () => {
+  it("the voice's words reaching the stream after its goodbye (the caller has started to talk) hold the hang-up for the caller's words", async () => {
+    const { conductor, scheduler, messenger, say } = await (async () => {
+      const harness = conductorFor(shop({ customQuestions: [], callSteps: { askAddress: false, offerTimes: false } }));
+      for (const id of ["name", "callback"] as const) harness.conductor.tracker.done.add(id);
+      await harness.say("assistant", "So Sam, the owner will call you back. Anything else?");
+      return harness;
+    })();
+    await say("user", "No, that's all.");
+    conductor.onVoiceTurn("start");
+    conductor.onVoiceTurn("text", "Thanks for calling, goodbye!");
+    conductor.onVoiceTurn("end");
+    await scheduler.advance(3_000);
+    // A later item of the voice's arrives: the caller has started to talk.
+    await say("assistant", "Sure, take your time.");
+    await scheduler.advance(HANGUP_AFTER_HEARD_GOODBYE_MS);
+    expect(messenger.last("hangup")).toBeUndefined();
+    await say("user", "Actually, can the owner also look at my garbage disposal?");
+    expect(conductor.phase).toBe("intake");
+  });
+
+  it("no goodbye cue goes over a caller who started to talk before the voice said goodbye", async () => {
+    const harness = conductorFor(shop({ customQuestions: [], callSteps: { askAddress: false, offerTimes: false } }));
+    for (const id of ["name", "callback"] as const) harness.conductor.tracker.done.add(id);
+    await harness.say("assistant", "So Sam, the owner will call you back. Anything else?");
+    await harness.say("user", "No, that's all.");
+    expect(harness.conductor.phase).toBe("closing");
+    await harness.scheduler.advance(voiceDoneMs(6) - 2_000);
+    await harness.say("assistant", "Okay, sounds good.");
+    await harness.scheduler.advance(3_000);
+    expect(harness.messenger.all("caller")).toHaveLength(0);
+    await harness.say("user", "Oh, and what are your hours?");
+    expect(harness.conductor.phase).toBe("intake");
+  });
+});

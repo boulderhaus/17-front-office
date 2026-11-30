@@ -252,8 +252,7 @@ describe("a signed tool call whose provider-filled caller number is unusable", (
 
     const call = await store.getCallByProviderId("v3:forwarded");
     expect(call?.fromNumber).toBe("+15555550110");
-    // The number the call started with is kept as its number; the callback number waits for the caller to confirm it.
-    expect(call?.fields).toMatchObject({ callerName: "Sam", problemDescription: "No heat, wants service tomorrow", callbackNumber: null });
+    expect(call?.fields).toMatchObject({ callerName: "Sam", problemDescription: "No heat, wants service tomorrow", callbackNumber: "+15555550110" });
     expect(logs.some((entry) => entry.event === "tool_request_failed")).toBe(false);
     expect(logs.filter((entry) => entry.event === "tool_input_repaired").map((entry) => [entry.tool, entry.fromNumber])).toEqual([
       ["triage_call", "null"], ["save_intake", "missing"], ["mark_spam_call", "number"], ["request_human", "placeholder"],

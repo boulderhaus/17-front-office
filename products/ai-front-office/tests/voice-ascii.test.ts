@@ -62,8 +62,9 @@ describe("owner labels folded to ASCII still find their answer", () => {
 describe("tool say lines", () => {
   const tools: VoiceToolName[] = ["save_intake", "get_approved_answer", "check_service_area", "check_availability", "triage_call", "book_slot", "request_human", "mark_spam_call"];
 
-  it("are never a bare acknowledgement", () => {
-    const lines = [...tools.map((tool) => toolFailure(tool).say), ...tools.map((tool) => toolLimitReached(tool).say), ...(["screenSalesCalls", "checkServiceArea", "offerTimes", "quotePrices", "answerQuestions"] as const).map((step) => toolSwitchedOff(step).say)];
+  it("are never a bare acknowledgement on the speech-to-speech voice", () => {
+    const s2s = { speechToSpeech: true };
+    const lines = [...tools.map((tool) => toolFailure(tool, s2s).say), ...tools.map((tool) => toolLimitReached(tool, s2s).say), ...(["screenSalesCalls", "checkServiceArea", "offerTimes", "quotePrices", "answerQuestions"] as const).map((step) => toolSwitchedOff(step, s2s).say)];
     for (const say of lines) {
       expect(say, say).not.toMatch(/^(?:got it|okay|ok|alright)[.!]?$/i);
       expect(say.split(/\s+/).length, say).toBeGreaterThan(2);
@@ -71,10 +72,17 @@ describe("tool say lines", () => {
     }
   });
 
+  it("stay as they were on the standard voice", () => {
+    expect(toolFailure("save_intake").say).toBe("Got it.");
+    expect(toolLimitReached("save_intake").say).toBe("Got it.");
+    expect(toolSwitchedOff("checkServiceArea").say).toBe("Okay.");
+  });
+
   it("end with the plan's next question when the call is known", () => {
     const next = 'Ask the caller next, in these words: "Is the number you\'re calling from the best callback number?"';
-    expect(withNextQuestion(toolFailure("save_intake"), next)).toMatchObject({ say: "Got it, I've noted that. Is the number you're calling from the best callback number?", next_question: next });
-    expect(withNextQuestion(toolFailure("save_intake"), undefined)).toEqual(toolFailure("save_intake"));
+    const s2s = { speechToSpeech: true };
+    expect(withNextQuestion(toolFailure("save_intake", s2s), next)).toMatchObject({ say: "Got it, I've noted that. Is the number you're calling from the best callback number?", next_question: next });
+    expect(withNextQuestion(toolFailure("save_intake", s2s), undefined)).toEqual(toolFailure("save_intake", s2s));
   });
 });
 
@@ -101,6 +109,37 @@ describe("over HTTP, for a speech-to-speech shop", () => {
     for (let index = 0; index < 9; index += 1) failed = await post("/tools/save-intake", { provider_call_id: "ascii-call", from_number: "+15555550110", problem_description: `Kitchen faucet drips ${index}` });
     expect(failed).toMatchObject({ ok: false, status: "limit_reached" });
     expect(String(failed.say)).toBe("Got it, I've noted that. Is the number you're calling from the best callback number?");
+  });
+
+  it("a failed tool's answer reads the next question and the voice mode at once, under one short budget (review round 4)", async () => {
+    const toolToken = "tool-token-abcdefghijklmnopqrstuvwxyz";
+    /** The call record reads slowly once `slowMs` is set (a loaded database). */
+    class SlowStore extends InMemoryStore {
+      slowMs = 0;
+      override async getCallByProviderId(providerCallId: string) {
+        if (this.slowMs) await new Promise((resolve) => setTimeout(resolve, this.slowMs));
+        return super.getCallByProviderId(providerCallId);
+      }
+    }
+    const store = new SlowStore();
+    await store.saveConfig(createDemoConfig());
+    // Another shop opted out of the speaking voice, so this one's voice mode is read from its call record.
+    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: toolToken, PUBLIC_BASE_URL: "http://127.0.0.1:8787", ...S2S_ENV, TELNYX_STANDARD_TENANT_IDS: "some-other-shop" });
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-01-15T08:00:00.000Z") }, integrations: {}, logger: () => undefined }));
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const post = async (path: string, body: Record<string, unknown>) => (await (await fetch(`http://127.0.0.1:${address.port}${path}`, { method: "POST", headers: { authorization: `Bearer ${toolToken}`, "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as Record<string, unknown>;
+    for (let index = 0; index < 9; index += 1) await post("/tools/save-intake", { provider_call_id: "slow-answer", from_number: "+15555550110", problem_description: `Kitchen faucet drips ${index}` });
+    // Both reads now take 2 s: the answer waits for neither past one 300 ms budget (it was two 400 ms waits in a row).
+    store.slowMs = 2_000;
+    const started = Date.now();
+    const failed = await post("/tools/save-intake", { provider_call_id: "slow-answer", from_number: "+15555550110", problem_description: "Kitchen faucet drips again" });
+    const elapsed = Date.now() - started;
+    expect(failed).toMatchObject({ ok: false, status: "limit_reached", say: "Got it." });
+    expect(failed).not.toHaveProperty("next_question");
+    expect(elapsed).toBeLessThan(700);
+    store.slowMs = 0;
   });
 
   it("the greeting the dynamic-variables webhook returns is ASCII for a speech-to-speech shop", async () => {

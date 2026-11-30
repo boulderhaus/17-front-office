@@ -45,10 +45,14 @@ export const S2S_INSTRUCTION_LIMIT_CHARS = 10_000;
 
 /**
  * A shop's speech-to-speech call ends on caller silence only after this long. The server's conductor owns silence
- * (check-ins, then the goodbye and the hang-up: application/call-conductor.ts); Telnyx's 10 s minimum hung up on real
- * callers who paused. The standard voice keeps USER_IDLE_TIMEOUT_SECONDS.
+ * (two check-ins, then the goodbye and the hang-up, about 54 s after the caller's last words:
+ * application/call-conductor.ts); Telnyx's 10 s minimum hung up on real callers who paused. Whether Telnyx restarts its
+ * clock for the conductor's injected "Hello?" is unconfirmed (question 5 of the Telnyx ticket), so this is set past
+ * the conductor's whole schedule, measured from the caller's last words: Telnyx's timeout is only the backstop for a
+ * call whose conductor is not running. Telnyx takes at least 120 s (the setup call uses it). The standard voice keeps
+ * USER_IDLE_TIMEOUT_SECONDS.
  */
-export const S2S_USER_IDLE_TIMEOUT_SECONDS = 30;
+export const S2S_USER_IDLE_TIMEOUT_SECONDS = 75;
 
 export type DefaultVoiceMode = "standard" | "speech_to_speech";
 

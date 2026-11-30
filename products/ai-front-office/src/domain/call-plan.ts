@@ -17,7 +17,7 @@ import { isNonAnswer } from "./intake-extract.js";
  * SAFETY rules in the instructions are never weakened by anything said here.
  */
 
-export type PlanStepId = "safety" | "name" | "callback" | "address" | "area" | "question_1" | "question_2" | "question_3" | "times" | "recap";
+export type PlanStepId = "safety" | "name" | "callback" | "problem" | "address" | "area" | "question_1" | "question_2" | "question_3" | "times" | "recap";
 
 export interface PlanStep {
   id: PlanStepId;
@@ -37,6 +37,8 @@ export const CALLBACK_QUESTION = "Is the number you're calling from the best cal
 export const CALLBACK_NUMBER_QUESTION = "What's the best number to call you back?";
 export const ADDRESS_QUESTION = "What's the address where you need the service?";
 export const EMERGENCY_ADDRESS_QUESTION = "What's the address where you are?";
+/** A caller who asked for a person: what to pass on, when their opening words held no problem. */
+export const MESSAGE_QUESTION = "What should I tell the owner it's about?";
 
 /** The plan for this shop's call, in order. */
 export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "customQuestions">, mode: PlanMode = "normal", questions?: readonly string[], options: { lifeSafety?: boolean } = {}): PlanStep[] {
@@ -52,7 +54,16 @@ export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "custom
       ask("address", EMERGENCY_ADDRESS_QUESTION),
     ];
   }
-  if (mode === "human") return [ask("name", NAME_QUESTION), ask("callback", CALLBACK_QUESTION)];
+  if (mode === "human") {
+    // A message for the owner: who, the number, what it is about (unless the opening words said), then the recap. Never
+    // "the caller has nothing else" before they were asked.
+    return [
+      ask("name", NAME_QUESTION),
+      ask("callback", CALLBACK_QUESTION),
+      ask("problem", MESSAGE_QUESTION),
+      { id: "recap", kind: "recap", action: "say the owner will call them back, then ask: \"Anything else?\"" },
+    ];
+  }
   const own = (questions ?? normalizeCustomQuestions(config.customQuestions)).slice(0, 3);
   return [
     ask("name", NAME_QUESTION),
@@ -74,6 +85,7 @@ const ASKS: Partial<Record<PlanStepId, RegExp>> = {
   name: /\bname\b/i,
   callback: /\bcallback\b|call you back at|best (?:phone )?number|number you(?:'re| are) calling|number to reach|reach you at|your (?:phone )?number/i,
   address: /\baddress\b|where (?:are you|is the (?:house|home|property))|what street|what city|zip code/i,
+  problem: /\b(?:tell|pass (?:on|along) to|let) the owner\b.{0,30}\babout\b|what(?:'s| is) (?:it|this|the call) (?:about|regarding)|what (?:should|can) i (?:tell|pass)/i,
   recap: /anything else/i,
 };
 /** Words that show the voice reported a lookup's result to the caller. */
@@ -113,6 +125,16 @@ export function callerIsDone(text: string): boolean {
   return /\b(?:no|nope|nah|that's (?:all|it)|that is (?:all|it)|nothing(?: else)?|i'm (?:good|all set)|all set|i'm done|bye|goodbye)\b/.test(said);
 }
 
+/**
+ * The caller is leaving mid-call ("Actually I gotta go, bye.", "I have to run, I'll call back."). Short, and never a
+ * question; a caller's "bye" to "Anything else?" is callerIsDone's.
+ */
+export function callerIsLeaving(text: string): boolean {
+  const said = text.trim();
+  if (!said || /\?/.test(said) || (said.match(/[A-Za-z0-9']+/g)?.length ?? 0) > 12) return false;
+  return /\b(?:good ?bye|bye(?:-bye)?|gotta go|got to go|have to go|need to go|gotta run|got to run|have to run|i(?:'ll| will) call (?:you |y'all )?back|talk (?:to you )?later)\b/i.test(said);
+}
+
 /** The voice said goodbye. */
 export function saysGoodbye(text: string): boolean {
   return /\bgood ?bye\b|\bbye(?:-bye)?\b|take care\b|have a (?:good|great|nice) (?:day|one|night|evening)/i.test(text);
@@ -120,7 +142,7 @@ export function saysGoodbye(text: string): boolean {
 
 /** What the server already knows about a call from its own record: steps done without the transcript. */
 export interface CallFacts {
-  fields?: Partial<Pick<CallRecord["fields"], "callerName" | "callbackNumber" | "address" | "extraAnswers" | "humanRequested">> | undefined;
+  fields?: Partial<Pick<CallRecord["fields"], "callerName" | "callbackNumber" | "address" | "extraAnswers" | "humanRequested" | "problemDescription">> | undefined;
   toolEvents?: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">> | undefined;
   emergency?: boolean | undefined;
   /** The emergency is a life-safety one (gas, smoke, carbon monoxide, fire). */
@@ -167,13 +189,19 @@ export class CallPlanTracker {
     if (index > this.#furthest && this.plan[index]?.kind !== "recap") this.#furthest = index;
   }
 
-  /** The caller spoke. A caller question ("how much is it?") does not answer the step asked before it. */
+  /**
+   * The caller spoke. A caller question ("how much is it?") does not answer the step asked before it, and neither do
+   * words that switched the plan: "I smell gas" said to "What's the address?" leaves the address to ask again, after
+   * the safety line (the step stays open; the conductor asks it).
+   */
   onCaller(text: string): void {
     const said = text.trim();
     if (!said) return;
+    const before = `${this.mode}:${this.lifeSafety}`;
     const decision = triageEmergency(said, this.config);
     if (decision.emergency) this.switchMode("emergency", decision.severity === "life_safety");
     else if (this.mode === "normal" && isExplicitHumanRequest(said)) this.switchMode("human");
+    if (`${this.mode}:${this.lifeSafety}` !== before) { this.asked = null; return; }
     if (!this.asked) return;
     // "Hello?", "Are you there?", a filler: the line is still open, nothing was answered.
     if (isNonAnswer(said)) return;
@@ -232,6 +260,7 @@ export class CallPlanTracker {
     if (fields.callerName?.trim()) this.done.add("name");
     if (fields.callbackNumber?.trim()) this.done.add("callback");
     if (fields.address?.trim()) this.done.add("address");
+    if (fields.problemDescription?.trim()) this.done.add("problem");
     const answered = new Set((fields.extraAnswers ?? []).map((item) => item.question));
     this.#questions.forEach((question, index) => { if (answered.has(question)) this.done.add(`question_${index + 1}` as PlanStepId); });
     for (const event of facts.toolEvents ?? []) {
@@ -305,14 +334,19 @@ export function nextStepFromFacts(config: Pick<BusinessConfig, "callSteps" | "cu
 /** Lines the server adds to a live call for the voice to act on start with this (the voice's prompt says so). */
 export const OFFICE_PREFIX = "OFFICE:";
 
+/** An emergency call with everything taken, or one the voice looped on: the owner calls back, the voice says goodbye. */
+export const EMERGENCY_DONE_NOTE = `${OFFICE_PREFIX} the owner has been alerted and will call the caller right back. Tell them that once, then say a short goodbye.`;
+
 /**
  * The plan note: system context for the voice's next turn, never a turn of its own (and never in the caller's role:
  * dressed as the caller, notes were answered like a caller, "Okay, I'll be here."). One step only: a note naming two
  * steps let the voice skip one. `lead` says why ("before you say goodbye"); `heard` is what the office found for
  * the step just answered (the service-area check), for the voice to pass on first.
  */
-export function steeringNote(next: PlanStep | null, options: { lead?: string; heard?: string } = {}): string {
+export function steeringNote(next: PlanStep | null, options: { lead?: string; heard?: string; emergency?: boolean } = {}): string {
   const heard = options.heard ? `${options.heard} Tell the caller that, then ` : "";
+  // An emergency's plan is done: no "nothing else" the caller never said, only that the owner is calling back.
+  if (!next && options.emergency && !options.lead && !options.heard) return EMERGENCY_DONE_NOTE;
   if (!next) {
     if (options.lead) return `${OFFICE_PREFIX} ${options.lead}, say a short goodbye.`;
     return `${OFFICE_PREFIX} ${options.heard ? `${options.heard} Tell the caller that. ` : ""}The caller has nothing else. Say a short goodbye.`;

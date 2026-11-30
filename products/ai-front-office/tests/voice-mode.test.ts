@@ -62,7 +62,7 @@ describe("opt-in speech-to-speech voice mode", () => {
     }
     // The server owns silence on a speech-to-speech call: Telnyx's idle hang-up waits 30 s, everything else is today's.
     expect(payload.telephony_settings).toEqual({ ...(today.telephony_settings as Record<string, unknown>), user_idle_timeout_secs: S2S_USER_IDLE_TIMEOUT_SECONDS });
-    expect(S2S_USER_IDLE_TIMEOUT_SECONDS).toBe(30);
+    expect(S2S_USER_IDLE_TIMEOUT_SECONDS).toBe(75);
     expect(String(payload.instructions).length).toBeLessThan(S2S_INSTRUCTION_LIMIT_CHARS);
     // The setup helper (no shop prompts) keeps the old reminder.
     expect(BACKEND_TOOL_REMINDER).toContain("triage_call");

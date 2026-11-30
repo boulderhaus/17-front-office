@@ -388,17 +388,13 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
       answer: await post("/tools/approved-answer", { provider_call_id: id, kind: "answer", key: "Brands" }),
     };
     for (const [name, answer] of Object.entries(answers)) {
-      // The say line ends with the plan's next question when there is one (it rides along as next_question).
-      expect(Object.keys(answer).filter((key) => key !== "next_question").sort(), name).toEqual(REFUSAL_KEYS);
-      if (answer.next_question) expect(String(answer.say), name).toContain(/"([^"]+)"/.exec(String(answer.next_question))![1]!);
+      expect(Object.keys(answer).sort(), name).toEqual(REFUSAL_KEYS);
       expect(answer, name).toMatchObject({ ok: false, status: "switched_off", wrap_up: false });
       expect(String(answer.say).length, name).toBeGreaterThan(3);
     }
     expect(answers.spam!.instruction).toContain("do not hang up on a live person");
-    expect(answers.times!.say).toMatch(/^The owner will call you back to set up a time\./);
-    expect(answers.price!.say).toMatch(/^The owner will go over pricing when they call you back\./);
-    // Back to the plan: the caller gave a name but never confirmed a number, so that is what comes next.
-    expect(answers.price!.say).toContain("Is the number you're calling from the best callback number?");
+    expect(answers.times!.say).toBe("The owner will call you back to set up a time.");
+    expect(answers.price!.say).toBe("The owner will go over pricing when they call you back.");
     expect(JSON.stringify(answers)).not.toContain("$89");
     expect(JSON.stringify(answers)).not.toContain("All major brands");
     // Nothing happened: not spam, no booking, no calendar event, no lookup, no area check, no failed-tool row.
@@ -673,15 +669,14 @@ describe("call steps: answers to the shop's own questions", () => {
     const { store, intake } = await app();
     const first = await intake({ provider_call_id: "q1", caller_name: "Dana Miller", extra_answer_1: "We own it" });
     expect(first.status).toBe("saved");
-    // The callback number is missing until the caller confirms one: the caller ID alone never counts (fix 1).
-    expect(first.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_2", "extra_answer_3"]);
+    expect(first.missing).toEqual(["service_address", "service_category", "extra_answer_2", "extra_answer_3"]);
     // A later save adds one, corrects one, and a null (Telnyx sends null for an unset field), a number and an
     // over-long value never fail the save.
     const second = await intake({ provider_call_id: "q1", extra_answer_1: "Actually we rent", extra_answer_2: null, extra_answer_3: `Saw\u0007 your\ntruck ${"z".repeat(5_000)}` });
     expect(second.status).toBe("saved");
     const third = await intake({ provider_call_id: "q1", extra_answer_2: 7, extra_answer_3: "  Saw your truck  " });
     expect(third.status).toBe("saved");
-    expect(third.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_2"]);
+    expect(third.missing).toEqual(["service_address", "service_category", "extra_answer_2"]);
     const call = (await store.getCallByProviderId("q1"))!;
     expect(call.fields.extraAnswers).toEqual([{ question: QUESTIONS[0], answer: "Actually we rent" }, { question: QUESTIONS[2], answer: "Saw your truck" }]);
     expect(call.fields.callerName).toBe("Dana Miller");
@@ -692,7 +687,7 @@ describe("call steps: answers to the shop's own questions", () => {
   it("a shop with no questions keeps no such field, and an answer sent anyway is dropped", async () => {
     const { store, intake } = await app({ customQuestions: [] });
     const saved = await intake({ provider_call_id: "none", caller_name: "Dana Miller", extra_answer_1: "Own" });
-    expect(saved.missing).toEqual(["callback_number", "service_address", "service_category"]);
+    expect(saved.missing).toEqual(["service_address", "service_category"]);
     const call = (await store.getCallByProviderId("none"))!;
     expect(call.fields).not.toHaveProperty("extraAnswers");
     expect(apiCall(call).fields.extraAnswers).toEqual([]);
@@ -729,7 +724,7 @@ describe("call steps: answers to the shop's own questions", () => {
     await store.saveConfig({ ...(await store.getConfig("demo")), customQuestions: edited });
     // Otto still has the list the call started with: answer 2 is "Is anyone home", never the new second question.
     const second = await intake({ provider_call_id: "v3:edit", extra_answer_2: "Yes, all day" });
-    expect(second.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_3"]);
+    expect(second.missing).toEqual(["service_address", "service_category", "extra_answer_3"]);
     let call = (await store.getCallByProviderId("v3:edit"))!;
     expect(call.fields.extraAnswers).toEqual([{ question: QUESTIONS[0], answer: "We own it" }, { question: QUESTIONS[1], answer: "Yes, all day" }]);
     // The owner clears every question before the call's end arrives: nothing is lost, and the end-of-call answers
@@ -770,7 +765,7 @@ describe("call steps: answers to the shop's own questions", () => {
     await store.saveCall({ ...started, fields });
     await store.saveConfig({ ...(await store.getConfig("demo")), customQuestions: ["Gate code?", QUESTIONS[0]!] });
     const saved = await intake({ provider_call_id: "v3:old", extra_answer_1: "1234" });
-    expect(saved.missing).toEqual(["callback_number", "service_address", "service_category", "extra_answer_2"]);
+    expect(saved.missing).toEqual(["service_address", "service_category", "extra_answer_2"]);
     const call = (await store.getCallByProviderId("v3:old"))!;
     expect(call.fields.extraAnswers).toEqual([{ question: "Gate code?", answer: "1234" }]);
     expect(call.fields).not.toHaveProperty("askedQuestions");

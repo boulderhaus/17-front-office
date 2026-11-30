@@ -1,7 +1,7 @@
 import type { BusinessConfig, CallRecord, CollectedCallFields, ToolEvent } from "../domain/models.js";
 import { askedQuestions } from "../domain/call-steps.js";
-import { CALLER_GOODBYE_CUE, callerIsDone, CallPlanTracker, FORCE_TURN_LINE, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
-import { answerForStep, isNonAnswer } from "../domain/intake-extract.js";
+import { CALLER_GOODBYE_CUE, callerIsDone, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
+import { answerForStep, isNonAnswer, problemFromOpening } from "../domain/intake-extract.js";
 import { voiceAscii } from "../voice/voice-ascii.js";
 import { redactError } from "./retry.js";
 
@@ -26,7 +26,9 @@ import { redactError } from "./retry.js";
  *   address is checked against the area, so the voice never stops to run a save.
  * - The server owns the ending: once the plan is done the voice is told to say goodbye in its own words, the
  *   caller-goodbye cue follows if needed, and the server hangs up a few seconds after the goodbye. A caller who
- *   speaks again cancels the hang-up.
+ *   speaks again cancels the hang-up; the voice's goodbye reaching the stream means the caller has started to talk,
+ *   so the hang-up then waits for their words. A lookup run while the call closes delays the hang-up, never cancels it.
+ * - A caller who has to go mid-call ("Actually I gotta go, bye.") gets a short goodbye, never more questions.
  * The SAFETY rules in the voice's prompt are never overridden: an emergency switches the plan to the safety line,
  * name, number and where they are, and the conductor only ever adds to what the voice says.
  */
@@ -92,8 +94,16 @@ export const VOICE_TURN_MAX_MS = 20_000;
 export const CALLER_ANSWER_MS = 12_000;
 /** After the caller-goodbye cue: the call is ended if nothing else happens (the voice's goodbye may never reach us). */
 export const HANGUP_AFTER_GOODBYE_MS = 11_000;
-/** After the voice's goodbye reached the stream (within the plan's 4 to 6 s). */
+/** After the voice's goodbye ended, as Telnyx's end frame reports it (within the plan's 4 to 6 s). */
 export const HANGUP_AFTER_HEARD_GOODBYE_MS = 5_000;
+/**
+ * After the voice's goodbye arrived as a conversation item: it reaches the stream when the caller starts to talk, so
+ * the hang-up waits for their words (a "bye" back hangs up 2.5 s after it, anything else reopens the call), and only
+ * hangs up on its own if no words come. A caller who starts "Oh wait, one more thing..." is never cut off at 5 s.
+ */
+export const HANGUP_AFTER_GOODBYE_ITEM_MS = CALLER_ANSWER_MS;
+/** A backend lookup whose result never reached the stream is taken as finished after this (a lost result never stalls the call). */
+export const TOOL_RESULT_MAX_MS = 12_000;
 /** The caller said goodbye back after the voice's goodbye. */
 export const HANGUP_AFTER_CALLER_BYE_MS = 2_500;
 /** Forced turns in a row with no word from the caller before the call is closed (each one sets off the voice, which restarts Telnyx's 30 s idle clock). */
@@ -122,7 +132,7 @@ const AREA_HEARD: Readonly<Record<string, string>> = {
   unconfigured: "The owner will confirm the address is in the service area.",
 };
 /** The steps whose answers the server saves itself. */
-const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "address", "question_1", "question_2", "question_3"]);
+const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "problem", "address", "question_1", "question_2", "question_3"]);
 
 /** Asked when the address had no city or ZIP code. */
 export const ADDRESS_CITY_QUESTION = "What city or ZIP code is that in?";
@@ -166,6 +176,8 @@ export class CallConductor {
   readonly #spoken = new Map<string, number>();
   readonly #reasked = new Set<PlanStepId>();
   #addressPending: string | null = null;
+  /** When the backend's last lookup started. */
+  #toolStartedAt = 0;
   /** Forced turns sent whose "Hello?" has not come back on the stream yet; a "Hello?" beyond them is the caller's. */
   #forcedPending = 0;
   readonly #startedAt: number;
@@ -200,12 +212,14 @@ export class CallConductor {
     const text = item.text.trim();
     if (item.role === "assistant" && item.toolCalls?.length) {
       // The voice's backend started a lookup: nothing to break until its result is back, and a note held for the
-      // voice's words is dropped (it is still talking).
+      // voice's words is dropped (it is still talking). Its result re-arms the clock, in any phase; a result that
+      // never comes is given up on after TOOL_RESULT_MAX_MS, so a closing call still hangs up.
       this.#toolsInFlight += item.toolCalls.length;
-      this.#clear();
+      this.#toolStartedAt = this.#now();
       this.#dropHeld();
       if (item.toolCalls.some((name) => name === "transfer" || name === "mark_spam_call")) this.#become("passive");
       if (item.toolCalls.includes("hangup")) this.#become("ended");
+      this.#arm(TOOL_RESULT_MAX_MS, "tool_lost");
       return;
     }
     if (item.role === "tool") return this.#onToolResult(text);
@@ -231,7 +245,7 @@ export class CallConductor {
     this.#voiceSpeaking = false;
     const said = this.#voiceText.trim();
     this.#voiceText = "";
-    if (said && saysGoodbye(said) && this.#closingReached()) return this.#heardGoodbye();
+    if (said && saysGoodbye(said) && this.#closingReached()) return this.#heardGoodbye(HANGUP_AFTER_HEARD_GOODBYE_MS, "after_voice_goodbye");
     if (this.#phase === "intake" || this.#phase === "closing") this.#arm(this.#phase === "closing" ? AFTER_VOICE_GRACE_MS : AFTER_VOICE_GRACE_MS + 2_000, "after_voice_end");
   }
 
@@ -246,11 +260,13 @@ export class CallConductor {
     const tool = typeof body.__tool === "string" ? body.__tool : guessTool(body);
     if (tool) this.tracker.onToolResult(tool, body);
     if (body.status === "marked") this.#become("passive");
+    if (this.#toolsInFlight > 0) return;
     // No note now: the voice is about to speak the result, which already names the next question (next_question).
-    if (this.#toolsInFlight === 0 && this.#phase === "intake") {
-      const said = [body.say, body.spokenSummary, body.next_question].filter((value): value is string => typeof value === "string").join(" ");
-      this.#arm(voiceDoneMs(Math.max(15, wordCount(said))), "after_tool");
-    }
+    // The clock is re-armed in every phase: a lookup while the call closes only delays the goodbye or the hang-up.
+    const said = [body.say, body.spokenSummary, body.next_question].filter((value): value is string => typeof value === "string").join(" ");
+    if (this.#phase === "intake") this.#arm(voiceDoneMs(Math.max(15, wordCount(said))), "after_tool");
+    else if (this.#phase === "closing") this.#arm(voiceDoneMs(Math.max(6, wordCount(said))), "closing");
+    else if (this.#phase === "goodbye") this.#arm(Math.max(HANGUP_AFTER_HEARD_GOODBYE_MS, voiceDoneMs(wordCount(said))), "after_tool_goodbye");
   }
 
   #onCaller(text: string): void {
@@ -286,6 +302,9 @@ export class CallConductor {
       this.#log("conductor_reopened", {});
     }
     if (callersHello || isNonAnswer(text)) { this.#arm(voiceDoneMs(ACK_WORDS + 8), "after_caller"); return; }
+    // The caller has to go ("Actually I gotta go, bye."): a short goodbye, never more questions, and nothing they said
+    // is taken as an answer.
+    if (this.tracker.asked !== "recap" && callerIsLeaving(text) && !this.#emergencyIn(text)) return this.#callerLeaving();
     const asked = this.tracker.asked;
     const mode = this.tracker.mode;
     const lifeSafety = this.tracker.lifeSafety;
@@ -308,20 +327,55 @@ export class CallConductor {
     // own danger words raise it then.
     const words = this.#emergencyIn(text) ? text : this.#alertWords;
     if (this.tracker.mode === "emergency" && owed && !this.#alerting && words && this.#alertTries < MAX_ALERT_TRIES) this.#alert(words);
-    if (!this.#problemTaken && !asked && this.tracker.mode === "normal" && wordCount(text) >= 3) {
-      // The caller's opening words: the problem, saved and triaged by the server itself.
+    // The caller's opening words: the problem, saved and triaged by the server itself. A caller who asked for a person
+    // first ("Can I talk to the owner? My heater's out.") has the rest of their words kept as the problem.
+    const opening = !this.#problemTaken && !asked && this.tracker.mode !== "emergency"
+      ? (this.tracker.mode === "human" ? problemFromOpening(text) : text)
+      : null;
+    if (opening && wordCount(opening) >= 3) {
       this.#problemTaken = true;
+      if (this.tracker.mode === "human") this.tracker.done.add("problem");
       void this.#record("problem", async (recorder) => {
-        await recorder.saveIntake({ fields: { problemDescription: text } });
-        const triage = await recorder.triage(text);
-        if (triage?.emergency) { this.#alerted = true; this.#alertedLifeSafety = triage.severity === "life_safety"; }
+        await recorder.saveIntake({ fields: { problemDescription: opening } });
+        await this.#triageProblem(recorder, opening);
       });
     }
-    if (asked && asked !== "recap" && this.tracker.done.has(asked)) void this.#capture(asked, text);
+    const capturing = asked && asked !== "recap" && this.tracker.done.has(asked) ? this.#capture(asked, text) : null;
     if (asked === "recap" && this.tracker.callerDone && this.#phase === "intake") return this.#close();
     const next = this.tracker.next();
+    // A plan with no recap (an emergency's) is done once its last answer is in: the goodbye, never a forced "Hello?".
+    // Only once that answer held something: one that did not is asked again instead.
+    if (!next && this.tracker.mode === "emergency" && this.#phase === "intake") {
+      if (!capturing) return this.#close();
+      this.#arm(voiceDoneMs(ACK_WORDS + 8), "after_caller");
+      void capturing.then(() => { if (this.#phase === "intake" && this.tracker.mode === "emergency" && this.tracker.next() === null) this.#close(); });
+      return;
+    }
     if (next?.id !== "area" || !this.input.recorder) void this.#steer(next, "caller");
     this.#arm(voiceDoneMs(ACK_WORDS + wordCount(next?.question ?? next?.action)), "after_caller");
+  }
+
+  /** The problem the caller gave, triaged by the server: an emergency's alert is queued by that triage. */
+  async #triageProblem(recorder: ConductorRecorder, words: string): Promise<void> {
+    const triage = await recorder.triage(words);
+    if (triage?.emergency) { this.#alerted = true; this.#alertedLifeSafety = this.#alertedLifeSafety || triage.severity === "life_safety"; }
+  }
+
+  /** The caller has to go mid-call: the voice says a short goodbye (the safety line first, if it is still owed). */
+  #callerLeaving(): void {
+    const owedSafety = this.tracker.mode === "emergency" && this.tracker.lifeSafety && !this.tracker.done.has("safety");
+    const lead = owedSafety
+      ? "the caller has to go. In your very next words, tell them to leave the building now and call 911 or the gas utility from outside, say the owner has been alerted, then"
+      : this.tracker.mode === "emergency"
+        ? "the caller has to go. Tell them the owner has been alerted and will call right back, then"
+        : "the caller has to go. Tell them the owner will follow up, then";
+    this.#log("conductor_caller_leaving", { mode: this.tracker.mode });
+    this.#lastSteerKey = "leaving";
+    void this.#send("steer", { step: "goodbye", why: "caller_leaving" }, () => this.input.messenger.addSystemMessage(this.input.callControlId, voiceAscii(`${OFFICE_PREFIX} ${lead} say a short goodbye.`), this.#commandId("steer"), { triggerResponse: false }));
+    // Their goodbye is the cue: the voice answers it with its own, and the server hangs up after.
+    this.#phase = "goodbye";
+    this.#goodbyeCueSent = true;
+    this.#arm(HANGUP_AFTER_GOODBYE_MS, "after_caller_leaving");
   }
 
   /** The caller's words would switch the call to the safety plan. */
@@ -334,7 +388,12 @@ export class CallConductor {
   #onVoice(text: string): void {
     // The voice's words arrive when the caller starts to answer (or a lookup starts): the caller is talking now.
     this.#voiceSpeaking = false;
-    if (saysGoodbye(text) && this.#closingReached()) return this.#heardGoodbye();
+    // Its goodbye on the stream means the caller started to talk: the hang-up waits for their words.
+    if (saysGoodbye(text) && this.#closingReached()) return this.#heardGoodbye(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_goodbye_item");
+    // Any of its words reaching the stream while the call closes mean the same: nothing is cut off or cued over the
+    // caller; their words decide (a goodbye back, or one more thing).
+    if (this.#phase === "goodbye") { this.#arm(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_voice_item"); return; }
+    if (this.#phase === "closing") { this.#arm(CALLER_ANSWER_MS, "closing"); return; }
     if (this.#loop(text)) return;
     const asked = this.tracker.onAssistant(text);
     if (this.#phase === "intake") {
@@ -357,11 +416,11 @@ export class CallConductor {
     return this.#phase !== "intake" || this.tracker.callerDone || this.tracker.next() === null;
   }
 
-  #heardGoodbye(): void {
+  #heardGoodbye(ms: number, why: string): void {
     this.#voiceGoodbye = true;
     if (this.#phase === "passive") return;
     this.#phase = "goodbye";
-    this.#arm(HANGUP_AFTER_HEARD_GOODBYE_MS, "after_voice_goodbye");
+    this.#arm(ms, why);
   }
 
   /** The caller has nothing else: a step the voice skipped comes first, else the goodbye. */
@@ -375,7 +434,6 @@ export class CallConductor {
       return;
     }
     this.#phase = "closing";
-    this.#lastSteerKey = null;
     void this.#steer(null, "caller_done");
     // The voice's goodbye in its own words, if it says one; the cue follows once it should have finished.
     this.#arm(voiceDoneMs(6), "closing");
@@ -402,7 +460,7 @@ export class CallConductor {
       this.#loopBlocked = "goodbye";
       this.#phase = "closing";
       this.#lastSteerKey = null;
-      void this.#send("steer", { step: "goodbye", why: "loop" }, () => this.input.messenger.addSystemMessage(this.input.callControlId, `${OFFICE_PREFIX} the owner has been alerted and will call the caller right back. Tell them that once, then say a short goodbye.`, this.#commandId("steer"), { triggerResponse: false }));
+      void this.#send("steer", { step: "goodbye", why: "loop" }, () => this.input.messenger.addSystemMessage(this.input.callControlId, EMERGENCY_DONE_NOTE, this.#commandId("steer"), { triggerResponse: false }));
       this.#arm(voiceDoneMs(20), "closing");
       return true;
     }
@@ -455,13 +513,17 @@ export class CallConductor {
     try {
       const callerId = await recorder.callerId();
       const pending = step === "address" ? this.#addressPending : null;
-      const answer = answerForStep(step, pending ? `${pending}, ${text}` : text, { callerId });
+      const answer = answerForStep(step, text, { callerId, pendingAddress: pending });
       if (!answer || answer.callbackDeclined) {
         if (answer?.callbackDeclined) this.tracker.callbackDeclined = true;
-        if (this.#reasked.has(step) && !answer?.callbackDeclined) return;
+        // Nothing to pass on is an answer to "What should I tell the owner?"; any other step is asked once more.
+        if (step === "problem" || (this.#reasked.has(step) && !answer?.callbackDeclined)) return;
         this.#reasked.add(step);
         this.tracker.reopen(step);
-        const again = this.tracker.plan.find((item) => item.id === step) ?? null;
+        // Still missing the city or ZIP code: that is what is asked again.
+        const again = pending
+          ? { id: "address" as const, kind: "ask" as const, question: ADDRESS_CITY_QUESTION, action: `ask: "${ADDRESS_CITY_QUESTION}"` }
+          : this.tracker.plan.find((item) => item.id === step) ?? null;
         await this.#steer(again, "ask_again");
         return;
       }
@@ -472,10 +534,12 @@ export class CallConductor {
           ...(answer.callerName ? { callerName: answer.callerName } : {}),
           ...(answer.callbackNumber ? { callbackNumber: answer.callbackNumber } : {}),
           ...(answer.address ? { address: answer.address } : {}),
+          ...(answer.problemDescription ? { problemDescription: answer.problemDescription } : {}),
         },
         ...(answer.extraAnswer ? { extraAnswerSlots: Array.from({ length: answer.extraAnswer.slot + 1 }, (_, index) => slots[index] ?? null) } : {}),
       });
       this.#log("conductor_saved", { step });
+      if (answer.problemDescription) { this.#problemTaken = true; await this.#triageProblem(recorder, answer.problemDescription); }
       if (answer.address && this.tracker.plan.some((item) => item.id === "area") && this.tracker.mode === "normal") {
         const result = await recorder.checkServiceArea(answer.address);
         if (!result) return;
@@ -524,10 +588,10 @@ export class CallConductor {
     const special = next?.question === ADDRESS_CITY_QUESTION;
     const step = next && !special && (this.tracker.done.has(next.id) || !this.tracker.plan.some((item) => item.id === next.id)) ? this.tracker.next() : next;
     const shown = step ? this.tracker.stepFor(step) : null;
-    const key = `${this.tracker.mode}:${shown?.id ?? "goodbye"}:${shown?.question ?? ""}:${options.heard ?? ""}:${options.lead ?? ""}`;
-    if (key === this.#lastSteerKey) { void this.#applyFacts(); return; }
-    this.#lastSteerKey = key;
-    const note = voiceAscii(steeringNote(shown, options));
+    // The note's own words are the key: the same words twice (a plan switch that keeps the step) go once.
+    const note = voiceAscii(steeringNote(shown, { ...options, emergency: this.tracker.mode === "emergency" }));
+    if (note === this.#lastSteerKey) { void this.#applyFacts(); return; }
+    this.#lastSteerKey = note;
     await this.#send("steer", { step: shown?.id ?? "goodbye", why }, () => this.input.messenger.addSystemMessage(this.input.callControlId, note, this.#commandId("steer"), { triggerResponse: false }));
     await this.#applyFacts();
   }
@@ -544,7 +608,15 @@ export class CallConductor {
   }
 
   async #fire(why: string): Promise<void> {
-    if (this.#phase === "passive" || this.#phase === "ended" || this.#toolsInFlight > 0) return;
+    if (this.#phase === "passive" || this.#phase === "ended") return;
+    if (this.#toolsInFlight > 0) {
+      const waited = this.#now() - this.#toolStartedAt;
+      // A lookup is still out: wait for its result, but never longer than TOOL_RESULT_MAX_MS (a lost result).
+      if (waited < TOOL_RESULT_MAX_MS) { this.#arm(TOOL_RESULT_MAX_MS - waited, "tool_lost"); return; }
+      // Lost: carry on as the timer says (the hang-up, the goodbye cue, or the silence check).
+      this.#log("conductor_tool_lost", { phase: this.#phase });
+      this.#toolsInFlight = 0;
+    }
     if (this.#phase === "goodbye") {
       this.#become("ended");
       await this.#send("hangup", { why, afterMs: this.#now() - this.#startedAt }, () => this.input.messenger.hangUp(this.input.callControlId, this.#commandId("hangup")));

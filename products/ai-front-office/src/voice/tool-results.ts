@@ -87,22 +87,33 @@ const FALLBACK: Readonly<Record<VoiceToolName, { say: string; instruction: strin
     instruction: "The call was not marked as spam. Do not hang up; continue the normal intake.",
   },
   save_intake: {
-    say: "Got it, I've noted that.",
+    say: "Got it.",
     instruction: "Saving failed; do not retry save_intake right now. Keep going and finish the call normally.",
   },
 };
 
+/**
+ * The speech-to-speech voice ends its turn on a bare acknowledgement (Nov 30: "Got it." and then silence), so its
+ * save line says a little more; the plan's next question follows it (withNextQuestion). The standard voice keeps its own.
+ */
+const S2S_SAVED_SAY = "Got it, I've noted that.";
+
+/** Which voice the answer is for: the speech-to-speech voice's lines never stop on a bare acknowledgement. */
+export interface ToolVoice {
+  speechToSpeech?: boolean;
+}
+
 /** The result for any failed tool request. */
-export function toolFailure(tool: VoiceToolName): ToolFailure {
-  return { ok: false, status: "unavailable", ...FALLBACK[tool] };
+export function toolFailure(tool: VoiceToolName, voice: ToolVoice = {}): ToolFailure {
+  return { ok: false, status: "unavailable", ...FALLBACK[tool], ...(voice.speechToSpeech && tool === "save_intake" ? { say: S2S_SAVED_SAY } : {}) };
 }
 
 /** The fixed result once a tool has used its per-call budget. */
-export function toolLimitReached(tool: VoiceToolName): ToolFailure {
+export function toolLimitReached(tool: VoiceToolName, voice: ToolVoice = {}): ToolFailure {
   return {
     ok: false,
     status: "limit_reached",
-    say: tool === "save_intake" ? "Got it, I've noted that." : "Let me have the owner follow up on that; the owner will get back to you.",
+    say: tool === "save_intake" ? (voice.speechToSpeech ? S2S_SAVED_SAY : "Got it.") : "Let me have the owner follow up on that; the owner will get back to you.",
     instruction: `Do not call ${tool} again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up.`,
   };
 }
@@ -127,7 +138,7 @@ const SWITCHED_OFF: Readonly<Record<ToolStepKey, { say: string; instruction: str
     instruction: "This shop takes a message from every caller. The call was not marked as spam: do not call mark_spam_call again, and do not hang up on a live person. Take a name, a number and a short message, and save it with save_intake. Only a recording with no live person on the line gets a short goodbye and the built-in hangup.",
   },
   checkServiceArea: {
-    say: "The owner will confirm the address.",
+    say: "Okay.",
     instruction: "This shop does not check its service area. Do not call check_service_area again and never say an address is outside the area; continue the intake.",
   },
   offerTimes: {
@@ -148,8 +159,8 @@ const SWITCHED_OFF: Readonly<Record<ToolStepKey, { say: string; instruction: str
  * The result when a shop switched this tool's step off ("What Otto does on a call") and the tool is called anyway:
  * the same ok=false shape, with a line to say and what to do next. Its status is not a failed one: nothing broke.
  */
-export function toolSwitchedOff(step: ToolStepKey): ToolFailure {
-  return { ok: false, status: SWITCHED_OFF_STATUS, ...SWITCHED_OFF[step] };
+export function toolSwitchedOff(step: ToolStepKey, voice: ToolVoice = {}): ToolFailure {
+  return { ok: false, status: SWITCHED_OFF_STATUS, ...SWITCHED_OFF[step], ...(voice.speechToSpeech && step === "checkServiceArea" ? { say: "The owner will confirm the address." } : {}) };
 }
 
 /**

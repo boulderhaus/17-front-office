@@ -19,6 +19,7 @@ import { createRuntime } from "./runtime.js";
 import { urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
 import { attachConversationEvents } from "./adapters/telnyx-conversation-events.js";
 import { conductorQuestions } from "./application/call-conductor.js";
+import { isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
 
 const env = loadEnvironment(process.env);
 const runtime = await createRuntime(env);
@@ -76,7 +77,10 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
   : null;
 
 const worker = new OutboxWorker(runtime.store, runtime.sender, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL });
-const recovery = new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, { ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), urgentCallAvailable: urgentOwnerCallsConfigured(env) });
+const recovery = new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, {
+  ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), urgentCallAvailable: urgentOwnerCallsConfigured(env),
+  speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(env), tenantId),
+});
 // A call whose end-of-call callback never arrives is finished from Telnyx's own conversation history, so its
 // transcript, summary, usage count and callback task are kept. Claimed per call in the shared ledger and
 // finalized under the call's lock, so every replica may run it.

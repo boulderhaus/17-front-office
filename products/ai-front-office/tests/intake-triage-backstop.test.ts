@@ -129,8 +129,7 @@ describe("save_intake names the next tool", () => {
     const now = new Date("2026-01-15T15:00:00.000Z");
     const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example");
     const covered = `100 Main Street, ${base.serviceAreaTerms[0]}`;
-    // The caller confirmed the number they called from (a caller ID alone never counts as the callback number).
-    const save = (id: string, fields: Record<string, unknown>) => service.saveIntake({ tenantId: "demo", providerCallId: id, fromNumber: "+15555550100", fields: { problemDescription: "The kitchen faucet drips a little.", ...(Object.keys(fields).length > 0 ? { callbackNumber: "+15555550100" } : {}), ...fields } });
+    const save = (id: string, fields: Record<string, unknown>) => service.saveIntake({ tenantId: "demo", providerCallId: id, fromNumber: "+15555550100", fields: { problemDescription: "The kitchen faucet drips a little.", ...fields } });
     await service.recordStarted({ eventId: "start:next", tenantId: "demo", providerCallId: "next", fromNumber: "+15555550100", startedAt: now.toISOString() });
 
     // Name missing: no next step yet.

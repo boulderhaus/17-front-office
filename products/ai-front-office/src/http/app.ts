@@ -595,6 +595,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     ownerEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
     urgentCallAvailable: urgentOwnerCallsConfigured(dependencies.env),
+    // A speech-to-speech shop's tool answers follow its call plan; the standard voice's stay as they were.
+    speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId),
   });
   const vapid = dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY ? { publicKey: dependencies.env.VAPID_PUBLIC_KEY } : null;
   /** Automated emergency calls to the owner: offered when configured; on only with recorded consent. */
@@ -730,12 +732,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const callId = signedToolCalls.get(request);
     if (callId) void recordToolFailure(tool, callId, reason);
     if (response.headersSent) { response.end(); return; }
-    // The say line ends with the plan's next question when the call is known (looked up briefly: the answer must
-    // beat the provider's 5 s webhook timeout), never on a bare acknowledgement.
-    const fixed = error instanceof ToolLimitError ? toolLimitReached(tool) : toolFailure(tool);
-    const next = callId ? await withinMs(service.nextQuestionForCall(callId), TOOL_NEXT_QUESTION_MS) : undefined;
-    const answer = withNextQuestion(fixed, next);
-    const ascii = callId ? await withinMs(speaksAscii(callId), TOOL_NEXT_QUESTION_MS) : false;
+    // A speech-to-speech call's answer ends with the plan's next question, never on a bare acknowledgement. Both
+    // reads run at once under one short budget (after a 4 s deadline the answer must still beat the provider's 5 s
+    // webhook timeout), and the fixed answer goes without them when they are slow.
+    const [next, ascii] = callId
+      ? await Promise.all([withinMs(service.nextQuestionForCall(callId), TOOL_NEXT_QUESTION_MS), withinMs(speaksAscii(callId), TOOL_NEXT_QUESTION_MS)])
+      : [undefined, false];
+    const voice = { speechToSpeech: ascii === true };
+    const answer = withNextQuestion(error instanceof ToolLimitError ? toolLimitReached(tool, voice) : toolFailure(tool, voice), next);
     if (response.headersSent) response.end();
     else sendJson(response, 200, ascii ? asciiForVoice(answer) : answer);
   }
@@ -1365,11 +1369,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!limiter.allow(`provider:${callId}:${tool}`, 240, 60_000)) throw new ToolLimitError(tool, "rate_limited");
     await spendToolBudget(callId, tool);
     signal.throwIfAborted();
+    // A speech-to-speech shop's voice reads ASCII only: owner answers, prices, say lines and questions are folded.
+    // Read while the tool runs, so a finished tool never waits on it past the deadline (the call record exists by now:
+    // a tool on an unrecorded call is refused).
+    const asciiRead = speaksAscii(callId).catch(() => false);
     const context: ToolRequest = { name: tool, rawBody, callId, signal };
     const result = await toolResult(url.pathname, context);
     signal.throwIfAborted();
-    // A speech-to-speech shop's voice reads ASCII only: owner answers, prices, say lines and questions are folded.
-    const ascii = await speaksAscii(callId);
+    const ascii = await asciiRead;
     // The deadline may have fired during that read: its answer (the error path) owns the response then.
     signal.throwIfAborted();
     if (!response.headersSent) sendJson(response, 200, ascii ? asciiForVoice(result) : result);
@@ -1416,7 +1423,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const step = switchedOffStep(await dependencies.store.getConfig(tenantId), tool, kind);
     if (!step) return null;
     log({ level: "warn", event: "tool_switched_off", tenantId, tool, step });
-    return { ...withNextQuestion(toolSwitchedOff(step), await service.nextQuestionForCall(providerCallId)), wrap_up: await service.wrapUp(providerCallId) };
+    const speechToSpeech = isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId);
+    return { ...withNextQuestion(toolSwitchedOff(step, { speechToSpeech }), await service.nextQuestionForCall(providerCallId)), wrap_up: await service.wrapUp(providerCallId) };
   }
 
   /**
@@ -5197,8 +5205,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function speaksAscii(providerCallId: string): Promise<boolean> {
     const settings = speechToSpeechSettings(dependencies.env);
     if (settings.defaultMode !== "speech_to_speech" && settings.tenantIds.length === 0) return false;
+    // Every shop is asked to speak speech-to-speech, none opted out: no read needed.
+    if (settings.defaultMode === "speech_to_speech" && (settings.standardTenantIds?.length ?? 0) === 0) return true;
     const call = await dependencies.store.getCallByProviderId(providerCallId).catch(() => null);
-    return Boolean(call && isSpeechToSpeechTenant(settings, call.tenantId));
+    // The tool's own shop (tenantForCall): a demo call not recorded yet is the demo shop's.
+    const tenantId = call?.tenantId ?? (dependencies.env.DEMO_MODE ? dependencies.env.DEFAULT_TENANT_ID : null);
+    return Boolean(tenantId && isSpeechToSpeechTenant(settings, tenantId));
   }
 
   async function tenantForCall(providerCallId: string): Promise<string> {
@@ -5253,8 +5265,11 @@ function toolForPath(pathname: string): VoiceToolName | null {
   return pathname.startsWith("/tools/") ? TOOL_ROUTES[pathname.slice(7)] ?? null : null;
 }
 
-/** How long a failed tool's answer waits for the call's next question (or its voice mode) before it goes without. */
-const TOOL_NEXT_QUESTION_MS = 400;
+/**
+ * How long a failed tool's answer waits for the call's next question and its voice mode (read at once) before it goes
+ * without: after the 4 s deadline, the answer still lands well inside the provider's 5 s webhook timeout.
+ */
+const TOOL_NEXT_QUESTION_MS = 300;
 
 /** The promise's value, or undefined if it fails or takes longer than `ms`. */
 async function withinMs<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
