@@ -84,12 +84,13 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
 .publicform .plans{margin:0 0 20px;padding:0;border:0}
 .plans legend{margin:0 0 8px;padding:0;font:800 15px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .plancards{display:grid;gap:10px}
-.publicform label.plan{display:grid;grid-template-columns:auto 1fr auto;align-items:center;column-gap:12px;row-gap:2px;margin:0;padding:12px 14px;min-height:44px;background:var(--white);border:2px solid rgba(7,89,168,.45);cursor:pointer;font:500 15px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif}
+.publicform label.plan{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:12px;row-gap:2px;margin:0;padding:12px 14px;min-height:44px;background:var(--white);border:2px solid rgba(7,89,168,.45);cursor:pointer;font:500 15px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .publicform label.plan input{grid-row:1;grid-column:1;width:22px;height:22px;min-height:0;margin:0;accent-color:#0b2545}
 .plan strong{grid-row:1;grid-column:2;font:700 17px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif}
-.plan .price{grid-row:1/3;grid-column:3;align-self:start;text-align:right;white-space:nowrap}
+.publicform .plans{min-width:0}
+.plan .price{grid-row:1/3;grid-column:3;align-self:start;text-align:right}
 .plan .price>span{display:grid;justify-items:end;gap:2px}.plan .price .unl{display:none}
-.plan .price .now{display:flex;align-items:baseline;gap:6px}.plan .price b{font:700 19px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.01em}.plan .price s{font:500 14px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}.plan .price small{font:500 13px/1.25 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
+.plan .price .now{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;gap:0 6px}.plan .price b,.plan .price s,.plan .price small{white-space:nowrap}.plan .price b{font:700 19px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.01em}.plan .price s{font:500 14px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}.plan .price small{font:500 13px/1.25 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
 .plan .calls{grid-column:2;text-wrap:balance}.plan .who{grid-column:2/4;text-wrap:balance}.plan .who{color:#5d6676}
 .publicform .btnprice{display:none}
 .plan .intro{color:var(--red-strong);font-weight:800;font-size:13px}

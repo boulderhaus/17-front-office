@@ -169,7 +169,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
         <CardContent className="grid gap-4 pt-2">
-          {plans.length > 0 && <PlanCards plans={plans} picked={picked} onPick={setPicked} />}
+          {plans.length > 0 && <PlanCards plans={plans} picked={picked} onPick={setPicked} today={{ unlimited }} />}
           {plan && !withUnlimited && <p className="-mt-1 pl-1 text-[14px] text-muted-foreground">Extra calls {perCall(plan.overageCentsPerCall)} each.</p>}
           {plan?.unlimited && <UnlimitedAddOn id="card-unlimited" plan={plan} checked={unlimited} onCheckedChange={setUnlimited} />}
           <ul className="grid gap-1.5 text-[15px]">
