@@ -7,7 +7,7 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { TelnyxTranscriber, type Transcriber } from "../src/adapters/telnyx-transcribe.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
-import { cleanHeard, clipType, withPronunciation, WORD_CLIP_MAX_BYTES } from "../src/domain/word-clips.js";
+import { cleanHeard, clipType, respell, withPronunciation, wordFromHeard, WORD_CLIP_MAX_BYTES } from "../src/domain/word-clips.js";
 import { createRequestHandler } from "../src/http/app.js";
 import type { Clock } from "../src/ports.js";
 
@@ -39,6 +39,23 @@ describe("Say it clip helpers (walk 11-26, SET-05)", () => {
     const list = [{ term: "Myakka", spokenAs: "old" }, { term: "Venice", spokenAs: "VEN-iss" }];
     expect(withPronunciation(list, "myakka", "my-AK-uh")).toEqual([{ term: "Myakka", spokenAs: "my-AK-uh" }, list[1]]);
     expect(withPronunciation(list, "Osprey", "OSS-pray")).toHaveLength(3);
+  });
+});
+
+describe("the dictionary-style respelling of what was heard (walk 11-30)", () => {
+  it("splits longer words into syllables with the stressed one in capitals, and leaves short words and respellings alone", () => {
+    expect(["Myakka", "tomatoes", "Sarasota", "Kismet", "Nokomis", "Okeechobee", "Punta Gorda"].map(respell))
+      .toEqual(["my-AK-ka", "to-MA-toes", "sa-ra-SO-ta", "KIS-met", "no-KO-mis", "o-kee-CHO-bee", "PUN-ta GOR-da"]);
+    expect(respell("Toto's tomatoes")).toBe("TO-to's to-MA-toes");
+    expect(respell("Kiss me.")).toBe("Kiss me");
+    expect(respell("my AK uh")).toBe("my AK uh");
+    expect(respell(" . ")).toBeNull();
+    expect(respell(null)).toBeNull();
+  });
+  it("names a word said before it was typed", () => {
+    expect(wordFromHeard("myakka river.")).toBe("Myakka River");
+    expect(wordFromHeard("“Lennox”")).toBe("Lennox");
+    expect(wordFromHeard("...")).toBeNull();
   });
 });
 
@@ -155,7 +172,6 @@ describe("Say it endpoints", () => {
   it("refuses what isn't a short clip of a typed word", async () => {
     const shop = await signUp();
     const cases: Array<[unknown, number]> = [
-      [{ term: "", mimeType: "audio/webm", audio: webm().toString("base64") }, 400],
       [{ term: "a: b", mimeType: "audio/webm", audio: webm().toString("base64") }, 400],
       [{ term: "Myakka", mimeType: "text/html", audio: webm().toString("base64") }, 415],
       // Says webm, is not.
@@ -171,6 +187,25 @@ describe("Say it endpoints", () => {
     expect(noCsrf.status).toBe(403);
     expect(await store.listWordClips(shop.tenantId)).toEqual([]);
     expect(transcriber.calls).toBe(0);
+  });
+
+  it("takes a recording before the word is typed: the word is what was heard, and Otto gets a dictionary-style respelling (walk 11-30)", async () => {
+    const shop = await signUp();
+    transcriber.answer = async () => "myakka.";
+    const said = await shop.send("POST", { term: "", mimeType: "audio/webm", audio: webm().toString("base64"), durationMs: 1_500 });
+    expect(said.status).toBe(200);
+    expect(await said.json()).toMatchObject({ term: "Myakka", heard: "myakka", soundsLike: "my-AK-ka", pronunciations: "Myakka: my-AK-ka" });
+    expect((await store.getConfig(shop.tenantId)).pronunciations).toEqual([{ term: "Myakka", spokenAs: "my-AK-ka" }]);
+    expect((await shop.play("Myakka")).status).toBe(200);
+    // Typed first, then said: the typed word stays the word, and the respelling fills "how it sounds".
+    transcriber.answer = async () => "Tomatoes";
+    expect(await (await shop.upload("Tomatoes")).json()).toMatchObject({ term: "Tomatoes", heard: "Tomatoes", soundsLike: "to-MA-toes" });
+    // Nothing heard and no word typed: nothing is kept, and the line says what to do.
+    transcriber.answer = async () => " . ";
+    const blank = await shop.send("POST", { term: "", mimeType: "audio/webm", audio: webm().toString("base64") });
+    expect(blank.status).toBe(400);
+    expect(((await blank.json()) as { error: string }).error).toBe("We didn’t catch the word. Type it, then record again.");
+    expect((await store.listWordClips(shop.tenantId)).map((clip) => clip.term).sort()).toEqual(["Myakka", "Tomatoes"]);
   });
 
   it("serves a clip only to a signed-in owner of that shop", async () => {

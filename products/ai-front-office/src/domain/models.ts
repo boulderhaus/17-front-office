@@ -116,9 +116,20 @@ export interface CallbackTask {
   dueAt: string;
   completedAt: string | null;
   completionSource: "owner" | "verified_booking" | null;
+  /**
+   * What the owner said happened when they closed or put off the follow-up (Calls "Done", walk 11-30): booked a
+   * visit, will call back later, handled with no job, not a fit, or spam. Null for a plain Done (older apps) and
+   * for anything the system closed itself.
+   */
+  ownerOutcome?: OwnerOutcome | null;
+  /** With ownerOutcome "booked": the visit time the owner picked, when they picked one. */
+  bookedFor?: string | null;
   createdAt: string;
   updatedAt: string;
 }
+
+export const OWNER_OUTCOMES = ["booked", "callback_later", "handled", "declined", "spam"] as const;
+export type OwnerOutcome = typeof OWNER_OUTCOMES[number];
 
 export interface ToolEvent {
   id: string;

@@ -43,6 +43,10 @@ export interface ApiTask {
   dueAt: string;
   completedAt: string | null;
   completionSource: CallbackTask["completionSource"];
+  /** What the owner said happened (Booked, Call back later, Handled, Not a fit, Spam); null for a plain Done. */
+  ownerOutcome: NonNullable<CallbackTask["ownerOutcome"]> | null;
+  /** The visit time the owner picked with Booked. */
+  bookedFor: string | null;
   updatedAt: string;
 }
 
@@ -206,6 +210,8 @@ export function apiTask(task: CallbackTask): ApiTask {
     dueAt: task.dueAt,
     completedAt: task.completedAt,
     completionSource: task.completionSource,
+    ownerOutcome: task.ownerOutcome ?? null,
+    bookedFor: task.bookedFor ?? null,
     updatedAt: task.updatedAt,
   };
 }
