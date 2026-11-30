@@ -551,6 +551,8 @@ function publicOwnerDemo(now: Date): {
   };
 }
 
+/** Owner-app pages an owner who hasn't paid yet may open: the card step itself, and Settings. */
+const UNPAID_OPEN_PATH = /^\/app\/(?:start|settings)(?:\/|$)/i;
 const OWNER_APP_PATH = /^\/app(?:\/(?:start|jobs|calendar|team|settings|settings\/[a-z-]{1,40}|calls|calls\/[0-9a-f-]{36}))?\/?$/i;
 const DEMO_APP_PATH = /^\/demo(?:\/(?:jobs|calendar|calls|calls\/[A-Za-z0-9-]{1,64}))?\/?$/;
 function isOwnerAppPath(pathname: string): boolean { return OWNER_APP_PATH.test(pathname); }
@@ -1044,8 +1046,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (!identity) delete values.password;
         return sendHtml(response, 400, signupPage(request, message, values, identity, fieldErrors));
       }
-      const phoneInput = parsed.data.phone?.trim() ?? "";
-      const phone = phoneInput ? normalizeUsPhone(phoneInput) : null;
+      const phone = normalizeUsPhone(parsed.data.phone?.trim() ?? "");
+      // Never an account without a mobile (signupFieldErrors already said so under the field).
+      if (!phone) return sendHtml(response, 400, signupPage(request, "", values, identity, { phone: SIGNUP_PHONE_MISSING }));
       // Defaults from the owner's mobile: their state is the starting service area and timezone.
       // The browser's timezone wins when the page sent one. Both are refined later in Settings.
       const homeState = stateForPhone(phone);
@@ -2375,6 +2378,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return redirect(response, "/app/team?confirm=done");
     }
     // /app/team is the owner app's Team screen (below); its data and changes are /api/app/team.
+    // Walk 11-30: a signed-up owner who hasn't paid goes to the card step, never the dashboard. Settings stays open
+    // (the mobile lives there); a teammate never pays, so is never sent there.
+    if (method === "GET" && !member && stripeClient && isOwnerAppPath(url.pathname) && !UNPAID_OPEN_PATH.test(url.pathname)
+      && !hasPlanAccess((await dependencies.store.getSubscription(account.tenantId))?.status) && await loadOwnerWebIndex()) {
+      return redirect(response, "/app/start");
+    }
     if (method === "GET" && isOwnerAppPath(url.pathname) && await sendOwnerWeb(response, true)) return;
     // Setup steps live in the React app; without it, the server-rendered dashboard has the same buttons.
     if (method === "GET" && /^\/app\/start\/?$/.test(url.pathname)) return redirect(response, "/app");
@@ -2459,10 +2468,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const returnTo = form.get("from") === "start" ? "start" : "app";
       const requested = normalizePlanId(form.get("plan"));
       const unlimitedField = form.get("unlimited");
-      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : unlimitedField === "yes");
+      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : unlimitedField === "yes").catch((error: unknown) => {
+        // No mobile yet: to the one place it's added, then back to the card.
+        if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
+        throw error;
+      });
       const appUrl = `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app`;
       telemetry.capture("checkout_started", account.id, account.tenantId, {
-        result: target === appUrl || target.endsWith("/app/start") ? "already_active" : target.endsWith("checkout=processing") ? "processing" : target.startsWith("https://checkout.stripe.com") ? "stripe_session" : "billing_portal",
+        result: target.startsWith("/app/settings/alerts") ? "needs_mobile" : target === appUrl || target.endsWith("/app/start") ? "already_active" : target.endsWith("checkout=processing") ? "processing" : target.startsWith("https://checkout.stripe.com") ? "stripe_session" : "billing_portal",
       });
       return redirect(response, target);
     }
@@ -2697,6 +2710,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       // Any other live subscription (e.g. a first payment still processing) blocks a second one.
       if (subscription?.providerSubscriptionId && subscription.status !== "canceled") return `${app}?checkout=processing`;
+      // No card step for a shop with no mobile on file (an account made before the mobile was required).
+      if (!await dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")) throw new HttpError(409, CHECKOUT_PHONE_FIRST);
       let config = await dependencies.store.getConfig(account.tenantId);
       const plan = pickPlan(plans, planChoice ?? config.planId);
       const unlimited = wantsUnlimited(plan, unlimitedChoice ?? config.unlimitedCalls === true);
@@ -2876,14 +2891,17 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /** Card on file and past bills, for Plan and billing. Read only; a refused read shows nothing. */
-  async function billingDetails(account: OwnerAccount): Promise<{ card: CardOnFile | null; invoices: BillLine[]; cardChange: "embedded" | "hosted" | null }> {
+  /** cardUnknown: Stripe refused a card read, so "No card on file" would be a guess; the page says it couldn't load instead. */
+  async function billingDetails(account: OwnerAccount): Promise<{ card: CardOnFile | null; invoices: BillLine[]; cardChange: "embedded" | "hosted" | null; cardUnknown?: true }> {
     const subscription = await dependencies.store.getSubscription(account.tenantId);
     if (!stripeClient || isCompStatus(subscription?.status) || !liveSubscription(subscription) || !subscription.providerCustomerId) return { card: null, invoices: [], cardChange: null };
     const read = await stripeClient.paymentDetails(subscription.providerCustomerId, subscription.providerSubscriptionId).catch((error) => {
       log({ level: "warn", event: "billing_details_failed", tenantId: account.tenantId, error: safeError(error) });
-      return { card: null, invoices: [] };
+      return { card: null, invoices: [], cardReadErrors: [safeError(error)] };
     });
-    return { ...read, cardChange: dependencies.env.STRIPE_PUBLISHABLE_KEY ? "embedded" : "hosted" };
+    // A refused read names Stripe's reason (a restricted key missing "PaymentMethods: Read" shows up here).
+    if (read.cardReadErrors.length) log({ level: "warn", event: "billing_card_read_failed", tenantId: account.tenantId, errors: read.cardReadErrors.slice(0, 4).map((message) => message.slice(0, 240)) });
+    return { card: read.card, invoices: read.invoices, cardChange: dependencies.env.STRIPE_PUBLISHABLE_KEY ? "embedded" : "hosted", ...(!read.card && read.cardReadErrors.length ? { cardUnknown: true as const } : {}) };
   }
 
   /**
@@ -5253,6 +5271,10 @@ const RECORDING_NOTICE = TRANSFER_RECORDING_NOTICE;
 
 /** Sign-up problems by field, each naming the fix. The schema's issues plus the checks it can't make (phone, password). */
 const SIGNUP_TIMED_OUT = "Your sign-up timed out. Start again with Google or your email.";
+/** The card step for a shop with no mobile on file. */
+export const CHECKOUT_PHONE_FIRST = "Add your mobile number first, then add your card.";
+/** Signup screen 2 without a mobile: the account waits until there is one. */
+export const SIGNUP_PHONE_MISSING = "Add your mobile number. It’s how we reach you about your line.";
 
 function signupFieldErrors(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey> }>, values: Record<string, string>, verified: boolean, only?: ReadonlyArray<keyof SignupFieldErrors>): SignupFieldErrors {
   const errors: SignupFieldErrors = {};
@@ -5266,9 +5288,10 @@ function signupFieldErrors(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyK
     const shop = (values.businessName ?? "").trim();
     errors.businessName = !shop ? "Enter your shop name." : shop.length < 2 ? "Use at least 2 characters for your shop name." : "Shorten your shop name to 120 characters.";
   }
+  // The mobile is required (walk 11-30): no account, and no card step, without a number we can reach the owner on.
   const phoneInput = (values.phone ?? "").trim();
-  if (bad.has("phone") || (phoneInput && !normalizeUsPhone(phoneInput))) errors.phone = "Enter a 10-digit US mobile number.";
-  else if (!phoneInput && (values.ownerSmsConsent === "yes" || values.founderSmsConsent === "yes")) errors.phone = "Add your mobile number to get texts.";
+  if (!phoneInput) errors.phone = SIGNUP_PHONE_MISSING;
+  else if (bad.has("phone") || !normalizeUsPhone(phoneInput)) errors.phone = "Enter a 10-digit US mobile number.";
   if (bad.has("email")) errors.email = "Enter an email like you@yourshop.com.";
   if (!verified && (bad.has("password") || !values.password)) errors.password = `Make your password at least ${PASSWORD_MIN_LENGTH} characters.`;
   return errors;

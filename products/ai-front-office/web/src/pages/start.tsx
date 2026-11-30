@@ -204,9 +204,8 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}
-      {/* Never a dead end: look around first, or leave. */}
+      {/* Never a dead end: leave. The app itself opens once the card is in (walk 11-30). */}
       <nav aria-label="Leave setup" className="flex flex-wrap items-center gap-x-6 px-1">
-        <Link to="/app" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Not now</Link>
         <a href="/logout" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Sign out</a>
       </nav>
     </>

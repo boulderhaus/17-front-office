@@ -288,7 +288,7 @@ describe("live path on the owner's call page", () => {
   });
 
   it("shows the checklist and polls it while the call is on", async () => {
-    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "owner@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "owner@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("owner@synthetic.example"))!;
     const service = new CallService(store, new InMemoryCalendar(), clock, baseUrl);
@@ -323,7 +323,7 @@ describe("live path on the owner's call page", () => {
 
     // Signed out goes to sign-in; another shop's owner gets nothing.
     expect([302, 303]).toContain((await fetch(`${baseUrl}/app/calls/${call.id}/path`, { redirect: "manual" })).status);
-    const other = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Other Plumbing", email: "other@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const other = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Other Plumbing", email: "other@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const otherCookie = other.headers.get("set-cookie")!.split(";")[0]!;
     expect((await fetch(`${baseUrl}/app/calls/${call.id}/path`, { headers: { cookie: otherCookie } })).status).toBe(404);
     expect((await fetch(`${baseUrl}/api/app/calls/${call.id}/path`, { headers: { cookie: otherCookie, accept: "application/json" } })).status).toBe(404);

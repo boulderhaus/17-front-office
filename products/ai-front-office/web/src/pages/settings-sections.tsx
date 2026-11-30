@@ -559,6 +559,9 @@ export function AlertsSection() {
   const [textsSaved, flashTextsSaved] = useSavedMark()
   const [urgentSaved, flashUrgentSaved] = useSavedMark()
   const mobile = texts.mobile ?? i.ownerPhoneMasked ?? null
+  // Sent here from the card step: the card waits until there is a mobile on file.
+  const [params] = useSearchParams()
+  const needsMobileForCard = params.get("mobile") === "required"
   const [editingMobile, setEditingMobile] = useState(!mobile)
   useEffect(() => { setEditingMobile(!i.ownerPhoneMasked) }, [i.ownerPhoneMasked])
   // "Turn on" from the banner lands on the consent box.
@@ -603,6 +606,9 @@ export function AlertsSection() {
     <>
       <CallAlertsCard className="p-4 md:p-5" />
       <SettingsCard title="Your mobile">
+        {needsMobileForCard && (i.ownerPhoneConfigured
+          ? <Link to="/app/start" className="inline-flex min-h-11 w-fit items-center text-[15px] font-semibold underline underline-offset-4">Continue to your card</Link>
+          : <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">Add your mobile number first, then add your card.</p>)}
         {mobile && !editingMobile ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="grid gap-0.5">
@@ -851,8 +857,9 @@ function confirmWords(input: { quote: BillingQuote; from: { label: string; unlim
 
 const BRANDS: Record<string, string> = { visa: "Visa", mastercard: "Mastercard", amex: "Amex", discover: "Discover", diners: "Diners", jcb: "JCB", unionpay: "UnionPay" }
 
-/** "Visa ending 4242", "Expires 08/28". */
+/** "Visa ending 4242", "Expires 08/28". A Link wallet has no card number: "Link (you@shop.com)". */
 function cardWords(card: NonNullable<BillingDetails["card"]>): { name: string; expires: string } {
+  if (card.brand === "link") return { name: card.email ? `Link (${card.email})` : "Link", expires: "Paid with Stripe Link" }
   return { name: `${BRANDS[card.brand] ?? "Card"} ending ${card.last4}`, expires: `Expires ${String(card.expMonth).padStart(2, "0")}/${String(card.expYear).slice(-2)}` }
 }
 
@@ -918,7 +925,8 @@ function CardOnFileCard({ details, onChanged }: { details: BillingDetails | null
           <div className="flex items-center gap-3">
             <CreditCard className="size-6 shrink-0 text-muted-foreground" aria-hidden />
             <span className="grid min-w-0">
-              <span className="text-[16px] font-semibold">{words ? words.name : "No card on file"}</span>
+              <span className="text-[16px] font-semibold">{words ? words.name : details.cardUnknown ? "We couldn’t load your card" : "No card on file"}</span>
+              {!words && details.cardUnknown && <span className="text-[15px] text-muted-foreground">Nothing changed. Try again in a minute.</span>}
               {words && <span className="tabular text-[15px] text-muted-foreground">{words.expires}</span>}
             </span>
           </div>

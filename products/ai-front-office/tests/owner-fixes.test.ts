@@ -426,7 +426,9 @@ describe("owner app fixes (walk 70039f169)", () => {
   });
 
   it("saving a mobile in Settings is just the number: texts stay off until the owner says yes", async () => {
-    const { account, cookie, csrf } = await signUp("mobile@synthetic.example", "");
+    const { account, cookie, csrf } = await signUp("mobile@synthetic.example", "(941) 555-0100");
+    // An account from before the mobile was required: no number on file yet.
+    await store.deleteIntegrationSecret(account.tenantId, "notifications", "owner-primary");
     const current = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json() as { values: Record<string, unknown> };
     const saved = await fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ ...current.values, ownerPhone: "(941) 555-0199" }) });
     expect(saved.status).toBe(200);

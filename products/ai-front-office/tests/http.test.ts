@@ -624,7 +624,7 @@ describe("HTTP boundary", () => {
 
     // Another shop can never open this shop's recording, even with the exact provider call id.
     expect((await store.getCallByProviderId("v3:signed-call"))?.tenantId).toBe("demo");
-    const otherShop = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Other Shop", email: "other@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const otherShop = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Other Shop", email: "other@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     expect(otherShop.status).toBe(303);
     const otherCookie = otherShop.headers.get("set-cookie")!.split(";")[0]!;
     const realFetch = globalThis.fetch;
@@ -846,6 +846,7 @@ describe("HTTP boundary", () => {
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         displayName: "No SMS Owner",
+        phone: "5555550123",
         businessName: "No SMS HVAC",
         email: "no-sms@synthetic.example",
         password: "synthetic-password-42",
@@ -867,12 +868,14 @@ describe("HTTP boundary", () => {
     expect(account).not.toBeNull();
     const config = await store.getConfig(account!.tenantId);
     expect(config.ownerNotificationRefs).toEqual([]);
-    expect(config.ownerTransferNumberRef).toBeNull();
-    expect(await store.getIntegrationSecret(account!.tenantId, "notifications", "owner-primary")).toBeNull();
+    // The mobile is required now (walk 11-30); texts still stay off without the box.
+    expect(config.ownerTransferNumberRef).toBe("owner-primary");
+    expect(await store.getIntegrationSecret(account!.tenantId, "notifications", "owner-primary")).toBe("+15555550123");
+    expect(await store.getIntegrationSecret(account!.tenantId, "notifications", "owner_sms_consent")).toBeNull();
   });
 
   it("allows minimal signup before configuration and isolates teammate permissions", async () => {
-    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Shop", email: "minimal@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const response = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Shop", email: "minimal@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     expect(response.status).toBe(303);
     const ownerCookie = response.headers.get("set-cookie")!.split(";")[0]!;
     const account = await store.getOwnerAccountByEmail("minimal@synthetic.example");
@@ -925,7 +928,7 @@ describe("HTTP boundary", () => {
   });
 
   it("no longer saves the old setup page: POST /app/setup changes nothing", async () => {
-    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "area@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "area@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("area@synthetic.example"))!;
     const before = await store.getConfig(account.tenantId);
@@ -935,7 +938,7 @@ describe("HTTP boundary", () => {
   });
 
   it("records text-alert consent from Settings › Alerts like the setup page did, and changes nothing else", async () => {
-    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "optin@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "optin@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("optin@synthetic.example"))!;
     // A shop with labelled prices, an Alaska time zone, ring-first mode and warm transfer on: none of it may move.
@@ -946,7 +949,8 @@ describe("HTTP boundary", () => {
     const confirmations = () => [...store.notifications.values()].filter((item) => item.tenantId === account.tenantId && item.idempotencyKey.startsWith("owner-optin:"));
     const dashboard = async () => (await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { shop: { alertsOn: boolean; textsLive: boolean } }).shop;
     expect((await dashboard()).alertsOn).toBe(false);
-    // No mobile yet: say so, record nothing.
+    // No mobile yet (an account from before the mobile was required): say so, record nothing.
+    await store.deleteIntegrationSecret(account.tenantId, "notifications", "owner-primary");
     const noPhone = await texts({ on: true });
     expect(noPhone.status).toBe(400);
     expect(await store.getIntegrationSecret(account.tenantId, "notifications", "owner_sms_consent")).toBeNull();
@@ -975,7 +979,7 @@ describe("HTTP boundary", () => {
   });
 
   it("books on the calendar by default, keeps an owner's confirm choice, and keeps warm transfer off until its beta flag is on", async () => {
-    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Air", email: "beta@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "beta@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const current = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json() as { csrf: string; values: Record<string, unknown>; integrations: { directBookingAvailable: boolean } };
     expect(current.integrations.directBookingAvailable).toBe(true);
@@ -987,7 +991,7 @@ describe("HTTP boundary", () => {
   });
 
   it("lets an owner export their data and delete the whole workspace after billing ends", async () => {
-    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Exit", email: "exit@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
+    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Exit", email: "exit@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("exit@synthetic.example"))!;
     const exported = await fetch(`${baseUrl}/app/account/export`, { headers: { cookie } });
@@ -1012,7 +1016,7 @@ describe("HTTP boundary", () => {
   });
 
   it("recovers an account with a single-use reset link and revokes every old session", async () => {
-    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Reset", email: "reset@synthetic.example", password: "original-password-123", consent: "yes" }) });
+    const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Reset", email: "reset@synthetic.example", password: "original-password-123", consent: "yes" }) });
     const oldCookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const owner = (await store.getOwnerAccountByEmail("reset@synthetic.example"))!;
     const forgot = await (await fetch(`${baseUrl}/forgot`)).text();
