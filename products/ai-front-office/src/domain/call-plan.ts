@@ -286,9 +286,17 @@ export function serverNote(content: string): string {
   return `${SERVER_NOTE_PREFIX}, not the caller: ${content}]`;
 }
 
-/** True for a message the server added to the call (serverNote), never something the caller said. */
+/**
+ * The closing cue. Asked to "say exactly" a goodbye, the voice answered "Sounds good, I'll be here." on lab calls;
+ * a caller's goodbye it answers with one. So once the caller has said they have nothing else (or stayed silent
+ * through two check-ins), the server adds this line in the caller's role. Like a serverNote it is left out of the
+ * transcript and the caller's words.
+ */
+export const CALLER_GOODBYE_CUE = "Okay, that's everything. Goodbye.";
+
+/** True for a message the server added to the call (serverNote, the goodbye cue), never something the caller said. */
 export function isServerNote(text: string | null | undefined): boolean {
-  return typeof text === "string" && text.trimStart().startsWith(SERVER_NOTE_PREFIX);
+  return typeof text === "string" && (text.trimStart().startsWith(SERVER_NOTE_PREFIX) || text.trim() === CALLER_GOODBYE_CUE);
 }
 
 /** The caller has been quiet for a while: whatever the voice said last, this gets the call moving again. */
