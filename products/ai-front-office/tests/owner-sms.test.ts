@@ -6,7 +6,7 @@ import { CallService } from "../src/application/call-service.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
-import { callbackLinkMatches, callbackLinkToken, callerFirstName, customerTextFailedSms, dailyRecapSms, gsm7, lineLiveSms, ownerCallSms, readCallbackLinkToken, shortWhen, streetAndCity, urgentReason, withoutPhoneNumbers } from "../src/domain/owner-sms.js";
+import { callbackLinkMatches, callbackLinkToken, callerFirstName, customerTextFailedSms, dailyRecapSms, gsm7, lineLiveSms, ownerCallLink, ownerCallSms, readCallbackLinkToken, shortWhen, streetAndCity, urgentReason, withoutPhoneNumbers } from "../src/domain/owner-sms.js";
 import type { CollectedCallFields, EmergencyDecision } from "../src/domain/models.js";
 
 const fields: CollectedCallFields = {
@@ -57,7 +57,7 @@ describe("owner new-call text", () => {
     const body = ownerCallSms({ call: { fields: said, emergency: null }, link: LINK });
     expect(body).not.toMatch(PHONE_LIKE);
     expect(body).toContain("- Leak, call me at (number)");
-    expect(withoutPhoneNumbers("+442071838750 or 1-929-555-0123 or 555 0142, unit 12345, 41 Palm Ave")).toBe("(number) or (number) or (number), unit 12345, 41 Palm Ave");
+    expect(withoutPhoneNumbers("+442071838750 or 1-929-555-0123 or 555 0142 or 5550123 or 9295550123, unit 12345, 41 Palm Ave")).toBe("(number) or (number) or (number) or (number) or (number), unit 12345, 41 Palm Ave");
   });
 
   it("says when the AI booked a time", () => {
@@ -144,9 +144,15 @@ describe("other owner texts", () => {
     ].join("\n"));
   });
 
-  it("failed customer text: tells the owner to call back from the app, with no number", () => {
-    expect(customerTextFailedSms(call)).toBe("Otto: Maria didn't get our text. Please call them back from the Call Otto app.");
-    expect(customerTextFailedSms({ fields: { ...fields, callerName: null } })).toBe("Otto: A caller didn't get our text. Please call them back from the Call Otto app.");
+  it("failed customer text: tells the owner to call back, linking the call-back page, with no number", () => {
+    expect(customerTextFailedSms(call, LINK)).toBe(`Otto: Maria didn't get our text. Please call them back: ${LINK}`);
+    expect(customerTextFailedSms({ fields: { ...fields, callerName: null } }, LINK)).toBe(`Otto: A caller didn't get our text. Please call them back: ${LINK}`);
+    expect(customerTextFailedSms(call, null)).toBe("Otto: Maria didn't get our text. Please call them back from the Call Otto app.");
+    const at = new Date("2026-11-30T12:00:00Z");
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    expect(ownerCallLink({ publicBaseUrl: "https://callotto.co/", ownerPortal: "/app", tenantId: "t", callId: id, now: at, key: "k".repeat(40) })).toMatch(/^https:\/\/callotto\.co\/c\/[A-Za-z0-9_-]{44}[0-9a-z]+$/);
+    expect(ownerCallLink({ publicBaseUrl: "https://callotto.co", ownerPortal: "/admin", tenantId: "t", callId: id, now: at, key: "k".repeat(40) })).toBe(`https://callotto.co/admin/calls/${id}`);
+    expect(ownerCallLink({ publicBaseUrl: "https://callotto.co", ownerPortal: "/app", tenantId: "t", callId: id, now: at, key: null })).toBe(`https://callotto.co/app/calls/${id}`);
   });
 });
 

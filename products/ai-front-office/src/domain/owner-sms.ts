@@ -10,7 +10,8 @@ export function withoutPhoneNumbers(text: string): string {
   return text
     .replace(/\+\d[\d\s().-]{7,}\d/g, "(number)")
     .replace(/(?:\b1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g, "(number)")
-    .replace(/\b\d{3}[\s.-]\d{4}\b/g, "(number)");
+    .replace(/\b\d{3}[\s.-]\d{4}\b/g, "(number)")
+    .replace(/\b\d{7,}\b/g, "(number)");
 }
 
 /**
@@ -83,13 +84,27 @@ export function dailyRecapSms(input: { callsToReturn: number; urgent: number; vi
 }
 
 /**
- * A text Otto sent the caller (booking confirmation, "we got disconnected") failed for good, so the owner should call.
- * No phone number in the text (see withoutPhoneNumbers): the number is on the call in the app.
- *
- *   Otto: Maria didn't get our text. Please call them back from the Call Otto app.
+ * The link in an owner text about a call. For an owner app shop it is a signed /c/ link (no sign-in, this shop only,
+ * 7 days) to a page with a big Call button and a button to the full transcript in the app, because no phone number
+ * ever goes in an owner text: the texting campaign is registered without embedded phone numbers.
  */
-export function customerTextFailedSms(call: Pick<CallRecord, "fields">): string {
-  return `${OWNER_SMS_PREFIX}${callerFirstName(call.fields.callerName) ?? "A caller"} didn't get our text. Please call them back from the Call Otto app.`;
+export function ownerCallLink(input: { publicBaseUrl: string; ownerPortal: "/app" | "/admin"; tenantId: string; callId: string; now: Date; key: string | null }): string {
+  const base = input.publicBaseUrl.replace(/\/$/, "");
+  if (input.key && input.ownerPortal === "/app" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.callId)) {
+    return `${base}/c/${callbackLinkToken({ tenantId: input.tenantId, callId: input.callId, now: input.now, key: input.key })}`;
+  }
+  return `${base}${input.ownerPortal}/calls/${encodeURIComponent(input.callId)}`;
+}
+
+/**
+ * A text Otto sent the caller (booking confirmation, "we got disconnected") failed for good, so the owner should call.
+ * No phone number in the text (see withoutPhoneNumbers): the link is the call-back page.
+ *
+ *   Otto: Maria didn't get our text. Please call them back: https://.../c/...
+ */
+export function customerTextFailedSms(call: Pick<CallRecord, "fields">, link: string | null): string {
+  const who = callerFirstName(call.fields.callerName) ?? "A caller";
+  return `${OWNER_SMS_PREFIX}${who} didn't get our text. ${link ? `Please call them back: ${link}` : "Please call them back from the Call Otto app."}`;
 }
 
 /** Every owner text names the sender first. */

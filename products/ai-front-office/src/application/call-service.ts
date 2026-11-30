@@ -20,7 +20,7 @@ import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
 import { redactError, withRetry } from "./retry.js";
 import { UsageAlertService } from "./usage-alerts.js";
-import { callbackLinkToken, ownerCallSms, shortWhen, urgentReason } from "../domain/owner-sms.js";
+import { ownerCallLink, ownerCallSms, shortWhen, urgentReason } from "../domain/owner-sms.js";
 import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { listPushSubscriptions } from "../adapters/web-push.js";
@@ -1176,17 +1176,9 @@ export class CallService {
     }));
   }
 
-  /**
-   * The link in an owner text. For an owner app shop it is a signed /c/ link (no sign-in, this shop only,
-   * 7 days) to a page with a big Call button and a button to the full transcript in the app, because no phone number
-   * ever goes in an owner text: the texting campaign is registered without embedded phone numbers.
-   */
-  private ownerCallLink(call: Pick<CallRecord, "id" | "tenantId">, ownerPortal: string): string {
-    const base = this.publicBaseUrl.replace(/\/$/, "");
-    if (this.#callbackLinkKey && ownerPortal === "/app" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(call.id)) {
-      return `${base}/c/${callbackLinkToken({ tenantId: call.tenantId, callId: call.id, now: this.clock.now(), key: this.#callbackLinkKey })}`;
-    }
-    return `${base}${ownerPortal}/calls/${encodeURIComponent(call.id)}`;
+  /** The link in an owner text about this call: the signed call-back page (see ownerCallLink). */
+  private ownerCallLink(call: Pick<CallRecord, "id" | "tenantId">, ownerPortal: "/app" | "/admin"): string {
+    return ownerCallLink({ publicBaseUrl: this.publicBaseUrl, ownerPortal, tenantId: call.tenantId, callId: call.id, now: this.clock.now(), key: this.#callbackLinkKey });
   }
 
   /** "Wants someone today", or the time the caller asked for: "Wants Tue, Nov 24, 9:00 AM". */

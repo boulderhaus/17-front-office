@@ -372,13 +372,13 @@ describe("call outcomes", () => {
     await book("sms-failure", slot);
     const call = await service.finalize(summary("sms-failure", { requestedStart: slot, explicitSlotConfirmation: true }));
     sender.fail = true;
-    const worker = new OutboxWorker(store, sender, clock);
+    const worker = new OutboxWorker(store, sender, clock, { publicBaseUrl: "https://front-office.example", callbackLinkKey: "synthetic-callback-link-key-abcdefghijklmnop" });
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await worker.runOnce();
       clock.advance(301_000);
     }
     const alert = (await store.listNotifications(call.id)).find((item) => item.idempotencyKey.startsWith("customer-sms-failure:"));
-    expect(alert?.body).toMatch(/^Otto: \S+ didn't get our text\. Please call them back from the Call Otto app\.$/);
+    expect(alert?.body).toMatch(/^Otto: \S+ didn't get our text\. Please call them back: https:\/\/front-office\.example\/(?:c\/[A-Za-z0-9_-]{44}[0-9a-z]+|admin\/calls\/[0-9a-f-]{36})$/);
   });
 
   async function start(providerCallId: string): Promise<void> {
