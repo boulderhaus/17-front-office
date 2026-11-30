@@ -15,7 +15,7 @@ import { evaluateServiceArea, isInServiceArea, slotWithinBookableHours } from ".
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { triageEmergency } from "../domain/triage.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
-import { buildCallPlan, type PlanStep } from "../domain/call-plan.js";
+import { buildCallPlan, nextStepFromFacts, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
@@ -139,9 +139,10 @@ export const NEXT_STEP_CHECK_AREA = "Everything the caller must give is saved. C
 export const NEXT_STEP_CHECK_TIMES = "Everything the caller must give is saved. Call check_availability now, in this same turn, then offer the times it returns. Never tell the caller you will check: check first, then speak.";
 
 /**
- * The question a tool result names next (save_intake, triage_call), from the server's own record: the first thing
- * the shop's plan still needs from the caller, in the plan's order (domain/call-plan.ts). So one missed turn of a
- * speech-to-speech voice corrects itself on the next lookup. Null in an emergency or once nothing is left to ask.
+ * The question a tool result names next (save_intake, triage_call, check_service_area, an approved answer, a failed
+ * tool), from the server's own record: the next step of the shop's plan, from the same tracker the speech-to-speech
+ * conductor steers by (domain/call-plan.ts nextStepFromFacts), so the two never name different questions. Undefined
+ * when the next step is a lookup or the recap, or nothing is left to ask.
  */
 export function nextQuestionLine(step: PlanStep | null): string | undefined {
   return step?.kind === "ask" && step.question ? `Ask the caller next, in these words: "${step.question}"` : undefined;
@@ -159,6 +160,7 @@ export class CallService {
   readonly #ownerEmailAvailable: boolean;
   readonly #pushAvailable: boolean;
   readonly #urgentCallAvailable: boolean;
+  readonly #speechToSpeech: (tenantId: string) => boolean;
 
   constructor(
     private readonly store: Store,
@@ -168,8 +170,14 @@ export class CallService {
     /** ownerEmailAvailable: email delivery is configured, so owners without text alerts can be emailed. */
     /** pushAvailable: web push (VAPID) is configured, so phones with call alerts on get every lead. */
     /** urgentCallAvailable: urgent and life-safety calls ring the owner's mobile with a spoken summary. */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean } = {},
+    /**
+     * speechToSpeech: the shop's calls run on the speech-to-speech voice, whose tool answers follow the conductor's
+     * plan (a callback number counts only once the caller confirmed one; every answer names the plan's next question).
+     * The standard voice's tool answers stay exactly as they were.
+     */
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean } = {},
   ) {
+    this.#speechToSpeech = options.speechToSpeech ?? (() => false);
     this.#ownerEmailAvailable = options.ownerEmailAvailable === true;
     this.#pushAvailable = options.pushAvailable === true;
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
@@ -353,11 +361,16 @@ export class CallService {
     if (fields.problemDescription.trim() && !toolEvents.some((event) => event.tool === "call.triage")) {
       await this.checkpoint(call, "call.triage", this.clock.now(), { severity: emergency.severity, emergency: emergency.emergency, source: "intake" });
     }
-    // Which checkpoints this intake covers, after any alert. Booleans only: the values live on the call record.
+    // Which checkpoints this intake covers, after any alert. Booleans only: the values live on the call record. On the
+    // speech-to-speech voice the callback number counts once the caller confirmed one (a "yes, this number" saves the
+    // caller ID), never because the call came with a caller ID: its plan asks for it right after the name. The
+    // standard voice's prompt takes the caller ID as the number, as it always has.
+    const speechToSpeech = this.#speechToSpeech(call.tenantId);
+    const callback = speechToSpeech ? fields.callbackNumber ?? "" : fields.callbackNumber ?? call.fromNumber;
     await this.checkpoint(call, "call.intake", this.clock.now(), {
       problem: fields.problemDescription.trim().length > 0,
       name: Boolean(fields.callerName?.trim()),
-      callback: /^\+[1-9]\d{7,14}$/.test(fields.callbackNumber ?? call.fromNumber),
+      callback: /^\+[1-9]\d{7,14}$/.test(callback),
       address: Boolean(fields.address?.trim()),
     });
     // "What Otto does on a call": a shop that takes no address is never told one is missing on a routine call (in an
@@ -367,7 +380,7 @@ export class CallService {
     const answered = new Set((fields.extraAnswers ?? []).map((item) => item.question));
     const missing = [
       !fields.callerName?.trim() ? "caller_name" : null,
-      !/^\+[1-9]\d{7,14}$/.test(fields.callbackNumber ?? call.fromNumber) ? "callback_number" : null,
+      !/^\+[1-9]\d{7,14}$/.test(callback) ? "callback_number" : null,
       (steps.askAddress || emergency.emergency) && !fields.address?.trim() ? "service_address" : null,
       !fields.problemDescription.trim() ? "problem_description" : null,
       !fields.serviceCategory?.trim() ? "service_category" : null,
@@ -377,8 +390,11 @@ export class CallService {
     // checked (the backend's turn had ended); the answer to this save now names the step that comes next.
     const addressChanged = Boolean(existing.fields.address?.trim()) && (fields.address ?? "").trim().toLowerCase() !== (existing.fields.address ?? "").trim().toLowerCase();
     const nextStep = this.nextStepAfterIntake({ steps, missing, emergency: emergency.emergency, humanRequested: fields.humanRequested === true, toolEvents, booked: Boolean(await this.store.getBookingForCall(call.id)), addressChanged });
-    // Something the caller must still give: the question for it, in the plan's order and the owner's own words.
-    const nextQuestion = !nextStep && !emergency.emergency ? nextQuestionLine(firstMissingAsk(config, asked, fields.humanRequested ? missing.filter((item) => item === "caller_name" || item === "callback_number") : missing)) : undefined;
+    // Something the caller must still give: the question for it, in the owner's own words (on the speech-to-speech
+    // voice, the plan's next question, the one the conductor names too).
+    const nextQuestion = nextStep ? undefined : speechToSpeech
+      ? await this.planNextQuestion(call, config, toolEvents)
+      : !emergency.emergency ? nextQuestionLine(firstMissingAsk(config, asked, fields.humanRequested ? missing.filter((item) => item === "caller_name" || item === "callback_number") : missing)) : undefined;
     // The model has no clock; the soft five-minute limit rides on tool results.
     return {
       status: "saved",
@@ -389,6 +405,28 @@ export class CallService {
       // An emergency the server found on its own: the model is told, so what it says matches what the owner got.
       ...(emergency.emergency ? { emergency: true as const, instruction: `${emergency.immediateInstruction ? `${emergency.immediateInstruction} ` : ""}${INTAKE_EMERGENCY_INSTRUCTION}` } : {}),
     };
+  }
+
+  /**
+   * The plan's next question for this call as its record stands (nextQuestionLine of nextStepFromFacts). Only for a
+   * speech-to-speech shop's call (see nextQuestionForCall).
+   */
+  async planNextQuestion(call: CallRecord, config: BusinessConfig, toolEvents?: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">>): Promise<string | undefined> {
+    const events = toolEvents ?? await this.store.listToolEvents(call.id).catch(() => []);
+    const booked = Boolean(await this.store.getBookingForCall(call.id).catch(() => null));
+    return nextQuestionLine(nextStepFromFacts(config, askedQuestions(call.fields, config), {
+      fields: call.fields, toolEvents: events, emergency: call.emergency?.emergency === true, lifeSafety: call.emergency?.severity === "life_safety", booked,
+    }));
+  }
+
+  /**
+   * The plan's next question for a live speech-to-speech call by its provider id, for a tool's answer; undefined when
+   * the call is unknown or on the standard voice (whose tool answers carry no plan question).
+   */
+  async nextQuestionForCall(providerCallId: string): Promise<string | undefined> {
+    const call = await this.store.getCallByProviderId(providerCallId).catch(() => null);
+    if (!call || !this.#speechToSpeech(call.tenantId)) return undefined;
+    return this.planNextQuestion(call, await this.store.getConfig(call.tenantId));
   }
 
   /** What save_intake's answer tells the model to do next, or null when the call should just carry on. */
@@ -471,7 +509,7 @@ export class CallService {
     tenantId: string;
     providerCallId: string;
     address: string;
-  }): Promise<{ status: "covered" | "outside" | "unconfigured" | "incomplete"; message: string }> {
+  }): Promise<{ status: "covered" | "outside" | "unconfigured" | "incomplete"; message: string; next_question?: string }> {
     const config = await this.store.getConfig(input.tenantId);
     const call = await this.ensureCall(input.tenantId, input.providerCallId, "unknown", this.clock.now().toISOString());
     const started = this.clock.now();
@@ -481,18 +519,27 @@ export class CallService {
       booked: Boolean(await this.store.getBookingForCall(call.id)), toolEvents: await this.store.listToolEvents(call.id).catch(() => []),
     });
     await this.audit(call, "coverage.check", started, "success", { status: result.status, matched: Boolean(result.matchedTerm) }, null);
-    // The shop's own questions come before any time ("Ask every caller"): a covered address names the first one
-    // still unanswered instead of pushing open times past it.
+    const speechToSpeech = this.#speechToSpeech(call.tenantId);
+    // Speech-to-speech: what comes next is the plan's next step (the shop's own questions before any time, "Ask every
+    // caller"). The standard voice: a covered address names the first of the shop's questions still unanswered
+    // instead of pushing open times past it.
+    const nextQuestion = speechToSpeech && result.status !== "incomplete" ? await this.planNextQuestion(call, config) : undefined;
     const answered = new Set((call.fields.extraAnswers ?? []).map((item) => item.question));
-    const ownQuestion = call.emergency?.emergency || call.fields.humanRequested ? undefined : askedQuestions(call.fields, config).find((question) => !answered.has(question));
+    const ownQuestion = speechToSpeech
+      ? undefined
+      : call.emergency?.emergency || call.fields.humanRequested ? undefined : askedQuestions(call.fields, config).find((question) => !answered.has(question));
+    const planOwn = nextQuestion !== undefined && askedQuestions(call.fields, config).some((question) => nextQuestion.includes(`"${question}"`));
+    const next = nextQuestion
+      ? ` Next, ${nextQuestion.replace(/^Ask the caller next, in these words:/, "ask the caller in these words:")}${planOwn ? " Ask the shop's questions before any time." : ""}`
+      : ownQuestion ? ` Next, ask the caller in these words: "${ownQuestion}" Ask the shop's questions before any time.` : null;
     const message = result.status === "covered"
-      ? `The address is inside the owner-configured service area. Continue intake.${ownQuestion ? ` Next, ask the caller in these words: "${ownQuestion}" Ask the shop's questions before any time.` : pushTimes ? " Once the name and callback number are saved, call check_availability in the same turn; never say you will check without calling it." : ""}`
+      ? `The address is inside the owner-configured service area. Continue intake.${next ?? (pushTimes ? " Once the name and callback number are saved, call check_availability in the same turn; never say you will check without calling it." : "")}`
       : result.status === "unconfigured"
         ? "The owner has not configured a service area. Do not promise service or book; queue owner confirmation."
         : result.status === "incomplete"
           ? "The address is incomplete. Ask for the city or ZIP code, then check the service area again."
           : "The address is not inside the owner-configured service area. Do not promise service or book; queue owner confirmation.";
-    return { status: result.status, message };
+    return { status: result.status, message, ...(nextQuestion ? { next_question: nextQuestion } : {}) };
   }
 
   async triageCall(input: {
@@ -519,10 +566,19 @@ export class CallService {
     }
     const triaged = await this.store.getCallByProviderId(input.providerCallId).catch(() => null);
     if (triaged?.tenantId === input.tenantId) await this.checkpoint(triaged, "call.triage", started, { severity: decision.severity, emergency: decision.emergency });
-    // A routine call: the question that comes next, so the voice never ends its turn on "Got it." (Nov 30 walk call).
-    const nextQuestion = decision.emergency || !triaged || triaged.tenantId !== input.tenantId ? undefined : nextQuestionLine(firstMissingAsk(config, askedQuestions(triaged.fields, config), [
-      ...(triaged.fields.callerName?.trim() || input.callerName?.trim() ? [] : ["caller_name"]),
-    ]));
+    // The question that comes next, so the voice never ends its turn on "Got it." (Nov 30 walk call). On the
+    // speech-to-speech voice it is the plan's (in an emergency: the name, number and where they are, after the safety
+    // words in the instruction); the standard voice gets the name on a routine call, as it always has.
+    const known = triaged?.tenantId === input.tenantId ? triaged : null;
+    const nextQuestion = !known ? undefined : this.#speechToSpeech(known.tenantId)
+      ? await this.planNextQuestion({
+        ...known,
+        fields: { ...known.fields, callerName: known.fields.callerName?.trim() ? known.fields.callerName : input.callerName?.trim() || null },
+        emergency: decision.emergency ? mergeEmergencyDecision(known.emergency, decision) : known.emergency,
+      }, config)
+      : decision.emergency ? undefined : nextQuestionLine(firstMissingAsk(config, askedQuestions(known.fields, config), [
+        ...(known.fields.callerName?.trim() || input.callerName?.trim() ? [] : ["caller_name"]),
+      ]));
     return {
       severity: decision.severity,
       emergency: decision.emergency,
@@ -737,9 +793,12 @@ export class CallService {
       fields: {
         ...existing.fields,
         callerName: input.callerName ?? existing.fields.callerName,
+        // Speech-to-speech: only a number the caller confirmed. The caller ID stays on the call (fromNumber), which every
+        // alert, text and page falls back to, and the plan still asks for the callback number after the name, in an
+        // emergency too. The standard voice takes the caller ID as the number, as it always has.
         callbackNumber: isAllowedCustomerNumber(existing.fields.callbackNumber ?? "")
           ? existing.fields.callbackNumber
-          : isAllowedCustomerNumber(input.fromNumber) ? input.fromNumber : null,
+          : !this.#speechToSpeech(existing.tenantId) && isAllowedCustomerNumber(input.fromNumber) ? input.fromNumber : null,
         problemDescription: input.problemDescription ?? existing.fields.problemDescription,
         humanRequested: true,
       },

@@ -3,7 +3,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import type { BusinessConfig } from "../domain/models.js";
-import { CallConductor, type ConductorFacts, type ConductorMessenger, type ConversationItem, type Scheduler } from "../application/call-conductor.js";
+import { CallConductor, type ConductorFacts, type ConductorMessenger, type ConductorRecorder, type ConversationItem, type Scheduler } from "../application/call-conductor.js";
 import { redactError } from "../application/retry.js";
 import { CONVERSATION_EVENTS_PATH, conversationEventsToken } from "../voice/conversation-events-url.js";
 
@@ -27,6 +27,8 @@ export interface ConversationEventsDependencies {
   /** The shop a conversation belongs to, from its assistant; null for an assistant that is not a shop's. */
   resolve(input: { assistantId: string; callControlId: string }): Promise<ResolvedConversation | null>;
   loadFacts(callControlId: string): Promise<ConductorFacts>;
+  /** The server's own saves, triage and area check for one call (application/call-conductor.ts). */
+  recorder?(input: { tenantId: string; callControlId: string }): ConductorRecorder;
   messenger: ConductorMessenger;
   log: (entry: Record<string, unknown>) => void;
   scheduler?: Scheduler;
@@ -89,6 +91,7 @@ export function handleConversation(ws: Pick<WebSocket, "on" | "close">, dependen
           conductor = new CallConductor({
             callControlId, tenantId: resolved.tenantId, config: resolved.config, questions: resolved.questions,
             messenger: dependencies.messenger, loadFacts: () => dependencies.loadFacts(callControlId), log: dependencies.log,
+            ...(dependencies.recorder ? { recorder: dependencies.recorder({ tenantId: resolved.tenantId, callControlId }) } : {}),
             ...(dependencies.scheduler ? { scheduler: dependencies.scheduler } : {}),
           });
           dependencies.log({ level: "info", event: "conductor_started", tenantId: resolved.tenantId, steps: conductor.tracker.plan.map((step) => step.id).join(",") });
@@ -104,6 +107,10 @@ export function handleConversation(ws: Pick<WebSocket, "on" | "close">, dependen
         conductor?.end();
         return;
       }
+      // The voice's turn as it happens, when Telnyx streams it: nothing is sent over it, and its end times the silence.
+      if (event.type === "response.created") { conductor?.onVoiceTurn("start"); return; }
+      if (event.type === "response.text.delta" && typeof event.delta === "string") { conductor?.onVoiceTurn("text", event.delta); return; }
+      if (event.type === "response.done" || event.type === "response.output_item.done") { conductor?.onVoiceTurn("end"); return; }
       if (event.type !== "conversation.item.created") return;
       const item = conversationItem(objectOf(event.item));
       if (!item) return;

@@ -6,7 +6,8 @@ import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import type { BusinessConfig } from "../src/domain/models.js";
 import { buildTelnyxAssistantUpdate } from "../src/voice/system-prompt.js";
-import { buildShopAssistantPayload, isSpeechToSpeechTenant, resolveVoiceMode, S2S_INSTRUCTION_LIMIT_CHARS, speechToSpeechSettings, voiceRequest, VoiceModeError, type SpeechToSpeechSettings } from "../src/voice/voice-mode.js";
+import { assistantVoicePayload, buildShopAssistantPayload, isSpeechToSpeechTenant, resolveVoiceMode, S2S_INSTRUCTION_LIMIT_CHARS, speechToSpeechPayload, speechToSpeechSettings, voiceRequest, VoiceModeError, type SpeechToSpeechSettings } from "../src/voice/voice-mode.js";
+import { buildSpeechToSpeechPrompt, S2S_PROMPT_MAX_CHARS } from "../src/voice/s2s-prompt.js";
 import { describePush, planAssistantPushes } from "../scripts/configure-telnyx.js";
 import { liveShop } from "./support/live-shop.js";
 
@@ -77,19 +78,23 @@ describe("TELNYX_VOICE_MODE: which voice a tenant is asked to use", () => {
     expect(buildShopAssistantPayload(shop("demo"), BASE, { speechToSpeech: DEFAULT_ON, existing: s2sAssistant })).toMatchObject({ mode: "speech_to_speech", payload: { model: SPEECH_MODEL, delegation_settings: DELEGATION } });
   });
 
-  it("falls back to the standard payload, with the reason, when the instructions stay over the limit", () => {
+  it("a shop with long answers stays on the speech-to-speech voice: a short prompt of its own, the answers on the backend", () => {
     const config = longShop("shop_long");
     const today = buildTelnyxAssistantUpdate(config, BASE, { voice: TTS_VOICE });
     expect(String(today.instructions).length).toBeGreaterThan(S2S_INSTRUCTION_LIMIT_CHARS);
     const fresh = buildShopAssistantPayload(config, BASE, { voice: TTS_VOICE, speechToSpeech: DEFAULT_ON, existing: standardAssistant });
-    expect(fresh).toMatchObject({ mode: "standard", fallback: "instructions_too_long", rollback: false, cut: [] });
-    // A standard assistant gets exactly today's payload: the full instructions, nothing cut.
-    expect(JSON.stringify(fresh.payload)).toBe(JSON.stringify(today));
-    // An assistant already in speech-to-speech mode gets its text model back and delegation off.
-    const back = buildShopAssistantPayload(config, BASE, { voice: TTS_VOICE, speechToSpeech: DEFAULT_ON, existing: s2sAssistant });
+    expect(fresh).toMatchObject({ mode: "speech_to_speech", rollback: false, cut: [] });
+    expect(fresh.fallback).toBeUndefined();
+    expect(fresh.payload.instructions).toBe(buildSpeechToSpeechPrompt(config));
+    expect(String(fresh.payload.instructions).length).toBeLessThanOrEqual(S2S_PROMPT_MAX_CHARS);
+    expect(String((fresh.payload.delegation_settings as { instructions: string }).instructions)).toContain("- t79: ");
+    // Without a shop's own prompts (the setup helper's path) the old fallback still holds: too long, standard.
+    const helperLike = assistantVoicePayload(today, { tenantId: config.tenantId, speechToSpeech: DEFAULT_ON, existing: standardAssistant });
+    expect(helperLike).toMatchObject({ mode: "standard", fallback: "instructions_too_long", rollback: false, cut: [] });
+    expect(JSON.stringify(helperLike.payload)).toBe(JSON.stringify(today));
+    const back = assistantVoicePayload(today, { tenantId: config.tenantId, speechToSpeech: DEFAULT_ON, existing: s2sAssistant });
     expect(back).toMatchObject({ mode: "standard", fallback: "instructions_too_long", rollback: true });
     expect(back.payload).toEqual({ ...today, model: TEXT_MODEL, delegation_settings: { enabled: false } });
-    expect((back.payload.voice_settings as Record<string, unknown>).voice).toBe(TTS_VOICE);
   });
 
   it("falls back, never throws, when the speech-to-speech env is incomplete", () => {
@@ -119,7 +124,10 @@ describe("TELNYX_VOICE_MODE: which voice a tenant is asked to use", () => {
       expect(() => buildShopAssistantPayload(shop("shop_lab"), BASE, { speechToSpeech: { ...listed, model: undefined }, existing: standardAssistant })).toThrow(/TELNYX_S2S_MODEL/);
       expect(() => buildShopAssistantPayload(shop("shop_lab"), BASE, { speechToSpeech: { ...listed, voice: undefined }, existing: standardAssistant })).toThrow(/TELNYX_S2S_VOICE/);
       expect(() => buildShopAssistantPayload(shop("shop_lab"), BASE, { speechToSpeech: listed, existing: null })).toThrow(VoiceModeError);
-      expect(() => buildShopAssistantPayload(longShop("shop_lab"), BASE, { speechToSpeech: listed, existing: standardAssistant })).toThrow(/over the 10000/);
+      // A listed shop with long answers is no longer over the limit: its voice reads its own short prompt.
+      expect(buildShopAssistantPayload(longShop("shop_lab"), BASE, { speechToSpeech: listed, existing: standardAssistant }).mode).toBe("speech_to_speech");
+      // Standard instructions over the limit (the helper's path) still throw for a listed tenant.
+      expect(() => speechToSpeechPayload(buildTelnyxAssistantUpdate(longShop("shop_lab"), BASE), { kind: "speech_to_speech", model: SPEECH_MODEL, voice: SPEECH_VOICE, backendModel: TEXT_MODEL })).toThrow(/over the 10000/);
     }
   });
 
@@ -375,7 +383,7 @@ describe("settings saves (saveAssistantConfig) in default mode", () => {
     expect((await store.getConfig("shop_a")).businessName).toBe("Changed again");
   });
 
-  it("a shop the default can't make speech-to-speech saves on the standard voice, with its text model back, and logs why", async () => {
+  it("a shop whose answers grow past the old limit saves on the speech-to-speech voice, its answers on the backend", async () => {
     const store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
     await store.saveConfig(shop("shop_long"));
@@ -384,8 +392,8 @@ describe("settings saves (saveAssistantConfig) in default mode", () => {
     const provider = telnyx(s2sAssistant);
     const grown = longShop("shop_long");
     await saveAssistantConfig(store, liveEnv({ TELNYX_VOICE_MODE: "speech_to_speech" }), grown, provider.fetcher, (entry) => logs.push(entry));
-    expect(provider.posted()[0]).toEqual({ ...buildTelnyxAssistantUpdate(grown, BASE, { voice: TTS_VOICE }), model: TEXT_MODEL, delegation_settings: { enabled: false } });
-    expect(logs).toEqual([{ level: "warn", event: "assistant_voice_mode", tenantId: "shop_long", mode: "standard", fallback: "instructions_too_long", rollback: true }]);
+    expect(provider.posted()[0]).toMatchObject({ model: SPEECH_MODEL, delegation_settings: DELEGATION, instructions: buildSpeechToSpeechPrompt(grown) });
+    expect(logs.filter((entry) => entry.fallback)).toEqual([]);
     expect((await store.getConfig("shop_long")).approvedKnowledge).toHaveLength(80);
   });
 
@@ -512,7 +520,7 @@ describe("configure-telnyx: every assistant through the same build", () => {
     planAssistantPushes({ store: await world(), defaultTenantId: "demo", demoAssistantId: "assistant_demo", publicBaseUrl: BASE, voice: TTS_VOICE, speechToSpeech, readAssistant: async (assistantId) => typeof assistants === "function" ? assistants(assistantId) : assistants });
   const byTenant = (pushes: Awaited<ReturnType<typeof plan>>) => Object.fromEntries(pushes.map((push) => [push.tenantId, push]));
 
-  it("mode on: the demo assistant and every shop are speech-to-speech; a too-long shop and an opted-out shop stay standard", async () => {
+  it("mode on: the demo assistant and every shop are speech-to-speech, long answers or not; an opted-out shop stays standard", async () => {
     const pushes = byTenant(await plan({ ...DEFAULT_ON, standardTenantIds: ["shop_out"] }, standardAssistant));
     expect(Object.keys(pushes)).toEqual(["demo", "shop_a", "shop_long", "shop_out"]);
     for (const tenantId of ["demo", "shop_a"]) {
@@ -520,16 +528,16 @@ describe("configure-telnyx: every assistant through the same build", () => {
       expect(pushes[tenantId]!.error).toBeUndefined();
       expect(pushes[tenantId]!.fallback).toBeUndefined();
     }
-    expect(pushes.shop_long).toMatchObject({ mode: "standard", fallback: "instructions_too_long" });
+    expect(pushes.shop_long).toMatchObject({ mode: "speech_to_speech", update: { model: SPEECH_MODEL, delegation_settings: DELEGATION } });
     expect(pushes.shop_long!.error).toBeUndefined();
-    expect(JSON.stringify(pushes.shop_long!.update)).toBe(JSON.stringify(buildTelnyxAssistantUpdate(longShop("shop_long"), BASE, { voice: TTS_VOICE })));
+    expect(pushes.shop_long!.fallback).toBeUndefined();
     expect(pushes.shop_out).toMatchObject({ mode: "standard" });
     expect(pushes.shop_out!.fallback).toBeUndefined();
     expect(JSON.stringify(pushes.shop_out!.update)).toBe(JSON.stringify(buildTelnyxAssistantUpdate(shop("shop_out"), BASE, { voice: TTS_VOICE })));
     // The dry run says all of it in one line per assistant.
     expect(describePush(pushes.demo!)).toMatchObject({ tenantId: "demo", assistantId: "assistant_demo", mode: "speech_to_speech", fallback: null, rollback: false, cut: [], model: SPEECH_MODEL, delegation_settings: DELEGATION });
-    expect(describePush(pushes.shop_long!)).toMatchObject({ tenantId: "shop_long", mode: "standard", fallback: "instructions_too_long", rollback: false, cut: [] });
-    expect(describePush(pushes.shop_long!).instructionChars).toBeGreaterThan(S2S_INSTRUCTION_LIMIT_CHARS);
+    expect(describePush(pushes.shop_long!)).toMatchObject({ tenantId: "shop_long", mode: "speech_to_speech", fallback: null, rollback: false, cut: [] });
+    expect(describePush(pushes.shop_long!).instructionChars).toBeLessThanOrEqual(S2S_PROMPT_MAX_CHARS);
   });
 
   it("mode off again (rollback): the demo assistant and every shop get their text model back with delegation off", async () => {
@@ -546,10 +554,10 @@ describe("configure-telnyx: every assistant through the same build", () => {
     expect(JSON.stringify(settled.demo!.update)).toBe(JSON.stringify(buildTelnyxAssistantUpdate(shop("demo"), BASE, { voice: TTS_VOICE })));
   });
 
-  it("mode on with shops already speech-to-speech: a too-long or opted-out shop is put back, the rest stay", async () => {
+  it("mode on with shops already speech-to-speech: an opted-out shop is put back, the rest stay (long answers too)", async () => {
     const pushes = byTenant(await plan({ ...DEFAULT_ON, standardTenantIds: ["shop_out"] }, s2sAssistant));
     expect(pushes.demo).toMatchObject({ mode: "speech_to_speech", update: { delegation_settings: DELEGATION } });
-    expect(pushes.shop_long).toMatchObject({ mode: "standard", fallback: "instructions_too_long", rollback: true, update: { model: TEXT_MODEL, delegation_settings: { enabled: false } } });
+    expect(pushes.shop_long).toMatchObject({ mode: "speech_to_speech", update: { model: SPEECH_MODEL, delegation_settings: DELEGATION } });
     expect(pushes.shop_out).toMatchObject({ mode: "standard", rollback: true, update: { model: TEXT_MODEL, delegation_settings: { enabled: false } } });
   });
 
