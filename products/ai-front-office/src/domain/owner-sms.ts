@@ -344,13 +344,15 @@ function askLine(problem: string, callerQuote: string | null | undefined): strin
  * The ask for a person in a part of a problem, told about the caller or in their words: "Caller wants to speak with the
  * owner", "She asked to talk to Brock", "I want to talk to the owner". The person is a person ("the owner",
  * "someone") or a name ("Brock"), never "her insurance". What the part says before the ask (less who asked) and after
- * it, and whether the caller said it themselves ("I", "we"); null when the part asks for no one.
+ * it, and whether the caller said it themselves ("I", "we"); null when the part asks for no one, or says they don't
+ * ("Caller does not want to talk to the owner").
  */
 function askForSomeone(part: string): { before: string; after: string; firstPerson: boolean } | null {
   const ask = /\b(?:wants?|wanted|would\s+like|'d\s+like|asked|asks|asking|requested|requests|needs?)\s+to\s+(?:speak|talk)\s+(?:with|to)\s+(?:(?:a|an|the|your|some)\s+)?(\S+(?:\s+(?:person|human|else))?)/i.exec(part);
   const who = ask?.[1];
   if (!ask || !who || !(/^(?:owner|manager|boss|someone|somebody|anyone|anybody|human|person|real|live|representative|operator)\b/i.test(who) || /^[A-Z][a-z]/.test(who))) return null;
   const lead = part.slice(0, ask.index);
+  if (/(?:\bnot|n't|\bnever|\bno longer)\s+(?:\S+\s+)?$/i.test(lead)) return null;
   const subject = /(?:^|\s)(?:(?:the|a)\s+)?(?:caller|customer|client|homeowner|tenant|i|we|he|she|they)\s*$/i.exec(lead) ?? /(?:^|\s)[A-Z][a-z]+\s*$/.exec(lead);
   return { before: subject ? lead.slice(0, subject.index) : lead, after: part.slice(ask.index + ask[0].length), firstPerson: /(?:^|\s)(?:i|we)\s*$/i.test(lead) };
 }

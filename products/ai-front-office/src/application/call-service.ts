@@ -1189,8 +1189,11 @@ export class CallService {
     const escalated = OWNER_ALERT_RANK[ownerAlertKind(call)] > OWNER_ALERT_RANK[toldKind];
     const news = alerts.length > 0 && !escalated ? ownerCallNews({ call, booked, wants, told: alerts.map((alert) => alert.body).join("\n") }) : null;
     let link: Promise<string> | null = null;
+    const told = (keySuffix: string) => alerts.some((alert) => alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}:${toldKind}${keySuffix}`
+      // An alert queued before its key named its kind (before 11-30) reads as the ask for the owner (see liveAlertKind).
+      || (toldKind === "owner" && alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}${keySuffix}`));
     const copyFor = async (keySuffix: string): Promise<OwnerCopy> => {
-      if (escalated || !alerts.some((alert) => alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}:${toldKind}${keySuffix}`)) return { body: ownerCallSms({ call, booked, wants, link: await (link ??= this.ownerCallLink(call)) }), update: false };
+      if (escalated || !told(keySuffix)) return { body: ownerCallSms({ call, booked, wants, link: await (link ??= this.ownerCallLink(call)) }), update: false };
       return news ? { body: ownerCallUpdateSms({ call, news, toldKind, link: await (link ??= this.ownerCallLink(call)) }), update: true } : null;
     };
     // An emergency's follow-up (where it is, say) is as pressing as its alert.
