@@ -5,13 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { EMAIL_PARTS_FILE, emailAlertWords, formatBrandedEmailBody, formatEmailBody, parseEmailBody, ResendEmailAdapter } from "../src/adapters/resend.js";
 import { COMPANY } from "../src/admin/footer.js";
-import { CallService } from "../src/application/call-service.js";
+import { BLIND_CLOSURE_FLAG, CallService } from "../src/application/call-service.js";
 import { lineLiveNotifications, ownerCallEmail, ownerCallEmailNotification } from "../src/application/owner-alerts.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { EMAIL_LOGO_PATH, safeHref } from "../src/domain/email-layout.js";
 import type { CallRecord, CollectedCallFields, OutboxNotification } from "../src/domain/models.js";
-import { brandedEmailHtml, type EmailKind } from "../src/domain/owner-email.js";
+import { brandedEmailHtml, callLength, MISSED_CALL_AI_NOTE, VOICEMAIL_TRANSCRIPT_NOTE, voicemailEmailContent, type EmailKind, type OwnerEmailCall } from "../src/domain/owner-email.js";
 import { ownerCallSms, ownerCallUpdateSms } from "../src/domain/owner-sms.js";
 import { createRequestHandler } from "../src/http/app.js";
 
@@ -23,9 +23,10 @@ const fields: CollectedCallFields = {
   serviceCategory: "HVAC", serviceCategoryConfidence: 0.9, problemDescription: "No hot water since this morning", equipmentDetails: null,
   accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9,
 };
-type EmailCall = Pick<CallRecord, "fromNumber" | "startedAt" | "fields" | "emergency" | "outcome">;
+type EmailCall = OwnerEmailCall;
 const call = (over: Partial<CollectedCallFields> = {}, extra: Partial<EmailCall> = {}): EmailCall => ({
-  fromNumber: "+19415550142", startedAt: "2026-11-30T19:09:00.000Z", fields: { ...fields, ...over }, emergency: null, outcome: "pending_confirmation", ...extra,
+  fromNumber: "+19415550142", startedAt: "2026-11-30T19:09:00.000Z", fields: { ...fields, ...over }, emergency: null, outcome: "pending_confirmation",
+  durationSeconds: 95, transcript: null, qualityFlags: [], ...extra,
 });
 
 function callEmail(input: EmailCall, options: { sms?: string; update?: boolean; when?: string | null } = {}) {
@@ -95,24 +96,46 @@ describe("the new-call email", () => {
     expect(named.html).toContain("New call from Tom &amp; Jerry");
   });
 
-  it("a missed call says what happened in one plain sentence, with their number and See the call", () => {
-    const email = callEmail(call({ callerName: null, problemDescription: "", address: null, callbackNumber: null }, { fromNumber: "+19415550188", outcome: "pending_confirmation" }));
-    expect(email.subject).toBe("Otto: Missed call - no details left");
-    const sentence = "Someone called Suncoast Heating at 2:09 PM on Mon, Nov 30 and hung up before Otto could take their details.";
-    expect(email.html).toContain(sentence);
-    expect(email.html).toContain(">Missed call from (941) 555-0188</h1>");
-    expect(email.html).toContain("See the call</a>");
-    expect(email.html).toContain('href="tel:+19415550188"');
-    expect(email.html).toContain(">Missed call</span>");
-    expect(email.text.split("\n").slice(0, 3)).toEqual(["Missed call - no details left", "", `See the call: ${LINK}`]);
-    expect(email.text).toContain(`${sentence}\nTheir number: (941) 555-0188`);
-    expectCleanHtml(email.html!);
-    // A name with no details, and no number at all.
-    const named = callEmail(call({ callerName: "Ray", problemDescription: "", address: null, callbackNumber: null }, { fromNumber: "unknown", outcome: "pending_confirmation" }));
-    expect(named.subject).toBe("Otto: Missed call - Ray left no details");
-    expect(named.html).toContain("Ray called Suncoast Heating at 2:09 PM on Mon, Nov 30 and hung up before Otto could take their details.");
+  it("a missed call says who called when, how long they stayed on and what they said, never a reason Otto doesn't know", () => {
+    const quiet = { callerName: null, problemDescription: "", address: null, callbackNumber: null };
+    // The caller said nothing Otto could use: their words, quoted, and how long they were on the line.
+    const spoke = callEmail(call(quiet, { fromNumber: "+19415550188", durationSeconds: 42, transcript: "Otto: Thanks for calling Suncoast Heating. How can I help?\nCaller: Hi, um, is this <the> shop on Main?\nOtto: It is. What can I help with?" }));
+    expect(spoke.subject).toBe("Otto: Missed call - no details left");
+    const sentence = "Someone called Suncoast Heating at 2:09 PM on Mon, Nov 30. Otto didn&#39;t get a reason for the call.";
+    expect(spoke.html).toContain(sentence);
+    expect(spoke.html).not.toContain("hung up");
+    expect(spoke.html).toContain(">Missed call from (941) 555-0188</h1>");
+    expect(spoke.html).toContain(">What they said</p>");
+    expect(spoke.html).toContain("“Hi, um, is this &lt;the&gt; shop on Main?”");
+    expect(spoke.html).toMatch(/>On the line<\/td><td [^>]*>42 seconds<\/td>/);
+    expect(spoke.html).toContain("See the call</a>");
+    expect(spoke.html).toContain('href="tel:+19415550188"');
+    expect(spoke.html).toContain(">Missed call</span>");
+    // No details to check, so the AI note points at the call instead.
+    expect(spoke.html).toContain(MISSED_CALL_AI_NOTE);
+    expect(spoke.html).not.toContain("Check the details with your customer");
+    expect(spoke.text.split("\n").slice(0, 3)).toEqual(["Missed call - no details left", "", `See the call: ${LINK}`]);
+    expect(spoke.text).toContain("Someone called Suncoast Heating at 2:09 PM on Mon, Nov 30. Otto didn't get a reason for the call.\nTheir number: (941) 555-0188\nWhat they said: “Hi, um, is this <the> shop on Main?”\nOn the line: 42 seconds");
+    expect(spoke.text).toContain(MISSED_CALL_AI_NOTE);
+    expectCleanHtml(spoke.html!);
+    // Said nothing at all.
+    const silent = callEmail(call(quiet, { fromNumber: "+19415550188", durationSeconds: 8, transcript: "Otto: Thanks for calling Suncoast Heating. How can I help?" }));
+    expect(silent.html).toContain("Someone called Suncoast Heating at 2:09 PM on Mon, Nov 30. They didn&#39;t say anything.");
+    expect(silent.html).not.toContain("What they said");
+    // Closed blind by the recovery sweep: the call may have dropped, and we say only that.
+    const blind = callEmail(call(quiet, { fromNumber: "+19415550188", durationSeconds: null, transcript: null, qualityFlags: [BLIND_CLOSURE_FLAG] }));
+    expect(blind.html).toContain("Someone called Suncoast Heating at 2:09 PM on Mon, Nov 30. The call may have dropped before Otto got their details.");
+    expect(blind.html).not.toContain("On the line");
+    // A long ramble is clipped at a word.
+    const long = callEmail(call(quiet, { transcript: `Caller: ${"my upstairs unit is making a strange noise and ".repeat(10)}` }));
+    expect(long.html).toMatch(/“my upstairs unit[^”]{150,200}\.\.\.”/);
+    // A name with no details, and no number at all: the heading names them once, with no Caller row under it.
+    const named = callEmail(call({ ...quiet, callerName: "Maria Gonzalez" }, { fromNumber: "unknown", transcript: "Otto: Hi.\nCaller: It's Maria Gonzalez.\nOtto: Hi Maria, how can I help?" }));
+    expect(named.subject).toBe("Otto: Missed call - Maria left no details");
+    expect(named.html).toContain("Maria called Suncoast Heating at 2:09 PM on Mon, Nov 30. Otto didn&#39;t get a reason for the call.");
     expect(named.html).not.toContain("tel:");
-    expect(named.html).toContain(">Missed call from Ray</h1>");
+    expect(named.html).toContain(">Missed call from Maria Gonzalez</h1>");
+    expect(named.html).not.toContain(">Caller</td>");
   });
 
   it("an urgent call has an Urgent badge; an emergency, an Emergency badge, the safety step and Call now", () => {
@@ -124,7 +147,10 @@ describe("the new-call email", () => {
     const gas = callEmail(call({ problemDescription: "I smell gas in the kitchen" }, { emergency: { emergency: true, severity: "life_safety", score: 1, evidence: ["possible gas leak"], immediateInstruction: "Leave the building and call 911 from outside." } }));
     expect(gas.subject).toBe("Otto: EMERGENCY - gas leak at Maria's");
     expect(gas.html).toMatch(/<span [^>]*background:#b42318[^>]*>Emergency<\/span>/);
-    expect(gas.html).toContain("Safety: Leave the building and call 911 from outside.");
+    // What Otto told the caller, said as that (never an order to the owner), in both parts.
+    expect(gas.html).toContain("Otto told the caller: Leave the building and call 911 from outside.");
+    expect(gas.html).not.toContain("Safety:");
+    expect(gas.text).toContain("\n\nOtto told the caller: Leave the building and call 911 from outside.\n");
     expect(gas.html).toContain("Call now: <a href=\"tel:+19415550142\"");
     // The caller asked for the owner: their words, quoted.
     const asked = callEmail(call({ callerName: "Claire", problemDescription: "", address: null, humanRequested: true }), { sms: ownerCallSms({ call: call({ callerName: "Claire", problemDescription: "", address: null, humanRequested: true }), callerQuote: "May I please speak to the owner?", link: LINK }) });
@@ -158,7 +184,7 @@ describe("the new-call email", () => {
     expect(html).toContain('href="mailto:hello@callotto.co"');
     expect(html).toContain('href="https://callotto.co/privacy"');
     expect(html).toContain('href="https://callotto.co/terms"');
-    expect(html).toContain(`<img src="https://callotto.co${EMAIL_LOGO_PATH}" width="200" height="48" alt="Call Otto"`);
+    expect(html).toContain(`<img src="https://callotto.co${EMAIL_LOGO_PATH}" width="228" height="68" alt="Call Otto"`);
     // A hidden preview line, and a light-only page for clients that honour it.
     expect(html).toMatch(/<div style="display:none;[^"]*">No hot water since this morning/);
     expect(html).toContain('<meta name="color-scheme" content="light only">');
@@ -174,6 +200,70 @@ describe("the new-call email", () => {
     // An email queued before HTML existed is compared as it was queued.
     const old = ownerCallEmail(sms, SETTINGS, answers);
     expect(emailAlertWords(old)).toBe(old);
+  });
+
+  it("the preview line says each thing once, as sentences: no repeated quote, no doubled dots", () => {
+    const preview = (html: string) => /<div style="display:none;[^"]*">([^&<]*)/.exec(html)![1]!.trim();
+    // Asked for the owner: the quote once, in the lead.
+    const askedCall = call({ callerName: "Claire", problemDescription: "", address: null, humanRequested: true });
+    const asked = callEmail(askedCall, { sms: ownerCallSms({ call: askedCall, callerQuote: "May I please speak to the owner about my bill?", link: LINK }) });
+    expect(preview(asked.html!)).toBe("They said: “May I please speak to the owner about my bill?”");
+    // An update: the lead's own stop, then the place.
+    const ended = call({ callerName: "Claire Dunn", problemDescription: "Wants a quote for a new water heater", humanRequested: true });
+    const update = callEmail(ended, { update: true, sms: ownerCallUpdateSms({ call: ended, news: { problem: "Wants a quote for a new water heater", place: "41 Palm Ave, Sarasota", when: null }, toldKind: "owner", link: LINK }) });
+    expect(preview(update.html!)).toBe("Wants a quote for a new water heater. 41 Palm Ave, Sarasota.");
+    // A clipped line keeps its "..." and gets no extra stop.
+    const long = callEmail(call({ problemDescription: "The AC unit in the upstairs bedroom started making a grinding noise last night", address: "12345 North Tamiami Trail, Sarasota, FL 34236" }));
+    expect(preview(long.html!)).toBe("The AC unit in the upstairs bedroom started... 12345 North Tamiami Trail, Sarasota.");
+  });
+
+  it("the heading names the caller once: their number when there's no name, no Caller row under a full name, no Problem row under an update that says it", () => {
+    const nameless = callEmail(call({ callerName: null }));
+    expect(nameless.subject).toBe("Otto: New call");
+    expect(nameless.html).toContain(">New call from (941) 555-0142</h1>");
+    expect(nameless.html).not.toContain(">Callback number</td>");
+    expect(nameless.html).toContain("Call back: <a href=\"tel:+19415550142\"");
+    const named = callEmail(call());
+    expect(named.html).toContain(">New call from Maria Gonzalez</h1>");
+    expect(named.html).not.toContain(">Caller</td>");
+    // The plain part has no heading, so it keeps the full name.
+    expect(named.text).toContain("Caller: Maria Gonzalez");
+    // An urgent heading names only "Maria's": the full name still has its row.
+    const urgent = callEmail(call({ problemDescription: "AC stopped cooling" }, { emergency: { emergency: true, severity: "urgent", score: 0.8, evidence: ["loss of cooling"], immediateInstruction: null } }));
+    expect(urgent.html).toMatch(/>Caller<\/td><td [^>]*>Maria Gonzalez<\/td>/);
+    // An update's lead says the problem: no Problem row repeating it.
+    const ended = call({ callerName: "Claire Dunn", problemDescription: "Wants a quote for a water heater", humanRequested: true });
+    const update = callEmail(ended, { update: true, sms: ownerCallUpdateSms({ call: ended, news: { problem: "Wants a quote for a water heater", place: "41 Palm Ave, Sarasota", when: null }, toldKind: "owner", link: LINK }) });
+    expect(update.html).toContain(">Wants a quote for a water heater.</p>");
+    expect(update.html).not.toContain(">Problem</td>");
+  });
+
+  it("the button is padded in Outlook too (mso-padding-alt on its cell)", () => {
+    expect(callEmail(call()).html).toMatch(/<td align="center" bgcolor="#073f77" style="[^"]*mso-padding-alt:14px 26px[^"]*"><a href="https:\/\/callotto\.co\/c\/xK9pQ2mT1a" style="display:inline-block;padding:14px 26px/);
+  });
+
+  it("call length reads in plain words", () => {
+    expect([callLength(null), callLength(0), callLength(1), callLength(42), callLength(60), callLength(95)]).toEqual([null, null, "1 second", "42 seconds", "1 min", "1 min 35 sec"]);
+  });
+});
+
+describe("the voicemail email", () => {
+  it("names the caller once, quotes the whole message, and says the words are transcribed", () => {
+    const vm = voicemailEmailContent({
+      baseUrl: BASE, shop: "Gulf Air & Heat", timeZone: "America/New_York", link: LINK, transcribed: true, note: "Plan paused: update billing, or dial *73 to stop forwarding",
+      call: { fromNumber: "+19415550142", startedAt: "2026-11-30T19:09:00.000Z", fields: { ...fields, callerName: "Maria Gonzalez" } },
+      transcript: "Hi it's Maria, the AC is out again, call me at 941 555 0142 <thanks>",
+    });
+    expect(vm.html).toContain(">New voicemail from Maria Gonzalez</h1>");
+    expect(vm.html).not.toContain(">Caller</td>");
+    expect(vm.html).toContain("Maria left a voicemail for Gulf Air &amp; Heat at 2:09 PM on Mon, Nov 30.");
+    expect(vm.html).toContain("“Hi it&#39;s Maria, the AC is out again, call me at 941 555 0142 &lt;thanks&gt;”");
+    expect(vm.html).toContain(VOICEMAIL_TRANSCRIPT_NOTE);
+    expect(vm.html).toContain('Call back: <a href="tel:+19415550142"');
+    expect(vm.text.split("\n").slice(0, 4)).toEqual(["Maria left a voicemail for Gulf Air & Heat at 2:09 PM on Mon, Nov 30.", "", "What they said: “Hi it's Maria, the AC is out again, call me at 941 555 0142 <thanks>”", "Their number: (941) 555-0142"]);
+    expect(vm.text).toContain(`See the call: ${LINK}`);
+    expect(vm.text).toContain("Call Otto by Dutchworks LLC: https://callotto.co");
+    expectCleanHtml(vm.html);
   });
 });
 
@@ -328,11 +418,13 @@ describe("the email logo", () => {
   let server: Server | null = null;
   afterEach(async () => { await new Promise<void>((resolve) => server ? server.close(() => resolve()) : resolve()); server = null; });
 
-  it("is a 400x96 PNG served with a year's cache", async () => {
+  it("is a 456x136 PNG badge served with a year's cache", async () => {
     const file = readFileSync(`public${EMAIL_LOGO_PATH}`);
     expect(file.subarray(1, 4).toString("latin1")).toBe("PNG");
-    expect(file.readUInt32BE(16)).toBe(400);
-    expect(file.readUInt32BE(20)).toBe(96);
+    // A rounded yellow badge with its own padding, transparent outside (colour type 6: RGBA), shown at 228x68.
+    expect(file.readUInt32BE(16)).toBe(456);
+    expect(file.readUInt32BE(20)).toBe(136);
+    expect(file[25]).toBe(6);
     const store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz" });

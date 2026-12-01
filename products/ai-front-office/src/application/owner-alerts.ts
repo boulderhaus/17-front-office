@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { OutboxNotification } from "../domain/models.js";
 import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
-import { ownerCallAlertLines, ownerCallEmailContent, ownerCallEmailSubject } from "../domain/owner-email.js";
+import { ownerCallAlertLines, ownerCallEmailContent, ownerCallEmailSubject, type OwnerEmailCall } from "../domain/owner-email.js";
 import { callerFirstName, lineLiveSms, OWNER_SMS_PREFIX } from "../domain/owner-sms.js";
 import type { CallRecord } from "../domain/models.js";
 import { pushBody, type PushMessage } from "../adapters/web-push.js";
@@ -25,7 +25,7 @@ export function ownerCallEmail(smsBody: string, settingsUrl: string, extraAnswer
  */
 export function ownerCallEmailNotification(input: {
   tenantId: string; callId: string; email: string; smsBody: string; settingsUrl: string; high: boolean; keyBase: string; now: string;
-  call: Pick<CallRecord, "fromNumber" | "startedAt" | "fields" | "emergency" | "outcome">;
+  call: OwnerEmailCall;
   shop: string; timeZone: string; baseUrl: string; link: string; update: boolean; when: string | null;
 }): OutboxNotification {
   const content = ownerCallEmailContent({

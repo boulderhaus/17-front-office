@@ -47,6 +47,7 @@ import { claimDailyAllowance } from "../application/daily-allowance.js";
 import { TeamService } from "../application/team-service.js";
 import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
 import { EMAIL_LOGO_PATH } from "../domain/email-layout.js";
+import { voicemailEmailContent } from "../domain/owner-email.js";
 import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import type { Environment } from "../config/environment.js";
@@ -5148,12 +5149,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // One gate per call: whichever callback arrives first decides whether a no-transcript fallback may exist.
     const firstForCall = await dependencies.store.claimWebhook(fallbackBase);
     // No phone number goes in a text: the voicemail is kept as a call, and the text links to its call-back page
-    // (the Call button and what they said).
-    const voicemailText = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<string> => {
+    // (the Call button and what they said). The email has no such limit: the whole message, when it came, and the
+    // caller's number to tap.
+    const voicemailMessage = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<{ sms: string; emailText: string; emailHtml: string }> => {
       // The call keeps the whole message; the text carries the short piece.
       const call = await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: whole });
       const link = await ownerCallLink(dependencies.store, { publicBaseUrl: dependencies.env.PUBLIC_BASE_URL, tenantId, callId: call.id, now: dependencies.clock.now() });
-      return voicemailSms({ callerName: call.fields.callerName, transcript, transcribed, note, link });
+      const email = voicemailEmailContent({ baseUrl: dependencies.env.PUBLIC_BASE_URL, shop: config.businessName, timeZone: config.timezone, call, transcript: whole, transcribed, note, link });
+      return { sms: voicemailSms({ callerName: call.fields.callerName, transcript, transcribed, note, link }), emailText: email.text, emailHtml: email.html };
     };
 
     if (recordingCallback) {
@@ -5162,7 +5165,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Goes out only if the transcript has not arrived (and cancelled it) within a few minutes.
       await queueOwnerMessage(graceContext, {
         tenantId,
-        sms: await voicemailText(null, false),
+        ...await voicemailMessage(null, false),
         emailSubject: `New voicemail for ${config.businessName}`,
         idempotencyBase: fallbackBase,
         sendAfter: new Date(dependencies.clock.now().getTime() + VOICEMAIL_FALLBACK_DELAY_MS),
@@ -5176,7 +5179,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const transcript = transcriptSnippet(form.get("TranscriptionText") ?? "");
     const result = await queueOwnerMessage(graceContext, {
       tenantId,
-      sms: await voicemailText(transcript || null, true, form.get("TranscriptionText")),
+      ...await voicemailMessage(transcript || null, true, form.get("TranscriptionText")),
       emailSubject: `New voicemail for ${config.businessName}`,
       idempotencyBase: `voicemail:${tenantId}:${callSid}`,
     });

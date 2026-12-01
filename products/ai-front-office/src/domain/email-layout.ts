@@ -24,7 +24,11 @@ export const EMAIL_COLORS = {
 export const EMAIL_HELP_ADDRESS = "hello@callotto.co";
 /** The company line, as the site and the texting consent name it. No postal address in email. */
 export const EMAIL_COMPANY_LINE = "Call Otto by Dutchworks LLC";
-/** The email logo (a 400x96 PNG shown at 200x48), served by the app with a long cache. */
+/**
+ * The email logo, served by the app with a long cache: a 456x136 PNG shown at 228x68, the wordmark on its own yellow
+ * badge with rounded corners. On the yellow band it is seamless; in an inbox that darkens the band (Gmail on iOS,
+ * Outlook) it stays a yellow badge with its own padding, never a hard-edged yellow box.
+ */
 export const EMAIL_LOGO_PATH = "/assets/email-logo.png";
 export const EMAIL_AI_NOTE = "Otto is an AI assistant. Check the details with your customer before you go out.";
 
@@ -69,6 +73,8 @@ export type EmailBlock =
   | { type: "list"; items: string[] }
   | { type: "details"; rows: EmailDetailRow[] }
   | { type: "callout"; text: string; tone: "danger" | "info" }
+  /** A small label, then someone's words set off with a rule on the left ("What they said"). */
+  | { type: "quote"; label: string; text: string }
   | { type: "button"; label: string; href: string }
   /** "Or call back: (941) 555-0142", the number a tel: link. */
   | { type: "phone"; label: string; display: string; e164: string }
@@ -80,8 +86,8 @@ export interface EmailFooter {
   reason: string;
   /** Where to change it, when there is a setting for it. */
   settings?: { label: string; href: string } | null;
-  /** The AI note on call emails. */
-  aiNote?: boolean;
+  /** The AI note on call emails: true for the usual one (EMAIL_AI_NOTE), or the words for this email. */
+  aiNote?: boolean | string;
 }
 
 export interface EmailLayoutInput {
@@ -114,10 +120,11 @@ export function renderEmailHtml(input: EmailLayoutInput): string {
   const content = input.blocks.map(renderBlock).join("");
   const badge = input.badge ? renderBadge(input.badge) : "";
   const eyebrow = input.eyebrow?.trim() ? `<p style="margin:0 0 10px;font:600 13px/1.4 ${FONT};letter-spacing:.06em;text-transform:uppercase;color:${EMAIL_COLORS.muted}">${escapeHtml(input.eyebrow.trim())}</p>` : "";
-  const aiNote = input.footer.aiNote
-    ? `<tr><td style="padding:0 28px 22px;background:${EMAIL_COLORS.white};border:1px solid ${EMAIL_COLORS.line};border-top:0;border-radius:0 0 12px 12px"><p style="margin:0;padding-top:16px;border-top:1px solid ${EMAIL_COLORS.line};font:400 13px/1.5 ${FONT};color:${EMAIL_COLORS.muted}">${escapeHtml(EMAIL_AI_NOTE)}</p></td></tr>`
+  const aiText = typeof input.footer.aiNote === "string" ? input.footer.aiNote.trim() : input.footer.aiNote ? EMAIL_AI_NOTE : "";
+  const aiNote = aiText
+    ? `<tr><td style="padding:0 28px 22px;background:${EMAIL_COLORS.white};border:1px solid ${EMAIL_COLORS.line};border-top:0;border-radius:0 0 12px 12px"><p style="margin:0;padding-top:16px;border-top:1px solid ${EMAIL_COLORS.line};font:400 13px/1.5 ${FONT};color:${EMAIL_COLORS.muted}">${escapeHtml(aiText)}</p></td></tr>`
     : "";
-  const cardBottom = input.footer.aiNote ? "border-bottom:0;border-radius:0;padding-bottom:6px" : "border-radius:0 0 12px 12px";
+  const cardBottom = aiText ? "border-bottom:0;border-radius:0;padding-bottom:6px" : "border-radius:0 0 12px 12px";
   const settings = input.footer.settings && safeHref(input.footer.settings.href)
     ? ` <a href="${safeHref(input.footer.settings.href)}" style="color:${EMAIL_COLORS.blue};text-decoration:underline">${escapeHtml(input.footer.settings.label)}</a>.`
     : "";
@@ -135,7 +142,8 @@ export function renderEmailHtml(input: EmailLayoutInput): string {
     + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${EMAIL_COLORS.paper}" style="background:${EMAIL_COLORS.paper}"><tr><td align="center" style="padding:24px 12px 32px">`
     + `<!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td><![endif]-->`
     + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;margin:0 auto">`
-    + `<tr><td bgcolor="${EMAIL_COLORS.yellow}" style="background:${EMAIL_COLORS.yellow};padding:18px 28px;border-radius:12px 12px 0 0"><a href="${home}" style="text-decoration:none;color:${EMAIL_COLORS.ink}"><img src="${logo}" width="200" height="48" alt="Call Otto" style="display:block;width:200px;height:48px;border:0;outline:none;text-decoration:none;color:${EMAIL_COLORS.ink};font:italic 700 26px/48px Georgia,'Times New Roman',serif"></a></td></tr>`
+    // The logo badge carries its own yellow padding, so the band's is smaller: the wordmark sits where it always did.
+    + `<tr><td bgcolor="${EMAIL_COLORS.yellow}" style="background:${EMAIL_COLORS.yellow};padding:8px 14px;border-radius:12px 12px 0 0"><a href="${home}" style="text-decoration:none;color:${EMAIL_COLORS.ink}"><img src="${logo}" width="228" height="68" alt="Call Otto" style="display:block;width:228px;height:68px;border:0;outline:none;text-decoration:none;color:${EMAIL_COLORS.ink};font:italic 700 26px/68px Georgia,'Times New Roman',serif"></a></td></tr>`
     + `<tr><td bgcolor="${EMAIL_COLORS.white}" style="background:${EMAIL_COLORS.white};padding:28px 28px 26px;border:1px solid ${EMAIL_COLORS.line};border-top:0;${cardBottom};font:400 16px/1.55 ${FONT};color:${EMAIL_COLORS.ink}">`
     + `${eyebrow}${badge}<h1 style="margin:0 0 16px;font:700 24px/1.25 ${FONT};color:${EMAIL_COLORS.ink}">${escapeHtml(input.heading)}</h1>${content}</td></tr>`
     + aiNote
@@ -169,10 +177,14 @@ function renderBlock(block: EmailBlock): string {
       const danger = block.tone === "danger";
       return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px"><tr><td style="padding:12px 14px;border-radius:8px;background:${danger ? "#fde8e4" : "#e3eefa"};border-left:4px solid ${danger ? EMAIL_COLORS.redStrong : EMAIL_COLORS.blue};font:500 15px/1.5 ${FONT};color:${danger ? "#7a1a12" : EMAIL_COLORS.ink}">${escapeHtml(block.text)}</td></tr></table>`;
     }
+    case "quote":
+      return `<p style="margin:0 0 6px;font:600 14px/1.45 ${FONT};color:${EMAIL_COLORS.muted}">${escapeHtml(block.label)}</p>`
+        + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px"><tr><td style="padding:2px 0 2px 14px;border-left:3px solid ${EMAIL_COLORS.line};font:400 16px/1.55 ${FONT};color:${EMAIL_COLORS.ink};word-break:break-word">${escapeHtml(block.text).replace(/\n/g, "<br>")}</td></tr></table>`;
     case "button": {
       const href = safeHref(block.href);
       if (!href) return "";
-      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 18px"><tr><td align="center" bgcolor="${EMAIL_COLORS.ink}" style="background:${EMAIL_COLORS.ink};border-radius:8px"><a href="${href}" style="display:inline-block;padding:14px 26px;border-radius:8px;font:700 16px/1.2 ${FONT};color:#ffffff;text-decoration:none">${escapeHtml(block.label)}</a></td></tr></table>`;
+      // Outlook for Windows pads only table cells (mso-padding-alt); every other inbox pads the link, so all of it taps.
+      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 18px"><tr><td align="center" bgcolor="${EMAIL_COLORS.ink}" style="background:${EMAIL_COLORS.ink};border-radius:8px;mso-padding-alt:14px 26px"><a href="${href}" style="display:inline-block;padding:14px 26px;border-radius:8px;font:700 16px/1.2 ${FONT};color:#ffffff;text-decoration:none">${escapeHtml(block.label)}</a></td></tr></table>`;
     }
     case "phone": {
       const href = safeHref(`tel:${block.e164}`);

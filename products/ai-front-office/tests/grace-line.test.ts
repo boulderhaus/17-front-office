@@ -6,13 +6,14 @@ import { GraceLineService, queueOwnerMessage } from "../src/application/grace-li
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
+import { parseEmailBody } from "../src/adapters/resend.js";
 
 const DAY = 24 * 60 * 60_000;
 const LINE = "+15555550188";
 const CALLER = "+15555550123";
 const secret = "whsec_synthetic_abcdefghijklmnopqrstuvwxyz";
 
-async function harness(options: { voicemail?: boolean } = { voicemail: true }) {
+async function harness(options: { voicemail?: boolean; email?: boolean } = { voicemail: true }) {
   let now = new Date("2026-11-21T18:00:00.000Z");
   const clock = { now: () => now };
   const api = { status: "active", tenant: null as string | null };
@@ -52,6 +53,7 @@ async function harness(options: { voicemail?: boolean } = { voicemail: true }) {
     TELNYX_API_KEY: "KEY_synthetic",
     TELNYX_PUBLIC_KEY: (publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64"),
     ...(options.voicemail ? { TELNYX_VOICEMAIL_APP_ID: "texml_voicemail" } : {}),
+    ...(options.email ? { RESEND_API_KEY: "re_synthetic_key", RESEND_FROM_EMAIL: "alerts@example.test" } : {}),
   });
   const store = new InMemoryStore();
   await store.saveConfig(createDemoConfig());
@@ -221,6 +223,40 @@ describe("billing grace line", () => {
       const body = h.outbox("voicemail:")[0]!.body;
       expect(body).toContain(`Otto: New voicemail - Pat\n"It's Pat again, my number is (number)"\n`);
       expect(body).not.toContain("0123");
+    } finally { await h.close(); }
+  });
+
+  it("emails a voicemail with the whole message, when it came, the caller's number to tap and the plan line (texts unchanged)", async () => {
+    const h = await harness({ voicemail: true, email: true });
+    try {
+      await h.setStatus("past_due");
+      // No owner phone can take a text, so the voicemail goes by email.
+      await h.store.saveConfig({ ...(await h.store.getConfig(h.tenantId)), ownerNotificationRefs: [], timezone: "America/New_York" });
+      const texml = await (await h.telnyxPost("/texml/voicemail", { CallSid: "call_synthetic_11", From: CALLER, To: LINE })).text();
+      const words = `Hi, this is <Pat>. Our furnace stopped overnight and the house is cold. Call me at 555 555 0123. ${"Please call back. ".repeat(4)}`;
+      await h.telnyxPost(callbackPath(texml, "transcriptionCallback"), { CallSid: "call_synthetic_11", From: CALLER, TranscriptionText: words });
+      const sent = h.outbox("voicemail:");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.channel).toBe("email");
+      const email = parseEmailBody(sent[0]!.body);
+      expect(email.subject).toBe("New voicemail for Synthetic Heating");
+      // The whole message (a text gets only 88 characters and no number), escaped.
+      expect(email.html).toContain("Hi, this is &lt;Pat&gt;. Our furnace stopped overnight and the house is cold. Call me at 555 555 0123. Please call back.");
+      expect(email.html).not.toContain("<Pat>");
+      expect(email.html).toContain("Someone left a voicemail for Synthetic Heating at 1:00 PM on Sat, Nov 21.");
+      expect(email.html).toContain(">New voicemail from (555) 555-0123</h1>");
+      expect(email.html).toContain(`Call back: <a href="tel:${CALLER}"`);
+      expect(email.html).toMatch(/<a href="https:\/\/front-office\.example\.test\/c\/[0-9A-Za-z]{10}"[^>]*>See the call<\/a>/);
+      expect(email.html).toContain("Plan paused: update billing, or turn off call forwarding");
+      expect(email.text).toContain("What they said: “Hi, this is <Pat>. Our furnace stopped overnight and the house is cold. Call me at 555 555 0123.");
+      expect(email.text).toContain("Their number: (555) 555-0123");
+      expect(email.text).not.toContain("—");
+      // The fallback with no transcript yet says so, and still gives the number.
+      const texml2 = await (await h.telnyxPost("/texml/voicemail", { CallSid: "call_synthetic_12", From: CALLER, To: LINE })).text();
+      await h.telnyxPost(callbackPath(texml2, "recordingStatusCallback"), { CallSid: "call_synthetic_12", From: CALLER, RecordingStatus: "completed" });
+      const fallback = parseEmailBody(h.outbox("voicemail-fallback:")[0]!.body);
+      expect(fallback.html).toContain("We couldn&#39;t transcribe it.");
+      expect(fallback.html).toContain(`href="tel:${CALLER}"`);
     } finally { await h.close(); }
   });
 

@@ -1,4 +1,5 @@
 import type { CallRecord } from "./models.js";
+import { BLIND_CLOSURE_FLAG, callerSpeech } from "./call-transcript.js";
 import { callerFirstName, OWNER_ALERT_RANK, ownerAlertKind, OWNER_SMS_PREFIX } from "./owner-sms.js";
 import {
   EMAIL_AI_NOTE, EMAIL_COMPANY_LINE, EMAIL_HELP_ADDRESS, escapeHtml, renderEmailHtml, safeHref, trimBase,
@@ -8,13 +9,16 @@ import {
 // ---------------------------------------------------------------------------------------------
 // The new-call email
 
+/** What the call email reads from the call: who, when, what they said and how long they stayed on the line. */
+export type OwnerEmailCall = Pick<CallRecord, "fromNumber" | "startedAt" | "fields" | "emergency" | "outcome" | "durationSeconds" | "transcript" | "qualityFlags">;
+
 export interface OwnerCallEmailInput {
   baseUrl: string;
   /** The shop's name (config.businessName). */
   shop: string;
   /** The shop's timezone: when the call came in and the booked time read in it. */
   timeZone: string;
-  call: Pick<CallRecord, "fromNumber" | "startedAt" | "fields" | "emergency" | "outcome">;
+  call: OwnerEmailCall;
   /** The owner text this email goes with (ownerCallSms or ownerCallUpdateSms): its first line is the subject. */
   smsBody: string;
   /** The follow-up after an urgent alert (only what's new), not the first alert. */
@@ -38,6 +42,9 @@ export interface OwnerCallEmailContent {
   alertText: string;
 }
 
+/** The AI note on a missed call, which has no details to check: the call itself is the thing to look at. */
+export const MISSED_CALL_AI_NOTE = "Otto is an AI assistant. See the call before you call back.";
+
 /**
  * The owner text's lines as the email has always carried them: the headline and details, the caller's answers to the
  * shop's own questions before the blank line, then the labelled link.
@@ -58,8 +65,9 @@ type CallEmailKind = "emergency" | "urgent" | "owner" | "booked" | "missed" | "n
 /**
  * The owner's email about a call: what happened and who in the headline, a badge when it's urgent, every detail Otto
  * took (the caller, their number, the problem, the place, the time, the shop's own questions), when the call came in,
- * then "See the call" and the number to call back. The plain-text part keeps the owner text's lines first, exactly
- * as before, then the same facts as plain lines.
+ * then "See the call" and the number to call back. A missed call says how long they stayed on the line and what they
+ * said, never a reason Otto doesn't know. The plain-text part keeps the owner text's lines first, exactly as before,
+ * then the same facts as plain lines.
  */
 export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmailContent {
   const { call } = input;
@@ -82,65 +90,95 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   const when = input.when && !Number.isNaN(Date.parse(input.when)) ? formatWhen(input.when, input.timeZone) : null;
   const problem = oneLine(call.fields.problemDescription ?? "");
   const address = oneLine(call.fields.address ?? "");
-  const missedSentence = kind === "missed"
-    ? `${first ?? "Someone"} called ${shop}${came ? ` at ${came.time} on ${came.day}` : ""} and hung up before Otto could take their details.`
+  const heading = callHeading(kind, headline, first, fullName, phone);
+  const lead = leadLine(kind, headline, smsDetails);
+  const instruction = call.emergency?.emergency && call.emergency.severity === "life_safety" ? oneLine(call.emergency.immediateInstruction ?? "") : "";
+  // What Otto told the caller to do, never an order to the owner.
+  const safetyLine = instruction ? `Otto told the caller: ${instruction}` : null;
+
+  // A missed call: who called when, then only what we know. The call may have dropped (closed blind), the caller may
+  // have said nothing, or said something Otto couldn't use; it never claims they hung up.
+  const missed = kind === "missed";
+  const speech = missed ? clip(oneLine(callerSpeech(call.transcript)), 200) : "";
+  const said = speech ? `“${speech}”` : null;
+  const onTheLine = missed ? callLength(call.durationSeconds) : null;
+  const missedSentence = missed
+    ? `${first ?? "Someone"} called ${shop}${came ? ` at ${came.time} on ${came.day}` : ""}. ${call.qualityFlags.includes(BLIND_CLOSURE_FLAG)
+      ? "The call may have dropped before Otto got their details."
+      : !speech && /^(Otto|AI assistant):/m.test(call.transcript ?? "") ? "They didn't say anything." : "Otto didn't get a reason for the call."}`
     : null;
 
   // What the call learned, each only when known.
   const rows: EmailDetailRow[] = [];
   if (fullName) rows.push({ label: "Caller", value: fullName });
   if (call.fields.companyName?.trim()) rows.push({ label: "Company", value: oneLine(call.fields.companyName) });
-  // A missed call's number is in its headline and its Call back line already.
-  if (phone && kind !== "missed") rows.push({ label: "Callback number", value: prettyNumber(phone), href: `tel:${phone}` });
+  // A missed call's number is in its headline or its Call back line already.
+  if (phone && !missed) rows.push({ label: "Callback number", value: prettyNumber(phone), href: `tel:${phone}` });
   if (problem) rows.push({ label: "Problem", value: problem });
   if (address) rows.push({ label: "Address", value: address });
   if (call.fields.equipmentDetails?.trim()) rows.push({ label: "Equipment", value: oneLine(call.fields.equipmentDetails) });
   if (call.fields.accessNotes?.trim()) rows.push({ label: "Access notes", value: oneLine(call.fields.accessNotes) });
   if (when) rows.push({ label: call.outcome === "booked" ? "Booked for" : "Wants", value: when });
   for (const item of answers) rows.push({ label: oneLine(item.question), value: oneLine(item.answer) });
-  if (came && kind !== "missed") rows.push({ label: "Called", value: `${came.day}, ${came.time}` });
+  if (came && !missed) rows.push({ label: "Called", value: `${came.day}, ${came.time}` });
+  if (onTheLine) rows.push({ label: "On the line", value: onTheLine });
+
+  // The HTML skips a row the heading or the line above already says: the caller's name or number in the heading,
+  // an update's problem in its lead line.
+  const htmlRows = rows.filter((row) => {
+    if ((row.label === "Caller" || row.label === "Callback number") && heading.toLowerCase().includes(row.value.toLowerCase())) return false;
+    if (row.label === "Problem" && kind === "update" && lead && sameWords(lead) === sameWords(row.value)) return false;
+    return true;
+  });
 
   const blocks: EmailBlock[] = [];
-  const instruction = call.emergency?.emergency && call.emergency.severity === "life_safety" ? oneLine(call.emergency.immediateInstruction ?? "") : "";
-  if (instruction) blocks.push({ type: "callout", tone: "danger", text: `Safety: ${instruction}` });
+  if (safetyLine) blocks.push({ type: "callout", tone: "danger", text: safetyLine });
   if (missedSentence) blocks.push({ type: "paragraph", text: missedSentence });
-  const lead = leadLine(kind, headline, smsDetails);
+  if (said) blocks.push({ type: "quote", label: "What they said", text: said });
   if (lead) blocks.push({ type: "paragraph", text: lead });
-  blocks.push({ type: "details", rows });
+  blocks.push({ type: "details", rows: htmlRows });
   blocks.push({ type: "button", label: "See the call", href: input.link });
   if (phone) blocks.push({ type: "phone", label: kind === "emergency" ? "Call now" : "Call back", display: prettyNumber(phone), e164: phone });
 
+  const aiNote = missed ? MISSED_CALL_AI_NOTE : EMAIL_AI_NOTE;
   const footer: EmailFooter = {
     reason: `You're getting this because you own ${shop} on Call Otto.`,
     settings: { label: "Change your call alerts in Settings", href: input.settingsUrl },
-    aiNote: true,
+    aiNote,
   };
+  // The preview line inbox lists show: the missed-call sentence, else the lead and the text's details, each once (the
+  // caller's quote is in the lead when they asked for the owner), as sentences.
+  const previewDetails = smsDetails.filter((line) => !(kind === "owner" && lead && /^".+"$/.test(line)));
   const html = renderEmailHtml({
     baseUrl: input.baseUrl,
     title: subject,
-    preheader: missedSentence ?? ([lead, ...smsDetails.filter((line) => line !== lead)].filter(Boolean).join(". ") || headline),
+    preheader: missedSentence ?? (sentences([lead, ...previewDetails]) || headline),
     eyebrow: shop,
     badge: callBadge(kind),
-    heading: callHeading(kind, headline, first, fullName, phone),
+    heading,
     blocks,
     footer,
   });
 
-  // The plain part: the owner text's lines first (as before), then the facts it had no room for, the AI note, the
-  // Settings line and the footer.
-  const said = new Set([...smsDetails, ...alertLines].map((line) => line.trim().toLowerCase()));
+  // The plain part: the owner text's lines first (as before), then what Otto told the caller, the facts the text had no
+  // room for, the AI note, the Settings line and the footer.
+  const told = new Set([...smsDetails, ...alertLines].map((line) => line.trim().toLowerCase()));
   const extra = rows
-    .filter((row) => row.label === "Caller" || row.label === "Company" || row.label === "Callback number" || row.label === "Called"
-      || row.label === "Equipment" || row.label === "Access notes" || row.label === "Booked for" || row.label === "Wants"
-      || ((row.label === "Problem" || row.label === "Address") && !said.has(row.value.toLowerCase())))
+    .filter((row) => (row.label === "Caller" && row.value !== first) || row.label === "Company" || row.label === "Callback number" || row.label === "Called"
+      || row.label === "Equipment" || row.label === "Access notes" || row.label === "Booked for" || row.label === "Wants" || row.label === "On the line"
+      || ((row.label === "Problem" || row.label === "Address") && !told.has(row.value.toLowerCase())))
     .map((row) => `${row.label}: ${row.value}`);
+  const facts = [
+    ...(safetyLine ? [safetyLine] : []),
+    ...(missedSentence ? [missedSentence, ...(phone ? [`Their number: ${prettyNumber(phone)}`] : [])] : []),
+    ...(said ? [`What they said: ${said}`] : []),
+    ...extra,
+  ];
   const text = [
     ...alertLines,
-    ...(missedSentence || extra.length ? [""] : []),
-    ...(missedSentence ? [missedSentence, ...(phone ? [`Their number: ${prettyNumber(phone)}`] : [])] : []),
-    ...extra,
+    ...(facts.length ? ["", ...facts] : []),
     "",
-    EMAIL_AI_NOTE,
+    aiNote,
     "",
     settingsLine,
     "",
@@ -178,14 +216,16 @@ function callBadge(kind: CallEmailKind): EmailBadge {
 
 function callHeading(kind: CallEmailKind, headline: string, first: string | null, fullName: string | null, phone: string | null): string {
   const after = (prefix: RegExp) => capitalize(headline.replace(prefix, "").trim());
+  // Who called: their name, else their number, else "a caller".
+  const who = fullName ?? (phone ? prettyNumber(phone) : null);
   switch (kind) {
     case "emergency": return after(/^EMERGENCY - /) || "Emergency call";
     case "urgent": return after(/^URGENT - /) || "Urgent call";
     case "owner": return `${first ?? "A caller"} asked to talk to you`;
     case "booked": return first ? `Otto booked a visit with ${first}` : "Otto booked a visit";
-    case "missed": return fullName ? `Missed call from ${fullName}` : phone ? `Missed call from ${prettyNumber(phone)}` : "Missed call";
+    case "missed": return who ? `Missed call from ${who}` : "Missed call";
     case "update": return capitalize(headline.split(" - ")[0]!.trim()) || "Call update";
-    case "new": return `New call from ${fullName ?? "a caller"}`;
+    case "new": return `New call from ${who ?? "a caller"}`;
   }
 }
 
@@ -200,6 +240,111 @@ function leadLine(kind: CallEmailKind, headline: string, smsDetails: string[]): 
     return news ? `${capitalize(news)}.`.replace(/([.!?])\.$/, "$1") : null;
   }
   return null;
+}
+
+/** "42 seconds", "1 min 35 sec": how long the caller stayed on the line; null when unknown. */
+export function callLength(seconds: number | null | undefined): string | null {
+  if (!seconds || !Number.isFinite(seconds) || seconds < 1) return null;
+  const total = Math.round(seconds);
+  if (total < 60) return `${total} second${total === 1 ? "" : "s"}`;
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return rest ? `${minutes} min ${rest} sec` : `${minutes} min`;
+}
+
+/** Parts as sentences: each ends in one stop (a clipped "..." or a closing quote's own stop is kept), no doubled dots. */
+function sentences(parts: ReadonlyArray<string | null>): string {
+  return parts
+    .map((part) => (part ?? "").trim())
+    .filter(Boolean)
+    .map((part) => /(?:[.!?…]|\.\.\.)["”')]?$/.test(part) ? part : `${part}.`)
+    .join(" ");
+}
+
+/** Lower case, letters and digits only: "Wants a quote." and "wants a quote" read the same. */
+function sameWords(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/** At most `max` characters, cut at a word, with "..." when cut. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 3);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, "")}...`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The voicemail email (left while the plan is paused for billing)
+
+export interface VoicemailEmailInput {
+  baseUrl: string;
+  shop: string;
+  timeZone: string;
+  call: Pick<CallRecord, "fromNumber" | "startedAt" | "fields">;
+  /** The whole message as transcribed (null before a transcript arrives). */
+  transcript: string | null;
+  /** False when the transcript never came (the fallback a few minutes after the recording). */
+  transcribed: boolean;
+  /** The "Plan paused" line (pausedVoicemailNote), when there is one. */
+  note: string;
+  /** The call-back page. */
+  link: string;
+}
+
+export const VOICEMAIL_TRANSCRIPT_NOTE = "Voicemails are transcribed automatically, so a few words may be wrong.";
+
+/**
+ * The owner's email about a voicemail: who left it and when, everything they said (the text has room for only a short
+ * piece, and no phone number; an email has neither limit), the plan-paused line, See the call, and their number to tap.
+ */
+export function voicemailEmailContent(input: VoicemailEmailInput): { text: string; html: string } {
+  const { call } = input;
+  const first = callerFirstName(call.fields.callerName);
+  const fullName = first ? oneLine(call.fields.callerName ?? "").slice(0, 80) : null;
+  const phone = callPhone(call);
+  const shop = oneLine(input.shop) || "your shop";
+  const came = whenParts(call.startedAt, input.timeZone);
+  const words = input.transcribed ? clip(oneLine(input.transcript ?? ""), 600) : "";
+  const said = !input.transcribed ? "We couldn't transcribe it." : words ? `“${words}”` : "No words we could make out.";
+  const note = oneLine(input.note);
+  const sentence = `${first ?? "Someone"} left a voicemail for ${shop}${came ? ` at ${came.time} on ${came.day}` : ""}.`;
+  const heading = fullName ? `New voicemail from ${fullName}` : phone ? `New voicemail from ${prettyNumber(phone)}` : "New voicemail";
+  const rows: EmailDetailRow[] = [];
+  if (fullName && fullName !== first) rows.push({ label: "Caller", value: fullName });
+  const blocks: EmailBlock[] = [
+    { type: "paragraph", text: sentence },
+    { type: "quote", label: "What they said", text: said },
+    ...(note ? [{ type: "callout", tone: "info", text: note } as const] : []),
+    { type: "details", rows: rows.filter((row) => !heading.includes(row.value)) },
+    { type: "button", label: "See the call", href: input.link },
+    ...(phone ? [{ type: "phone", label: "Call back", display: prettyNumber(phone), e164: phone } as const] : []),
+  ];
+  const reason = `You're getting this because you own ${shop} on Call Otto.`;
+  const aiNote = words ? VOICEMAIL_TRANSCRIPT_NOTE : "";
+  const html = renderEmailHtml({
+    baseUrl: input.baseUrl,
+    title: `New voicemail for ${shop}`,
+    preheader: sentences([sentence, words ? said : null]),
+    eyebrow: shop,
+    badge: { label: "Voicemail", tone: "info" },
+    heading,
+    blocks,
+    footer: { reason, aiNote },
+  });
+  const text = [
+    sentence,
+    "",
+    `What they said: ${said}`,
+    ...(phone ? [`Their number: ${prettyNumber(phone)}`] : []),
+    ...(note ? ["", note] : []),
+    "",
+    `See the call: ${input.link}`,
+    ...(aiNote ? ["", aiNote] : []),
+    "",
+    ...textFooter(input.baseUrl, reason),
+  ].join("\n");
+  return { text, html };
 }
 
 // ---------------------------------------------------------------------------------------------

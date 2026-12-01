@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { isPaidStatus } from "../domain/billing.js";
-import { formatBrandedEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
 import { TelnyxProvisioner } from "../adapters/telnyx-provisioning.js";
 import { TelnyxVoiceRoutingClient } from "../adapters/telnyx.js";
 import type { Environment } from "../config/environment.js";
@@ -103,6 +103,8 @@ export async function queueOwnerMessage(context: GraceContext, input: {
   sms: string;
   emailSubject: string;
   emailText?: string;
+  /** The email's own HTML part (the voicemail email), else the email text in the Call Otto layout. */
+  emailHtml?: string;
   idempotencyBase: string;
   priority?: OutboxNotification["priority"];
   sendAfter?: Date;
@@ -135,7 +137,10 @@ export async function queueOwnerMessage(context: GraceContext, input: {
   const account = await store.getOwnerAccountByTenant(input.tenantId);
   if (account && env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) {
     const key = `${input.idempotencyBase}:email`;
-    const body = formatBrandedEmailBody("owner_notice", input.emailSubject, input.emailText ?? input.sms, { baseUrl: env.PUBLIC_BASE_URL, shop: config.businessName });
+    const text = input.emailText ?? input.sms;
+    const body = input.emailHtml
+      ? formatEmailBody(input.emailSubject, text, [], { html: input.emailHtml })
+      : formatBrandedEmailBody("owner_notice", input.emailSubject, text, { baseUrl: env.PUBLIC_BASE_URL, shop: config.businessName });
     const queued = await store.enqueueNotification(base("email", `email:${account.email}`, body, key));
     return { channel: "email", queued: queued ? 1 : 0, idempotencyKeys: [key] };
   }

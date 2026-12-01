@@ -14,6 +14,7 @@ import type {
 import { evaluateServiceArea, isInServiceArea, slotWithinBookableHours } from "../domain/config.js";
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { triageEmergency } from "../domain/triage.js";
+import { BLIND_CLOSURE_FLAG, callerSpeech } from "../domain/call-transcript.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
 import { buildCallPlan, nextStepFromFacts, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
@@ -31,11 +32,8 @@ import { emailAlertWords } from "../adapters/resend.js";
 /** Sticky quality flag: a spam mark was refused or undone, so this call always counts and reaches the owner. */
 const SPAM_REFUSED = "spam_refused";
 
-/**
- * The last resort: the call was closed with nothing from the provider (no transcript), and the owner and caller
- * were told so. Anything that arrives later only repairs the record; nobody is alerted or texted twice.
- */
-export const BLIND_CLOSURE_FLAG = "call_ended_without_final_provider_payload";
+// The blind-closure flag and the caller's words live in the domain (the owner's email reads them too).
+export { BLIND_CLOSURE_FLAG, callerSpeech };
 /** The end-of-call callback never arrived, so the record was built from the provider's own conversation history. */
 export const PROVIDER_HISTORY_FLAG = "finalized_from_provider_history";
 /**
@@ -1566,18 +1564,6 @@ function formatSpokenSlots(slots: AvailabilitySlot[], timeZone: string, now: Dat
   return [...groups.values()]
     .map((group) => `${group.label}: ${new Intl.ListFormat("en-US", { style: "long", type: "disjunction" }).format(group.times)} ${group.zone}`)
     .join("; ");
-}
-
-/** Caller lines from a readable transcript ("Caller: …" / "Otto: …", or "AI assistant: …" before the rename), including wrapped continuation lines. */
-export function callerSpeech(transcript: string | null): string {
-  let speaker: "caller" | "assistant" | null = null;
-  const lines: string[] = [];
-  for (const line of (transcript ?? "").split("\n")) {
-    if (line.startsWith("Caller:")) { speaker = "caller"; lines.push(line.slice("Caller:".length).trim()); continue; }
-    if (line.startsWith("Otto:") || line.startsWith("AI assistant:")) { speaker = "assistant"; continue; }
-    if (speaker === "caller") lines.push(line.trim());
-  }
-  return lines.filter(Boolean).join("\n");
 }
 
 /** Idempotency key for a voice-tool write: tool + provider call + a hash of what makes the write unique. */
