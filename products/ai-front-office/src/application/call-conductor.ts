@@ -39,6 +39,18 @@ export interface ConductorMessenger {
   hangUp(callControlId: string, commandId: string): Promise<"sent" | "call_ended" | "rejected">;
 }
 
+/**
+ * A conductor that only listens: notes to the voice are dropped (reported "sent", so nothing retries), the hang-up still
+ * goes. For a speaking model that loses the conversation when the server adds messages to it (OpenAI GPT-Live, Dec 1).
+ */
+export function listenOnlyMessenger(inner: ConductorMessenger): ConductorMessenger {
+  return {
+    addSystemMessage: async () => "sent",
+    addCallerNote: async () => "sent",
+    hangUp: (callControlId, commandId) => inner.hangUp(callControlId, commandId),
+  };
+}
+
 /** The server's own saves and lookups for this call (CallService), so the voice's backend never has to stop for them. */
 export interface ConductorRecorder {
   /** save_intake's own path: idempotent, merges with what is saved. */
