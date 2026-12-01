@@ -31,12 +31,29 @@ export function dialHref(platform: DialPlatform, dialLink: string | null): strin
  * Wrap only between chunks, never inside one.
  */
 export function codeChunks(code: string): string[] {
-  const match = /^(.*?)(\d{3})(\d{3})(\d{4})(\*\*\d{1,2}#|#)?$/.exec(code)
-  if (!match) return [code]
-  const [, prefix, area, exchange, line, suffix] = match
-  const chunks = [prefix!, area!, exchange!, `${line}${suffix === "#" ? "#" : ""}`]
-  if (suffix && suffix !== "#") chunks.push(suffix)
+  const parts = codeParts(code)
+  if (!parts) return [code]
+  const [area, exchange, line] = parts.number
+  const chunks = [parts.before, area, exchange, `${line}${parts.after === "#" ? "#" : ""}`]
+  if (parts.after && parts.after !== "#") chunks.push(parts.after)
   return chunks.filter(Boolean)
+}
+
+/**
+ * The code split around the Otto line's 10 digits, so the screen can label that part "your Otto line" (walk 11-30:
+ * the every-call and ring-first codes read as "two different phone numbers"). null: no number in it (##002#).
+ */
+export function codeParts(code: string): { before: string; number: [string, string, string]; after: string } | null {
+  const match = /^(.*?)(\d{3})(\d{3})(\d{4})(\*\*\d{1,2}#|#)?$/.exec(code)
+  if (!match) return null
+  const [, before, area, exchange, line, after] = match
+  return { before: before!, number: [area!, exchange!, line!], after: after ?? "" }
+}
+
+/** Under the code: both choices dial the same Otto line, only the code around it changes (walk 11-30). */
+export function sameLineLine(ottoNumber: string): string {
+  // The number never breaks across lines ("(555)" / "555-0123" read as two numbers).
+  return `Both choices send calls to your Otto line, ${ottoNumber.replace(/ /g, "\u00a0")}. Only the code around it changes.`
 }
 
 /** The code spelled out for screen readers: "star star zero zero four ...". */
@@ -97,31 +114,38 @@ export function pasteLine(platform: DialPlatform): string {
   return "Open your Phone app’s keypad, paste the code, then Call."
 }
 
-/** The phone in the owner's hand, for advice about the phone's own answering. */
-export type AnswerDevice = "iphone" | "android" | "other"
-
-/**
- * Ring first, and the phone itself (or its voicemail) took our test call: the fix that needs no phone settings, said
- * first, right above the "Switch to Otto answers every call" button.
- */
-export const EVERY_CALL_FIX_LINE = "Easiest fix: let Otto answer every call."
-
 /** Where the iPhone's two answering settings live, kept on one line (no-break spaces) so a "›" never starts a line. */
 export const IPHONE_PHONE_SETTINGS = "Settings\u00a0›\u00a0Apps\u00a0›\u00a0Phone"
 
 /**
- * The phone setting that keeps ring first after such a test, in one line. Always last: under the every-call button
- * (and, for voicemail, after "dial the code again"). Never shown before a test says so. null: nothing to say here
- * (an iPhone that picked up the test gets its two settings as a short list instead).
+ * Before a ring-first test on an iPhone (or a computer, whose owner may carry one), and after a test the iPhone
+ * answered itself: the one line that lets the carrier see an unanswered call (walk 11-30: Live Voicemail, on by
+ * default, answered our test, so it never reached Otto). iOS 26: Settings › Apps › Phone.
  */
-export function keepRingFirstLine(status: "phone_answers" | "voicemail", device: AnswerDevice): string | null {
-  if (status === "voicemail") {
-    if (device === "android") return null
-    return device === "iphone" ? `Still voicemail? Turn Live Voicemail off in ${IPHONE_PHONE_SETTINGS}.` : `Still voicemail? On iPhone, turn Live Voicemail off in ${IPHONE_PHONE_SETTINGS}.`
-  }
-  if (device === "iphone") return null
-  if (device === "android") return "To keep Ring my phone first, turn off call screening in your Phone app’s settings."
-  return `To keep Ring my phone first: on iPhone, ${IPHONE_PHONE_SETTINGS}, Live Voicemail off and Screen Unknown Callers Never. On Android, call screening off.`
+export const IPHONE_RING_FIRST_LINE = `On iPhone, turn off Live Voicemail first: ${IPHONE_PHONE_SETTINGS}\u00a0›\u00a0Live\u00a0Voicemail. Set Screen Unknown Callers to Never.`
+
+/** While the test calls: the phone rings, and the screen says when it's done. */
+export function testCallingLine(everyCall: boolean): string {
+  return everyCall ? "Your phone shouldn’t ring. We’ll tell you when it’s done." : "Your phone will ring. Let it ring. We’ll tell you when it’s done."
+}
+
+/** "0:12": how long the test has been calling. */
+export function elapsedLabel(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1_000))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+}
+
+/** The phone in the owner's hand, for advice about the phone's own answering. */
+export type AnswerDevice = "iphone" | "android" | "other"
+
+/**
+ * Our test call was picked up within seconds by the phone itself (Live Voicemail, call screening) or by voicemail:
+ * say what really happened, then the one fix (walk 11-30: never "Someone picked up the test", and never steer a
+ * failed ring-first test to every call). Test again sits right under it.
+ */
+export function phoneAnsweredLines(device: AnswerDevice): [string, string] {
+  if (device === "iphone") return ["Your iPhone answered the test itself (Live Voicemail or call screening), so the call never reached Otto.", IPHONE_RING_FIRST_LINE]
+  return ["Your phone or voicemail answered the test, so it never reached Otto.", "Turn off call screening, then test again."]
 }
 
 /** What the phone shows once the code goes through, said right before they dial so it never looks like an error. */

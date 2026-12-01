@@ -96,6 +96,8 @@ export interface ApiDashboard {
       update: { clearFirst: string | null; leavingEveryCall: boolean } | null
       /** Forwarding works and the last passed test was for every call. */
       everyCallOn: boolean
+      /** A later test found the last pass no longer holds: today's setup is untested (never "Forwarding works"). */
+      superseded?: boolean
       /** Our own timed test proved every call on: leaving it for ring first clears it first, before any ring-first test. */
       everyCallProven?: boolean
       /** Forwarding works and the last passed test was for today's choice and code, so its ring time is real. */

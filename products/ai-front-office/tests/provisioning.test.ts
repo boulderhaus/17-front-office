@@ -648,9 +648,9 @@ describe("owner one-tap go-live", () => {
           expect((await made.arrives(2, "fast")).status).toBe(200);
           const line = await made.line();
           expect(line.check).toMatchObject({ status: "forwards_all", forwardedAfterSec: 2 });
-          // What clears it is the code that turns every call off (forward-all is what's on), never T-Mobile's
-          // ##004#: that only resets the missed-call rules. Ring first's own off code stays ##004#.
-          expect(line.business).toMatchObject({ update: { clearFirst: "##002#", leavingEveryCall: true }, plan: { off: "##004#", everyCallOff: "##002#", everyCallOffDialLink: "tel:%23%23002%23", retry: "clear" }, lastTest: null, mayForwardAll: true });
+          // What clears it is the code that turns every call off (forward-all is what's on): ##002#, which is ring
+          // first's own off code on every GSM network now (walk 11-30).
+          expect(line.business).toMatchObject({ update: { clearFirst: "##002#", leavingEveryCall: true }, plan: { off: "##002#", everyCallOff: "##002#", everyCallOffDialLink: "tel:%23%23002%23", retry: "clear" }, lastTest: null, mayForwardAll: true });
           // Then they clear it, redial the ring-first code and test again: Otto answers 12 s after our call went out,
           // about 10 s of ringing once call setup is left out.
           made.clock.at = new Date(made.clock.at.getTime() + 60_000);
@@ -669,20 +669,17 @@ describe("owner one-tap go-live", () => {
           return made.line();
         }
 
-        it("T-Mobile family: **61 first, then clear (##002#, since a miss means every call is on), then clear again, then help; a pass starts over and offers the extra codes", async () => {
+        it("T-Mobile family: **004 first (no answer, busy, no signal), then clear ##002#, then **61 instead, then help; **61 keeps the extra codes after a pass", async () => {
           const made = await ringFirstTest("Aerial Communications");
           const first = await made.line();
-          expect(first.business.plan).toMatchObject({ off: "##004#", retry: null });
-          expect(first.business.plan!.on).toMatch(/^\*\*61\*1\d{10}\*\*10#$/);
+          expect(first.business.plan).toMatchObject({ off: "##002#", retry: null, extras: [] });
+          expect(first.business.plan!.on).toMatch(/^\*\*004\*1\d{10}\*\*10#$/);
           await made.arrives(2, "miss-1");
-          // ringFirstTry is unchanged (ring first's own off code is still ##004#), but the clear step the screen shows
-          // for a line that forwards every call is the every-call off code.
-          expect((await made.line()).business.plan).toMatchObject({ off: "##004#", everyCallOff: "##002#", retry: "clear" });
+          expect((await made.line()).business.plan).toMatchObject({ off: "##002#", everyCallOff: "##002#", retry: "clear" });
           expect((await made.line()).business.update).toMatchObject({ clearFirst: "##002#", leavingEveryCall: true });
           const second = await testAgain(made, 2, "miss-2");
           expect(second.check.status).toBe("forwards_all");
-          expect(second.business.plan).toMatchObject({ off: "##002#", retry: "clear_again" });
-          expect(second.business.update).toMatchObject({ clearFirst: "##002#", leavingEveryCall: true });
+          expect(second.business.plan).toMatchObject({ off: "##002#", retry: "instead" });
           expect(second.business.plan!.on).toMatch(/^\*\*61\*/);
           const third = await testAgain(made, 2, "miss-3");
           expect(third.business.plan).toMatchObject({ retry: "help" });
@@ -691,21 +688,48 @@ describe("owner one-tap go-live", () => {
           expect(fourth.business.plan).toMatchObject({ retry: "help" });
           const passed = await testAgain(made, 12, "rang");
           expect(passed.check.status).toBe("passed");
-          expect(passed.business.plan).toMatchObject({ off: "##004#", retry: null });
+          // **61 worked, so it stays, with busy and no signal as the optional extras.
+          expect(passed.business.plan!.on).toMatch(/^\*\*61\*/);
           expect(passed.business.plan!.extras).toHaveLength(2);
           expect(passed.business.plan!.extras![0]).toMatch(/^\*\*67\*1\d{10}#$/);
           expect(passed.business.plan!.extras![1]).toMatch(/^\*\*62\*1\d{10}#$/);
           expect(passed.business.lastTest).toMatchObject({ mode: "ring-first", rangSeconds: 10, timed: true });
         });
 
+        it.each([["T-Mobile USA", true], ["AT&T Mobility", false]] as const)("**004 that went to voicemail on %s: moves to **61 instead only on the T-Mobile family (%s)", async (carrierName, moves) => {
+          {
+            const made = await ringFirstTest(carrierName);
+            expect((await made.line()).check.code).toMatch(/^\*\*004\*/);
+            const clientState = (made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls")).at(-1)!.body as { client_state: string }).client_state;
+            const send = async (event: string, secondsAfter: number, extra: Record<string, unknown> = {}) => {
+              const at = new Date(made.clock.now().getTime() + secondsAfter * 1_000);
+              const body = JSON.stringify({ data: { record_type: "event", event_type: event, id: `evt-${event}-${secondsAfter}`, occurred_at: at.toISOString(), payload: { call_control_id: "v3:check-call", client_state: clientState, ...extra } } });
+              return fetch(`${made.baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(body, made.privateKey, made.clock.now()), body });
+            };
+            // The carrier's voicemail picked up after 25 seconds: the 10-second forward never fired.
+            await send("call.answered", 25);
+            await send("call.hangup", 40, { hangup_cause: "normal_clearing" });
+            const line = await made.line();
+            expect(line.check.status).toBe("voicemail");
+            if (moves) {
+              expect(line.business.plan).toMatchObject({ retry: "instead" });
+              expect(line.business.plan!.on).toMatch(/^\*\*61\*/);
+            } else {
+              expect(line.business.plan).toMatchObject({ retry: null });
+              expect(line.business.plan!.on).toMatch(/^\*\*004\*/);
+            }
+          }
+        }, 20_000);
+
         it("a legacy carrier name saved as unknown before these names were known is placed again; a picked carrier stays", async () => {
           const made = await ringFirstTest("Aerial Communications");
           const tenantId = made.account.tenantId;
           await made.store.saveIntegrationSecret(tenantId, "forwarding", "carrier", JSON.stringify({ name: "Aerial Communications", lineType: "mobile", family: "unknown", chosen: false }));
           const placed = await made.line();
-          expect(placed.business.plan!.on).toMatch(/^\*\*61\*/);
+          expect(placed.business.plan!.on).toMatch(/^\*\*004\*/);
+          expect(placed.business.plan).toMatchObject({ off: "##002#" });
           await made.store.saveIntegrationSecret(tenantId, "forwarding", "carrier", JSON.stringify({ name: "Aerial Communications", lineType: "mobile", family: "verizon", chosen: true }));
-          expect((await made.line()).business.plan!.on).not.toMatch(/^\*\*61\*/);
+          expect((await made.line()).business.plan!.on).toMatch(/^\*71/);
         });
 
         it("AT&T family: **004 first, then clear with ##002#, then Try this code instead (**61), then help; **61 stays once it works", async () => {
@@ -870,7 +894,7 @@ describe("owner one-tap go-live", () => {
       expect(vars.setup_steps).toContain("For Otto answers every call, the code is **21*19415550123#");
       expect(vars.setup_steps).not.toContain("they first turn off Live Voicemail");
       expect(vars.setup_steps).not.toContain("on this iPhone they use the Call Forwarding switch");
-      expect(vars.setup_steps).toContain("Only if a test says their phone picked up the call itself");
+      expect(vars.setup_steps).toContain("Only if a test says their phone answered the call itself");
       expect(vars.setup_steps).toContain("Only if a code fails after they've dialed it, typed by hand: this iPhone has a fallback for every call, its own Call Forwarding switch");
       expect(startBody.assistant.tools.map((tool) => tool.webhook?.name ?? tool.type)).toEqual(["start_forwarding_test", "get_test_result", "email_steps", "get_open_times", "book_time", "hangup"]);
       expect(startBody.assistant.tools[0]!.webhook!.url).toMatch(/\/setup-help\/tools\/start_forwarding_test$/);
@@ -1118,7 +1142,7 @@ describe("owner one-tap go-live", () => {
         expect(await testedFor(made)).toMatchObject({ mode: "every-call", code: "**21*19415550123#" });
         expect((await line(made)).business).toMatchObject({ everyCallProven: false, update: { clearFirst: "##002#", leavingEveryCall: true } });
         const unproven = await helperSteps("evt-help-unproven");
-        expect(unproven).toContain("For Ring my phone first, the code is **61*19415550123**10# (say it as:");
+        expect(unproven).toContain("For Ring my phone first, the code is **004*19415550123**10# (say it as:");
         expect(unproven).toContain("Only if a test then says every call is still forwarded, they dial ##002# (say it as: pound pound 0 0 2 pound) first and press Call, then the ring-first code again.");
         expect(unproven).not.toContain("so they first turn forwarding off");
         expect(unproven).not.toContain("##004# (say it as: pound pound 0 0 4 pound) and press Call");
@@ -1134,7 +1158,7 @@ describe("owner one-tap go-live", () => {
         expect((await line(made)).business).toMatchObject({ everyCallProven: true, update: { clearFirst: "##002#", leavingEveryCall: true } });
         later(made, 60);
         const proven = await helperSteps("evt-help-proven");
-        expect(proven).toContain("For Ring my phone first, every call may still be on, so they first turn forwarding off: dial ##002# (say it as: pound pound 0 0 2 pound) and press Call. Then they dial the ring-first code, **61*19415550123**10#");
+        expect(proven).toContain("For Ring my phone first, every call may still be on, so they first turn forwarding off: dial ##002# (say it as: pound pound 0 0 2 pound) and press Call. Then they dial the ring-first code, **004*19415550123**10#");
         expect(proven).not.toContain("Only if a test then says every call is still forwarded");
       });
 
@@ -1232,6 +1256,75 @@ describe("owner one-tap go-live", () => {
           const answered = JSON.stringify({ data: { record_type: "event", event_type: "call.answered", id: "evt-looped-answer", occurred_at: made.clock.now().toISOString(), payload: { call_control_id: "v3:check-call", client_state: state } } });
           await fetch(`${made.baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(answered, made.privateKey, made.clock.now()), body: answered });
           expect(made.telnyx.calls.some((call) => call.url.endsWith("/actions/ai_assistant_start"))).toBe(false);
+        });
+
+        describe("Call me now goes by the latest evidence, never the saved choice alone (walk 11-30)", () => {
+          /** Every call picked and proven by our own timed test; the owner's only number is the business number. */
+          async function everyCallProven() {
+            const made = await liveShop({ env, carriers: { "+19415550199": { name: "T-Mobile USA", type: "mobile" } } });
+            await made.api("/api/app/line/business-number", { number: "9415550199" });
+            await made.api("/api/app/line/check");
+            await forwarded(made, "proven", 2);
+            expect(await testedFor(made)).toMatchObject({ mode: "every-call", timed: true });
+            return made;
+          }
+          const setupCall = async (made: Awaited<ReturnType<typeof liveShop>>) => JSON.parse(await made.store.getIntegrationSecret(made.account.tenantId, "forwarding", "setup_call") ?? "null") as { outcome?: string; endedAt?: string } | null;
+          /** Our latest test call to the business phone was picked up by the phone itself (Live Voicemail). */
+          async function phoneAnswersTest(made: Awaited<ReturnType<typeof liveShop>>) {
+            later(made, 60);
+            await made.api("/api/app/line/check");
+            const dial = made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls") && !Buffer.from(String((call.body as { client_state?: string }).client_state ?? ""), "base64").toString().startsWith("setup-help:")).at(-1)!;
+            const clientState = (dial.body as { client_state: string }).client_state;
+            for (const [event, after, extra] of [["call.answered", 2, {}], ["call.machine.premium.detection.ended", 4, { result: "human_residence" }], ["call.hangup", 14, { hangup_cause: "normal_clearing" }]] as const) {
+              const at = new Date(made.clock.now().getTime() + after * 1_000);
+              const body = JSON.stringify({ data: { record_type: "event", event_type: event, id: `evt-${event}-${made.clock.now().getTime()}`, occurred_at: at.toISOString(), payload: { call_control_id: "v3:check-call", client_state: clientState, ...extra } } });
+              await fetch(`${made.baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(body, made.privateKey, made.clock.now()), body });
+            }
+            later(made, 20);
+          }
+
+          it("every call proven and still the latest: refused with the looped words, no call placed", async () => {
+            const made = await everyCallProven();
+            expect((await made.api("/api/app/line/help", { device: "iphone" })).status).toBe(200);
+            expect(helpDials(made)).toHaveLength(0);
+            expect(await setupCall(made)).toMatchObject({ outcome: "looped" });
+            // Ring first picked, nothing dialed since: that pass is still the latest evidence.
+            expect((await made.api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+            later(made, 120);
+            await made.api("/api/app/line/help", { device: "iphone" });
+            expect(helpDials(made)).toHaveLength(0);
+          });
+
+          it("ring first picked and the clear or ring-first code dialed since (the app says so): the call is placed", async () => {
+            const made = await everyCallProven();
+            expect((await made.api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+            expect((await made.api("/api/app/line/help", { device: "iphone", dialed: "away" })).status).toBe(200);
+            expect(helpDials(made).map((call) => (call.body as { to: string }).to)).toEqual(["+19415550199"]);
+          });
+
+          it("a later ring-first test rang the phone (it answered itself): every call isn't on, so the call is placed", async () => {
+            const made = await everyCallProven();
+            expect((await made.api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+            await phoneAnswersTest(made);
+            const status = (await line(made)) as unknown as { check: { status: string }; business: { everyCallOn: boolean; superseded: boolean; update: { clearFirst: string | null; leavingEveryCall: boolean } | null } };
+            expect(status.check.status).toBe("you_answered");
+            // The old every-call pass no longer counts anywhere: nothing to clear first, no "every call" anywhere.
+            expect(status.business).toMatchObject({ everyCallOn: false, superseded: true, update: { clearFirst: null, leavingEveryCall: false } });
+            expect((await made.api("/api/app/line/help", { device: "iphone" })).status).toBe(200);
+            expect(helpDials(made)).toHaveLength(1);
+          });
+
+          it("every call picked again after that test, nothing dialed since: refused again", async () => {
+            const made = await everyCallProven();
+            expect((await made.api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+            await phoneAnswersTest(made);
+            expect((await made.api("/api/app/line/mode", { mode: "always" })).status).toBe(200);
+            await made.api("/api/app/line/help", { device: "iphone" });
+            expect(helpDials(made)).toHaveLength(0);
+            expect(await setupCall(made)).toMatchObject({ outcome: "looped" });
+            // And the old green is gone: today's every call is untested since that test rang the phone.
+            expect(((await line(made)) as unknown as { business: { everyCallOn: boolean; superseded: boolean; lastTest: unknown } }).business).toMatchObject({ everyCallOn: false, superseded: true, lastTest: null });
+          });
         });
 
         it("a test the owner starts while talking to the helper reaches Otto (busy phone): that's the test, the helper stays up", async () => {

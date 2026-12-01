@@ -10,7 +10,7 @@ import { createDemoConfig } from "../src/domain/config.js";
 import { carrierFamily, everyCallProven, forwardingChoice, forwardingOffInstruction, forwardingPlan, forwardsBackToOtto, isForwardAllCode, mayForwardAll, parseTestedFor, RING_CHOICES, ringChoicesWith, ringSeconds, type TestedFor } from "../src/domain/forwarding.js";
 import { forwardingCheckStatus, forwardingUpdate } from "../src/http/owner-api-model.js";
 import { NotificationHeldError } from "../src/ports.js";
-import { afterDialLine, CODE_FAILED_LINK as WEB_CODE_FAILED_LINK, codeChunks, copyText, dialHref, dialPlatform, EVERY_CALL_FIX_LINE, forwardingClear as webForwardingClear, forwardingSteps as webForwardingSteps, IPHONE_PHONE_SETTINGS, keepRingFirstLine, pasteLine, RING_CHOICES as WEB_RING_CHOICES, ringChoicesWith as webRingChoicesWith, ringSeconds as webRingSeconds, spokenCode, VERIZON_RING_LINE } from "../web/src/lib/dial.js";
+import { afterDialLine, CODE_FAILED_LINK as WEB_CODE_FAILED_LINK, codeChunks, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, forwardingClear as webForwardingClear, forwardingSteps as webForwardingSteps, IPHONE_PHONE_SETTINGS, IPHONE_RING_FIRST_LINE, pasteLine, phoneAnsweredLines, sameLineLine, testCallingLine, RING_CHOICES as WEB_RING_CHOICES, ringChoicesWith as webRingChoicesWith, ringSeconds as webRingSeconds, spokenCode, VERIZON_RING_LINE } from "../web/src/lib/dial.js";
 import { BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, forwardingClear, forwardingSteps, forwardToDigits, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_INSTEAD_LINE, type SetupDevice } from "../src/domain/forwarding-steps.js";
 import { pauseHint } from "../web/src/lib/pause-hint.js";
 import { loginReturningHere } from "../web/src/lib/login-next.js";
@@ -259,12 +259,11 @@ describe("the AI setup helper's script", () => {
     expect(text.slice(fallback)).toContain("open Settings, then Apps, then Phone. Tap Call Forwarding and turn it on. Tap Forward To and enter Otto's number, 9 4 1 5 5 5 0 1 2 3.");
     expect(text.slice(fallback)).toContain("Turning the same switch off turns every call off.");
     expect(text).toContain("With every call, their phone won't ring, and they'll see a green check in a few seconds.");
-    expect(text).toContain("With ring first, their phone rings and they don't answer or decline it");
-    expect(text).toContain("let it ring (about 15 seconds)");
+    expect(text).toContain("With ring first, their phone rings and they let it ring (about 15 seconds)");
     expect(text).toContain("Call Forwarding Link Blocked");
     expect(text).toContain("tap Copy code & open Phone on their screen (if the Phone app doesn't open, they open Phone, then Keypad)");
-    expect(text).toContain("Never start with phone settings, and never ask for a settings change because they picked Ring my phone first: forwarding is the code (or the phone company's website) written above.");
-    expect(text).toContain("Only two things bring phone settings up: a test says their phone picked up our test call by itself (offer Otto answers every call first, the phone's settings second), or a code they dialed failed (then the iPhone switch, only if it's written above).");
+    expect(text).toContain("Never start with phone settings: forwarding is the code (or the phone company's website) written above.");
+    expect(text).toContain("Only three things bring phone settings up: right before a ring-first test on an iPhone (the one Live Voicemail line in the steps), a test says their phone answered our test call by itself (its own answering off, then test again; never push every call as the fix), or a code they dialed failed (then the iPhone switch, only if it's written above).");
     expect(text).not.toContain("unless they pick Ring my phone first on an iPhone");
     expect(text).toContain("To turn forwarding off later, they dial ##002# (say it as: pound pound 0 0 2 pound) on the business phone. With every call");
     expect(text).toContain("With every call, they do that before they ever pause Call Otto");
@@ -287,23 +286,19 @@ describe("the AI setup helper's script", () => {
     expect(setupInstructions({ ...base, family: "verizon", code: "*729415550123", offCode: "*73", everyCallCode: "*729415550123", ringFirstCode: "*719415550123", device: "iphone" })).not.toContain("Call Forwarding switch");
     expect(setupInstructions({ ...base, device: "other" })).not.toContain("Call Forwarding switch");
   });
-  it("a phone that answered the test itself: switch to every call, or turn off its own answering", () => {
+  it("a phone that answered the test itself: its own answering off, then test again; never pushed to every call (walk 11-30)", () => {
     const text = setupInstructions({ ...base, code: "**004*19415550123**15#", forwardsAll: false, ringSeconds: 15, device: "iphone", phoneAnswersTest: true });
-    expect(text).toContain("Their last test: their phone picked up our test call by itself.");
+    expect(text).toContain("Their last test: their phone answered our test call by itself.");
     expect(text).toContain("Picked on their screen now: Ring my phone first.");
-    // Every call first, and it's one new code on every phone. The phone's settings come second, only to keep ring first.
-    const offer = text.indexOf("Offer the fix with no phone settings first: switch to Otto answers every call (tap it on the screen, then dial the new code, **21*19415550123#");
-    const keep = text.indexOf("Only if they want to keep ring first, they turn off the phone's own answering, then test again.");
-    expect(offer).toBeGreaterThan(0);
-    expect(keep).toBeGreaterThan(offer);
-    expect(text.indexOf("Live Voicemail in Settings, then Apps, then Phone, and Screen Unknown Callers set to Never")).toBeGreaterThan(keep);
-    expect(setupInstructions({ ...base, code: "**004*19415550123**15#", forwardsAll: false, ringSeconds: 15, device: "android", phoneAnswersTest: true })).toContain("switch to Otto answers every call (tap it on the screen, then dial the new code, **21*19415550123#");
+    expect(text).toContain("Never call it someone picking up, and don't push every call as the fix.");
+    expect(text).toContain("The fix: on iPhone, turn off Live Voicemail (Settings, then Apps, then Phone, then Live Voicemail) and set Screen Unknown Callers to Never. On Android, turn off call screening in the Phone app's settings. Then test again.");
+    expect(text).not.toContain("switch to Otto answers every call");
     expect(text).toContain("Right now their phone rings first.");
     // No test said so: the same step is there for a test run on this call, but it never starts with it, and it only
     // applies once a test says the phone picked up.
     const quiet = setupInstructions({ ...base, code: "**004*19415550123**15#", forwardsAll: false, ringSeconds: 15, device: "iphone" });
-    expect(quiet).not.toContain("Their last test: their phone picked up our test call by itself.");
-    expect(quiet).toContain("Only if a test says their phone picked up the call itself (their last test, or one you run on this call)");
+    expect(quiet).not.toContain("Their last test: their phone answered our test call by itself.");
+    expect(quiet).toContain("Only if a test says their phone answered the call itself (their last test, or one you run on this call)");
   });
   it("leaving an every call a test proved on: the off code first, then the ring-first code, since forward-all wins otherwise", () => {
     const leaving = setupInstructions({ ...base, code: "**004*19415550123**15#", forwardsAll: false, ringSeconds: 15, device: "android", everyCallOn: true, everyCallProven: true });
@@ -369,6 +364,21 @@ describe("dialing a code on this device", () => {
     expect(codeChunks("*719415550123")).toEqual(["*71", "941", "555", "0123"]);
     expect(codeChunks("**21*19415550123#")).toEqual(["**21*1", "941", "555", "0123#"]);
     expect(spokenCode("*71#")).toBe("star 7 1 pound");
+  });
+  it("labels the Otto line inside every code, so two choices never read as two phone numbers (walk 11-30)", () => {
+    expect(codeParts("**004*19415550123**15#")).toEqual({ before: "**004*1", number: ["941", "555", "0123"], after: "**15#" });
+    expect(codeParts("**21*19415550123#")).toEqual({ before: "**21*1", number: ["941", "555", "0123"], after: "#" });
+    expect(codeParts("*719415550123")).toEqual({ before: "*71", number: ["941", "555", "0123"], after: "" });
+    // A clear code has no number: nothing to label.
+    expect(codeParts("##002#")).toBeNull();
+    expect(codeParts("*73")).toBeNull();
+    // The every-call and ring-first codes carry the very same Otto line.
+    expect(codeParts(forwardingPlan("gsm", "+19415550123", "always").on!)!.number).toEqual(codeParts(forwardingPlan("gsm", "+19415550123", "overflow", 2).on!)!.number);
+    expect(sameLineLine("(941) 555-0123")).toBe("Both choices send calls to your Otto line, (941)\u00a0555-0123. Only the code around it changes.");
+    const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
+    const dial = card.slice(card.indexOf("function DialCode"), card.indexOf("const HANDOFF_REFRESH_MS"));
+    expect(dial).toContain(">your Otto line</span>");
+    expect(dial).toContain("{parts && ottoNumber && <p className=\"text-sm text-muted-foreground\">{sameLineLine(ottoNumber)}</p>}");
   });
   it("offers the same ring choices as the server, and says Verizon's 30 seconds can't be shortened", () => {
     expect(WEB_RING_CHOICES).toEqual(RING_CHOICES);
@@ -530,8 +540,8 @@ describe("the code by default, the iPhone switch only behind a link (forwardingS
   });
 
   it("the plan names the code that turns every call off, whatever today's choice", () => {
-    // T-Mobile family ring first clears missed-call rules with ##004#; forward-all (a code or the switch) needs ##002#.
-    expect(forwardingPlan("gsm", "+19415550123", "overflow", 2, { carrierName: "T-Mobile USA" })).toMatchObject({ off: "##004#", everyCallOff: "##002#" });
+    // Every GSM ring first clears with ##002#, which turns forward-all off too (walk 11-30: one code everywhere).
+    expect(forwardingPlan("gsm", "+19415550123", "overflow", 2, { carrierName: "T-Mobile USA" })).toMatchObject({ off: "##002#", everyCallOff: "##002#" });
     expect(forwardingPlan("gsm", "+19415550123", "overflow", 2, { carrierName: "AT&T Mobility" })).toMatchObject({ off: "##002#", everyCallOff: "##002#" });
     expect(forwardingPlan("gsm", "+19415550123", "always")).toMatchObject({ off: "##002#", everyCallOff: "##002#" });
     expect(forwardingPlan("verizon", "+19415550123", "overflow")).toMatchObject({ off: "*73", everyCallOff: "*73" });
@@ -539,26 +549,21 @@ describe("the code by default, the iPhone switch only behind a link (forwardingS
   });
 
   it("one clear code everywhere (forwardingClear): leaving every call, the code that turns every call off", () => {
+    // Every GSM network (T-Mobile included, walk 11-30), and Verizon: one off code, so it's the same in every case.
     const tmobile = forwardingPlan("gsm", "+19415550123", "overflow", 2, { carrierName: "T-Mobile USA", misses: 1 });
-    expect(tmobile).toMatchObject({ off: "##004#", everyCallOff: "##002#", everyCallOffDialLink: "tel:%23%23002%23", retry: "clear" });
-    // Before any ring-first test (a test proved every call on): ##002#.
-    expect(forwardingClear({ neverRang: false, leavingEveryCall: true, plan: tmobile })).toEqual({ code: "##002#", dialLink: "tel:%23%23002%23" });
-    // A ring-first test found every call still forwarded, and the owner is leaving every call (a code or the iPhone's
-    // switch set forward-all): ##002# again, never T-Mobile's ##004#, which only resets the missed-call rules.
-    expect(forwardingClear({ neverRang: true, leavingEveryCall: true, plan: tmobile })).toEqual({ code: "##002#", dialLink: "tel:%23%23002%23" });
-    // Not leaving every call: ring first's own clear code for this try, as before.
-    expect(forwardingClear({ neverRang: true, leavingEveryCall: false, plan: tmobile })).toEqual({ code: "##004#", dialLink: "tel:%23%23004%23" });
-    // Clearing again is ##002# either way (ringFirstTry's second clear).
-    const again = forwardingPlan("gsm", "+19415550123", "overflow", 2, { carrierName: "T-Mobile USA", misses: 2 });
-    expect(again).toMatchObject({ off: "##002#", retry: "clear_again" });
-    for (const leavingEveryCall of [true, false]) expect(forwardingClear({ neverRang: true, leavingEveryCall, plan: again })).toEqual({ code: "##002#", dialLink: "tel:%23%23002%23" });
-    // AT&T family and Verizon: one off code, so nothing changes.
+    expect(tmobile).toMatchObject({ off: "##002#", everyCallOff: "##002#", everyCallOffDialLink: "tel:%23%23002%23", retry: "clear" });
     const att = forwardingPlan("gsm", "+19415550123", "overflow", 2, { carrierName: "AT&T Mobility", misses: 1 });
     const verizon = forwardingPlan("verizon", "+19415550123", "overflow");
     for (const neverRang of [true, false]) for (const leavingEveryCall of [true, false]) {
+      expect(forwardingClear({ neverRang, leavingEveryCall, plan: tmobile })).toEqual({ code: "##002#", dialLink: "tel:%23%23002%23" });
       expect(forwardingClear({ neverRang, leavingEveryCall, plan: att })).toEqual({ code: "##002#", dialLink: "tel:%23%23002%23" });
       expect(forwardingClear({ neverRang, leavingEveryCall, plan: verizon })).toEqual({ code: "*73", dialLink: "tel:%2A73" });
     }
+    // A plan whose ring-first clear differs from the every-call one (an older server's T-Mobile ##004#): leaving
+    // every call or after a test that never rang, the code that turns every call off; otherwise its own clear code.
+    const older = { off: "##004#", offDialLink: "tel:%23%23004%23", everyCallOff: "##002#", everyCallOffDialLink: "tel:%23%23002%23" };
+    expect(forwardingClear({ neverRang: false, leavingEveryCall: true, plan: older })).toEqual({ code: "##002#", dialLink: "tel:%23%23002%23" });
+    expect(forwardingClear({ neverRang: true, leavingEveryCall: true, plan: older })).toEqual({ code: "##002#", dialLink: "tel:%23%23002%23" });
     // Office lines have no code; no plan, nothing.
     expect(forwardingClear({ neverRang: true, leavingEveryCall: true, plan: forwardingPlan("office", "+19415550123", "overflow") })).toBeNull();
     expect(forwardingClear({ neverRang: true, leavingEveryCall: true, plan: null })).toBeNull();
@@ -580,45 +585,47 @@ describe("the code by default, the iPhone switch only behind a link (forwardingS
   });
 });
 
-describe("after a test the phone took itself: every call first, the phone's settings last", () => {
-  it("leads with the fix that needs no phone settings", () => {
-    expect(EVERY_CALL_FIX_LINE).toBe("Easiest fix: let Otto answer every call.");
-    expect(EVERY_CALL_FIX_LINE).not.toMatch(/Settings|Live Voicemail|Screen Unknown/);
+describe("after a test the phone took itself (walk 11-30): what happened, then the one fix", () => {
+  it("never 'Someone picked up the test': the iPhone answered it itself, then the Live Voicemail line", () => {
+    expect(phoneAnsweredLines("iphone")).toEqual(["Your iPhone answered the test itself (Live Voicemail or call screening), so the call never reached Otto.", IPHONE_RING_FIRST_LINE]);
+    expect(phoneAnsweredLines("android")).toEqual(["Your phone or voicemail answered the test, so it never reached Otto.", "Turn off call screening, then test again."]);
+    expect(phoneAnsweredLines("other")).toEqual(phoneAnsweredLines("android"));
+    for (const device of ["iphone", "android", "other"] as const) expect(phoneAnsweredLines(device).join(" ")).not.toMatch(/Someone picked up|every call/i);
   });
 
-  it("the phone picked up the test: an iPhone gets its two settings as a list, others one line to keep ring first", () => {
-    expect(keepRingFirstLine("phone_answers", "iphone")).toBeNull();
-    expect(keepRingFirstLine("phone_answers", "android")).toBe("To keep Ring my phone first, turn off call screening in your Phone app’s settings.");
-    expect(keepRingFirstLine("phone_answers", "other")).toBe(`To keep Ring my phone first: on iPhone, ${IPHONE_PHONE_SETTINGS}, Live Voicemail off and Screen Unknown Callers Never. On Android, call screening off.`);
-  });
-
-  it("voicemail answered: Live Voicemail is the last thing said, and never on Android", () => {
+  it("the one iPhone line before a ring-first test: Live Voicemail off, Screen Unknown Callers Never, on one path", () => {
+    expect(IPHONE_RING_FIRST_LINE.replace(/\u00a0/g, " ")).toBe("On iPhone, turn off Live Voicemail first: Settings › Apps › Phone › Live Voicemail. Set Screen Unknown Callers to Never.");
     // The path stays on one line (no-break spaces), so a "›" never starts a line on a phone.
     expect(IPHONE_PHONE_SETTINGS.replace(/\u00a0/g, " ")).toBe("Settings › Apps › Phone");
     expect(IPHONE_PHONE_SETTINGS).not.toContain(" ");
-    expect(keepRingFirstLine("voicemail", "iphone")).toBe(`Still voicemail? Turn Live Voicemail off in ${IPHONE_PHONE_SETTINGS}.`);
-    expect(keepRingFirstLine("voicemail", "other")).toBe(`Still voicemail? On iPhone, turn Live Voicemail off in ${IPHONE_PHONE_SETTINGS}.`);
-    expect(keepRingFirstLine("voicemail", "android")).toBeNull();
   });
 
-  it("the card shows those settings only under the every-call button of a failed test, never in step 1", () => {
+  it("while the test calls: let it ring, we'll say when it's done, and a running timer", () => {
+    expect(testCallingLine(false)).toBe("Your phone will ring. Let it ring. We’ll tell you when it’s done.");
+    expect(testCallingLine(true)).toBe("Your phone shouldn’t ring. We’ll tell you when it’s done.");
+    expect(elapsedLabel(0)).toBe("0:00");
+    expect(elapsedLabel(12_400)).toBe("0:12");
+    expect(elapsedLabel(75_000)).toBe("1:15");
+    expect(elapsedLabel(-3_000)).toBe("0:00");
+  });
+
+  it("the card: the iPhone line sits before the test (never in the dial step), and a failed ring first is never steered to every call", () => {
     const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
     const stepOne = card.slice(card.indexOf('<Step icon={PhoneIncoming}'), card.indexOf('<Step icon={Hash}'));
     expect(stepOne).toContain("<ModeChoice");
-    expect(stepOne).not.toMatch(/IphoneSettings|KeepRingFirst|Settings|Live Voicemail/);
-    // One place renders the two-settings box: KeepRingFirst, after a phone_answers test.
-    expect(card.match(/<IphoneSettings \/>/g)).toHaveLength(1);
-    expect(card).toContain('if (status === "phone_answers" && isIphone) return <IphoneSettings />');
-    expect(card.match(/<KeepRingFirst /g)).toHaveLength(1);
+    expect(stepOne).not.toMatch(/Settings|Live Voicemail|IPHONE_RING_FIRST_LINE/);
+    const stepTwo = card.slice(card.indexOf('<Step icon={Hash}'), card.indexOf('<Step icon={PhoneCall}'));
+    expect(stepTwo).not.toContain("IPHONE_RING_FIRST_LINE");
     const stepThree = card.slice(card.indexOf('<Step icon={PhoneCall}'), card.indexOf("</ol>"));
-    const button = stepThree.indexOf("Switch to Otto answers every call");
-    const keep = stepThree.indexOf('{fixOffer && (status === "phone_answers" || status === "voicemail") && <KeepRingFirst status={status} />}');
-    expect(stepThree.indexOf("<CheckResult")).toBeLessThan(button);
-    expect(keep).toBeGreaterThan(button);
-    // The result itself: every call first for a phone that picked up; the code again first for voicemail.
+    expect(stepThree.indexOf("{iphoneLineFirst && <p")).toBeGreaterThan(stepThree.indexOf("<CheckResult"));
+    expect(stepThree.indexOf("{iphoneLineFirst && <p")).toBeLessThan(stepThree.indexOf("<Button ref={testRef}"));
+    expect(card).toContain('const iphoneLineFirst = Boolean(plan?.on) && !plan?.forwardsAll && (isIphone || platform === "desktop") && !resultSaysIphoneLine');
+    expect(stepThree).toContain("Calling your phone… <TestTimer startedAt={line.check.startedAt} now={dashboard.now} />");
+    expect(stepThree).toContain("{testCallingLine(plan.forwardsAll)}");
+    expect(card).not.toMatch(/Switch to Otto answers every call|EVERY_CALL_FIX_LINE|KeepRingFirst|IphoneSettings|Someone picked up/);
     const result = card.slice(card.indexOf("function CheckResult"), card.indexOf("function redial"));
-    expect(result).toContain('? ["Your phone picked up the test itself.", everyCallOffer ? EVERY_CALL_FIX_LINE : settingsFix()]');
-    expect(result).toContain('? ["Your voicemail answered the test.", redial(plan.family), ...(isAndroid || everyCallOffer ? [] : ["iPhone: turn Live Voicemail off (Settings › Apps › Phone)."])]');
+    expect(result).toContain('const phoneAnswered = status === "phone_answers" || status === "you_answered"');
+    expect(result).toContain('? phoneAnsweredLines(isIphone ? "iphone" : isAndroid ? "android" : "other")');
   });
 
   it("the card's step 2 is the code by default; the switch shows only after the quiet link, and every new code starts on the code", () => {

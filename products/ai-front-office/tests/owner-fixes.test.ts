@@ -257,7 +257,7 @@ describe("owner app fixes (walk 70039f169)", () => {
     // What a timed ring-first test that reached Otto with no ring leaves behind: one miss, and every call on record.
     // Forward-all is on (dialed **21 or the iPhone's switch, never proven by a passed every-call test).
     await store.saveIntegrationSecret(account.tenantId, "forwarding", "ring_first_misses", "1");
-    await store.saveIntegrationSecret(account.tenantId, "forwarding", "check", JSON.stringify({ startedAt: now.toISOString(), method: "auto", choice: "ring-first", code: "**61*13125550152**10#", forwardedAfterMs: 2_000, atOnce: true }));
+    await store.saveIntegrationSecret(account.tenantId, "forwarding", "check", JSON.stringify({ startedAt: now.toISOString(), method: "auto", choice: "ring-first", code: "**004*13125550152**10#", forwardedAfterMs: 2_000, atOnce: true }));
     await store.saveIntegrationSecret(account.tenantId, "forwarding", "confirmed_at", now.toISOString());
     await store.saveIntegrationSecret(account.tenantId, "forwarding", "tested_for", JSON.stringify({ mode: "every-call", code: null, at: now.toISOString() }));
     const { url } = await (await post("/api/app/line/handoff")).json() as { url: string };
@@ -275,25 +275,25 @@ describe("owner app fixes (walk 70039f169)", () => {
     expect(clear.match(/class="code"/g)).toHaveLength(1);
     expect(clearCode!.slice(clearCode!.indexOf("<main>"))).not.toMatch(/Settings|Call Forwarding/);
     expect(clearSwitch).toContain("Open Settings › Apps › Phone. Tap Call Forwarding and turn it off.");
-    // Then the ring-first code, alone.
+    // Then the ring-first code, alone: one code for no answer, busy and no signal (walk 11-30).
     const ringCode = await (await fetch(`${baseUrl}${path}?step=code`, iphone)).text();
-    expect(ringCode).toMatch(/<div class="code">\*\*61\*13125550152\*\*10#<\/div>/);
+    expect(ringCode).toMatch(/<div class="code">\*\*004\*13125550152\*\*10#<\/div>/);
     expect(ringCode).not.toContain("##002#");
     // Android gets the same code, and its Tap to dial link dials it.
     const droid = await (await fetch(`${baseUrl}${path}`, android)).text();
     expect(droid).toContain('<div class="code">##002#</div>');
     expect(droid).toContain('href="tel:%23%23002%23"');
     expect(droid).not.toContain("##004#");
-    // The owner app's data names the same code, and keeps ring first's own off code for "How to turn forwarding off".
+    // The owner app's data names the same code, which is also ring first's own off code now.
     const line = (await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { line: { check: { status: string }; business: unknown } }).line;
     expect(line.check.status).toBe("forwards_all");
-    expect(line.business).toMatchObject({ update: { clearFirst: "##002#", leavingEveryCall: true }, plan: { off: "##004#", everyCallOff: "##002#", retry: "clear" } });
-    // Missed again: clearing again is still ##002# (the all-forwarding code), with no switch behind a link.
+    expect(line.business).toMatchObject({ update: { clearFirst: "##002#", leavingEveryCall: true }, plan: { off: "##002#", everyCallOff: "##002#", retry: "clear" } });
+    // Missed again: the other code, **61, with nothing to clear first.
     await store.saveIntegrationSecret(account.tenantId, "forwarding", "ring_first_misses", "2");
     const again = await (await fetch(`${baseUrl}${path}`, iphone)).text();
-    expect(again).toContain("Your phone still never rang. Dial this first to clear all forwarding.");
-    expect(again).toContain('<div class="code">##002#</div>');
-    expect(again).not.toContain("<details");
+    expect(again).toContain("That code didn’t work on this phone. Try this code instead.");
+    expect(again).toMatch(/<div class="code">\*\*61\*13125550152\*\*10#<\/div>/);
+    expect(again).not.toContain("##002#");
   });
 
   it("an iPhone leaving an every call that a test proved clears it first by code, before any ring-first test", async () => {
@@ -346,7 +346,7 @@ describe("owner app fixes (walk 70039f169)", () => {
     const { url } = await (await post("/api/app/line/handoff")).json() as { url: string };
     const page = await (await fetch(`${baseUrl}${new URL(url).pathname}`, { headers: { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148" } })).text();
     expect(page).toContain("Dial this on (941) 555-0184");
-    expect(page).toMatch(/<div class="code">\*\*61\*13125550151\*\*10#<\/div>/);
+    expect(page).toMatch(/<div class="code">\*\*004\*13125550151\*\*10#<\/div>/);
     expect(page).not.toContain("Clear the old forwarding");
     expect(page).not.toContain("<details");
     expect(page.slice(page.indexOf("<main>"))).not.toMatch(/Settings|Call Forwarding|Live Voicemail|Screen Unknown/);

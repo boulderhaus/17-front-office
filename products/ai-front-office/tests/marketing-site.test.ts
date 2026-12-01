@@ -102,10 +102,12 @@ describe("homepage trades and steps", () => {
     expect(css).toContain(".setup li{border-bottom:0!important;border-top:2px solid var(--blue);padding:22px 0 0!important;margin:0!important}");
     // The phone layout used to wipe the last step's border.
     expect(css).not.toMatch(/\.setup li:last-child\{[^}]*border:0/);
-    // Four steps, the same four as signup's counter: Your shop, Your card, Forward your calls, Test it (walk 11-30).
+    // Three steps, the same three as signup's counter (walk 11-30: "Three steps to go live").
     const setup = section(withOffer, '<section class="setup wrap section"');
-    expect(setup.match(/<li>/g)).toHaveLength(4);
-    expect([...setup.matchAll(/<strong>Step (\d) · ([^<]+)<\/strong>/g)].map((match) => match[2])).toEqual(["Your shop", "Your card", "Forward your calls", "Test it"]);
+    expect(setup.match(/<li>/g)).toHaveLength(3);
+    expect([...setup.matchAll(/<strong>Step (\d) · ([^<]+)<\/strong>/g)].map((match) => match[2])).toEqual(["Your shop", "Your card", "Forward and test"]);
+    expect(setup).toContain('<p class="eyebrow">3 steps to go live</p>');
+    expect(css).toContain(".setup ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))");
   });
 });
 

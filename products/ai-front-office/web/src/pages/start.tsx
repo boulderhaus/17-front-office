@@ -16,15 +16,16 @@ import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
 
-// Four steps: Your shop (the signup form) · Your card · Forward your calls · Test it. Dialing the code is step 3 and
-// the test call is step 4 (both on the forwarding screen), so the counter never says "3 of 3" with two things left
-// (walk 11-30). Hours start at Mon–Fri 9–5 and change in Settings.
+// Three steps (walk 11-30: "Three steps to go live"): Your shop (the signup form) · Your card · Forward and test.
+// Dialing the code and the test call are one step on one screen, so the header never flips while the owner scrolls
+// between them; it reads "Step 3 of 3 · Forward and test" until a test passes, then "All set" with a full bar.
+// Hours start at Mon–Fri 9–5 and change in Settings.
 type Step = "card" | "forward" | "done"
 const STEP_COUNT = SETUP_STEPS.length
 const STEPS: Array<{ id: Step; n: number; label: string }> = [
   { id: "card", n: 2, label: SETUP_STEPS[1] },
   { id: "forward", n: 3, label: SETUP_STEPS[2] },
-  { id: "done", n: 4, label: "All set" },
+  { id: "done", n: 3, label: "All set" },
 ]
 
 function firstStep(d: ApiDashboard): Step {
@@ -42,8 +43,6 @@ export function StartPage() {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [activation, setActivation] = useState<Activation | "running" | null>(null)
-  // On the forwarding screen: dialing (step 3) or testing (step 4), as the card reports it.
-  const [stage, setStage] = useState<"dial" | "test">("dial")
   const started = useRef(false)
   // Read once: the address bar drops ?checkout=...&session_id=... as soon as they are read (walk 11-30: they stayed
   // through the rest of setup, so a reload or a shared link replayed the card step).
@@ -97,8 +96,7 @@ export function StartPage() {
   const step: Step = !dashboard.paid ? "card" : requested && STEPS.some((item) => item.id === requested) ? requested : computed
   const confirming = Boolean(sessionId) && (activation === null || activation === "running")
   const go = (next: Step) => setParams({ step: next })
-  const listed = STEPS.find((item) => item.id === step)!
-  const current = step === "forward" && stage === "test" ? { ...listed, n: 4, label: SETUP_STEPS[3] } : listed
+  const current = STEPS.find((item) => item.id === step)!
   // Changing how calls are answered after setup (from Settings, or a "finish forwarding" link): the same card inside
   // the normal app, never the signup steps and "You're set" again.
   if (dashboard.onboarding.completed && step === "forward") {
@@ -115,8 +113,8 @@ export function StartPage() {
   const back: Step | "calls" | null = step === "done" ? "forward" : step === "forward" ? "calls" : null
   // "All set" only once calls really reach Call Otto (or the line is still waiting on approval).
   const done = step === "done" && (forwardingOn(dashboard.line) || !dashboard.line.number)
-  // Back on the forwarding step after a passed test for today's choice: the counter shows complete, never
-  // "Step 4 of 4" with an empty last bar next to the card's "Forwarding works" (walk 11-30).
+  // Back on the forwarding step after a passed test for today's choice: the counter shows complete ("All set", full
+  // bar), never "Step 3 of 3" with an empty last bar next to the card's "Forwarding works" (walk 11-30).
   const proven = step === "forward" && setupProven(dashboard.line)
   const complete = done || proven
 
@@ -134,9 +132,9 @@ export function StartPage() {
         </div>
         <div className="mx-auto grid max-w-xl gap-1.5 px-4 pb-3" aria-label={complete ? "Setup complete" : `Step ${current.n} of ${STEP_COUNT}: ${current.label}`}>
           <span className={cn("flex items-center gap-1.5 text-[13px] font-semibold", complete && "text-emerald-800")}>
-            {complete ? <><span className="grid size-[18px] place-items-center rounded-full bg-emerald-600 text-white"><Check className="size-3" strokeWidth={3.5} /></span>{done ? "All set" : "Forwarding works"}</> : step === "done" ? `Step ${STEP_COUNT} of ${STEP_COUNT} · Forwarding not on yet` : `Step ${current.n} of ${STEP_COUNT} · ${current.label}`}
+            {complete ? <><span className="grid size-[18px] place-items-center rounded-full bg-emerald-600 text-white"><Check className="size-3" strokeWidth={3.5} /></span>All set</> : step === "done" ? `Step ${STEP_COUNT} of ${STEP_COUNT} · Forwarding not on yet` : `Step ${current.n} of ${STEP_COUNT} · ${current.label}`}
           </span>
-          <ol className="grid grid-cols-4 gap-1.5" aria-hidden>
+          <ol className="grid grid-cols-3 gap-1.5" aria-hidden>
             {/* "Forwarding not on yet" never sits next to a full bar: the last step isn’t done. */}
             {Array.from({ length: STEP_COUNT }, (_, index) => index + 1).map((n) => <li key={n} className={cn("h-1.5 rounded-full", complete ? "bg-emerald-600" : n < current.n ? "bg-brand-ink" : n === current.n && step !== "done" ? "bg-brand-ink/45" : "bg-brand-ink/15")} />)}
           </ol>
@@ -145,7 +143,7 @@ export function StartPage() {
       <main className="mx-auto grid max-w-xl content-start gap-5 px-4 pt-7 pb-16">
         {step === "card" && <CardStep dashboard={dashboard} confirming={confirming} cancelled={fromStripe.cancelled} note={activation && activation !== "running" && activation.status !== "live" ? activation.message : null} />}
         {step === "forward" && activation && <ActivationNote activation={activation} dashboard={dashboard} retry={() => void activate()} />}
-        {step === "forward" && <ForwardStep dashboard={dashboard} next={() => go("done")} onStage={setStage} />}
+        {step === "forward" && <ForwardStep dashboard={dashboard} next={() => go("done")} />}
         {step === "done" && <DoneStep dashboard={dashboard} activation={activation} toForward={() => go("forward")} />}
       </main>
     </div>
@@ -258,7 +256,7 @@ function ActivationNote({ activation, dashboard, retry }: { activation: Activati
   )
 }
 
-function ForwardStep({ dashboard, next, onStage }: { dashboard: ApiDashboard; next: () => void; onStage: (stage: "dial" | "test") => void }) {
+function ForwardStep({ dashboard, next }: { dashboard: ApiDashboard; next: () => void }) {
   // The test just passed for today's choice: straight to "You're set" (green check, full bar), no extra tap.
   const proven = setupProven(dashboard.line)
   const was = useRef(proven)
@@ -271,7 +269,6 @@ function ForwardStep({ dashboard, next, onStage }: { dashboard: ApiDashboard; ne
       <Heading oneLine title="Send your calls to Call Otto" />
       <ForwardingCard
         dashboard={dashboard}
-        onStage={onStage}
         footer={({ confirmed }) => (confirmed || (!dashboard.line.number && dashboard.line.business.number) ? (
           <div className="grid gap-2 border-t pt-4">
             <Button size="tap" variant="brand" className="h-14 w-full text-base lg:h-12" onClick={next}>Finish setup<ArrowRight /></Button>

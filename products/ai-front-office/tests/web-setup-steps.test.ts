@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DIALED_STORAGE_KEY, dialKey, dialStepDone, forwardStage, readDialedMark, SETUP_STEPS, writeDialedMark } from "../web/src/lib/dial-done.js";
+import { DIALED_STORAGE_KEY, dialKey, dialStepDone, readDialedMark, SETUP_STEPS, writeDialedMark } from "../web/src/lib/dial-done.js";
 import { provenTestLine, type LineInput } from "../web/src/lib/line-status.js";
 
 const source = (file: string): string => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
@@ -17,26 +17,26 @@ function memoryStorage(): Storage {
   };
 }
 
-describe("setup's step counter (walk 11-30: never 3 of 3 with dialing and testing left)", () => {
-  it("counts four steps, the test its own, and moves to it once the code is dialed", () => {
-    expect(SETUP_STEPS).toEqual(["Your shop", "Your card", "Forward your calls", "Test it"]);
-    expect(forwardStage({ dialDone: false, checking: false, passed: false })).toBe("dial");
-    expect(forwardStage({ dialDone: true, checking: false, passed: false })).toBe("test");
-    expect(forwardStage({ dialDone: false, checking: true, passed: false })).toBe("test");
-    expect(forwardStage({ dialDone: false, checking: false, passed: true })).toBe("test");
+describe("setup's step counter (walk 11-30: \"Three steps to go live\", and never flipping by scroll)", () => {
+  it("counts three steps: forwarding and its test are one", () => {
+    expect(SETUP_STEPS).toEqual(["Your shop", "Your card", "Forward and test"]);
   });
 
-  it("the setup header, the signup page and Calls' setup card use the same four steps", () => {
+  it("the setup header, the signup page and Calls' setup card use the same three steps; the header never follows the scroll", () => {
     const start = source("pages/start.tsx");
     expect(start).toContain("const STEP_COUNT = SETUP_STEPS.length");
-    expect(start).toContain('grid grid-cols-4');
-    expect(start).toContain('stage === "test" ? { ...listed, n: 4, label: SETUP_STEPS[3] }');
+    expect(start).toContain("grid grid-cols-3");
+    // One label per step: nothing the card reports while scrolling moves the counter.
+    expect(start).toContain("const current = STEPS.find((item) => item.id === step)!");
+    expect(start).not.toMatch(/onStage|setStage|stage === "test"/);
+    expect(start).toContain('{ id: "forward", n: 3, label: SETUP_STEPS[2] }');
+    expect(source("components/app/forwarding-card.tsx")).not.toContain("onStage");
     // Calls' card builds its steps in lib/dial-done (setupCardSteps), from the same SETUP_STEPS.
     expect(source("pages/today.tsx")).toContain("setupCardSteps(");
-    expect(source("lib/dial-done.ts")).toContain("label: SETUP_STEPS[3]");
+    expect(source("lib/dial-done.ts")).toContain("label: SETUP_STEPS[2]");
     const signup = readFileSync(new URL("../src/admin/render.ts", import.meta.url), "utf8");
-    expect(signup).toContain("Step 1 of 4 · Your shop");
-    expect(signup).toContain("grid-template-columns:repeat(4,1fr)");
+    expect(signup).toContain("Step 1 of 3 · Your shop");
+    expect(signup).toContain("grid-template-columns:repeat(3,1fr)");
   });
 });
 
@@ -89,7 +89,9 @@ describe("the dial step after the owner comes back from the Phone app (walk 11-3
     expect(card).toContain('window.addEventListener("pageshow", back)');
     expect(card).toContain("testRef.current?.focus({ preventScroll: true })");
     const stepTwo = card.slice(card.indexOf("<Step icon={Hash}"), card.indexOf("<Step icon={PhoneCall}"));
-    expect(stepTwo).toContain("|| dialDone} muted={dialDone && !passed}");
+    // Walk 11-30: the same green check as every done step once the code is copied, never a gray one.
+    expect(stepTwo).toContain("|| dialDone || (dialed && !clearing)} title=");
+    expect(card).not.toMatch(/muted=\{|bg-muted-foreground text-white/);
     expect(stepTwo).toContain(">Dial it again</Button>");
     // A copy on a computer still never counts as a dial.
     expect(card).toContain('Boolean(dialCode) && copied === dialCode && platform !== "desktop"');

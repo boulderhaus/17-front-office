@@ -18,7 +18,7 @@ export interface LineInput {
   mode?: string
   confirmedAt: string | null
   check: { status: string; choice?: string | null; code?: string | null }
-  business: { everyCallOn: boolean; update: unknown; plan?: { on: string | null; retry?: string | null } | null; lastTest?: ProvenTest | null }
+  business: { everyCallOn: boolean; update: unknown; superseded?: boolean; plan?: { on: string | null; retry?: string | null } | null; lastTest?: ProvenTest | null }
 }
 
 /** The last passed test for today's choice, as the server stores it (business.lastTest). */
@@ -45,9 +45,26 @@ export function checkStatus(line: LineInput): string {
 
 export interface LineStatus { tone: LineTone; label: string; detail: string; to: string }
 
-/** Forwarding is on: a test reached Otto and no later test failed (the same rule as the setup screens). */
+/**
+ * Forwarding is on: a test reached Otto and no later test failed or disproved it (the same rule as the setup screens,
+ * the Settings forwarding card and the menu's foot: one source).
+ */
 export function forwardingOn(line: LineInput | undefined): boolean {
-  return Boolean(line?.confirmedAt) && ["idle", "passed", "calling"].includes(checkStatus(line!))
+  return Boolean(line?.confirmedAt) && !line!.business.superseded && ["idle", "passed", "calling"].includes(checkStatus(line!))
+}
+
+/** "Otto answers every call" or "Ring my phone first": the owner's choice today, in their words. */
+export function choiceName(mode: string | undefined): string {
+  return mode === "always" ? "Otto answers every call" : "Ring my phone first"
+}
+
+/**
+ * Today's choice has no test of its own yet: the owner switched choices (a new code to dial), or a later test
+ * disproved the last pass. Shown as "Not tested yet for <choice>", never as an old green "Forwarding works".
+ */
+export function untestedChoice(line: LineInput | undefined): boolean {
+  if (!line?.number || !line.business.plan) return false
+  return (Boolean(line.business.update) || Boolean(line.business.superseded)) && checkStatus(line) === "idle"
 }
 
 /**
@@ -71,6 +88,8 @@ export function lineStatus(data: LineStatusInput): LineStatus {
   if (line.confirmedAt && status === "forwards_all") return { tone: "pending", label: "Dial your new code", detail: "Every call goes to Otto until you do.", to: forward }
   // Every call can be the iPhone's Settings switch, not a code: "Finish your change" fits both.
   if (line.confirmedAt && status === "rings_first") return { tone: "pending", label: "Finish your change", detail: "Your phone still rings first.", to: forward }
+  // A later test disproved the last pass (walk 11-30: "Answering every call" after ring-first tests rang the phone).
+  if (line.confirmedAt && line.business.superseded && untestedChoice(line)) return { tone: "pending", label: "Not tested yet", detail: `Test ${choiceName(line.mode)}.`, to: forward }
   if (!forwardingOn(line)) return { tone: "pending", label: "Not getting calls yet", detail: "Finish forwarding.", to: forward }
   if (line.business.update) return { tone: "pending", label: "Finish your change", detail: "Your change is on once you finish setup.", to: forward }
   if (line.business.everyCallOn) return { tone: "on", label: "Answering every call", detail: "Your phone won’t ring for these.", to: "/app/settings/answering" }

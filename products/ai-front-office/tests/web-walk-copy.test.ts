@@ -4,12 +4,13 @@ import { describe, expect, it } from "vitest";
 const source = (file: string): string => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
 
 describe("owner app words that must match what the screen shows (walk 11-26 re-walk)", () => {
-  it("says two iPhone settings and lists exactly two (ONB-02), as the way to keep ring first after a test", () => {
+  it("names the iPhone's two answering settings in one line, before a ring-first test and after one the iPhone answered (ONB-02, walk 11-30)", () => {
+    const dial = readFileSync(new URL("../web/src/lib/dial.ts", import.meta.url), "utf8");
+    expect(dial).toContain("On iPhone, turn off Live Voicemail first: ${IPHONE_PHONE_SETTINGS}\\u00a0›\\u00a0Live\\u00a0Voicemail. Set Screen Unknown Callers to Never.");
     const card = source("components/app/forwarding-card.tsx");
-    const box = card.slice(card.indexOf("function IphoneSettings"), card.indexOf("function KeepRingFirst"));
-    expect(box).toContain("To keep Ring my phone first, open");
-    expect(box).toContain("change two settings:");
-    expect(box.match(/<li>/g)).toHaveLength(2);
+    expect(card).toContain("{iphoneLineFirst && <p className=\"text-sm text-pretty\">{IPHONE_RING_FIRST_LINE}</p>}");
+    // One line, never a list of settings steps.
+    expect(card).not.toContain("change two settings:");
   });
 
   it("starts the clear step over on every new choice, so a second switch-away still clears every call (FWD-01)", () => {
