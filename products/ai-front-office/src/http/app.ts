@@ -2458,6 +2458,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   /** Owner follow-up actions, shared by the form posts and the JSON API. Another shop's call is a 404. */
   async function ownerTaskAction(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes?: number, choice: TaskChoice = {}): Promise<CallbackTask> {
+    // The same lock the snooze reminders take (application/snooze-reminders.ts): a due "Later" coming back never
+    // overwrites the owner's Done or a new time.
+    return dependencies.store.withLock(`callback-task:${callId}`, () => ownerTaskActionLocked(account, callId, action, minutes, choice));
+  }
+
+  async function ownerTaskActionLocked(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes: number | undefined, choice: TaskChoice): Promise<CallbackTask> {
     const task = await dependencies.store.getCallbackTaskForCall(callId);
     if (!task || task.tenantId !== account.tenantId) throw new HttpError(404, "Task not found");
     const now = dependencies.clock.now();

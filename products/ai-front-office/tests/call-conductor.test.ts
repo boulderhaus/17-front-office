@@ -1162,6 +1162,23 @@ describe("walk 12: a loose smell, the voice's own safety line, an address outsid
     expect(recorder.raised).toHaveLength(1);
   });
 
+  it("an alert for the voice's safety line that failed is tried again on the caller's next words, until it goes", async () => {
+    const { conductor, recorder, say } = conductorFor();
+    let failures = 1;
+    const raised: Array<string | null> = [];
+    recorder.raiseSafetyAlert = async (problem: string | null) => { raised.push(problem); if (failures-- > 0) throw new Error("store down"); return true; };
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "Something in the basement is hissing and my eyes are stinging.");
+    await say("assistant", "Please leave the house now and call 911 from outside. Can I get your name?");
+    expect(raised).toHaveLength(1);
+    await say("user", "Sam Carter.");
+    expect(raised).toHaveLength(2);
+    await say("assistant", "Thanks, Sam. Is this the best number?");
+    await say("user", "Yes.");
+    expect(raised).toHaveLength(2);
+    expect(conductor.tracker.lifeSafety).toBe(true);
+  });
+
   it("a voice that says no one needs to call 911 raises nothing", async () => {
     const { conductor, recorder, say } = conductorFor();
     await say("assistant", "Thanks for calling. How can I help?");

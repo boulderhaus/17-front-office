@@ -40,7 +40,10 @@ export class SnoozeReminders {
         if (!task || task.id !== candidate.id || task.tenantId !== tenantId || task.status !== "snoozed" || Date.parse(task.dueAt) > now.getTime()) return;
         // The text is queued first (idempotent): a failure after it reopens the task on the next pass, never a second text.
         if (await this.remind(task, config)) result.reminded += 1;
-        await this.store.saveCallbackTask({ ...task, status: "open", ownerOutcome: null, updatedAt: now.toISOString() });
+        // Read again: the owner may have acted while the text was queued (their actions take the same lock, see app.ts).
+        const latest = await this.store.getCallbackTaskForCall(candidate.callId);
+        if (!latest || latest.status !== "snoozed" || latest.dueAt !== task.dueAt || latest.updatedAt !== task.updatedAt) return;
+        await this.store.saveCallbackTask({ ...latest, status: "open", ownerOutcome: null, updatedAt: now.toISOString() });
         result.reopened += 1;
       });
     }

@@ -202,8 +202,9 @@ export class CallConductor {
   readonly #problemLines: string[] = [];
   /** The problem last saved from those words. */
   #savedProblem: string | null = null;
-  /** The voice's own safety instruction was acted on (once per call). */
-  #voiceSafetyRaised = false;
+  /** The owner's alert for the voice's own safety instruction: being queued, and how many tries so far. */
+  #voiceAlerting = false;
+  #voiceAlertTries = 0;
   /** When the backend's last lookup started. */
   #toolStartedAt = 0;
   /** Forced turns sent whose "Hello?" has not come back on the stream yet; a "Hello?" beyond them is the caller's. */
@@ -361,6 +362,8 @@ export class CallConductor {
     // own danger words raise it then.
     const words = this.#emergencyIn(text) ? text : this.#alertWords;
     if (this.tracker.mode === "emergency" && owed && !this.#alerting && words && this.#alertTries < MAX_ALERT_TRIES) this.#alert(words);
+    // The voice's safety line raised the call and its alert failed: tried again now.
+    else if (this.#voiceAlertTries > 0 && this.tracker.mode === "emergency" && this.tracker.lifeSafety) this.#raiseVoiceSafetyAlert();
     // The caller's opening words: the problem, saved and triaged by the server itself, again as they add to it. A caller
     // who asked for a person first ("Can I talk to the owner? My heater's out.") has the rest of their words kept.
     const opening = problemTurn && this.tracker.mode !== "emergency" ? this.#problemText() : null;
@@ -402,8 +405,7 @@ export class CallConductor {
    * and the owner is alerted, so nothing the voice implied is untrue. Once per call; never when already alerted so.
    */
   #voiceSafety(text: string): void {
-    if (this.#voiceSafetyRaised || !givesSafetyInstruction(text)) return;
-    this.#voiceSafetyRaised = true;
+    if (!givesSafetyInstruction(text)) return;
     const wasLifeSafety = this.tracker.mode === "emergency" && this.tracker.lifeSafety;
     if (!wasLifeSafety) {
       this.tracker.escalate();
@@ -412,9 +414,17 @@ export class CallConductor {
     }
     // The safety words were just said.
     this.tracker.skip("safety");
-    const recorder = this.input.recorder;
     // The caller's own danger words already raised (or are raising) the life-safety alert.
-    if (this.#alertedLifeSafety || (wasLifeSafety && this.#alerting) || !recorder?.raiseSafetyAlert) return;
+    if (wasLifeSafety && this.#alerting) return;
+    this.#raiseVoiceSafetyAlert();
+  }
+
+  /** The owner's alert for the voice's safety line; a failed one is tried again (the caller's next words, the next line). */
+  #raiseVoiceSafetyAlert(): void {
+    const recorder = this.input.recorder;
+    if (this.#alertedLifeSafety || this.#voiceAlerting || this.#voiceAlertTries >= MAX_ALERT_TRIES || !recorder?.raiseSafetyAlert) return;
+    this.#voiceAlerting = true;
+    this.#voiceAlertTries += 1;
     const at = this.#now() - this.#startedAt;
     void recorder.raiseSafetyAlert(this.#problemText() || null).then((queued) => {
       if (!queued) { this.#log("conductor_alert_failed", { afterMs: at, error: "not_queued", source: "voice_safety" }); return; }
@@ -423,7 +433,7 @@ export class CallConductor {
       this.#log("conductor_alert", { afterMs: at, lifeSafety: true, source: "voice_safety" });
     }, (error: unknown) => {
       this.#log("conductor_alert_failed", { afterMs: at, error: redactError(error), source: "voice_safety" });
-    });
+    }).finally(() => { this.#voiceAlerting = false; });
   }
 
   /** The problem the caller gave, triaged by the server: an emergency's alert is queued by that triage. */
