@@ -175,9 +175,10 @@ describe("consent to automated emergency calls", () => {
     const base = `http://127.0.0.1:${address.port}`;
     const form = await shopStepPage(base);
     expect(form).toMatch(/<input name="ownerCallConsent" type="checkbox" value="yes" >/);
-    // One short line at signup (who calls, automated voice, why, optional, how to stop); Settings keeps the full text.
+    // One short line at signup (who calls, automated, when, optional; walk 12 halved it); Settings keeps the full text,
+    // and the call itself says how to stop.
     expect(form).toContain(`<span>${OWNER_CALL_CONSENT_SIGNUP_LABEL}</span></label></div>`);
-    expect(OWNER_CALL_CONSENT_SIGNUP_LABEL).toMatch(/automated voice.*emergency.*Optional; press 9 to stop\./);
+    expect(OWNER_CALL_CONSENT_SIGNUP_LABEL).toMatch(/^Call Otto .*automated.*emergency.*Optional\.$/);
     const signup = async (email: string, extra: Record<string, string>) => {
       const response = await fetch(`${base}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Gulf Air", email, password: "synthetic-password-42", consent: "yes", phone: "9415550199", ...extra }) });
       const account = (await store.getOwnerAccountByEmail(email))!;

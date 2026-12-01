@@ -24,7 +24,7 @@ import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedO
 import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
 import { isCallLinkCode } from "../domain/call-links.js";
 import { ownerCallLink } from "../application/call-links.js";
-import { callsCsv, callsCsvFileName } from "./calls-csv.js";
+import { callsCsv, callsCsvFileName, callsCsvRange, callsInRange } from "./calls-csv.js";
 import { hoursFromChoice } from "../domain/hours.js";
 import { SMS_CONSENT_VERSION } from "../admin/footer.js";
 import { renderDialHandoff, renderErrorPage } from "../admin/error-page.js";
@@ -114,7 +114,7 @@ import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptio
 import { noopTelemetry, type Telemetry } from "../adapters/posthog.js";
 import { TelnyxTranscriber, type Transcriber } from "../adapters/telnyx-transcribe.js";
 import { cleanHeard, parseClipUpload, respell, withPronunciation, wordFromHeard, WORD_CLIP_MAX_BYTES } from "../domain/word-clips.js";
-import { taskChoice, type TaskChoice } from "../domain/task-outcome.js";
+import { taskChoice, withOwnerBookings, type TaskChoice } from "../domain/task-outcome.js";
 import { injectAnalytics, POSTHOG_PROXY_PREFIX, proxyToPostHog } from "./posthog-proxy.js";
 import {
   adminCookie,
@@ -2182,14 +2182,21 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Another shop's id is simply not found: never confirm that it exists.
       if (exportMatch[1] !== account.tenantId) throw new HttpError(404, "Not found");
       if (!owner) throw new HttpError(403, "Only the owner can export the shop's calls");
-      const [config, calls] = await Promise.all([
+      // Walk 12: a calls spreadsheet only, for the range the owner picked (today, 7 or 30 days, every call), counted in
+      // the shop's own days. No range: every call (the link the app always had).
+      const range = callsCsvRange(url.searchParams.get("range"));
+      if (!range) throw new HttpError(400, "Pick today, the last 7 days, the last 30 days or all calls.");
+      const [config, calls, tasks] = await Promise.all([
         dependencies.store.getConfig(account.tenantId),
         dependencies.store.listCalls(account.tenantId, 100_000),
+        dependencies.store.listCallbackTasks(account.tenantId, 100_000),
       ]);
-      const body = callsCsv(calls, config.timezone, dependencies.clock.now());
+      const now = dependencies.clock.now();
+      // A call the owner marked Booked reads Booked, at the time they picked, as it does in the app.
+      const body = callsCsv(withOwnerBookings(callsInRange(calls, range, now, config.timezone), tasks), config.timezone, now);
       response.writeHead(200, {
         "content-type": "text/csv; charset=utf-8",
-        "content-disposition": `attachment; filename="${callsCsvFileName(dependencies.clock.now())}"`,
+        "content-disposition": `attachment; filename="${callsCsvFileName(now, range, config.timezone)}"`,
         "cache-control": "no-store",
         "content-length": Buffer.byteLength(body),
       });

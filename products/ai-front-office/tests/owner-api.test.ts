@@ -129,11 +129,11 @@ describe("Owner JSON API and React app serving", () => {
     expect(response.headers.get("content-type")).toBe("text/csv; charset=utf-8");
     expect(response.headers.get("content-disposition")).toMatch(/^attachment; filename="call-otto-calls-2026-01-15\.csv"$/);
     const lines = (await response.text()).replace(/^﻿/, "").trimEnd().split("\r\n");
-    expect(lines[0]).toBe('"Date","Caller name","Callback number","Address","Problem","Outcome"');
-    expect(lines[1]).toBe('"01/15/2026, 2:30 AM","Synthetic Caller","(212) 555-0177","100 Main St, Albany, NY 12207","No heat overnight","Call back"');
+    expect(lines[0]).toBe('"Date","Caller name","Callback number","Address","Problem","Outcome","Booked time","Duration"');
+    expect(lines[1]).toBe('"01/15/2026, 2:30 AM","Synthetic Caller","(212) 555-0177","100 Main St, Albany, NY 12207","No heat overnight","Call back","","4 min"');
     expect(lines[2]).toContain('"\'=HYPERLINK(""x"")"');
     expect(lines[2]).toContain('"Says ""no air"""');
-    expect(lines[2]).toMatch(/"Booked"$/);
+    expect(lines[2]).toMatch(/"Booked","[^"]*","[^"]*"$/);
     // Another shop asking for this shop's calls: not found, and nothing leaks.
     const stranger = await fetch(`${baseUrl}${path}`, { headers: { cookie: other.cookie } });
     expect(stranger.status).toBe(404);
