@@ -142,7 +142,7 @@ describe("Brock's emails", () => {
       expect(email.text).not.toMatch(/\d{3}\D{0,2}\d{3}\D\d{4}/);
     }
     const confirmation = founderConfirmationEmail({ firstName: "Mike", businessName: "Gulf Air", when: "Mon, Nov 30 at 9:00 AM CST", callNumber: "(941) 555-0199" });
-    expect(confirmation.text).toContain("You're set for Mon, Nov 30 at 9:00 AM CST. We'll call you at (941) 555-0199");
+    expect(confirmation.text).toContain("You're booked for Mon, Nov 30 at 9:00 AM CST. We'll call you at (941) 555-0199");
     expect(confirmation.text).not.toContain("Brock");
     expect(confirmation.text).not.toMatch(/ [—–] /);
   });
@@ -585,7 +585,7 @@ describe("booking a call with Brock", () => {
     expect(event.description).toContain("Carrier: T-Mobile USA");
     expect(event.description).toContain("Forwarding code: **21*19415550123#");
     const confirmation = made.founderEmails(account.tenantId).find((item) => item.idempotencyKey.endsWith(":confirmation"))!;
-    expect(confirmation.body).toContain("You're set for Mon, Nov 30 at 9:00 AM CST. We'll call you at (941) 555-0199");
+    expect(confirmation.body).toContain("You're booked for Mon, Nov 30 at 9:00 AM CST. We'll call you at (941) 555-0199");
     expect(parseEmailBody(confirmation.body).attachments[0]!.filename).toBe("call-otto-setup.ics");
     // Opening the link again shows the booking instead of booking twice.
     expect(await (await fetch(link)).text()).toContain("<h1>You’re booked.</h1>");

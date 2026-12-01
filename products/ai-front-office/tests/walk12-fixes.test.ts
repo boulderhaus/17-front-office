@@ -95,6 +95,16 @@ describe("walk 12 fixes", () => {
     expect(ownerTaskReason(reason)).toBe("Confirm you cover their area");
   });
 
+  it("round 2: an emergency or handoff outside the area is flagged too, so the urgent alert says so", async () => {
+    await start("gas-away");
+    const call = await service.finalize(summary("gas-away", {}, { address: "205 Oak Ave, Shelbyville IN", problemDescription: "I smell gas in the kitchen", diagnosticFeeAccepted: true }));
+    expect(call.emergency?.emergency).toBe(true);
+    expect(call.qualityFlags).toContain("outside_service_area");
+    await start("gas-home");
+    const home = await service.finalize(summary("gas-home", {}, { address: "100 Main St, Springfield IL", problemDescription: "I smell gas in the kitchen", diagnosticFeeAccepted: true }));
+    expect(home.qualityFlags).not.toContain("outside_service_area");
+  });
+
   it("V7: the problem is the caller's words about it, never every caller line, in the owner's text too", async () => {
     const rawBody = JSON.stringify({ data: { record_type: "event", event_type: "call.conversation.ended", id: "e-w12", occurred_at: "2026-01-15T15:03:00.000Z", payload: {
       assistant_id: "assistant-shop", call_control_id: "w12-problem", from: CALLER, duration_sec: 150,
