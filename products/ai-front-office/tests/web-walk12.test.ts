@@ -5,7 +5,7 @@ import { jobColumns } from "../web/src/lib/jobs.js";
 import { navEntries } from "../web/src/lib/nav.js";
 import { releaseStuckPage } from "../web/src/lib/overlay.js";
 import { recordingState } from "../web/src/lib/recording.js";
-import { backLabel, backWhen, laterChoices, laterHint, laterThen, nextRefreshDelay, ownerGetsTexts, quietWords } from "../web/src/lib/waiting.js";
+import { backLabel, backWhen, laterChoices, laterHint, laterThen, nextRefreshAt, ownerGetsTexts, quietWords, refreshDelay } from "../web/src/lib/waiting.js";
 import type { ApiCall, ApiDashboard, ApiTask } from "../web/src/lib/types.js";
 
 // derive.ts uses the web app's own import style, so it is loaded at run time (as tests/support/live-shop.ts does).
@@ -154,11 +154,18 @@ describe("B6. Calls never says 'all caught up' while a call is waiting", () => {
     expect(today).toContain("caughtUp={caughtUp ? quiet : undefined}");
     expect(today).not.toContain('title="You’re all caught up."');
   });
-  it("loads again when the next waiting call is due, never holding a timer past a day", () => {
+  it("loads again when the next waiting call is due, by this device's clock, at least 5 seconds apart", () => {
     const tasks = [{ status: "snoozed", dueAt: "2026-12-01T03:18:00.000Z" }, { status: "snoozed", dueAt: "2026-12-01T02:00:00.000Z" }, { status: "open", dueAt: "2026-12-01T02:40:00.000Z" }];
-    expect(nextRefreshDelay(tasks, NOW)).toBe(45 * 60_000 + 1000);
-    expect(nextRefreshDelay([{ status: "snoozed", dueAt: "2026-12-05T03:18:00.000Z" }], NOW)).toBeNull();
-    expect(nextRefreshDelay([], NOW)).toBeNull();
+    const at = nextRefreshAt(tasks, NOW)!;
+    expect(at).toBe(Date.parse("2026-12-01T03:18:01.000Z"));
+    expect(refreshDelay(at, NOW)).toBe(45 * 60_000 + 1000);
+    // Data loaded 40 or 50 minutes before this page opened: the timer counts from now, not from then.
+    expect(refreshDelay(at, NOW + 40 * 60_000)).toBe(5 * 60_000 + 1000);
+    expect(refreshDelay(at, NOW + 50 * 60_000)).toBe(5000);
+    // "Tomorrow" (24 hours) still gets its timer.
+    expect(refreshDelay(nextRefreshAt([{ status: "snoozed", dueAt: new Date(NOW + 86_400_000).toISOString() }], NOW)!, NOW)).toBe(86_401_000);
+    expect(refreshDelay(Date.parse("2027-02-01T03:18:00.000Z"), NOW)).toBeNull();
+    expect(nextRefreshAt([], NOW)).toBeNull();
   });
 });
 

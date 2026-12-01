@@ -68,11 +68,18 @@ export function ownerGetsTexts(input: { role: string; alertsOn: boolean; textsLi
 
 /**
  * When to load the dashboard again so a waiting call moves back to Needs reply on time: a second after the soonest
- * one is due. Null when nothing waits, or nothing comes back within a day (a longer timer isn't worth holding).
+ * one the loaded data still has waiting is due. Null when nothing waits.
  */
-export function nextRefreshDelay(tasks: ReadonlyArray<{ status: string; dueAt: string }>, nowMs: number): number | null {
-  const due = tasks.filter((task) => task.status === "snoozed").map((task) => Date.parse(task.dueAt)).filter((at) => at > nowMs)
-  if (!due.length) return null
-  const delay = Math.min(...due) - nowMs + 1000
-  return delay <= 86_400_000 ? delay : null
+export function nextRefreshAt(tasks: ReadonlyArray<{ status: string; dueAt: string }>, dataNowMs: number): number | null {
+  const due = tasks.filter((task) => task.status === "snoozed").map((task) => Date.parse(task.dueAt)).filter((at) => at > dataNowMs)
+  return due.length ? Math.min(...due) + 1000 : null
+}
+
+/**
+ * The timer for it, by this device's clock (the data may have been loaded long before this page opened), never
+ * sooner than 5 seconds. Null past what a browser timer can hold.
+ */
+export function refreshDelay(at: number, nowMs: number): number | null {
+  const delay = Math.max(5000, at - nowMs)
+  return delay <= 2_147_483_647 ? delay : null
 }
