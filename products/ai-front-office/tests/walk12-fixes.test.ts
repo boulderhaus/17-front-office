@@ -184,7 +184,7 @@ describe("V10: a call put off with Later comes back when it is due, with one rem
     expect(await store.getCallbackTaskForCall(callId)).toMatchObject({ status: "open", ownerOutcome: null, dueAt: "2026-01-15T16:00:00.000Z" });
     const sent = await texts();
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.body).toMatch(/^Otto: Reminder: call back Dana about no hot water since this morning\. https:\/\/front-office\.example\/c\/\S+$/);
+    expect(sent[0]!.body).toMatch(/^Otto: Reminder - call Dana back\n\nNo hot water since this morning[^\n]*\n(?:[^\n]+\n)?\nCall back: https:\/\/front-office\.example\/c\/\S+$/);
     expect(sent[0]!.body).not.toMatch(/\d{3}\D?\d{4}/);
     // Again: nothing (the task is open now, and the text is keyed to the task and its time).
     expect(await reminders.runOnce()).toEqual({ reopened: 0, reminded: 0 });
@@ -215,6 +215,16 @@ describe("V10: a call put off with Later comes back when it is due, with one rem
     await store.saveCall({ ...call, fields: { ...call.fields, callerName: null } });
     clock.advance(60 * 60_000);
     await reminders.runOnce();
-    expect((await texts())[0]!.body).toMatch(/^Otto: Reminder: call back your caller about no hot water/);
+    expect((await texts())[0]!.body).toMatch(/^Otto: Reminder - call your caller back\n\nNo hot water/);
+  });
+
+  it("leads with the call's summary when it has one, never the caller's raw words", async () => {
+    const call = (await store.getCall(callId))!;
+    await store.saveCall({ ...call, fields: { ...call.fields, problemDescription: "Yeah. Hey. Um I need some help I think", summary: "Water heater is leaking in the garage. Wants someone today." } });
+    clock.advance(60 * 60_000);
+    await reminders.runOnce();
+    const body = (await texts())[0]!.body;
+    expect(body).toMatch(/^Otto: Reminder - call Dana back\n\nWater heater is leaking in the garage\. Wants someone today\./);
+    expect(body).not.toMatch(/Yeah|Hey|Um/);
   });
 });
