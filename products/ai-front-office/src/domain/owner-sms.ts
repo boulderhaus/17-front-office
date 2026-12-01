@@ -276,6 +276,18 @@ export function dailyRecapSms(input: { callsToReturn: number; urgent: number; vi
 }
 
 /**
+ * A call the owner put off ("Later", "In 1 hour") is due: one line, then the call-back page. The caller's first name
+ * ("your caller" without one) and a few words of the problem, never a phone number.
+ *
+ *   Otto: Reminder: call back Maria about no hot water since this morning. https://.../c/xK9pQ2mT1a
+ */
+export function snoozeReminderSms(call: Pick<CallRecord, "fields">, link: string): string {
+  const name = callerFirstName(call.fields.callerName) ?? "your caller";
+  const problem = clean(call.fields.problemDescription.replace(/\s+/g, " ").trim(), 48).replace(/[.!?,;:\s]+$/, "").replace(/\s+(?:and|or|but|so|the|a|an|of|to|in|on|at|for|with|is|it's)$/i, "");
+  return `${OWNER_SMS_PREFIX}Reminder: call back ${name}${problem ? ` about ${lowerFirst(problem)}` : ""}. ${link}`;
+}
+
+/**
  * A text Otto sent the caller (booking confirmation, "we got disconnected") failed for good, so the owner should call.
  * No phone number in the text (see withoutPhoneNumbers): the link is the call-back page.
  *

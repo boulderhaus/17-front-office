@@ -352,6 +352,8 @@ export interface CallSummaryInput {
   isSpam?: boolean;
   /** save_intake's extra_answer_1..3 as the provider's history shows them, by position; paired with the shop's questions at finalize. */
   extraAnswerSlots?: Array<string | null>;
+  /** fields.problemDescription is the caller's opening words from the transcript, not a save: it never replaces a saved problem. */
+  problemFromTranscript?: boolean;
 }
 
 export interface AvailabilitySlot {

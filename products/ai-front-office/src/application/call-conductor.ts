@@ -1,7 +1,7 @@
 import type { BusinessConfig, CallRecord, CollectedCallFields, ToolEvent } from "../domain/models.js";
 import { askedQuestions } from "../domain/call-steps.js";
-import { CALLER_GOODBYE_CUE, callerIsDone, EMERGENCY_GOODBYE_LINE, GOODBYE_LINE, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
-import { answerForStep, isNonAnswer, problemFromOpening } from "../domain/intake-extract.js";
+import { CALLER_GOODBYE_CUE, callerIsDone, EMERGENCY_GOODBYE_LINE, GOODBYE_LINE, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, givesSafetyInstruction, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
+import { answerForStep, isNonAnswer, problemFromOpening, problemWords } from "../domain/intake-extract.js";
 import { voiceAscii } from "../voice/voice-ascii.js";
 import { redactError } from "./retry.js";
 
@@ -49,6 +49,12 @@ export interface ConductorRecorder {
   checkServiceArea(address: string): Promise<{ status: string } | null>;
   /** The number the call came from, for "yes, this number". */
   callerId(): Promise<string | null>;
+  /**
+   * The voice gave the safety instruction (leave, call 911 or the gas utility) for words triage did not catch: the
+   * call becomes life-safety and the owner is alerted, so what the voice implied is true. `problem` is the caller's
+   * words about it, when the record has none. True once the alert is queued.
+   */
+  raiseSafetyAlert?(problem: string | null): Promise<boolean>;
 }
 
 export interface ConductorFacts {
@@ -137,14 +143,20 @@ type Phase = "intake" | "closing" | "goodbye" | "passive" | "ended";
 /** What the office found for an address, for the voice to pass on. */
 const AREA_HEARD: Readonly<Record<string, string>> = {
   covered: "The office checked: that address is in the service area.",
-  outside: "The office checked: that address may be outside the service area, so the owner will confirm it.",
-  unconfigured: "The owner will confirm the address is in the service area.",
+  // No times follow (the plan skips them): on a real call "the owner will confirm it" was followed by three times.
+  outside: "The office checked: that address may be outside the service area, so the owner will confirm coverage and call them back.",
+  unconfigured: "The owner will confirm the address is in the service area and call them back.",
 };
 /** The steps whose answers the server saves itself. */
 const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "problem", "address", "question_1", "question_2", "question_3"]);
 
-/** Asked when the address had no city or ZIP code. */
-export const ADDRESS_CITY_QUESTION = "What city or ZIP code is that in?";
+/**
+ * Asked when the address had no city or zip code. A zip code in the answer still counts. Never "ZIP" in capitals:
+ * the voice spelled it out, "Z P Y code", on a real call (walk 12).
+ */
+export const ADDRESS_CITY_QUESTION = "What city is that in?";
+/** Times the city is asked for before the owner is left to confirm the area. */
+const MAX_CITY_ASKS = 2;
 
 function wordCount(text: string | undefined | null): number {
   return text?.match(/[A-Za-z0-9']+/g)?.length ?? 0;
@@ -170,7 +182,6 @@ export class CallConductor {
   #commands = 0;
   #goodbyeCueSent = false;
   #voiceGoodbye = false;
-  #problemTaken = false;
   #alerted = false;
   #alerting = false;
   /** The caller's words that raised the emergency: an alert that failed is retried with these, not later small talk. */
@@ -185,6 +196,15 @@ export class CallConductor {
   readonly #spoken = new Map<string, number>();
   readonly #reasked = new Set<PlanStepId>();
   #addressPending: string | null = null;
+  /** Times the city was asked for (an address with no city or zip code). */
+  #cityAsks = 0;
+  /** The caller's opening words about the problem: their answer to "How can I help?" and what they add before the first step. */
+  readonly #problemLines: string[] = [];
+  /** The problem last saved from those words. */
+  #savedProblem: string | null = null;
+  /** The owner's alert for the voice's own safety instruction: being queued, and how many tries so far. */
+  #voiceAlerting = false;
+  #voiceAlertTries = 0;
   /** When the backend's last lookup started. */
   #toolStartedAt = 0;
   /** Forced turns sent whose "Hello?" has not come back on the stream yet; a "Hello?" beyond them is the caller's. */
@@ -254,6 +274,7 @@ export class CallConductor {
     this.#voiceSpeaking = false;
     const said = this.#voiceText.trim();
     this.#voiceText = "";
+    if (said && this.#phase === "intake") this.#voiceSafety(said);
     if (said && saysGoodbye(said) && this.#closingReached()) return this.#heardGoodbye(HANGUP_AFTER_HEARD_GOODBYE_MS, "after_voice_goodbye");
     if (this.#phase === "intake" || this.#phase === "closing") this.#arm(this.#phase === "closing" ? AFTER_VOICE_GRACE_MS : AFTER_VOICE_GRACE_MS + 2_000, "after_voice_end");
   }
@@ -317,12 +338,17 @@ export class CallConductor {
     const asked = this.tracker.asked;
     const mode = this.tracker.mode;
     const lifeSafety = this.tracker.lifeSafety;
+    // Before the voice asks any step, the caller is still saying what the problem is ("I need your help." then "There's a
+    // smell in the house, maybe gas."): all of it is the problem, never only the first line, never the whole call.
+    const problemTurn = !asked && !this.tracker.started && this.tracker.mode !== "emergency";
+    if (problemTurn) this.#problemLines.push(text);
     this.tracker.onCaller(text);
     if (this.tracker.mode !== mode || this.tracker.lifeSafety !== lifeSafety) {
       this.#log("conductor_mode", { mode: this.tracker.mode, lifeSafety: this.tracker.lifeSafety });
       if (this.tracker.mode === "emergency") {
         // The owner's alert goes now, from the caller's own words, not when the voice gets round to a tool.
-        this.#alert(text);
+        const problem = problemTurn ? this.#problemText() : "";
+        this.#alert(problem && this.#emergencyIn(problem) ? problem : text);
         this.#loopBlocked = null;
         void this.#steer(this.tracker.next(), "emergency");
         this.#arm(voiceDoneMs(30), "after_caller");
@@ -336,13 +362,13 @@ export class CallConductor {
     // own danger words raise it then.
     const words = this.#emergencyIn(text) ? text : this.#alertWords;
     if (this.tracker.mode === "emergency" && owed && !this.#alerting && words && this.#alertTries < MAX_ALERT_TRIES) this.#alert(words);
-    // The caller's opening words: the problem, saved and triaged by the server itself. A caller who asked for a person
-    // first ("Can I talk to the owner? My heater's out.") has the rest of their words kept as the problem.
-    const opening = !this.#problemTaken && !asked && this.tracker.mode !== "emergency"
-      ? (this.tracker.mode === "human" ? problemFromOpening(text) : text)
-      : null;
-    if (opening && wordCount(opening) >= 3) {
-      this.#problemTaken = true;
+    // The voice's safety line raised the call and its alert failed: tried again now.
+    else if (this.#voiceAlertTries > 0 && this.tracker.mode === "emergency" && this.tracker.lifeSafety) this.#raiseVoiceSafetyAlert();
+    // The caller's opening words: the problem, saved and triaged by the server itself, again as they add to it. A caller
+    // who asked for a person first ("Can I talk to the owner? My heater's out.") has the rest of their words kept.
+    const opening = problemTurn && this.tracker.mode !== "emergency" ? this.#problemText() : null;
+    if (opening && wordCount(opening) >= 3 && opening !== this.#savedProblem) {
+      this.#savedProblem = opening;
       if (this.tracker.mode === "human") this.tracker.done.add("problem");
       void this.#record("problem", async (recorder) => {
         await recorder.saveIntake({ fields: { problemDescription: opening } });
@@ -364,6 +390,50 @@ export class CallConductor {
     // A recap runs long (name, problem, address, number, times): about 40 words on the Dec 1 lab call, where the
     // shorter estimate put a "Hello?" over it.
     this.#arm(voiceDoneMs(next?.kind === "recap" ? RECAP_WORDS : ACK_WORDS + wordCount(next?.question ?? next?.action)), "after_caller");
+  }
+
+  /** The caller's words about the problem so far, without fillers or bare asks for help (domain/intake-extract.ts). */
+  #problemText(): string {
+    // A caller who asked for a person: the ask itself is no problem ("Can I talk to the owner? My heater's out.").
+    const lines = this.tracker.mode === "human" ? this.#problemLines.map((line) => problemFromOpening(line) ?? "") : this.#problemLines;
+    return problemWords(lines.filter(Boolean));
+  }
+
+  /**
+   * The voice told the caller to leave or call 911 or the gas utility (its prompt's safety rule) for words the triage
+   * did not catch ("not sure what this smell is"). The server takes it at its word: the call becomes a life-safety one
+   * and the owner is alerted, so nothing the voice implied is untrue. Once per call; never when already alerted so.
+   */
+  #voiceSafety(text: string): void {
+    if (!givesSafetyInstruction(text)) return;
+    const wasLifeSafety = this.tracker.mode === "emergency" && this.tracker.lifeSafety;
+    if (!wasLifeSafety) {
+      this.tracker.escalate();
+      this.#loopBlocked = null;
+      this.#log("conductor_mode", { mode: this.tracker.mode, lifeSafety: this.tracker.lifeSafety, source: "voice_safety" });
+    }
+    // The safety words were just said.
+    this.tracker.skip("safety");
+    // The caller's own danger words already raised (or are raising) the life-safety alert.
+    if (wasLifeSafety && this.#alerting) return;
+    this.#raiseVoiceSafetyAlert();
+  }
+
+  /** The owner's alert for the voice's safety line; a failed one is tried again (the caller's next words, the next line). */
+  #raiseVoiceSafetyAlert(): void {
+    const recorder = this.input.recorder;
+    if (this.#alertedLifeSafety || this.#voiceAlerting || this.#voiceAlertTries >= MAX_ALERT_TRIES || !recorder?.raiseSafetyAlert) return;
+    this.#voiceAlerting = true;
+    this.#voiceAlertTries += 1;
+    const at = this.#now() - this.#startedAt;
+    void recorder.raiseSafetyAlert(this.#problemText() || null).then((queued) => {
+      if (!queued) { this.#log("conductor_alert_failed", { afterMs: at, error: "not_queued", source: "voice_safety" }); return; }
+      this.#alerted = true;
+      this.#alertedLifeSafety = true;
+      this.#log("conductor_alert", { afterMs: at, lifeSafety: true, source: "voice_safety" });
+    }, (error: unknown) => {
+      this.#log("conductor_alert_failed", { afterMs: at, error: redactError(error), source: "voice_safety" });
+    }).finally(() => { this.#voiceAlerting = false; });
   }
 
   /** The problem the caller gave, triaged by the server: an emergency's alert is queued by that triage. */
@@ -398,6 +468,7 @@ export class CallConductor {
   #onVoice(text: string): void {
     // The voice's words arrive when the caller starts to answer (or a lookup starts): the caller is talking now.
     this.#voiceSpeaking = false;
+    if (this.#phase === "intake") this.#voiceSafety(text);
     // Its goodbye on the stream means the caller started to talk: the hang-up waits for their words.
     if (saysGoodbye(text) && this.#closingReached()) return this.#heardGoodbye(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_goodbye_item");
     // Any of its words reaching the stream while the call closes mean the same: nothing is cut off or cued over the
@@ -500,7 +571,6 @@ export class CallConductor {
     if (!this.#alertWords || (this.tracker.lifeSafety && !this.#alertedLifeSafety)) this.#alertWords = words;
     this.#alerting = true;
     this.#alertTries += 1;
-    this.#problemTaken = true;
     const at = this.#now() - this.#startedAt;
     // Counted as sent only once the server queued it (its own triage found the emergency): otherwise it is tried
     // again on the caller's next words.
@@ -532,13 +602,14 @@ export class CallConductor {
       if (!answer || answer.callbackDeclined) {
         if (answer?.callbackDeclined) this.tracker.callbackDeclined = true;
         // Nothing to pass on is an answer to "What should I tell the owner?"; any other step is asked once more.
-        if (step === "problem" || (this.#reasked.has(step) && !answer?.callbackDeclined)) return;
+        if (step === "problem") return;
+        // Still no city after asking again: the owner confirms the area.
+        if (pending && (this.#reasked.has(step) || this.#cityAsks >= MAX_CITY_ASKS)) return this.#areaUnconfirmed();
+        if (this.#reasked.has(step) && !answer?.callbackDeclined) return;
         this.#reasked.add(step);
         this.tracker.reopen(step);
-        // Still missing the city or ZIP code: that is what is asked again.
-        const again = pending
-          ? { id: "address" as const, kind: "ask" as const, question: ADDRESS_CITY_QUESTION, action: `ask: "${ADDRESS_CITY_QUESTION}"` }
-          : this.tracker.plan.find((item) => item.id === step) ?? null;
+        // Still missing the city or zip code: that is what is asked again.
+        const again = pending ? this.#cityStep() : this.tracker.plan.find((item) => item.id === step) ?? null;
         await this.#steer(again, "ask_again");
         return;
       }
@@ -554,15 +625,16 @@ export class CallConductor {
         ...(answer.extraAnswer ? { extraAnswerSlots: Array.from({ length: answer.extraAnswer.slot + 1 }, (_, index) => slots[index] ?? null) } : {}),
       });
       this.#log("conductor_saved", { step });
-      if (answer.problemDescription) { this.#problemTaken = true; await this.#triageProblem(recorder, answer.problemDescription); }
+      if (answer.problemDescription) await this.#triageProblem(recorder, answer.problemDescription);
       if (answer.address && this.tracker.plan.some((item) => item.id === "area") && this.tracker.mode === "normal") {
         const result = await recorder.checkServiceArea(answer.address);
         if (!result) return;
         if (result.status === "incomplete") {
-          // No city or ZIP code: ask for it, and check again with both.
+          // No city or zip code: ask for it, and check again with both. Asked twice already: the owner confirms the area.
+          if (this.#cityAsks >= MAX_CITY_ASKS) return this.#areaUnconfirmed();
           this.#addressPending = answer.address;
           this.tracker.reopen("address");
-          await this.#steer({ id: "address", kind: "ask", question: ADDRESS_CITY_QUESTION, action: `ask: "${ADDRESS_CITY_QUESTION}"` }, "area_incomplete");
+          await this.#steer(this.#cityStep(), "area_incomplete");
           return;
         }
         this.#addressPending = null;
@@ -572,6 +644,22 @@ export class CallConductor {
     } catch (error) {
       this.#log("conductor_capture_failed", { step, error: redactError(error) });
     }
+  }
+
+  /** The city question, counted. */
+  #cityStep(): PlanStep {
+    this.#cityAsks += 1;
+    return { id: "address", kind: "ask", question: ADDRESS_CITY_QUESTION, action: `ask: "${ADDRESS_CITY_QUESTION}"` };
+  }
+
+  /** The address has no city after asking: the owner confirms the area and calls back, and no times are offered. */
+  async #areaUnconfirmed(): Promise<void> {
+    this.#addressPending = null;
+    this.tracker.skip("address");
+    this.tracker.skip("area");
+    this.tracker.timesBlocked = true;
+    this.#log("conductor_area_unconfirmed", {});
+    await this.#steer(this.tracker.next(), "area_result", { heard: AREA_HEARD.unconfigured! });
   }
 
   async #record(what: string, run: (recorder: ConductorRecorder) => Promise<void>): Promise<void> {
