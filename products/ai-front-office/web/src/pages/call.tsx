@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, StatusBar, Transcript } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, confirmingTime, StatusBar, Transcript } from "@/components/app/call-parts"
 import { CallPathCard, useLiveCallPath } from "@/components/app/call-path"
 import { useTaskTiles } from "./today"
 import { outcomeLabel, withOwnerBookings, type OwnerOutcome } from "@/lib/outcome"
@@ -134,11 +134,11 @@ export function CallPage() {
       <CallHeader page call={call} tone={badge.tone} label={badge.label} />
       <SafetyNote call={call} />
       {spam && <SpamNote />}
-      {!spam && call.fields.requestedStart && call.outcome !== "booked" && task && task.status !== "completed" && task.status !== "cancelled" && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart, tz)} />}
+      {!spam && confirmingTime(call, task) && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart!, tz)} />}
       {/* Reach out first (Call, Text, Map), then the call's details, then Done and Later: read it, then file it. The
           same order as the Calls pane. Otto's path, the recording and the transcript come after (walk 12: Done sat two
           screens down, under the transcript). */}
-      <ActionBar call={call} reachNote={<CallBackNote call={call} />} />
+      <ActionBar call={call} reachNote={<CallBackNote call={call} />} confirming={confirmingTime(call, task)} />
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
       {!spam && <StatusBar actions={tiles(task, () => detail.reload(), undefined, call)} className="rounded-xl border bg-card p-4" />}

@@ -4,7 +4,7 @@ import { Ban, CalendarCheck, Check, Clock, Loader2, ShieldX } from "lucide-react
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { DateInput } from "@/components/app/date-input"
+import { DateInput, PICKER_BOX } from "@/components/app/date-input"
 import { OUTCOME_CHOICES, shopBoxes, shopInstant, type CloseOutcome, type OwnerOutcome } from "@/lib/outcome"
 import type { TaskOptions } from "@/lib/task-action"
 import { cn } from "@/lib/utils"
@@ -107,8 +107,8 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
   const picker = (
     <>
       <div className="grid grid-cols-2 gap-2">
-        <label className="grid gap-1"><span className="text-sm font-medium">Day</span><DateInput className="h-12 bg-card" value={date} onChange={(event) => { setDate(event.target.value); setProblem(null) }} /></label>
-        <label className="grid gap-1"><span className="text-sm font-medium">Time</span><Input type="time" className="h-12 bg-card" value={time} onChange={(event) => { setTime(event.target.value); setProblem(null) }} /></label>
+        <label className="grid min-w-0 gap-1"><span className="text-sm font-medium">Day</span><DateInput className="h-12 bg-card" value={date} onChange={(event) => { setDate(event.target.value); setProblem(null) }} /></label>
+        <label className="grid min-w-0 gap-1"><span className="text-sm font-medium">Time</span><Input type="time" className={cn("h-12 bg-card", PICKER_BOX)} value={time} onChange={(event) => { setTime(event.target.value); setProblem(null) }} /></label>
       </div>
       {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
     </>
@@ -125,8 +125,8 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
   const laterBoxes = (
     <>
       <div className="grid grid-cols-2 gap-2">
-        <label className="grid gap-1"><span className={cn(request.pickLater ? "text-sm font-medium" : "sr-only")}>{request.pickLater ? "Day" : "Day to call back"}</span><DateInput className="h-12 bg-card" value={laterDate} onChange={(event) => { setLaterDate(event.target.value); setProblem(null) }} /></label>
-        <label className="grid gap-1"><span className={cn(request.pickLater ? "text-sm font-medium" : "sr-only")}>{request.pickLater ? "Time" : "Time to call back"}</span><Input type="time" className="h-12 bg-card" value={laterTime} onChange={(event) => { setLaterTime(event.target.value); setProblem(null) }} /></label>
+        <label className="grid min-w-0 gap-1"><span className={cn(request.pickLater ? "text-sm font-medium" : "sr-only")}>{request.pickLater ? "Day" : "Day to call back"}</span><DateInput className="h-12 bg-card" value={laterDate} onChange={(event) => { setLaterDate(event.target.value); setProblem(null) }} /></label>
+        <label className="grid min-w-0 gap-1"><span className={cn(request.pickLater ? "text-sm font-medium" : "sr-only")}>{request.pickLater ? "Time" : "Time to call back"}</span><Input type="time" className={cn("h-12 bg-card", PICKER_BOX)} value={laterTime} onChange={(event) => { setLaterTime(event.target.value); setProblem(null) }} /></label>
       </div>
       {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
       <Button size="tap" variant={request.pickLater ? "default" : "outline"} className={cn(!request.pickLater && "bg-card")} disabled={Boolean(busy) || !laterDate} onClick={saveLater}>{spinner("later-time") ?? <Clock />}{laterDate && !laterTime ? "Remind me at 9 AM" : "Remind me then"}</Button>

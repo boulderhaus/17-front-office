@@ -86,3 +86,32 @@ export function scrollToShow(column: { left: number; width: number }, frame: { s
   if (column.left + column.width > frame.scrollLeft + frame.width) return column.left + column.width - frame.width
   return null
 }
+
+/**
+ * A phone's Day view (walk 13: scrolling a whole midnight-to-midnight day inside the page fought the page's own
+ * scroll, and most of it was the middle of the night): the hours it shows, from an hour before the shop opens to an
+ * hour after it closes, stretched to take in every visit that day (half an hour above it, `block` minutes below) and
+ * the red now line (`nowMinutes`, today only). Whole hours, in 0 to 24. All inputs in minutes from midnight.
+ */
+export function dayWindow(input: { opens: number; closes: number; visitMinutes: number[]; nowMinutes: number | null; block: number }): { first: number; last: number } {
+  let start = input.opens - 60
+  let end = Math.max(input.closes, input.opens + 60) + 60
+  for (const minutes of input.visitMinutes) { start = Math.min(start, minutes - 30); end = Math.max(end, minutes + input.block) }
+  if (input.nowMinutes !== null) { start = Math.min(start, input.nowMinutes - 30); end = Math.max(end, input.nowMinutes + 30) }
+  return { first: Math.max(0, Math.floor(start / 60)), last: Math.min(24, Math.ceil(end / 60)) }
+}
+
+/** "17:00" → 1020, or `fallback` when missing or malformed. */
+export function clockMinutes(value: string | undefined, fallback: number): number {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value ?? "")
+  return match ? Number(match[1]) * 60 + Number(match[2]) : fallback
+}
+
+/**
+ * The shortest visit (in minutes) whose block still shows its time and name at `hour` pixels an hour: 42px (8px
+ * padding, 15px, 16.25px, and the 3px gap). 52px hours give VISIT_MIN_SPAN (49, rounded up to 50); a phone's 40px give 63.
+ */
+export function minSpanFor(hour: number, lines = 2): number {
+  const needs = lines === 3 ? 59 : 42
+  return Math.max(VISIT_MIN_SPAN, Math.ceil((needs / hour) * 60))
+}

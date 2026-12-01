@@ -6,11 +6,12 @@ import { callOrigin } from "@/lib/nav"
 import type { Tone } from "@/lib/derive"
 import { useMediaQuery, useMode } from "@/lib/mode"
 
+/** Walk 13: a shade stronger than the 50/200 tints, so each status reads at a glance. Text stays AA on its fill. */
 const TONES: Record<Tone, string> = {
-  danger: "bg-red-50 text-red-700 ring-red-200",
-  warn: "bg-amber-50 text-amber-800 ring-amber-200",
-  good: "bg-emerald-50 text-emerald-800 ring-emerald-200",
-  neutral: "bg-secondary text-foreground/80 ring-border",
+  danger: "bg-red-100 text-red-700 ring-red-300",
+  warn: "bg-amber-100 text-amber-800 ring-amber-300",
+  good: "bg-emerald-100 text-emerald-800 ring-emerald-300",
+  neutral: "bg-stone-200/70 text-foreground/90 ring-stone-300",
 }
 
 /** One status word per row: "Urgent", "Confirm time", "Booked", "Likely spam". */

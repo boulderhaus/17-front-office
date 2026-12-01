@@ -45,8 +45,9 @@ describe("B1. the calendar shows the whole day and the current time (walk 12)", 
   });
   it("runs midnight to midnight and always draws today's line", () => {
     const calendar = web("pages/calendar.tsx");
-    expect(calendar).toContain("const first = 0");
-    expect(calendar).toContain("const last = 24");
+    // Walk 13: a computer still runs midnight to midnight; a phone's Day shows the shop's hours, always stretched to the
+    // now line on today (dayWindow, tested in walk13-owner-feedback), with "Show all 24 hours" one tap away.
+    expect(calendar).toContain("const { first, last } = full ? { first: 0, last: 24 } : dayWindow({ ...fit!, visitMinutes: shown.map((visit) => visit.minutes), nowMinutes: days.includes(today) ? nowMinutes : null, block: 90 })");
     expect(calendar).not.toContain("Math.min(7,");
     expect(calendar).not.toContain("Math.max(19,");
     expect(calendar).toContain('{day === today && (\n              <span aria-hidden data-testid="now-line"');
@@ -198,7 +199,8 @@ describe("B7. the Jobs board says when, on every card", () => {
     // Without the words for it: still "Back" first, never a bare date.
     const bare = jobColumns({ callsById: new Map([["w", c("w")]]), actionable: [], snoozed: [t("w")], handled: [], nowMs: NOW, date: () => "Dec 1" });
     expect(bare[1]!.cards[0]!.when).toBe("Back Dec 1");
-    expect(columns[3]!.cards.map((card) => [card.call.id, card.whenLabel, card.showLabel])).toEqual([["v", "Visit", true], ["h", "Done", true]]);
+    // Walk 13: a past visit shows its time alone ("Visit" on every card was too long); a closed call still says "Done".
+    expect(columns[3]!.cards.map((card) => [card.call.id, card.whenLabel, card.showLabel ?? false])).toEqual([["v", "Visit", false], ["h", "Done", true]]);
   });
   it("gives a computer card's problem two lines and lets its time wrap", () => {
     const jobs = web("pages/jobs.tsx");
