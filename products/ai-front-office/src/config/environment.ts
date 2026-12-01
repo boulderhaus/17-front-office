@@ -81,6 +81,11 @@ const schema = z.object({
   TELNYX_S2S_VOICE: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).max(200).optional()),
   /** Optional backend text model that runs tools for a speech-to-speech assistant. Unset: the model the shop's assistant already uses. */
   TELNYX_S2S_BACKEND_MODEL: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).max(200).optional()),
+  /**
+   * Optional text model for the short summary of each call that leads the owner's text and email (Telnyx chat
+   * completions). Unset: TELNYX_S2S_BACKEND_MODEL, else the text model the shop's assistant runs on.
+   */
+  CALL_SUMMARY_MODEL: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).max(200).optional()),
   /** Speech-to-text model for Settings > Names and words "Say it" clips (Telnyx /v2/ai/audio/transcriptions). Unset: clips are kept, nothing is transcribed. */
   TELNYX_STT_MODEL: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).optional()),
   /**

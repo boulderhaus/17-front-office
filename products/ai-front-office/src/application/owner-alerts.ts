@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { OutboxNotification } from "../domain/models.js";
 import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
 import { ownerCallAlertLines, ownerCallEmailContent, ownerCallEmailSubject, type OwnerEmailCall } from "../domain/owner-email.js";
-import { callerFirstName, lineLiveSms, OWNER_SMS_PREFIX } from "../domain/owner-sms.js";
+import { callerFirstName, lineLiveSms, ownerTextParts } from "../domain/owner-sms.js";
 import type { CallRecord } from "../domain/models.js";
 import { pushBody, type PushMessage } from "../adapters/web-push.js";
 
@@ -49,12 +49,10 @@ export function ownerCallEmailNotification(input: {
  * follow-up after an urgent alert passes its own tag, so it sits beside that alert instead.
  */
 export function ownerCallPushMessage(smsBody: string, callId: string, urgent: boolean, tag = `call:${callId}`): PushMessage {
-  const lines = smsBody.replace(new RegExp(`^${OWNER_SMS_PREFIX}`), "").split("\n");
-  const blank = lines.indexOf("");
-  const content = (blank === -1 ? lines : lines.slice(0, blank)).map((line) => line.trim()).filter(Boolean);
+  const { headline, details } = ownerTextParts(smsBody);
   return {
-    title: content[0] ?? "New call",
-    body: content.slice(1).join(" · ") || "Open Call Otto to see the call.",
+    title: headline.trim() || "New call",
+    body: details.join(" · ") || "Open Call Otto to see the call.",
     url: `/app/calls/${encodeURIComponent(callId)}`,
     tag,
     urgent,

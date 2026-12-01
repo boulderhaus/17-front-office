@@ -113,6 +113,8 @@ import {
 import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptionFromStripeEvent, verifyStripeWebhook, type BillLine, type CardOnFile } from "../adapters/stripe.js";
 import { noopTelemetry, type Telemetry } from "../adapters/posthog.js";
 import { TelnyxTranscriber, type Transcriber } from "../adapters/telnyx-transcribe.js";
+import { telnyxCallSummarizer } from "../adapters/telnyx-call-summary.js";
+import type { CallSummarizer } from "../domain/call-summary.js";
 import { cleanHeard, parseClipUpload, respell, withPronunciation, wordFromHeard, WORD_CLIP_MAX_BYTES } from "../domain/word-clips.js";
 import { taskChoice, withOwnerBookings, type TaskChoice } from "../domain/task-outcome.js";
 import { injectAnalytics, POSTHOG_PROXY_PREFIX, proxyToPostHog } from "./posthog-proxy.js";
@@ -414,6 +416,8 @@ export interface AppDependencies {
   toolDeadlineMs?: number;
   /** Speech-to-text for "Say it" clips; tests inject a fake. Defaults to Telnyx when its key is set (never in demo or test mode). */
   transcriber?: Transcriber | null;
+  /** Writes each call's short summary for the owner's text and email; tests inject a fake. Defaults to Telnyx when its key is set (never in demo or test mode). */
+  callSummarizer?: CallSummarizer | null;
 }
 
 /** An authenticated voice tool call whose budget is already charged, before its arguments are parsed. */
@@ -592,6 +596,17 @@ export type FrontOfficeHandler = RequestListener & {
   runFounderFollowups(): Promise<{ queued: number }>;
 };
 
+/** Telnyx's text model writes each call's summary when the key is set, never in demo or provider-test mode. */
+function defaultCallSummarizer(dependencies: AppDependencies): CallSummarizer | null {
+  const { env } = dependencies;
+  if (!env.TELNYX_API_KEY || env.PROVIDER_TEST_MODE || env.DEMO_MODE) return null;
+  return telnyxCallSummarizer({
+    apiKey: env.TELNYX_API_KEY, store: dependencies.store, models: [env.CALL_SUMMARY_MODEL, env.TELNYX_S2S_BACKEND_MODEL],
+    defaultTenantId: env.DEFAULT_TENANT_ID, defaultAssistantId: env.TELNYX_ASSISTANT_ID,
+    ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}), ...(dependencies.logger ? { log: dependencies.logger } : {}),
+  });
+}
+
 export function createRequestHandler(dependencies: AppDependencies): FrontOfficeHandler {
   const service = new CallService(dependencies.store, dependencies.calendar, dependencies.clock, dependencies.env.PUBLIC_BASE_URL, {
     ownerEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
@@ -599,6 +614,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     urgentCallAvailable: urgentOwnerCallsConfigured(dependencies.env),
     // A speech-to-speech shop's tool answers follow its call plan; the standard voice's stay as they were.
     speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId),
+    summarizeCall: dependencies.callSummarizer !== undefined ? dependencies.callSummarizer : defaultCallSummarizer(dependencies),
   });
   const vapid = dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY ? { publicKey: dependencies.env.VAPID_PUBLIC_KEY } : null;
   /** Automated emergency calls to the owner: offered when configured; on only with recorded consent. */
