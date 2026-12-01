@@ -100,21 +100,23 @@ describe("the new-call email", () => {
     const quiet = { callerName: null, problemDescription: "", address: null, callbackNumber: null };
     // The caller said nothing Otto could use: their words, quoted, and how long they were on the line.
     const spoke = callEmail(call(quiet, { fromNumber: "+19415550188", durationSeconds: 42, transcript: "Otto: Thanks for calling Suncoast Heating. How can I help?\nCaller: Hi, um, is this <the> shop on Main?\nOtto: It is. What can I help with?" }));
-    expect(spoke.subject).toBe("Otto: Missed call - no details left");
+    expect(spoke.subject).toBe("Otto: Call ended - no details left");
     const sentence = "Someone called Suncoast Heating at 2:09 PM on Mon, Nov 30. Otto didn&#39;t get a reason for the call.";
     expect(spoke.html).toContain(sentence);
     expect(spoke.html).not.toContain("hung up");
-    expect(spoke.html).toContain(">Missed call from (941) 555-0188</h1>");
+    // Otto answered the call: never "Missed call" (walk 12).
+    expect(spoke.html).not.toContain("Missed call");
+    expect(spoke.html).toContain(">(941) 555-0188 left no details</h1>");
     expect(spoke.html).toContain(">What they said</p>");
     expect(spoke.html).toContain("“Hi, um, is this &lt;the&gt; shop on Main?”");
     expect(spoke.html).toMatch(/>On the line<\/td><td [^>]*>42 seconds<\/td>/);
     expect(spoke.html).toContain("See the call</a>");
     expect(spoke.html).toContain('href="tel:+19415550188"');
-    expect(spoke.html).toContain(">Missed call</span>");
+    expect(spoke.html).toContain(">No details</span>");
     // No details to check, so the AI note points at the call instead.
     expect(spoke.html).toContain(MISSED_CALL_AI_NOTE);
     expect(spoke.html).not.toContain("Check the details with your customer");
-    expect(spoke.text.split("\n").slice(0, 3)).toEqual(["Missed call - no details left", "", `See the call: ${LINK}`]);
+    expect(spoke.text.split("\n").slice(0, 3)).toEqual(["Call ended - no details left", "", `See the call: ${LINK}`]);
     expect(spoke.text).toContain("Someone called Suncoast Heating at 2:09 PM on Mon, Nov 30. Otto didn't get a reason for the call.\nTheir number: (941) 555-0188\nWhat they said: “Hi, um, is this <the> shop on Main?”\nOn the line: 42 seconds");
     expect(spoke.text).toContain(MISSED_CALL_AI_NOTE);
     expectCleanHtml(spoke.html!);
@@ -131,10 +133,10 @@ describe("the new-call email", () => {
     expect(long.html).toMatch(/“my upstairs unit[^”]{150,200}\.\.\.”/);
     // A name with no details, and no number at all: the heading names them once, with no Caller row under it.
     const named = callEmail(call({ ...quiet, callerName: "Maria Gonzalez" }, { fromNumber: "unknown", transcript: "Otto: Hi.\nCaller: It's Maria Gonzalez.\nOtto: Hi Maria, how can I help?" }));
-    expect(named.subject).toBe("Otto: Missed call - Maria left no details");
+    expect(named.subject).toBe("Otto: Call ended - Maria left no details");
     expect(named.html).toContain("Maria called Suncoast Heating at 2:09 PM on Mon, Nov 30. Otto didn&#39;t get a reason for the call.");
     expect(named.html).not.toContain("tel:");
-    expect(named.html).toContain(">Missed call from Maria Gonzalez</h1>");
+    expect(named.html).toContain(">Maria Gonzalez left no details</h1>");
     expect(named.html).not.toContain(">Caller</td>");
   });
 
@@ -403,7 +405,9 @@ describe("the call service queues the branded email from the call itself", () =>
     const sent = await store.listNotifications(ended.id);
     const email = parseEmailBody(sent.find((item) => item.channel === "email")!.body);
     const text = sent.find((item) => item.channel === "sms")!.body;
-    expect(text).toMatch(/^Otto: New call - Maria\n\nNo hot water since this morning\n41 Palm Ave, Sarasota\n\nCall back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
+    // The demo shop serves Springfield IL: the Sarasota address is outside its area, in the text and the email.
+    expect(text).toMatch(/^Otto: New call - Maria\n\nNo hot water since this morning\n41 Palm Ave, Sarasota\nOutside your area\n\nCall back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
+    expect(email.html).toMatch(/>Service area<\/td><td [^>]*>Outside your area<\/td>/);
     expect(text).not.toContain("555");
     const link = text.split("Call back: ")[1]!;
     expect(email.html).toContain(`href="${link}"`);

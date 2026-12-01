@@ -147,8 +147,11 @@ export function ownerAlertKind(call: Pick<CallRecord, "emergency" | "fields">): 
   return call.fields.humanRequested ? "owner" : "routine";
 }
 
+/** What an owner text reads from a call. The call's flags, when it has them, say whether the address is outside the area. */
+export type OwnerTextCall = Pick<CallRecord, "fields" | "emergency"> & Partial<Pick<CallRecord, "qualityFlags">>;
+
 export interface OwnerCallTextInput {
-  call: Pick<CallRecord, "fields" | "emergency">;
+  call: OwnerTextCall;
   link: string;
   /** The caller's own words asking for the owner (request_human's quote), shown while there's no problem yet. */
   callerQuote?: string | null;
@@ -158,11 +161,26 @@ export interface OwnerCallTextInput {
   booked?: string | null;
 }
 
+/** The line an owner text adds when the caller's address is outside the shop's area (walk 12: only the summary said so, when it did). */
+export const OUTSIDE_AREA_LINE = "Outside your area";
+/** The call's flag for an address Otto checked against the shop's area and didn't find in it. */
+export const OUTSIDE_AREA_FLAG = "outside_service_area";
+
+/**
+ * "Outside your area" when the call's address is outside the shop's area, unless the summary already says so ("Address
+ * is outside your area."). From the call's own flag, so a text with no summary says it too.
+ */
+function outsideAreaLine(call: Partial<Pick<CallRecord, "qualityFlags">>, summary: string | null): string | null {
+  if (!call.qualityFlags?.includes(OUTSIDE_AREA_FLAG)) return null;
+  return summary && /\boutside\b[^.!?]*\barea\b/i.test(summary) ? null : OUTSIDE_AREA_LINE;
+}
+
 /**
  * The owner's text about a call. Line 1 says what happened and who, then a blank line, then the call's summary (see
  * domain/call-summary.ts: one or two short sentences of what the caller wanted, written when the call ends) or, with
- * none, the problem as Otto saved it, then the place, then what they want or when (each only when known), a blank
- * line, and one link with a short label. The caller's first name only ("a caller" when there is none, never
+ * none, the problem as Otto saved it, then the place, "Outside your area" when the address is outside the shop's area
+ * (from the call's flag), then what they want or when (each only when known), a blank line, and one link with a short
+ * label. The caller's first name only ("a caller" when there is none, never
  * "Unknown caller"), GSM-7 only, never a phone number (see withoutPhoneNumbers). The link is the call-back page: no
  * sign-in, a big Call button, the transcript one tap away.
  *
@@ -183,10 +201,18 @@ export interface OwnerCallTextInput {
  *                                             Details: https://.../c/xK9pQ2mT1a
  *   Call now: https://.../c/xK9pQ2mT1a
  *
- *   Otto: Missed call - no details left
+ *   Otto: Call ended - no details left        Otto: New call - Wendy
  *
- *   See the call: https://.../c/xK9pQ2mT1a
+ *   See the call: https://.../c/xK9pQ2mT1a    AC not cooling, wants a tune-up
+ *                                             900 Ocean Blvd, Far Town
+ *                                             Outside your area
+ *                                             Wants Wed 10am
  *
+ *                                             Call back: https://.../c/xK9pQ2mT1a
+ *
+ * A call that left nothing reads "Call ended" (walk 12: "Missed call" read as Otto not answering; Otto answered). Never
+ * "hung up": the call may have dropped, or the caller said nothing. A booked time is the weekday, never "tomorrow"
+ * (see shortWhen).
  * Any other emergency reads "URGENT - no heat at Maria's", with "Call back". The urgent alert sent during a call has
  * no summary yet: it shows the problem, or the caller's own words asking for the owner. The STOP line is added at
  * send time, only on the first owner text a number ever gets (see withOwnerSmsCompliance). Two segments at most with
@@ -198,18 +224,19 @@ export function ownerCallSms(input: OwnerCallTextInput): string {
   const { problem, place } = callDetails(input.call);
   const summary = summaryLine(input.call.fields.summary);
   const wants = input.wants ? clean(input.wants, 30) || null : null;
+  const outside = outsideAreaLine(input.call, summary);
   if ((kind === "emergency" || kind === "urgent") && input.call.emergency) {
     const what = alertPhrase(input.call.emergency.evidence, kind);
     const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}${name ? ` at ${name}'s` : ""}`;
     const lead = summary ?? (problem && sameWords(problem) === sameWords(what) ? null : problem);
-    return ownerCallText(head, lead, Boolean(summary), [place, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
+    return ownerCallText(head, lead, Boolean(summary), [place, outside, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
   }
   if (kind === "owner") {
-    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), Boolean(summary), [place, wants], "Call back", input.link);
+    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), Boolean(summary), [place, outside, wants], "Call back", input.link);
   }
-  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, Boolean(summary), [place], "Details", input.link);
-  if (!summary && !problem && !place && !wants) return ownerCallText(name ? `Missed call - ${name} left no details` : "Missed call - no details left", null, false, [], "See the call", input.link);
-  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, Boolean(summary), [place, wants], "Call back", input.link);
+  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, Boolean(summary), [place, outside], "Details", input.link);
+  if (!summary && !problem && !place && !wants) return ownerCallText(name ? `Call ended - ${name} left no details` : "Call ended - no details left", null, false, [], "See the call", input.link);
+  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, Boolean(summary), [place, outside, wants], "Call back", input.link);
 }
 
 /** What the end of a call learned that the owner's urgent alert during it didn't say. */
@@ -297,7 +324,8 @@ export function dailyRecapSms(input: { callsToReturn: number; urgent: number; vi
 /**
  * A call the owner put off ("Later", "In 1 hour") is due: the same shape as the call's own text (walk 12: the old
  * one-liner put the caller's raw words after "about"). Who to call back, a blank line, the call's summary (or its
- * problem when there is no summary), the place, a blank line, the call-back page. Never a phone number.
+ * problem when there is no summary, cut at a whole word), the place, "Outside your area" when it is, a blank line, the
+ * call-back page. Never a phone number.
  *
  *   Otto: Reminder - call Maria back
  *
@@ -306,11 +334,11 @@ export function dailyRecapSms(input: { callsToReturn: number; urgent: number; vi
  *
  *   Call back: https://.../c/xK9pQ2mT1a
  */
-export function snoozeReminderSms(call: Pick<CallRecord, "fields">, link: string): string {
+export function snoozeReminderSms(call: Pick<CallRecord, "fields"> & Partial<Pick<CallRecord, "qualityFlags">>, link: string): string {
   const name = callerFirstName(call.fields.callerName);
   const summary = summaryLine(call.fields.summary);
   const { problem, place } = callDetails(call);
-  return ownerCallText(`Reminder - call ${name ?? "your caller"} back`, summary ?? problem, Boolean(summary), [place], "Call back", link);
+  return ownerCallText(`Reminder - call ${name ?? "your caller"} back`, summary ?? problem, Boolean(summary), [place, outsideAreaLine(call, summary)], "Call back", link);
 }
 
 /**
@@ -542,8 +570,9 @@ export function withOwnerSmsCompliance(body: string, stopNotice: boolean): strin
 }
 
 /**
- * A time the way a text says it, in the shop's timezone: "today 3pm", "tomorrow 10am", "tomorrow 10:30am",
- * "Wed 2pm" within the week, "Dec 4 12pm" after that.
+ * A time the way a text says it, in the shop's timezone: the weekday within the week ("Mon 3pm", "Tue 10:30am"),
+ * "Dec 4 12pm" after that. Never "today" or "tomorrow" (walk 12): a text read the next morning, or a notification left
+ * on a lock screen overnight, would put the visit a day late.
  */
 export function shortWhen(iso: string, now: Date, timeZone: string): string {
   const at = new Date(iso);
@@ -554,9 +583,7 @@ export function shortWhen(iso: string, now: Date, timeZone: string): string {
   const dayNumber = (p: Record<string, string>) => Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day)) / 86_400_000;
   const days = dayNumber(when) - dayNumber(today);
   const time = shortTime(Number(when.hour) % 24, Number(when.minute));
-  if (days === 0) return `today ${time}`;
-  if (days === 1) return `tomorrow ${time}`;
-  if (days > 1 && days < 7) return `${when.weekday} ${time}`;
+  if (days >= 0 && days < 7) return `${when.weekday} ${time}`;
   const month = new Intl.DateTimeFormat("en-US", { timeZone, month: "short" }).format(at);
   return `${month} ${Number(when.day)} ${time}`;
 }
@@ -605,12 +632,24 @@ export function gsm7(value: string): string {
     .trim();
 }
 
-/** At most `max` characters, cut at a word where possible, with "..." when cut. */
+/** A word a cut must not end on: it joins what was cut off. */
+const DANGLING = /\s+(?:and|or|but|nor|so|then|plus|the|a|an|of|to|in|on|at|by|for|from|with|into|onto|near|about|over|under|after|before|than|that|which|who|is|are|was|were|has|have|had|my|your|his|her|their|our|its|this|these|those)$/i;
+
+/**
+ * At most `max` characters, cut at a word where possible, with "..." when cut. A cut never ends on a joining word
+ * (walk 12: "low water pressure in the shower and..."): "and", "the", "of" and the like go with it.
+ */
 function clip(value: string, max: number): string {
   if (value.length <= max) return value;
   const cut = value.slice(0, max - 3);
   const space = cut.lastIndexOf(" ");
-  return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[ ,.;:-]+$/, "")}...`;
+  let kept = (space > max / 2 ? cut.slice(0, space) : cut).replace(/[ ,.;:-]+$/, "");
+  for (let words = 0; words < 4 && DANGLING.test(kept); words += 1) {
+    const shorter = kept.replace(DANGLING, "").replace(/[ ,.;:-]+$/, "");
+    if (shorter.length < max / 3) break;
+    kept = shorter;
+  }
+  return `${kept}...`;
 }
 
 const LINK_DAYS = 7;

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { openingMinutes } from "../web/src/lib/calendar-layout.js";
+import { hiddenVisits, openingMinutes } from "../web/src/lib/calendar-layout.js";
 import { jobColumns } from "../web/src/lib/jobs.js";
 import { navEntries } from "../web/src/lib/nav.js";
 import { releaseStuckPage } from "../web/src/lib/overlay.js";
@@ -21,11 +21,27 @@ const TZ = "America/New_York";
 const NOW = Date.parse("2026-12-01T02:33:00.000Z");
 
 describe("B1. the calendar shows the whole day and the current time (walk 12)", () => {
-  it("opens an hour above now on today, else on the first visit, else at 7 AM", () => {
-    expect(openingMinutes({ hasToday: true, nowMinutes: 21 * 60 + 33, visitMinutes: [9 * 60, 13 * 60 + 30] })).toBe(20 * 60 + 33);
+  it("opens on the first visit in view however late it is, on now when both fit, else an hour above now, else at 7 AM", () => {
+    // Round 2: at 9:33 PM the grid opened on the red line and hid that day's 9 AM visit; a week looked empty.
+    expect(openingMinutes({ hasToday: true, nowMinutes: 21 * 60 + 33, visitMinutes: [9 * 60, 13 * 60 + 30], viewMinutes: 590 })).toBe(8 * 60 + 30);
+    // Early in the day, with the first visit still ahead and room for both: an hour above now, so the line shows too.
+    expect(openingMinutes({ hasToday: true, nowMinutes: 7 * 60 + 30, visitMinutes: [9 * 60, 16 * 60], viewMinutes: 590 })).toBe(6 * 60 + 30);
+    // ...but not when that would push the first visit out of the frame.
+    expect(openingMinutes({ hasToday: true, nowMinutes: 6 * 60, visitMinutes: [17 * 60], viewMinutes: 590 })).toBe(16 * 60 + 30);
     expect(openingMinutes({ hasToday: true, nowMinutes: 20, visitMinutes: [] })).toBe(0);
+    expect(openingMinutes({ hasToday: true, nowMinutes: 21 * 60 + 33, visitMinutes: [] })).toBe(20 * 60 + 33);
     expect(openingMinutes({ hasToday: false, nowMinutes: 21 * 60, visitMinutes: [14 * 60, 8 * 60 + 30] })).toBe(8 * 60);
     expect(openingMinutes({ hasToday: false, nowMinutes: 21 * 60, visitMinutes: [] })).toBe(7 * 60);
+  });
+  it("names the visits a scrolled frame hides, nearest first, so a week never looks empty", () => {
+    // Visits at 100px, 400px and 900px; the frame shows 300px to 800px.
+    expect(hiddenVisits([900, 100, 400], 300, 500)).toEqual({ above: [100], below: [900] });
+    // A visit whose time line is in view counts as shown; one just past the bottom edge does not.
+    expect(hiddenVisits([290, 790], 300, 500)).toEqual({ above: [], below: [790] });
+    expect(hiddenVisits([200, 50, 1200, 1000], 300, 500)).toEqual({ above: [200, 50], below: [1000, 1200] });
+    const calendar = web("pages/calendar.tsx");
+    expect(calendar).toContain('data-testid={`more-${direction === "up" ? "above" : "below"}`}');
+    expect(calendar).toContain('{count} more {count === 1 ? "visit" : "visits"} {direction === "up" ? "above" : "below"}');
   });
   it("runs midnight to midnight and always draws today's line", () => {
     const calendar = web("pages/calendar.tsx");

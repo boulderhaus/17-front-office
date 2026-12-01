@@ -178,10 +178,12 @@ describe("owner texts, exactly as they read", () => {
       .toBe(["Otto: Booked - Maria, Tue 10am", "", "No hot water since this morning", "41 Palm Ave, Sarasota", "", `Details: ${LINK}`].join("\n"));
   });
 
-  it("nothing usable: Missed call, then See the call", () => {
+  it("nothing usable: Call ended, then See the call (walk 12: \"Missed call\" read as Otto not answering)", () => {
     const empty = { ...fields, callerName: null, problemDescription: "", address: null };
-    expect(ownerCallSms({ call: { fields: empty, emergency: null }, link: LINK })).toBe(["Otto: Missed call - no details left", "", `See the call: ${LINK}`].join("\n"));
-    expect(ownerCallSms({ call: { fields: { ...empty, callerName: "Maria" }, emergency: null }, link: LINK })).toBe(["Otto: Missed call - Maria left no details", "", `See the call: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: empty, emergency: null }, link: LINK })).toBe(["Otto: Call ended - no details left", "", `See the call: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...empty, callerName: "Maria" }, emergency: null }, link: LINK })).toBe(["Otto: Call ended - Maria left no details", "", `See the call: ${LINK}`].join("\n"));
+    // Otto answered: never "Missed call", and never a claim that they hung up (the call may have dropped).
+    expect(ownerCallSms({ call: { fields: empty, emergency: null, qualityFlags: ["call_ended_without_final_provider_payload"] }, link: LINK })).not.toMatch(/missed|hung up/i);
   });
 
   it("end of an urgent call: only what's new, worded as an update", () => {
@@ -322,15 +324,20 @@ describe("owner texts, exactly as they read", () => {
     for (const value of kept) expect(withoutPhoneNumbers(value), value).toBe(value);
   });
 
-  it("writes times short, in the shop's timezone", () => {
+  it("writes times short, in the shop's timezone, by weekday: never today or tomorrow, which go stale on a lock screen", () => {
     const now = new Date("2026-11-23T15:00:00Z"); // Monday 10 AM in New York
     const tz = "America/New_York";
-    expect(shortWhen("2026-11-23T20:00:00Z", now, tz)).toBe("today 3pm");
-    expect(shortWhen("2026-11-24T15:00:00Z", now, tz)).toBe("tomorrow 10am");
-    expect(shortWhen("2026-11-24T15:30:00Z", now, tz)).toBe("tomorrow 10:30am");
+    expect(shortWhen("2026-11-23T20:00:00Z", now, tz)).toBe("Mon 3pm");
+    expect(shortWhen("2026-11-24T15:00:00Z", now, tz)).toBe("Tue 10am");
+    expect(shortWhen("2026-11-24T15:30:00Z", now, tz)).toBe("Tue 10:30am");
     expect(shortWhen("2026-11-25T19:00:00Z", now, tz)).toBe("Wed 2pm");
+    expect(shortWhen("2026-11-29T19:00:00Z", now, tz)).toBe("Sun 2pm");
+    // A week out says the date, so "Mon" never means next Monday.
+    expect(shortWhen("2026-11-30T15:00:00Z", now, tz)).toBe("Nov 30 10am");
     expect(shortWhen("2026-12-04T17:00:00Z", now, tz)).toBe("Dec 4 12pm");
-    expect(shortWhen("2026-11-24T04:00:00Z", new Date("2026-11-23T20:00:00Z"), "America/Los_Angeles")).toBe("today 8pm");
+    // The shop's day, not the server's: 8 PM Monday in Los Angeles is Tuesday in UTC.
+    expect(shortWhen("2026-11-24T04:00:00Z", new Date("2026-11-23T20:00:00Z"), "America/Los_Angeles")).toBe("Mon 8pm");
+    expect(ownerCallSms({ call: { fields, emergency: null }, booked: shortWhen("2026-11-24T16:00:00Z", now, tz), link: LINK }).split("\n")[0]).toBe("Otto: Booked - Maria, Tue 11am");
   });
 
   it("push and email carry the same words", () => {
@@ -523,7 +530,8 @@ describe("one call, one text", () => {
     const shop = await ownerShop();
     const ended = await shop.finish("routine-1", { requestedStart: "2026-01-15T19:00:00.000Z" });
     expect(shop.texts(ended.id)).toHaveLength(1);
-    expect(shop.texts(ended.id)[0]).toMatch(lines("Otto: New call - Maria", "No hot water since this morning", "41 Palm Ave, Sarasota", "Wants someone today", "", `Call back: ${SHORT}`));
+    // The demo shop serves Springfield IL, so a Sarasota address says it is outside the area.
+    expect(shop.texts(ended.id)[0]).toMatch(lines("Otto: New call - Maria", "No hot water since this morning", "41 Palm Ave, Sarasota", "Outside your area", "Wants someone today", "", `Call back: ${SHORT}`));
   });
 });
 
