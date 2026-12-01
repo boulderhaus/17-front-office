@@ -37,3 +37,27 @@ describe("GPT-Live speaking model", () => {
     expect(sent).toEqual(["hangup"]);
   });
 });
+
+describe("GPT-Live prompt (Dec 1, Brock's 4/10 lab call)", () => {
+  it("sets delivery, gives goals not scripted lines, asks where in the home, and waits on lookups", async () => {
+    const { buildGptLivePrompt } = await import("../src/voice/s2s-prompt.js");
+    const { createDemoConfig } = await import("../src/domain/config.js");
+    const prompt = buildGptLivePrompt({ ...createDemoConfig("t"), customQuestions: ["Do you have pets?"] } as never);
+    for (const section of ["# Role", "# Personality and tone", "# Pacing", "# What to find out", "# Lookups", "# Safety"]) expect(prompt).toContain(section);
+    expect(prompt).toContain("where in the home it is");
+    expect(prompt).toContain("then wait for the answer before you say anything about it");
+    expect(prompt).toContain('"Do you have pets?"');
+    expect(prompt).not.toContain('"Can I get your name?"');
+    expect(prompt).not.toMatch(/\s—\s|OFFICE/);
+    expect(prompt.length).toBeLessThan(4_000);
+  });
+
+  it("goes to GPT-Live only; the NVIDIA prompt stays for that model", async () => {
+    const { speechToSpeechPayload } = await import("../src/voice/voice-mode.js");
+    const speech = { instructions: "NVIDIA prompt here, long enough to pass the floor.", liveInstructions: "# Role\nlive", backendInstructions: "backend" };
+    const live = speechToSpeechPayload({}, { kind: "speech_to_speech", model: "openai/gpt-live-1", voice: "OpenAILive.cedar", backendModel: "zai-org/GLM-5.3-Flash", llmKeyRef: "openai" }, speech);
+    expect(String(live.payload.instructions)).toContain("# Role");
+    const old = speechToSpeechPayload({}, { kind: "speech_to_speech", model: "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B", voice: "NemotronVoiceChat.Aria", backendModel: "zai-org/GLM-5.3-Flash" }, speech);
+    expect(String(old.payload.instructions)).toContain("NVIDIA prompt");
+  });
+});
