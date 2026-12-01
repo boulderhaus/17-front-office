@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { Link, useLocation, useSearchParams } from "react-router-dom"
-import { Clock, Phone } from "lucide-react"
+import { Clock, MapPinOff, Phone } from "lucide-react"
 import { ToneBadge } from "@/components/app/bits"
 import { Button } from "@/components/ui/button"
 import { derive } from "@/lib/derive"
@@ -172,6 +172,7 @@ function Card({ card, status }: { card: JobCard<ApiCall>; status: boolean }) {
       </div>
       {/* Two lines: a column is narrow, and one line cut most problems to a few words (walk 12). */}
       <p className="line-clamp-2 text-sm text-foreground/80">{call.fields.problemDescription || "No summary"}</p>
+      <OutsideArea card={card} />
       <div className="flex min-h-8 items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5"><Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /><When card={card} wrap /></span>
         {job.dial && <CallButton call={call} className="size-11 pointer-fine:size-9" icon="size-4" />}
@@ -195,10 +196,20 @@ function Row({ card, status }: { card: JobCard<ApiCall>; status: boolean }) {
           <span className="ml-auto flex shrink-0 pl-1"><When card={card} /></span>
         </div>
         <p className="truncate text-[15px] text-foreground/80">{call.fields.problemDescription || "No summary"}</p>
+        <OutsideArea card={card} />
       </div>
       {job.dial && <CallButton call={call} className="size-11" icon="size-5" />}
     </article>
   )
+}
+
+/**
+ * Otto found the address outside the service area: said on the job while it still needs a call (Needs reply,
+ * Waiting), so the owner never calls back to promise a visit there (walk 12: only the call page said so).
+ */
+function OutsideArea({ card }: { card: JobCard<ApiCall> }) {
+  if (!card.call.outsideArea || card.action !== "call") return null
+  return <p className="flex items-center gap-1.5 text-sm font-semibold text-amber-800"><MapPinOff aria-hidden className="size-3.5 shrink-0" />Outside your area</p>
 }
 
 /** The one next step: a round call button (Call back, said to screen readers and on hover), so a busy list stays short. */

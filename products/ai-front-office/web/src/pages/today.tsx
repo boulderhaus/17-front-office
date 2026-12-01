@@ -1,14 +1,14 @@
 import { setupCardLine, setupCardSteps } from "@/lib/dial-done"
 import { useState, type ReactNode } from "react"
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom"
-import { ArrowRight, CalendarClock, Check, ChevronRight, Clock, Loader2, MapPin, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
+import { ArrowRight, CalendarClock, Check, ChevronRight, Clock, Loader2, MapPin, MapPinOff, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { CallLink, Empty, ListBox, MoreLink, Muted, SectionTitle, ToneBadge, usePage } from "@/components/app/bits"
-import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, LaterMenu, phoneFact, SafetyNote, SpamNote, ConfirmNote, Transcript, type Action } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, LaterMenu, phoneFact, SafetyNote, SpamNote, ConfirmNote, StatusBar, Transcript, type Action } from "@/components/app/call-parts"
 import { AlertsOffNotice, LineStatus } from "@/components/app/shell"
 import { api } from "@/lib/api"
 import { derive, forwardingOn, shortAddress, urgency } from "@/lib/derive"
@@ -16,7 +16,7 @@ import { allCallsRowSelected, attentionRowSelected, nextOpenCall, PANEL_EDGE, pa
 import { createTaskGate, groupedPost, QUIET_MS, runTaskAction, type TaskAction, type TaskDeps, type TaskMoves, type TaskOptions } from "@/lib/task-action"
 import { askOutcome } from "@/components/app/outcome-dialog"
 import { outcomeLabel } from "@/lib/outcome"
-import { callerLabel, compactDate, dateKey, money, perCall, timeOnly } from "@/lib/format"
+import { askedWhen, callerLabel, compactDate, dateKey, money, perCall, timeOnly } from "@/lib/format"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import type { ApiCall, ApiDashboard, ApiTask } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
@@ -52,24 +52,45 @@ export function useAskOutcome() {
   const { dashboard } = useMode()
   const act = useTaskActions()
   const later = useLater()
-  return (callId: string, call: ApiCall | undefined, run: (action: TaskAction, minutes: number | undefined, options: TaskOptions) => Promise<boolean> = (action, minutes, options) => act(callId, action, minutes, {}, options)) => askOutcome({
+  return (callId: string, call: ApiCall | undefined, run: (action: TaskAction, minutes: number | undefined, options: TaskOptions) => Promise<boolean> = (action, minutes, options) => act(callId, action, minutes, {}, options), mode?: "pick-later") => askOutcome({
     name: call?.fields.callerName?.trim().split(/\s+/)[0] || null,
     tz: dashboard?.shop.timezone ?? "America/New_York",
     requestedStart: call?.fields.requestedStart ?? null,
     laterNote: later.then,
+    // The same reminders as the Later menu (walk 12: the two Later paths behaved differently).
+    laterPicks: later.choices,
+    // A caller's other open calls close with this one (one job per caller): the question names them first.
+    alsoCloses: dashboard ? alsoClosesWith(dashboard, callId) : [],
+    ...(mode === "pick-later" ? { pickLater: true } : {}),
     run,
   })
 }
 
+/** The other open calls that Done or Later on this job changes too, by who called and what about. */
+function alsoClosesWith(dashboard: ApiDashboard, callId: string): string[] {
+  const d = derive(dashboard)
+  return (d.earlier.get(callId) ?? []).map((id) => d.callsById.get(id)).filter((call): call is ApiCall => Boolean(call))
+    .map((call) => [callerLabel(call), call.fields.problemDescription?.trim()].filter(Boolean).join(": "))
+}
+
 /**
  * Later's choices, each with the time it brings the call back, and one line on what happens then (walk 12: "you're
- * gonna remind me in an hour. How? Through text?"). "we text you" only when texts reach the owner.
+ * gonna remind me in an hour. How? Through text?"). "we text you" only when texts reach the owner. Never in the night:
+ * the last choice is the shop's opening time.
  */
 export function useLater() {
   const { dashboard } = useMode()
   const tz = dashboard?.shop.timezone ?? "America/New_York"
   const texts = dashboard ? ownerGetsTexts({ role: dashboard.viewer.role, alertsOn: dashboard.shop.alertsOn, textsLive: dashboard.shop.textsLive }) : false
-  return { choices: laterChoices(Date.now(), tz), note: laterHint(texts), then: laterThen(texts) }
+  return { choices: laterChoices(Date.now(), tz, dashboard?.shop.opensAt), note: laterHint(texts), then: laterThen(texts) }
+}
+
+/** Later's menu: each reminder, then "Pick a time…" (the Done question's day and time boxes). */
+function laterMenu(later: ReturnType<typeof useLater>, snooze: (minutes: number | undefined, options: TaskOptions) => void, pick: () => void): NonNullable<Action["menu"]> {
+  return [
+    ...later.choices.map((choice) => ({ label: choice.label, detail: choice.at, onSelect: () => snooze(choice.minutes, choice.until ? { until: choice.until } : {}) })),
+    { label: "Pick a time…", onSelect: pick },
+  ]
 }
 
 /** Done / Later for an open follow-up, Reopen for a handled one: the same tiles everywhere a call is shown. */
@@ -82,14 +103,18 @@ export function useTaskTiles() {
   // the status buttons are disabled: a second click never lands on the next caller's Done.
   const [pending, setPending] = useState(false)
   return (task: ApiTask | null | undefined, after?: () => Promise<void> | void, moves?: TaskMoves, call?: ApiCall): Action[] => {
-    if (preview || !task || task.status === "cancelled") return []
+    // A visit Otto booked itself has no follow-up of its own (walk 12: only "Delete this call record" was left). It
+    // gets Change time and Reopen, the same as a job the owner marked Booked.
+    const ottoBooked = call?.outcome === "booked" && (!task || (task.status === "completed" && task.completionSource === "verified_booking"))
+    if (preview || (!ottoBooked && (!task || task.status === "cancelled"))) return []
+    const callId = task?.callId ?? call!.id
     const run = async (action: TaskAction, minutes?: number, options: TaskOptions = {}): Promise<boolean> => {
       setPending(true)
       let moved = false
       let saved = false
       const tracked: TaskMoves | undefined = moves && { ...moves, leave: () => { moved = true; moves.leave?.() } }
       try {
-        saved = await act(task.callId, action, minutes, tracked, options)
+        saved = await act(callId, action, minutes, tracked, options)
         if (saved) await after?.()
       } finally {
         if (moved) window.setTimeout(() => setPending(false), QUIET_MS)
@@ -97,19 +122,21 @@ export function useTaskTiles() {
       }
       return saved
     }
-    if (task.status === "completed") {
+    if (ottoBooked || task?.status === "completed") {
       const reopen: Action = { key: "reopen", label: "Reopen", icon: <RotateCcw />, group: "status", disabled: pending, busy: pending, onClick: () => void run("reopen") }
       // A job the owner marked Booked: the visit time can change without reopening it (the same Booked time picker).
-      if (task.ownerOutcome !== "booked") return [reopen]
+      if (!ottoBooked && task?.ownerOutcome !== "booked") return [reopen]
       const changeTime = () => askOutcome({
         name: call?.fields.callerName?.trim().split(/\s+/)[0] || null,
         tz: dashboard?.shop.timezone ?? "America/New_York",
-        requestedStart: task.bookedFor ?? null,
+        requestedStart: task?.ownerOutcome === "booked" ? task.bookedFor ?? null : call?.fields.requestedStart ?? null,
         changeTime: true,
+        // Otto books only once the visit is on the owner's Google Calendar: the app can't move it there.
+        calendarNote: ottoBooked,
         run: async (_action, _minutes, options) => {
           setPending(true)
           try {
-            await api(`/api/app/calls/${encodeURIComponent(task.callId)}/task`, { method: "POST", body: { action: "complete", ...options } })
+            await api(`/api/app/calls/${encodeURIComponent(callId)}/task`, { method: "POST", body: { action: "complete", ...options } })
             await reload()
             await after?.()
             toast.success(options.bookedFor ? "Time changed." : "Time cleared.")
@@ -125,8 +152,8 @@ export function useTaskTiles() {
       return [{ key: "change-time", label: "Change time", icon: <CalendarClock />, group: "status", disabled: pending, busy: pending, onClick: changeTime }, reopen]
     }
     return [
-      { key: "done", label: "Done", icon: <Check />, group: "status", disabled: pending, busy: pending, onClick: () => ask(task.callId, call, run) },
-      { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menuNote: later.note, menu: later.choices.map((choice) => ({ label: choice.label, detail: choice.at, onSelect: () => void run("snooze", choice.minutes) })) },
+      { key: "done", label: "Done", icon: <Check />, group: "status", disabled: pending, busy: pending, onClick: () => ask(callId, call, run) },
+      { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menuNote: later.note, menu: laterMenu(later, (minutes, options) => void run("snooze", minutes, options), () => ask(callId, call, run, "pick-later")) },
     ]
   }
 }
@@ -260,7 +287,8 @@ function Meta({ icon, children }: { icon: ReactNode; children: ReactNode }) {
  * once, in the pane on the right (`open`, whichever list it was opened from; `selected` is the lit row).
  */
 function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { task: ApiTask; call: ApiCall | undefined; due: string; nowMs: number; selected: boolean; open: boolean; wide: boolean; calls?: number }) {
-  const { preview } = useMode()
+  const { preview, dashboard } = useMode()
+  const tz = dashboard?.shop.timezone ?? "America/New_York"
   const act = useTaskActions()
   const ask = useAskOutcome()
   const later = useLater()
@@ -275,9 +303,14 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
       </span>
       <span className="line-clamp-2 text-[15px] text-foreground/90">{call?.fields.problemDescription || task.reason}</span>
       <span className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-        {/* Urgent always reads "Call back now", at least as strong as a routine call that's due. */}
-        <Meta icon={<Clock />}><span className={cn(badge.tone === "danger" && "font-semibold text-red-700")}>{due === "Due now" || badge.tone === "danger" ? "Call back now" : due.startsWith("Due today ") ? `Call back today by ${due.slice("Due today ".length)}` : due.replace(/^Due/, "Call back by")}</span></Meta>
+        {/* "Confirm time" says which time (walk 12: the card asked to confirm a time it never showed). Urgent always
+            reads "Call back now", at least as strong as a routine call that's due. */}
+        {badge.label === "Confirm time" && call?.fields.requestedStart
+          ? <Meta icon={<CalendarClock />}><span className="font-medium text-foreground/90">Asked for {askedWhen(call.fields.requestedStart, nowMs, tz)}</span></Meta>
+          : <Meta icon={<Clock />}><span className={cn(badge.tone === "danger" && "font-semibold text-red-700")}>{due === "Due now" || badge.tone === "danger" ? "Call back now" : due.startsWith("Due today ") ? `Call back today by ${due.slice("Due today ".length)}` : due.replace(/^Due/, "Call back by")}</span></Meta>}
         {calls > 1 && <Meta icon={<PhoneIncoming />}>{calls} calls</Meta>}
+        {/* Otto found the address outside the service area (walk 12: only the call page said so). */}
+        {call?.outsideArea && <Meta icon={<MapPinOff />}><span className="font-semibold text-amber-800">Outside your area</span></Meta>}
         {address && <Meta icon={<MapPin />}>{address}</Meta>}
       </span>
     </>
@@ -322,7 +355,7 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
             <Button size="tap" variant="outline" className="w-full" aria-label={`Mark ${call?.fields.callerName ?? "call"} handled`} onClick={() => ask(task.callId, call)}><Check />Done</Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button size="tap" variant="outline" className="w-full"><Clock />Later</Button></DropdownMenuTrigger>
-              <LaterMenu note={later.note} items={later.choices.map((choice) => ({ label: choice.label, detail: choice.at, onSelect: () => void act(task.callId, "snooze", choice.minutes) }))} />
+              <LaterMenu note={later.note} items={laterMenu(later, (minutes, options) => void act(task.callId, "snooze", minutes, {}, options), () => ask(task.callId, call, undefined, "pick-later"))} />
             </DropdownMenu>
           </>
         )}
@@ -360,6 +393,9 @@ function WaitingList({ dashboard, panelId, from }: { dashboard: ApiDashboard; pa
   )
 }
 
+/** Coming up shows the first three visits. */
+const COMING_UP_ROWS = 3
+
 /** The next booked or requested visits, right under the callbacks: the calendar is one glance, not one scroll. */
 function ComingUp({ dashboard }: { dashboard: ApiDashboard }) {
   const { base } = useMode()
@@ -368,7 +404,15 @@ function ComingUp({ dashboard }: { dashboard: ApiDashboard }) {
     <section className="grid gap-2.5">
       <SectionTitle title="Coming up" count={d.upcoming.length} action={<MoreLink to={`${base}/calendar`}>Calendar</MoreLink>} />
       {d.upcoming.length ? (
-        <ListBox>{d.upcoming.slice(0, 3).map((call) => <VisitRow key={call.id} call={call} tz={d.tz} nowMs={d.nowMs} done={d.taskFor(call.id)?.status === "completed" ? outcomeLabel(d.taskFor(call.id)?.ownerOutcome) : null} />)}</ListBox>
+        <ListBox>
+          {d.upcoming.slice(0, COMING_UP_ROWS).map((call) => <VisitRow key={call.id} call={call} tz={d.tz} nowMs={d.nowMs} done={d.taskFor(call.id)?.status === "completed" ? outcomeLabel(d.taskFor(call.id)?.ownerOutcome) : null} />)}
+          {/* The count says every visit this week; the rows past the first three are one tap away (walk 12: 4 over 3 rows). */}
+          {d.upcoming.length > COMING_UP_ROWS && (
+            <Link to={`${base}/calendar`} className="flex min-h-12 items-center justify-between gap-3 px-4 py-2.5 text-[15px] font-semibold text-brand-ink hover:bg-muted/50">
+              <span>{d.upcoming.length - COMING_UP_ROWS} more in Calendar</span><ChevronRight className="size-4 shrink-0" />
+            </Link>
+          )}
+        </ListBox>
       ) : (
         <ListBox><Muted>Nothing booked or requested in the next 7 days.</Muted></ListBox>
       )}
@@ -443,8 +487,8 @@ function ForwardingRow({ dashboard }: { dashboard: ApiDashboard }) {
       <span className="flex min-w-0 items-center gap-2.5">
         <PhoneForwarded className="size-5 shrink-0" />
         <span className="grid min-w-0">
-          <strong className="text-[15px] font-semibold">{update ? "Finish your change" : "Forwarding isn’t on"}</strong>
-          <span className="text-sm">{update ? "Your change is on once you finish setup." : "Otto won’t get calls until it is."}</span>
+          <strong className="text-[15px] font-semibold">{update ? "Dial your new code" : "Forwarding isn’t on"}</strong>
+          <span className="text-sm">{update ? "Until you do, calls still work the old way." : "Otto won’t get calls until it is."}</span>
         </span>
       </span>
       <span className="flex shrink-0 items-center text-[15px] font-semibold">{update ? "Show how" : "Finish"}<ChevronRight className="size-4" /></span>
@@ -595,7 +639,7 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
     // What the owner said happened (walk 11-30).
-    ...(task?.status === "completed" ? [["You marked", `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}`] as [string, string]] : []),
+    ...(task?.status === "completed" && task.completionSource !== "verified_booking" ? [["You marked", `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}`] as [string, string]] : []),
   ]
   const callId = call.id
   const moves: TaskMoves | undefined = wide && next ? {
@@ -619,9 +663,11 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
       <SafetyNote call={call} />
       {spam && <SpamNote />}
       {!spam && call.fields.requestedStart && call.outcome !== "booked" && task && task.status !== "completed" && task.status !== "cancelled" && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart, tz)} />}
-      <ActionBar call={call} extra={spam ? [] : tiles(task, undefined, moves, call)} reachNote={<CallBackNote call={call} />} />
+      {/* Reach out, the call's details, then Done and Later: the same order as the call's own page (walk 12). */}
+      <ActionBar call={call} reachNote={<CallBackNote call={call} />} />
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
+      {!spam && <StatusBar actions={tiles(task, undefined, moves, call)} />}
       <div className="grid gap-3">
         <h3 className="text-[17px] font-semibold">Call transcript</h3>
         <Transcript call={call} />

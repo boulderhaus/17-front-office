@@ -37,8 +37,56 @@ export function callerLabel(call: { phone: string | null; fields: { callerName: 
   return call?.fields.callerName?.trim() || (call?.phone ? formatPhone(call.phone) : "Unknown caller")
 }
 
-export function outcomeWords(outcome: string): string {
-  return ({ in_progress: "On the call", booked: "Booked", pending_confirmation: "Needs your OK", handoff_queued: "Call back", ignored_spam: "Likely spam", failed: "Failed" } as Record<string, string>)[outcome] ?? outcome
+/**
+ * What Otto got on the call, never a to-do (walk 12: "Handled" on the badge beside "Outcome: Needs your OK").
+ * "Needs your OK" only while a time the caller asked for waits on the owner (`asked`); any other call Otto passed on
+ * is "Took a message". Mirrors src/http/calls-csv.ts.
+ */
+export function outcomeWords(outcome: string, asked = false): string {
+  if (outcome === "pending_confirmation") return asked ? "Needs your OK" : "Took a message"
+  return ({ in_progress: "On the call", booked: "Booked", handoff_queued: "Took a message", ignored_spam: "Likely spam", failed: "Call dropped" } as Record<string, string>)[outcome] ?? "Took a message"
+}
+
+interface StatusTask { status: string; ownerOutcome?: string | null; completionSource?: string | null; completedAt: string | null; updatedAt: string; dueAt: string }
+
+/**
+ * The call page's status rows (walk 12): one status, the same as the badge. A call the owner closed says what they
+ * marked ("You marked: Handled, Nov 30, 11:26 PM") in place of Otto's result; one put off with Later says "Waiting"
+ * and when it comes back; an open one says what Otto got and when to call back by. `marked`: the owner's word for a
+ * closed call (lib/outcome outcomeLabel).
+ */
+export function statusFacts(input: {
+  call: { outcome: string; fields: { requestedStart: string | null } }
+  task: StatusTask | null | undefined
+  nowMs: number
+  date: (iso: string) => string
+  marked: (ownerOutcome: string | null | undefined) => string
+}): { outcome: [string, string]; when: [string, string] | null } {
+  const { call, task, nowMs, date } = input
+  // Closed by the owner: their mark is the outcome. A booking Otto verified closed it, not the owner: Otto's result.
+  if (task?.status === "completed" && task.completionSource !== "verified_booking") {
+    return { outcome: ["You marked", `${input.marked(task.ownerOutcome)}, ${date(task.completedAt ?? task.updatedAt)}`], when: null }
+  }
+  if (task?.status === "snoozed" && Date.parse(task.dueAt) > nowMs) return { outcome: ["Outcome", "Waiting"], when: ["Comes back", date(task.dueAt)] }
+  const open = task?.status === "open" || task?.status === "snoozed"
+  return {
+    outcome: ["Outcome", outcomeWords(call.outcome, open && Boolean(call.fields.requestedStart))],
+    when: open && task ? ["Call back by", date(task.dueAt)] : null,
+  }
+}
+
+/**
+ * The time a caller asked for, short enough for a card's meta line: "today at 2:00 PM", "tomorrow at 10:00 AM",
+ * "Thu at 9:00 AM" (this week), "Dec 9 at 9:00 AM".
+ */
+export function askedWhen(value: string, nowMs: number, tz: string): string {
+  const day = (ms: number) => Date.parse(`${dateKey(new Date(ms), tz)}T00:00:00Z`)
+  const days = Math.round((day(Date.parse(value)) - day(nowMs)) / 86_400_000)
+  const at = `at ${timeOnly(value, tz)}`
+  if (days === 0) return `today ${at}`
+  if (days === 1) return `tomorrow ${at}`
+  if (days > 1 && days < 7) return `${new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(new Date(value))} ${at}`
+  return `${new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(value))} ${at}`
 }
 
 /** "Next step" earns its row only when it says more than the Outcome row above it (walk 11-30: "Call back" twice). */
@@ -68,5 +116,8 @@ export function perCall(cents: number): string {
 /** The lead guarantee, word for word (mirrors LEAD_GUARANTEE on the server). */
 export const LEAD_GUARANTEE = "If Call Otto doesn’t send you at least one real customer lead in your first 30 days, reply to your receipt (or tap Request refund) and we’ll refund your first month."
 
-/** Shown right next to every Unlimited toggle, word for word (src/domain/plans.ts FAIR_USE_LINE). */
+/** Shown right next to every add-on switch, word for word (src/domain/plans.ts FAIR_USE_LINE). */
 export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s calls."
+
+/** The add-on's name, word for word (src/domain/plans.ts ADDON_NAME): it triples the plan's calls, it isn't unlimited. */
+export const ADDON_NAME = "Triple calls"

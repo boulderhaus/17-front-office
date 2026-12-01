@@ -25,7 +25,7 @@ interface AlertCall {
   durationSeconds: number | null
   outcome: string
   phone?: string | null
-  fields: { callerName: string | null; problemDescription: string; requestedStart: string | null }
+  fields: { callerName: string | null; problemDescription: string; requestedStart: string | null; address?: string | null }
   emergency: { emergency: boolean } | null
 }
 interface AlertTask { callId: string; status: string; priority: string; dueAt: string; updatedAt?: string }
@@ -62,7 +62,8 @@ export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: Ale
     } else if (call.outcome === "failed") {
       items.push({ kind: "short", callId: call.id, at: ended, title: `Call dropped: ${who}`, detail: problem || "The call cut off" })
     } else if (open) {
-      items.push({ kind: "callback", callId: call.id, at: taskAt, title: `${who} is waiting`, detail: problem || "Wants a call back" })
+      // "Call back Grace Kim" (walk 12): "is waiting" read as the Waiting list, which holds calls put off with Later.
+      items.push({ kind: "callback", callId: call.id, at: taskAt, title: `Call back ${who}`, detail: problem || "Wants a call back" })
     }
   }
   // Alerts we sent: a call already in the list keeps its row (with the alert's time, when newer); any other call we
@@ -86,17 +87,26 @@ export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: Ale
     history.add(item)
   }
   const newest = (list: AlertItem[]) => list.sort((left, right) => right.at.localeCompare(left.at))
-  // One "waiting" alert per caller (walk 11-26): the urgent one if any, else the newest. Others stay on their calls.
-  const phoneOf = new Map(input.calls.map((call) => [call.id, call.phone ?? null]))
-  const seen = new Set<string>()
+  // One open alert per caller and job (walk 11-26): the urgent one if any, else the newest. Others stay on their calls.
+  // Another name or street from the same number is its own job (walk 12; the same rule as lib/jobs oneJobPerCaller).
+  const callOf = new Map(input.calls.map((call) => [call.id, call]))
+  const seen: Array<{ phone: string; name: string | null; street: string | null }> = []
   const open = (item: AlertItem) => (item.kind === "urgent" || item.kind === "callback") && !history.has(item)
+  const plain = (value: string | null | undefined) => value?.trim().toLowerCase().replace(/[.,]/g, " ").replace(/\s+/g, " ").trim() || null
   const waiting = items.filter(open)
     .sort((left, right) => Number(right.kind === "urgent") - Number(left.kind === "urgent") || right.at.localeCompare(left.at))
     .filter((item) => {
-      const phone = phoneOf.get(item.callId)
-      if (!phone) return true
-      if (seen.has(phone)) return false
-      seen.add(phone)
+      const call = callOf.get(item.callId)
+      if (!call?.phone) return true
+      const name = plain(call.fields.callerName)?.split(" ")[0] ?? null
+      const street = plain(call.fields.address?.split(",")[0])?.split(" ").slice(0, 2).join(" ") ?? null
+      const same = seen.find((one) => one.phone === call.phone && (!name || !one.name || one.name === name) && (!street || !one.street || one.street === street))
+      if (same) {
+        same.name ??= name
+        same.street ??= street
+        return false
+      }
+      seen.push({ phone: call.phone, name, street })
       return true
     })
   const rest = newest(items.filter((item) => !open(item))).slice(0, Math.max(0, limit - waiting.length))

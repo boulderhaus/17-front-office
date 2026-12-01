@@ -69,10 +69,10 @@ export class UsageAlertService {
 export function usageAlertText(config: Pick<BusinessConfig, "includedCalls" | "overageCentsPerCall" | "unlimitedCalls">, usage: Pick<UsageSummary, "billableCalls">, percent: number, baseUrl = "https://callotto.co"): { subject: string; sms: string; preheader: string; emailText: string } {
   const included = callAllowance(config);
   const rate = `$${(config.overageCentsPerCall / 100).toFixed(2)}`;
-  // With Unlimited, the limit that matters is fair use (3x the plan's calls); past it, calls are billed again.
-  const kind = config.unlimitedCalls ? "fair-use calls" : "calls";
+  // With the add-on (Triple calls) the limit that matters is 3x the plan's calls; past it, calls are billed again.
+  // Walk 12: plain "calls" either way, never "fair-use calls".
   const all = percent >= 100 || usage.billableCalls >= included;
-  const headline = all ? `You've used all ${included} of your ${kind} this month` : `You've used ${usage.billableCalls} of your ${included} ${kind} this month`;
+  const headline = all ? `You've used all ${included} of your calls this month` : `You've used ${usage.billableCalls} of your ${included} calls this month`;
   const price = config.unlimitedCalls ? `Past that, calls are ${rate} each.` : `Extra calls are ${rate} each.`;
   const plan = `${trimSlash(baseUrl)}/app/settings/plan`;
   return {

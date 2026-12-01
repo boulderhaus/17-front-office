@@ -236,9 +236,9 @@ describe("6, 7. a booked call, and one name per state", () => {
     const page = web("pages/call.tsx");
     expect(page).not.toContain('"Follow-up"');
     expect(page).not.toContain('"Category"');
-    expect(page).toContain('task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, outcomeWords(call.outcome)) ? [["Next step", task.reason]');
+    expect(page).toContain('task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, status.outcome[1]) ? [["Next step", task.reason]');
     const today = web("pages/today.tsx");
-    expect(today).toContain('if (task.ownerOutcome !== "booked") return [reopen]');
+    expect(today).toContain('if (!ottoBooked && task?.ownerOutcome !== "booked") return [reopen]');
     expect(today).toContain('label: "Change time"');
     const dialog = web("components/app/outcome-dialog.tsx");
     expect(dialog).toContain("if (request.changeTime) {");
@@ -267,10 +267,11 @@ describe("8, 12, 13. pricing and plain words", () => {
 
   it("says the cap plainly, with no Fair use or ADD-ON jargon", () => {
     expect(FAIR_USE_LINE).toBe("No extra-call charges up to 3× your plan’s calls.");
-    expect(html).toContain("No extra-call charges up to 180 calls a month");
+    // Walk 12: with the add-on on, Solo's card says the calls it gives (180), and the add-on is named Triple calls.
+    expect(html).toContain("<strong>180 answered calls a month</strong><small>About 6 a day, with Triple calls</small>");
     expect(html).not.toMatch(/fair use/i);
     expect(html).not.toContain(">Add-on<");
-    expect(html).toContain('<span class="unl-label">Unlimited calls</span>');
+    expect(html).toContain('<span class="unl-label">Triple calls</span>');
     expect(web("components/app/plan-picker.tsx")).not.toContain(">Add-on<");
     expect(web("lib/format.ts")).toContain(`export const FAIR_USE_LINE = "${FAIR_USE_LINE}"`);
   });
@@ -284,10 +285,14 @@ describe("8, 12, 13. pricing and plain words", () => {
     expect(source).toContain('<span class="addonhead">Optional</span>');
   });
 
-  it("says the extra-call price once with Unlimited on, and the add-on box has one note that never changes height", () => {
+  it("says the extra-call price once with the add-on on, and the add-on box has one note that never changes height", () => {
     const pricing = html.slice(html.indexOf('<section class="price-section"'), html.indexOf("</section>", html.indexOf('<section class="price-section"')));
     expect(pricing.match(/<span class="unl">[^<]*75¢[^<]*<\/span>/g)).toHaveLength(1);
-    expect(pricing).toMatch(/<p class="unl-note">Busy season\? [^<]* a month\. Off anytime\.<\/p>/);
+    // Walk 12 (P12): the note's two lines share one spot (stacked, one shown at a time), so its height never changes;
+    // the second says what flipping the switch changed, for a phone where the cards are off-screen above it.
+    expect(pricing).toMatch(/<p class="unl-note"><span class="std">Busy season\? [^<]* a month\. Off anytime\.<\/span><span class="unl">Added to the prices above: [^<]* a month\.<\/span><\/p>/);
+    expect(html).toContain(".unl-note>span,.extras p>span{grid-area:1/1;display:block}");
+    expect(html).toContain(".unl-note>span.unl,.extras p>span.unl{visibility:hidden}");
   });
 
   it("counts three steps on the homepage, names the real cancel path, and offers Team to a five-person shop", () => {
@@ -436,12 +441,14 @@ describe("re-walk of the walk fixes (11-30)", () => {
   });
 
   it("an open call never shows the same words as Outcome and Next step", () => {
-    expect(nextStepAdds("Call back", outcomeWords("handoff_queued"))).toBe(false);
+    // Walk 12: Outcome says what Otto got ("Took a message"), so "Next step: Call back" adds the to-do.
+    expect(nextStepAdds("Call back", outcomeWords("handoff_queued"))).toBe(true);
+    expect(nextStepAdds("Took a message", outcomeWords("handoff_queued"))).toBe(false);
     expect(nextStepAdds("call back.", "Call back")).toBe(false);
     expect(nextStepAdds("Send a quote for the water heater", "Call back")).toBe(true);
     expect(nextStepAdds("", "Call back")).toBe(false);
     expect(nextStepAdds(null, "Call back")).toBe(false);
-    expect(web("pages/call.tsx")).toContain("nextStepAdds(task.reason, outcomeWords(call.outcome))");
+    expect(web("pages/call.tsx")).toContain("nextStepAdds(task.reason, status.outcome[1])");
   });
 
   it("alerts that won't turn on leave the reason on the card, not only in a toast", () => {

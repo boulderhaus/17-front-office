@@ -11,7 +11,7 @@ import { api, setCsrf, useApi } from "@/lib/api"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { leavesSettings } from "@/lib/nav"
 import { afterSave, applyDraft, draftOf, readDraft, rebase, sameValue, settingsChanges, writeDraft } from "@/lib/settings-draft"
-import type { ApiSettings, SettingsValues } from "@/lib/types"
+import type { ApiDashboard, ApiSettings, SettingsValues } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { AlertsSection, AnsweringSection, AnswersSection, BusinessSection, CalendarSection, DataSection, PlanSection, TeamSection } from "./settings-sections"
 
@@ -23,16 +23,27 @@ export interface SectionDef {
   icon: LucideIcon
   /** Has fields that save with the Save button (the rest act on their own). */
   form: boolean
-  summary: (context: SettingsContextValue) => string
+  /** The row's value on the phone's list. `dashboard`: the line, for a change still waiting on its new code. */
+  summary: (context: SettingsContextValue, dashboard?: ApiDashboard | null) => string
   render: () => ReactNode
 }
 
 // "After hours" works like ring first (forwarding sends Otto only the calls you miss), so it reads that way.
 const MODE_WORDS: Record<string, string> = { always: "Otto answers every call", overflow: "Ring my phone first", after_hours: "Ring my phone first" }
+/**
+ * How calls are answered, as the list shows it: the saved choice, and until its new code is dialed and tested, that
+ * it isn't on yet (walk 12: "Ring my phone first" here while the menu said the change wasn't on).
+ */
+function answeringSummary(text: (name: string) => string, dashboard?: ApiDashboard | null): string {
+  if (text("serviceState") === "paused") return "Paused"
+  const words = MODE_WORDS[text("operationMode")] ?? "On"
+  if (!dashboard?.line.business.update) return words
+  return `${words} (${dashboard.line.business.plan?.on ? "dial the new code" : "not on yet"})`
+}
 
 export const SECTIONS: SectionDef[] = [
   { ...settingsPage("business"), form: true, description: "Name, greeting, where you work and what you fix.", summary: ({ text }) => text("businessName"), render: () => <BusinessSection /> },
-  { ...settingsPage("answering"), form: true, description: "Which calls Otto answers, and what counts as an emergency.", summary: ({ text }) => (text("serviceState") === "paused" ? "Paused" : MODE_WORDS[text("operationMode")] ?? "On"), render: () => <AnsweringSection /> },
+  { ...settingsPage("answering"), form: true, description: "Which calls Otto answers, and what counts as an emergency.", summary: ({ text }, dashboard) => answeringSummary(text, dashboard), render: () => <AnsweringSection /> },
   { ...settingsPage("answers"), form: false, description: "What you offer, the price Otto quotes for each, and any notes Otto adds, like “plus parts” or “first visit only”.", summary: ({ text }) => { const count = [text("priceSnippets"), text("approvedKnowledge")].join("\n").split("\n").filter((line) => line.trim()).length; return count ? `${count} saved` : "None yet" }, render: () => <AnswersSection /> },
   { ...settingsPage("alerts"), form: true, description: "How we let you know about new calls.", summary: ({ settings }) => (settings.integrations.ownerPhoneConfigured ? "Mobile saved" : "No mobile yet"), render: () => <AlertsSection /> },
   { ...settingsPage("calendar"), form: true, description: "Google Calendar, appointment hours and booking.", summary: ({ settings }) => (settings.integrations.googleConnected ? "Connected" : settings.integrations.googleAvailable ? "Not connected" : "Not available yet"), render: () => <CalendarSection /> },
@@ -85,7 +96,7 @@ function sessionStore(): Storage | null {
 
 /** /app/settings and /app/settings/:section. The form state lives here, so moving between pages never loses an edit. */
 export function SettingsArea() {
-  const { reload: reloadDashboard } = useMode()
+  const { reload: reloadDashboard, dashboard } = useMode()
   const sectionId = useParams()["*"]?.replace(/\/$/, "") || undefined
   const wide = useMediaQuery("(min-width: 1024px)")
   const settings = useApi<ApiSettings>("/api/app/settings")
@@ -267,6 +278,9 @@ export function SettingsArea() {
     >
       {/* Wide screens: the pages are listed under Settings in the side menu, so the chosen page has the full width. */}
       <SettingsContext.Provider value={context}>
+        {/* Before the card: setup's step 2 links here to fix the shop name or mobile, so the way back is right here
+            (walk 12: no way back to the card step). */}
+        {dashboard?.needsCard && <Link to="/app/start" className="mb-4 inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Continue to your card</Link>}
         <div className="min-w-0">{body}</div>
         <LeaveGuard dirty={dirty} />
       </SettingsContext.Provider>
@@ -317,6 +331,7 @@ function LeaveGuard({ dirty }: { dirty: boolean }) {
 /** Phone: one short list, each row with its current value, each opening its own page. */
 function SettingsIndex() {
   const context = useSettings()
+  const { dashboard } = useMode()
   return (
     <div className="grid gap-5 lg:hidden">
       {context.dirty && <UnsavedBar />}
@@ -326,8 +341,9 @@ function SettingsIndex() {
             <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary text-brand-ink"><item.icon className="size-5" /></span>
             <span className="grid min-w-0 flex-1">
               <span className="text-base font-medium">{item.title}</span>
-              {/* The saved value, never an unsaved draft. */}
-              <span className="truncate text-sm text-muted-foreground">{item.summary({ ...context, text: (name) => String(context.settings.values[name] ?? "") })}</span>
+              {/* The saved value, never an unsaved draft. Two lines at most: "Ring my phone first (dial the new code)"
+                  never loses its point to an ellipsis on a phone (walk 12). */}
+              <span className="line-clamp-2 text-sm text-muted-foreground">{item.summary({ ...context, text: (name) => String(context.settings.values[name] ?? "") }, dashboard)}</span>
             </span>
             <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
           </Link>

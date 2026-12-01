@@ -89,8 +89,10 @@ describe("the dial step after the owner comes back from the Phone app (walk 11-3
     expect(card).toContain('window.addEventListener("pageshow", back)');
     expect(card).toContain("testRef.current?.focus({ preventScroll: true })");
     const stepTwo = card.slice(card.indexOf("<Step icon={Hash}"), card.indexOf("<Step icon={PhoneCall}"));
-    // Walk 11-30: the same green check as every done step once the code is copied, never a gray one.
-    expect(stepTwo).toContain("|| dialDone || (dialed && !clearing)} title=");
+    // Walk 11-30: the same green check as every done step, never a gray one. Walk 12: only once they came back from
+    // the Phone app (the saved mark), never on the copy itself, before they've dialed.
+    expect(stepTwo).toContain("done={(passed && !clearing && !noCodes) || dialDone} title=");
+    expect(stepTwo).not.toContain("(dialed && !clearing)");
     expect(card).not.toMatch(/muted=\{|bg-muted-foreground text-white/);
     expect(stepTwo).toContain(">Dial it again</Button>");
     // A copy on a computer still never counts as a dial.

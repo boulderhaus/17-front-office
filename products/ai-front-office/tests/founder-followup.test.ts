@@ -588,7 +588,7 @@ describe("booking a call with Brock", () => {
     expect(confirmation.body).toContain("You're set for Mon, Nov 30 at 9:00 AM CST. We'll call you at (941) 555-0199");
     expect(parseEmailBody(confirmation.body).attachments[0]!.filename).toBe("call-otto-setup.ics");
     // Opening the link again shows the booking instead of booking twice.
-    expect(await (await fetch(link)).text()).toContain("<h1>You’re set.</h1>");
+    expect(await (await fetch(link)).text()).toContain("<h1>You’re booked.</h1>");
   });
 
   it("a time that just got taken asks for another, whether Google says so or another shop booked it first", async () => {
@@ -613,7 +613,7 @@ describe("booking a call with Brock", () => {
 
     // Two shops race for the same time: the first books it; the second is told to pick again, even before Google shows it busy.
     const [one, two] = await Promise.all([post(firstLink, offered[1]!), post(secondLink, offered[1]!)]);
-    const pages = (await Promise.all([one.text(), two.text()])).map((page) => page.includes("<h1>You’re set.</h1>") ? "booked" : page.includes("That time just got taken.") ? "taken" : "other").sort();
+    const pages = (await Promise.all([one.text(), two.text()])).map((page) => page.includes("<h1>You’re booked.</h1>") ? "booked" : page.includes("That time just got taken.") ? "taken" : "other").sort();
     expect(pages).toEqual(["booked", "taken"]);
     expect(made.recorded.filter((call) => call.method === "POST" && call.url.includes("/calendars/primary/events"))).toHaveLength(1);
   });
@@ -638,7 +638,7 @@ describe("booking a call with Brock", () => {
     expect(location.searchParams.get("t")).toBe(link.searchParams.get("t"));
     expect(location.searchParams.get("booked")).toBe("1");
     const booked = await (await fetch(location, { headers: { cookie } })).text();
-    expect(booked).toContain("<h1>You’re set.</h1>");
+    expect(booked).toContain("<h1>You’re booked.</h1>");
     expect(booked).toContain("We emailed you a calendar invite.");
     expect(booked).toContain('<p class="backtoapp"><a class="button" href="/app/start">Back to Call Otto</a></p>');
     expect(booked).not.toContain('<a href="/login">Sign in</a>');
@@ -648,6 +648,62 @@ describe("booking a call with Brock", () => {
     expect((await fetch(`${made.baseUrl}/book-setup?t=tampered&booked=1`, { headers: { cookie } })).status).toBe(404);
     // Signed out, the booked page still has a way into the app.
     expect(await (await fetch(location)).text()).toContain('<p class="backtoapp"><a class="button" href="/app">Back to Call Otto</a></p>');
+  });
+
+  it("walk 12: the number we'd call sends every call to Otto, so the page asks for another one and the call goes there", async () => {
+    const made = await app({ setupCalls: false, founders: BROCK });
+    const { account, cookie } = await made.owner();
+    // A one-phone shop: the owner's mobile is the business number, and Otto answers every call on it.
+    await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "business_number", "+19415550199");
+    await made.store.saveConfig({ ...await made.store.getConfig(account.tenantId), operationMode: "always" });
+    const token = founderBookingToken(KEY, account.tenantId, made.clock.now());
+    const link = `${made.baseUrl}/book-setup?t=${encodeURIComponent(token)}`;
+    const picking = await (await fetch(link, { headers: { cookie } })).text();
+    expect(picking).toContain('Otto answers every call to <span class="nowrap">(941) 555-0199</span> right now, so our call would reach Otto, not you.');
+    expect(picking).toContain('<label for="callat">Another number we can call</label>');
+    // Enter in the box never books the first time on the list: the form's first button is a disabled one.
+    expect(picking).toContain('<button type="submit" disabled hidden></button><div class="callat">');
+    const offered = starts(picking);
+    const post = (fields: Record<string, string>) => fetch(`${made.baseUrl}/book-setup`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: token, ...fields }) });
+    // Not a number: the page again, with what they typed and the fix, and nothing booked.
+    const bad = await post({ start: offered[0]!, callAt: "941 555" });
+    expect(bad.status).toBe(400);
+    const badPage = await bad.text();
+    expect(badPage).toContain('value="941 555" aria-describedby="callat-error callat-hint" aria-invalid="true" autofocus>');
+    expect(badPage).toContain("Enter a 10-digit US number, like (941) 555-0123.");
+    // The same number again: it reaches Otto too.
+    expect(await (await post({ start: offered[0]!, callAt: "(941) 555-0199" })).text()).toContain("Otto answers every call to that number too.");
+    expect(made.recorded.some((call) => call.url.includes("/calendars/primary/events") && call.method === "POST")).toBe(false);
+    // Another number: booked there, on the team's event and the owner's confirmation.
+    expect((await post({ start: offered[0]!, callAt: "(941) 555-0142" })).status).toBe(303);
+    const event = made.recorded.find((call) => call.method === "POST" && call.url.includes("/calendars/primary/events"))!.body as { description: string };
+    expect(event.description).toContain("Call them at: (941) 555-0142");
+    const confirmation = made.founderEmails(account.tenantId).find((item) => item.idempotencyKey.endsWith(":confirmation"))!;
+    expect(confirmation.body).toContain("We'll call you at (941) 555-0142");
+    const booked = await (await fetch(`${link}&booked=1`, { headers: { cookie } })).text();
+    expect(booked).toContain("<h1>You’re booked.</h1>");
+    expect(booked).toContain('Our team will call you at <span class="nowrap">(941) 555-0142</span>.');
+    expect(booked).not.toContain('class="heads"');
+  });
+
+  it("walk 12: booked with no other number, the booked page says to switch to Ring my phone first before the call", async () => {
+    const made = await app({ setupCalls: false, founders: BROCK });
+    const { account, cookie } = await made.owner();
+    await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "business_number", "+19415550199");
+    await made.store.saveConfig({ ...await made.store.getConfig(account.tenantId), operationMode: "always" });
+    const token = founderBookingToken(KEY, account.tenantId, made.clock.now());
+    const link = `${made.baseUrl}/book-setup?t=${encodeURIComponent(token)}`;
+    const offered = starts(await (await fetch(link, { headers: { cookie } })).text());
+    await fetch(`${made.baseUrl}/book-setup`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: token, start: offered[0]!, callAt: "" }) });
+    const booked = await (await fetch(`${link}&booked=1`, { headers: { cookie } })).text();
+    expect(booked).toContain("<h1>You’re booked.</h1>");
+    expect(booked).toContain('<div class="heads" role="status"><p><strong>Otto answers every call to <span class="nowrap">(941) 555-0199</span> right now,</strong> so our call would reach Otto.</p><p><a href="/app/start?step=forward">Switch to Ring my phone first before your call</a></p></div>');
+    expect(booked).toContain("Need a different number or time? Reply to our email.");
+    // Switched to Ring my phone first: the number rings the owner again, so no warning.
+    await made.store.saveConfig({ ...await made.store.getConfig(account.tenantId), operationMode: "overflow" });
+    const after = await (await fetch(`${link}&booked=1`, { headers: { cookie } })).text();
+    expect(after).not.toContain('class="heads"');
+    expect(after).toContain("Need a different time? Reply to our email.");
   });
 
   it("a double tap books once: another time or the same one shows the booked call, never a second event", async () => {
@@ -715,7 +771,9 @@ describe("booking a call with Brock", () => {
     const { account } = await made.owner();
     const token = founderBookingToken(KEY, account.tenantId, made.clock.now());
     const html = await (await fetch(`${made.baseUrl}/book-setup?t=${encodeURIComponent(token)}`)).text();
-    expect(html).toContain("Online booking isn’t open yet. Reply to our team’s email with a good time and we’ll call you.");
+    // Our team's address, never "reply to our email": an owner who came from the app may never have got one (walk 12).
+    expect(html).toContain("Online booking isn’t open yet. Email <a class=\"textlink\" href=\"mailto:hello@bydutchworks.com\">hello@bydutchworks.com</a> with a good time and we’ll call you.");
+    expect(html).not.toContain("Reply to our");
   });
 });
 
@@ -878,12 +936,12 @@ describe("founder review fixes", () => {
     };
     const booked = await fetch(`${made.baseUrl}/book-setup`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: new URL(link).searchParams.get("t")!, start: offered[0]! }) });
     expect(booked.status).toBe(200);
-    expect(await booked.text()).toContain("<h1>You’re set.</h1>");
+    expect(await booked.text()).toContain("<h1>You’re booked.</h1>");
     expect(made.logs.some((entry) => entry.event === "founder_confirmation_failed" && entry.level === "error")).toBe(true);
     const confirmations = () => made.founderEmails(account.tenantId).filter((item) => item.idempotencyKey.endsWith(":confirmation"));
     // The booked page is its own address now (POST, redirect, GET): opening it queues the missed confirmation, once.
     expect(confirmations()).toHaveLength(1);
-    for (let open = 0; open < 2; open += 1) expect(await (await fetch(link)).text()).toContain("<h1>You’re set.</h1>");
+    for (let open = 0; open < 2; open += 1) expect(await (await fetch(link)).text()).toContain("<h1>You’re booked.</h1>");
     expect(confirmations()).toHaveLength(1);
   });
 
@@ -911,7 +969,7 @@ describe("founder review fixes", () => {
     expect([...made.events.a!.values()].map((event) => event.start)).toEqual([offered[0]!]);
     const retry = await post(firstLink, offered[0]!);
     expect(retry.status).toBe(200);
-    expect(await retry.text()).toContain("<h1>You’re set.</h1>");
+    expect(await retry.text()).toContain("<h1>You’re booked.</h1>");
     const inserts = made.recorded.filter((call) => call.method === "POST" && call.url.includes("/calendars/primary/events")).map((call) => (call.body as { id: string }).id);
     expect(new Set(inserts).size).toBe(1);
     expect(made.recorded.filter((call) => call.method === "GET" && call.url.endsWith(`/calendars/primary/events/${inserts[0]!}`))).toHaveLength(1);
@@ -925,12 +983,12 @@ describe("founder review fixes", () => {
     const third = await made.owner("third@synthetic.example", "Cove Electric");
     await third.api("/api/app/line/help", { device: "iphone" });
     expect(await (await post(linkFor(third.account.tenantId), held)).text()).toContain("That time just got taken.");
-    expect(await (await post(linkFor(second.account.tenantId), held)).text()).toContain("<h1>You’re set.</h1>");
+    expect(await (await post(linkFor(second.account.tenantId), held)).text()).toContain("<h1>You’re booked.</h1>");
   });
 });
 
 describe("Call me now: Otto's support call", () => {
-  type Line = { helpCall: { to: string; answeredAt: string | null; endedAt: string | null; outcome: string | null; booked: boolean } | null; helpBookUrl: string | null };
+  type Line = { helpCall: { to: string; answeredAt: string | null; endedAt: string | null; outcome: string | null; booked: boolean } | null; helpBookUrl: string | null; helpEmail?: string };
   const line = async (made: Awaited<ReturnType<typeof app>>, cookie: string) => ((await (await fetch(`${made.baseUrl}/api/app/dashboard`, { headers: { cookie } })).json()) as { line: Line }).line;
   const dials = (made: Awaited<ReturnType<typeof app>>) => made.recorded.filter((call) => call.url === "https://api.telnyx.com/v2/calls" && Buffer.from(String((call.body as { client_state?: string }).client_state ?? ""), "base64").toString().startsWith("setup-help:"));
   const hangups = (made: Awaited<ReturnType<typeof app>>) => made.recorded.filter((call) => call.url.endsWith("/calls/v3%3Ahelp-call/actions/hangup")).length;
@@ -943,6 +1001,12 @@ describe("Call me now: Otto's support call", () => {
     return { ...made, ...owner };
   }
 
+  it("Book a time shows only while booking is open: a team calendar connected (walk 12)", async () => {
+    const made = await app({ founders: BROCK });
+    const owner = await made.owner();
+    expect((await line(made, owner.cookie)).helpBookUrl).toMatch(/^\/book-setup\?t=/);
+  });
+
   it("only a signed-in owner can start it, and it rings only the saved owner mobile, capped at six minutes, listening for voicemail", async () => {
     const made = await app();
     const unsigned = await fetch(`${made.baseUrl}/api/app/line/help`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
@@ -952,10 +1016,12 @@ describe("Call me now: Otto's support call", () => {
     const dial = dials(made)[0]!.body as Record<string, unknown>;
     // The saved owner mobile, never the business number on file.
     expect(dial).toMatchObject({ to: "+19415550199", from: "+15555550199", time_limit_secs: 360, answering_machine_detection: "premium" });
-    // The screen: calling, masked on the screen side, with the booking fallback.
+    // The screen: calling, masked on the screen side. No team calendar is connected here, so there's no booking link
+    // (the app offers our team's email instead: walk 12, the link opened "Online booking isn't open yet").
     const calling = await line(made, owner.cookie);
     expect(calling.helpCall).toMatchObject({ to: "+19415550199", answeredAt: null, endedAt: null, outcome: null });
-    expect(calling.helpBookUrl).toMatch(/^\/book-setup\?t=/);
+    expect(calling.helpBookUrl).toBeNull();
+    expect(calling.helpEmail).toBe("hello@bydutchworks.com");
     // A second tap while it rings never dials again.
     await owner.api("/api/app/line/help", { device: "iphone" });
     expect(dials(made)).toHaveLength(1);

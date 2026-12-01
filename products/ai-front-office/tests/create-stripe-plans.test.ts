@@ -86,13 +86,13 @@ function seedOneProductLayout(stripe: ReturnType<typeof fakeStripe>) {
 }
 
 describe("scripts/create-stripe-plans.ts four-product layout", () => {
-  it("names one product per plan plus Unlimited calls, with short customer-facing descriptions", () => {
+  it("names one product per plan plus Triple calls (walk 12: never \"Unlimited\", it has a cap), with short customer-facing descriptions", () => {
     const setup = planStripeSetup({});
     expect(setup.products).toEqual([
       { key: "solo", name: "Call Otto Solo", description: "Up to 60 answered calls a month, then 75¢ per extra call.", image: null },
       { key: "team", name: "Call Otto Team", description: "Up to 250 answered calls a month, then 75¢ per extra call.", image: null },
       { key: "fleet", name: "Call Otto Fleet", description: "Up to 500 answered calls a month, then 75¢ per extra call.", image: null },
-      { key: "unlimited", name: "Unlimited calls", description: "No extra-call charges on your Call Otto plan. Fair use: up to 3× your plan’s calls.", image: null },
+      { key: "unlimited", name: "Triple calls", description: "Triples your Call Otto plan’s calls each month with no extra-call charges, then 75¢ per extra call.", image: null },
     ]);
     expect(setup.prices.map((price) => price.product)).toEqual(["solo", "team", "fleet", "unlimited", "unlimited", "unlimited"]);
   });
@@ -115,7 +115,7 @@ describe("scripts/create-stripe-plans.ts four-product layout", () => {
     const first = await reconcileStripePlans(setup, stripe.call, { create: true, log: () => {}, archiveProducts: ["prod_legacy_solo"] });
 
     const byName = Object.fromEntries(stripe.products.filter((item) => item.active).map((item) => [item.name, item]));
-    expect(Object.keys(byName).sort()).toEqual(["Call Otto Fleet", "Call Otto Solo", "Call Otto Team", "Unlimited calls"]);
+    expect(Object.keys(byName).sort()).toEqual(["Call Otto Fleet", "Call Otto Solo", "Call Otto Team", "Triple calls"]);
     expect(byName["Call Otto Solo"]!.id).not.toBe("prod_legacy_solo");
     for (const price of setup.prices) {
       const holder = stripe.prices.find((item) => item.lookup_key === price.lookupKey)!;

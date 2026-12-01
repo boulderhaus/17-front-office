@@ -79,7 +79,7 @@ describe("every email has a preview line (preheader) that says the one thing the
 
   it("the line-live, usage, Sunday and grace emails pass their own preview line", () => {
     const live = parseEmailBody(lineLiveNotifications({ tenantId: "t", businessName: "Gulf Air", inboundNumber: "+15555550123", baseUrl: BASE, email: "o@example.test", pushOn: false, smsRefs: [], now: "2026-11-30T12:00:00.000Z" }).find((item) => item.channel === "email")!.body);
-    expectPreview(live.html!, "One step left: forward your missed calls to (555) 555-0123 so Otto can answer them.");
+    expectPreview(live.html!, "One step left: forward your calls to (555) 555-0123 so Otto can answer them.");
     const usage = usageAlertText({ includedCalls: 60, overageCentsPerCall: 75, unlimitedCalls: false }, { billableCalls: 45 }, 75, BASE);
     expectPreview(parseEmailBody(formatBrandedEmailBody("usage_alert", usage.subject, usage.emailText, { baseUrl: BASE, shop: "Gulf Air", preheader: usage.preheader })).html!, "Extra calls are $0.75 each. Change plans anytime.");
     const grace = graceReminderEmail({ daysLeft: 7, shop: "Gulf Air", family: null, baseUrl: BASE });
@@ -171,7 +171,7 @@ describe("carrier names people know", () => {
 describe("owner texts that aren't about one call", () => {
   it("line live: what happened, then the one step left, straight to it", () => {
     const text = lineLiveSms("Totos tomatos 3", `${BASE}/app/start?step=forward`);
-    expect(text).toBe("Otto: Totos tomatos 3 is set up. Your Otto line is ready.\nForward missed calls to Otto: https://callotto.co/app/start?step=forward");
+    expect(text).toBe("Otto: Your Otto line is ready\n\nTotos tomatos 3 is set up.\n\nFinish forwarding: https://callotto.co/app/start?step=forward");
     expectSendable(text, "lineLive");
     expect(segments(withOwnerSmsCompliance(text, true))).toBe(1);
     const sms = lineLiveNotifications({ tenantId: "t", businessName: "Gulf Air", inboundNumber: "+15555550123", baseUrl: BASE, email: null, pushOn: false, smsRefs: ["owner-primary"], now: "2026-11-30T12:00:00.000Z" })[0]!;
@@ -228,7 +228,7 @@ describe("owner texts that aren't about one call", () => {
 describe("phone notifications (web push)", () => {
   it("line live: a short title, the one step as the body, and a tap opens the forwarding step", () => {
     const push = lineLiveNotifications({ tenantId: "t", businessName: "Gulf Air", inboundNumber: "+15555550123", baseUrl: BASE, email: null, pushOn: true, smsRefs: [], now: "2026-11-30T12:00:00.000Z" })[0]!;
-    expect(JSON.parse(push.body)).toEqual({ title: "Your Otto line is ready", body: "Finish forwarding so missed calls reach Otto at (555) 555-0123.", url: "/app/start?step=forward", tag: "line-live", urgent: false });
+    expect(JSON.parse(push.body)).toEqual({ title: "Your Otto line is ready", body: "Finish forwarding so calls reach Otto at (555) 555-0123.", url: "/app/start?step=forward", tag: "line-live", urgent: false });
   });
 
   it("a call: the text's first line as the title (40 characters at most), every detail line as the body, never the link", () => {

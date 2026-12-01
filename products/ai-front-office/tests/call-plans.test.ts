@@ -398,7 +398,7 @@ describe("plan changes and the guarantee over HTTP", () => {
 describe("scripts/create-stripe-plans.ts", () => {
   it("plans the monthly prices by lookup key and the 50%-once coupon from the approved defaults", () => {
     const setup = planStripeSetup({});
-    expect(setup.products.map((product) => product.name)).toEqual(["Call Otto Solo", "Call Otto Team", "Call Otto Fleet", "Unlimited calls"]);
+    expect(setup.products.map((product) => product.name)).toEqual(["Call Otto Solo", "Call Otto Team", "Call Otto Fleet", "Triple calls"]);
     expect(setup.prices.filter((price) => price.kind === "plan").map((price) => [price.envName, price.label, price.unitAmount, price.includedCalls, price.lookupKey])).toEqual([
       ["STRIPE_PRICE_ID_SOLO", "Solo", 4_999, 60, "front_office_solo_4999_monthly"],
       ["STRIPE_PRICE_ID_TEAM", "Team", 14_999, 250, "front_office_team_14999_monthly"],

@@ -39,13 +39,16 @@ interface OutcomeTask { callId: string; status: string; ownerOutcome?: OwnerOutc
  * Everything else is unchanged (the same objects).
  */
 export function withOwnerBookings<C extends OutcomeCall>(calls: C[], tasks: OutcomeTask[]): C[] {
-  const booked = new Map(tasks.filter((task) => task.status === "completed" && task.ownerOutcome === "booked").map((task) => [task.callId, task]))
-  if (!booked.size) return calls
+  const closed = new Map(tasks.filter((task) => task.status === "completed" && task.ownerOutcome && task.ownerOutcome !== "callback_later").map((task) => [task.callId, task]))
+  if (!closed.size) return calls
   return calls.map((call) => {
-    const task = booked.get(call.id)
+    const task = closed.get(call.id)
     if (!task) return call
     // No time picked: no time shown (the caller's ask was never confirmed), so it reads "Time not set".
-    return { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } }
+    if (task.ownerOutcome === "booked") return { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } }
+    // A visit Otto booked that the owner reopened and closed as Handled, Not a fit or Spam (walk 12: a customer who
+    // called to cancel) is off the calendar: no longer booked. Mirrors src/domain/task-outcome.ts.
+    return call.outcome === "booked" ? { ...call, outcome: "pending_confirmation", fields: { ...call.fields, requestedStart: null } } : call
   })
 }
 

@@ -70,6 +70,23 @@ export function untestedChoice(line: LineInput | undefined): boolean {
 }
 
 /**
+ * The other choice the latest test was for, in the owner's words, when a later test for it disproved the last pass
+ * (walk 12: every call passed, then a ring-first test, and the card said every call was never tested). Null otherwise.
+ */
+export function lastTestWasFor(line: LineInput | undefined): string | null {
+  const last = line?.check.choice
+  if (!line?.business.superseded || (last !== "every-call" && last !== "ring-first")) return null
+  const today = line.mode === "always" ? "every-call" : "ring-first"
+  return last === today ? null : choiceName(last === "every-call" ? "always" : "overflow")
+}
+
+/** The card's pill for untestedChoice: "Not tested yet for <choice>", or which choice the last test was for. */
+export function untestedLine(line: LineInput): string {
+  const other = lastTestWasFor(line)
+  return other ? `Test again: your last test was for ${other}` : `Not tested yet for ${choiceName(line.mode)}`
+}
+
+/**
  * Setup's forwarding step is finished: the last test passed for today's choice, with no change waiting on a new
  * code. The same rule moves setup on to "You're set" and shows its counter complete.
  */
@@ -91,9 +108,13 @@ export function lineStatus(data: LineStatusInput): LineStatus {
   // Every call can be the iPhone's Settings switch, not a code: "Finish your change" fits both.
   if (line.confirmedAt && status === "rings_first") return { tone: "pending", label: "Finish your change", detail: "Your phone still rings first.", to: forward }
   // A later test disproved the last pass (walk 11-30: "Answering every call" after ring-first tests rang the phone).
-  if (line.confirmedAt && line.business.superseded && untestedChoice(line)) return { tone: "pending", label: "Not tested yet", detail: `Test ${choiceName(line.mode)}.`, to: forward }
+  if (line.confirmedAt && line.business.superseded && untestedChoice(line)) {
+    const other = lastTestWasFor(line)
+    return other ? { tone: "pending", label: "Test again", detail: `Your last test was for ${other}.`, to: forward } : { tone: "pending", label: "Not tested yet", detail: `Test ${choiceName(line.mode)}.`, to: forward }
+  }
   if (!forwardingOn(line)) return { tone: "pending", label: "Not getting calls yet", detail: "Finish forwarding.", to: forward }
-  if (line.business.update) return { tone: "pending", label: "Finish your change", detail: "Your change is on once you finish setup.", to: forward }
+  // A saved change still waiting on its code: never "finish setup" to an owner long done with it (walk 12).
+  if (line.business.update) return { tone: "pending", label: line.business.plan?.on ? "Dial your new code" : "Finish your change", detail: "Until you do, calls still work the old way.", to: forward }
   if (line.business.everyCallOn) return { tone: "on", label: "Answering every call", detail: "Your phone won’t ring for these.", to: "/app/settings/answering" }
   return { tone: "on", label: "Answering calls you miss", detail: "Your phone rings first.", to: "/app/settings/answering" }
 }

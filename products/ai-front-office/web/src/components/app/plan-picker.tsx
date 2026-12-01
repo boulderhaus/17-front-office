@@ -1,6 +1,6 @@
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { Switch } from "@/components/ui/switch"
-import { money, perCall } from "@/lib/format"
+import { ADDON_NAME, money, perCall } from "@/lib/format"
 import type { ApiPlan, PlanId } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -56,7 +56,8 @@ export function PlanCards({ plans, picked, onPick, currentId, disabled, columns 
             </span>
             {columns && <span className="hidden pl-7.5 lg:block">{price}</span>}
             <span className="grid pl-7.5 text-[15px] text-muted-foreground">
-              <span className="whitespace-nowrap"><span className="tabular font-semibold text-brand-ink">{plan.includedCalls}</span> {columns ? "calls a month" : "answered calls a month"}</span>
+              {/* With the add-on on (card step), the calls it gives: 3× the plan's, the same number its switch names. */}
+              <span className="whitespace-nowrap"><span className="tabular font-semibold text-brand-ink">{(today?.unlimited && plan.unlimited ? plan.unlimited.fairUseCalls : plan.includedCalls).toLocaleString("en-US")}</span> {columns ? "calls a month" : "answered calls a month"}</span>
               <span>{plan.who}</span>
             </span>
           </button>
@@ -66,7 +67,10 @@ export function PlanCards({ plans, picked, onPick, currentId, disabled, columns 
   )
 }
 
-/** Unlimited calls: an add-on box under the plans, with a real switch, its price and one plain line. */
+/**
+ * The add-on (Triple calls; walk 12 renamed it from Unlimited, since it has a cap): a box under the plans, with a real
+ * switch, its price and one plain line that names the cap and what comes past it.
+ */
 export function UnlimitedAddOn({ plan, checked, onCheckedChange, id, disabled }: { plan: ApiPlan; checked: boolean; onCheckedChange: (on: boolean) => void; id: string; disabled?: boolean }) {
   if (!plan.unlimited) return null
   return (
@@ -75,12 +79,51 @@ export function UnlimitedAddOn({ plan, checked, onCheckedChange, id, disabled }:
       <label htmlFor={id} className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
         <span className="flex items-center gap-3 text-[16px] font-semibold">
           <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} aria-describedby={`${id}-hint`} />
-          Unlimited calls
+          {ADDON_NAME}
         </span>
         <span className="tabular text-[16px] font-semibold whitespace-nowrap">+{money(plan.unlimited.addOnCents)}/mo</span>
       </label>
-      <span id={`${id}-hint`} className="text-[14px] text-balance text-muted-foreground">No extra-call charges up to {plan.unlimited.fairUseCalls.toLocaleString("en-US")} calls a month. Past that, {perCall(plan.overageCentsPerCall)} each.</span>
+      <span id={`${id}-hint`} className="text-[14px] text-balance text-muted-foreground">{plan.unlimited.fairUseCalls.toLocaleString("en-US")} calls a month with no extra charges. Past that, {perCall(plan.overageCentsPerCall)} each.</span>
     </div>
+  )
+}
+
+/** "Solo with Triple calls": a plan and its add-on, in the words every screen uses. */
+export function planName(plan: Pick<ApiPlan, "label" | "unlimited">, unlimited: boolean): string {
+  return unlimited && plan.unlimited ? `${plan.label} with ${ADDON_NAME}` : plan.label
+}
+
+/**
+ * The card step's plan (walk 12: the plan was picked on the shop screen, then all three cards and the switch showed
+ * again here, so it was chosen twice). The pick from the shop screen shows as one line with Change; Change opens
+ * the same cards and switch, for an owner who wants another plan before paying.
+ */
+export function PlanChoice({ plans, picked, onPick, unlimited, onUnlimited }: { plans: ApiPlan[]; picked: PlanId; onPick: (id: PlanId) => void; unlimited: boolean; onUnlimited: (on: boolean) => void }) {
+  const [open, setOpen] = useState(false)
+  const plan = plans.find((item) => item.id === picked) ?? null
+  if (!plan) return null
+  const withAddOn = Boolean(unlimited && plan.unlimited)
+  if (!open) {
+    const calls = withAddOn && plan.unlimited ? plan.unlimited.fairUseCalls : plan.includedCalls
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-xl border-2 border-brand-ink bg-card px-4 py-3">
+        <span className="grid min-w-0 gap-0.5">
+          <span className="text-[13px] font-semibold text-muted-foreground">Your plan</span>
+          <strong className="text-[17px] font-semibold text-balance">{planName(plan, withAddOn)}</strong>
+          <span className="text-[15px] text-muted-foreground"><span className="tabular font-semibold text-brand-ink">{calls.toLocaleString("en-US")}</span> answered calls a month, then {perCall(plan.overageCentsPerCall)} each</span>
+        </span>
+        {plans.length > 1 || plan.unlimited
+          ? <button type="button" aria-expanded={false} onClick={() => setOpen(true)} className="inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-[15px] font-semibold text-brand-ink underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">Change</button>
+          : null}
+      </div>
+    )
+  }
+  return (
+    <>
+      <PlanCards plans={plans} picked={picked} onPick={onPick} today={{ unlimited }} />
+      {!withAddOn && <p className="-mt-1 pl-1 text-[14px] text-muted-foreground">Extra calls {perCall(plan.overageCentsPerCall)} each.</p>}
+      {plan.unlimited && <UnlimitedAddOn id="card-unlimited" plan={plan} checked={unlimited} onCheckedChange={onUnlimited} />}
+    </>
   )
 }
 

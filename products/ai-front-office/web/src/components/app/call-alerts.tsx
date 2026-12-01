@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+import { Link } from "react-router-dom"
 import { BellRing, CheckCircle2, Download, Loader2, Share } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { offerTexts, stillReaches, type AlertReach } from "@/lib/alert-reach"
 import { api } from "@/lib/api"
 import { useMode } from "@/lib/mode"
 import { alertsProblem, installHelp, SlowCheck, withinTime } from "@/lib/install"
@@ -67,7 +69,12 @@ function applicationServerKey(base64url: string): Uint8Array<ArrayBuffer> {
  * iOS 16.4 or newer); Android and computers are one tap. Only these notifications need it: texts and emails work
  * with nothing installed, and the card says so (walk 11-30: "Does the user actually need to add it?").
  */
-export function CallAlertsCard({ className, compact = false }: { className?: string; compact?: boolean }) {
+/**
+ * reach: what still gets to the owner without these alerts. Settings > Alerts knows exactly (its switches); elsewhere
+ * (setup's last screen) it comes from the dashboard: texts when the owner opted in and texting is approved, and the
+ * email for each call, which every new shop gets.
+ */
+export function CallAlertsCard({ className, compact = false, reach }: { className?: string; compact?: boolean; reach?: AlertReach }) {
   const { dashboard, preview } = useMode()
   const publicKey = dashboard?.push?.publicKey ?? null
   const [state, setState] = useState<State>("checking")
@@ -107,6 +114,10 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
 
   if (!publicKey || preview) return null
   const device = deviceWord()
+  // Walk 12 (P1): "Texts and emails still work" only when they do.
+  const fallback = reach ?? { texts: Boolean(dashboard?.shop.alertsOn && dashboard.shop.textsLive), email: true, textsAvailable: dashboard?.shop.textsLive === true }
+  const still = stillReaches(fallback)
+  const textsLink: ReactNode = offerTexts(fallback) ? <> <Link to="/app/settings/alerts#texts" className="font-semibold underline underline-offset-4">Turn on texts</Link></> : null
 
   const turnOn = async () => {
     setBusy(true)
@@ -198,13 +209,13 @@ export function CallAlertsCard({ className, compact = false }: { className?: str
           <Button type="button" variant="link" className="h-11 px-0" disabled={busy} onClick={() => void turnOff()}>Turn off</Button>
         </div>
       )}
-      {problem && (state === "off" || state === "on") && <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">{problem} Texts and emails still work.</p>}
+      {problem && (state === "off" || state === "on") && <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">{problem}{still ? ` ${still}` : ""}{textsLink}</p>}
       {state === "iphone-install" && <IphoneSteps compact={compact} />}
       {canPrompt && state !== "iphone-install" && (
         <Button type="button" size="tap" variant="outline" className={cn(tapWidth, "bg-card")} onClick={() => void install()}><Download />Add Call Otto to your home screen</Button>
       )}
-      {state === "blocked" && <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">Alerts are blocked for Call Otto on this {device}. Allow notifications for it in your {device}’s settings, then come back here. Texts and emails still work.</p>}
-      {state === "unsupported" && <p className="text-[14px] text-muted-foreground">This browser can’t show alerts. Texts and emails still work. On Android, use Chrome.</p>}
+      {state === "blocked" && <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-[14px] text-amber-950">Alerts are blocked for Call Otto on this {device}. Allow notifications for it in your {device}’s settings, then come back here.{still ? ` ${still}` : ""}{textsLink}</p>}
+      {state === "unsupported" && <p className="text-[14px] text-muted-foreground">This browser can’t show alerts.{still ? ` ${still}` : ""} On Android, use Chrome.{textsLink}</p>}
     </div>
   )
 }

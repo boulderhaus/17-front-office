@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { openingMinutes } from "../web/src/lib/calendar-layout.js";
+import { hiddenVisits, openingMinutes } from "../web/src/lib/calendar-layout.js";
 import { jobColumns } from "../web/src/lib/jobs.js";
 import { navEntries } from "../web/src/lib/nav.js";
 import { releaseStuckPage } from "../web/src/lib/overlay.js";
@@ -21,11 +21,27 @@ const TZ = "America/New_York";
 const NOW = Date.parse("2026-12-01T02:33:00.000Z");
 
 describe("B1. the calendar shows the whole day and the current time (walk 12)", () => {
-  it("opens an hour above now on today, else on the first visit, else at 7 AM", () => {
-    expect(openingMinutes({ hasToday: true, nowMinutes: 21 * 60 + 33, visitMinutes: [9 * 60, 13 * 60 + 30] })).toBe(20 * 60 + 33);
+  it("opens on the first visit in view however late it is, on now when both fit, else an hour above now, else at 7 AM", () => {
+    // Round 2: at 9:33 PM the grid opened on the red line and hid that day's 9 AM visit; a week looked empty.
+    expect(openingMinutes({ hasToday: true, nowMinutes: 21 * 60 + 33, visitMinutes: [9 * 60, 13 * 60 + 30], viewMinutes: 590 })).toBe(8 * 60 + 30);
+    // Early in the day, with the first visit still ahead and room for both: an hour above now, so the line shows too.
+    expect(openingMinutes({ hasToday: true, nowMinutes: 7 * 60 + 30, visitMinutes: [9 * 60, 16 * 60], viewMinutes: 590 })).toBe(6 * 60 + 30);
+    // ...but not when that would push the first visit out of the frame.
+    expect(openingMinutes({ hasToday: true, nowMinutes: 6 * 60, visitMinutes: [17 * 60], viewMinutes: 590 })).toBe(16 * 60 + 30);
     expect(openingMinutes({ hasToday: true, nowMinutes: 20, visitMinutes: [] })).toBe(0);
+    expect(openingMinutes({ hasToday: true, nowMinutes: 21 * 60 + 33, visitMinutes: [] })).toBe(20 * 60 + 33);
     expect(openingMinutes({ hasToday: false, nowMinutes: 21 * 60, visitMinutes: [14 * 60, 8 * 60 + 30] })).toBe(8 * 60);
     expect(openingMinutes({ hasToday: false, nowMinutes: 21 * 60, visitMinutes: [] })).toBe(7 * 60);
+  });
+  it("names the visits a scrolled frame hides, nearest first, so a week never looks empty", () => {
+    // Visits at 100px, 400px and 900px; the frame shows 300px to 800px.
+    expect(hiddenVisits([900, 100, 400], 300, 500)).toEqual({ above: [100], below: [900] });
+    // A visit whose time line is in view counts as shown; one just past the bottom edge does not.
+    expect(hiddenVisits([290, 790], 300, 500)).toEqual({ above: [], below: [790] });
+    expect(hiddenVisits([200, 50, 1200, 1000], 300, 500)).toEqual({ above: [200, 50], below: [1000, 1200] });
+    const calendar = web("pages/calendar.tsx");
+    expect(calendar).toContain('data-testid={`more-${direction === "up" ? "above" : "below"}`}');
+    expect(calendar).toContain('{count} more {count === 1 ? "visit" : "visits"} {direction === "up" ? "above" : "below"}');
   });
   it("runs midnight to midnight and always draws today's line", () => {
     const calendar = web("pages/calendar.tsx");
@@ -79,10 +95,9 @@ describe("B3. the menu opens on the first tap after Back and Forward", () => {
 
 describe("B4. Done and Later on the call page say what they do", () => {
   it("offers Later as reminders with the time each brings the call back", () => {
-    expect(laterChoices(NOW, TZ).map((choice) => [choice.label, choice.minutes, plain(choice.at)])).toEqual([
-      ["Remind me in 1 hour", 60, "10:33 PM"],
-      ["Remind me in 4 hours", 240, "Tue 1:33 AM"],
-      ["Remind me tomorrow", 1440, "Tue 9:33 PM"],
+    // Walk 12 round 2 (P7, D17): at 9:33 PM nothing lands in the night; "tomorrow" is the shop's opening time.
+    expect(laterChoices(NOW, TZ).map((choice) => [choice.label, choice.minutes, choice.until, plain(choice.at)])).toEqual([
+      ["Remind me tomorrow", undefined, "2026-12-01T13:00:00.000Z", "Tue 8:00 AM"],
     ]);
   });
   it("says it moves to Waiting and comes back, and texts only when texts reach the owner", () => {
@@ -98,7 +113,8 @@ describe("B4. Done and Later on the call page say what they do", () => {
   });
   it("puts the call's details first, then Done and Later, with no 'After the call' label", () => {
     const call = web("pages/call.tsx");
-    const order = ["<ActionBar call={call} reachNote", "<Facts rows={facts} />", "<Recording url=", "<Transcript call={call} />", "<StatusBar actions={tiles(", "Alerts we sent you"].map((marker) => call.indexOf(marker));
+    // Walk 12 round 2 (D4, P10): Done and Later right after the details, before Otto's path, the recording and the transcript.
+    const order = ["<ActionBar call={call} reachNote", "<Facts rows={facts} />", "<StatusBar actions={tiles(", "<CallPathCard", "<Recording url=", "<Transcript call={call} />", "Alerts we sent you"].map((marker) => call.indexOf(marker));
     expect(order.every((at) => at > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(web("components/app/call-parts.tsx")).not.toContain("After the call<");
@@ -119,13 +135,16 @@ describe("B5. a call without a playable recording says so plainly", () => {
 describe("B6. Calls never says 'all caught up' while a call is waiting", () => {
   it("names what's waiting and when it comes back", () => {
     expect(quietWords([], NOW, TZ).title).toBe("You’re all caught up.");
-    expect(plain(quietWords(["2026-12-01T03:18:00.000Z"], NOW, TZ).text)).toBe("1 call is waiting. It comes back here at 10:18 PM.");
+    expect(plain(quietWords(["2026-12-01T03:18:00.000Z"], NOW, TZ).text)).toBe("1 call is waiting. It comes back here in 45 min.");
+    expect(plain(quietWords(["2026-12-01T04:18:00.000Z"], NOW, TZ).text)).toBe("1 call is waiting. It comes back here at 11:18 PM.");
     const two = quietWords(["2026-12-01T14:00:00.000Z", "2026-12-01T03:18:00.000Z"], NOW, TZ);
     expect(two.title).toBe("Nothing needs a reply right now.");
-    expect(plain(two.text)).toBe("2 calls are waiting. The next comes back here at 10:18 PM.");
+    expect(plain(two.text)).toBe("2 calls are waiting. The next comes back here in 45 min.");
   });
   it("says when a waiting call is back in the fewest words", () => {
-    expect(plain(backWhen("2026-12-01T03:18:00.000Z", NOW, TZ))).toBe("at 10:18 PM");
+    // Under an hour away: minutes (walk 12 round 2, D17: "Back tomorrow at 12:08 AM" read as a day away).
+    expect(plain(backWhen("2026-12-01T03:18:00.000Z", NOW, TZ))).toBe("in 45 min");
+    expect(plain(backWhen("2026-12-01T04:18:00.000Z", NOW, TZ))).toBe("at 11:18 PM");
     expect(plain(backWhen("2026-12-01T14:00:00.000Z", NOW, TZ))).toBe("tomorrow at 9:00 AM");
     expect(plain(backWhen("2026-12-03T14:00:00.000Z", NOW, TZ))).toBe("Thu at 9:00 AM");
     expect(plain(backWhen("2026-12-10T14:00:00.000Z", NOW, TZ))).toBe("Dec 10 at 9:00 AM");
@@ -175,7 +194,7 @@ describe("B7. the Jobs board says when, on every card", () => {
   it("says when a waiting call comes back, and what each Done date is", () => {
     const calls = [c("w"), c("v", "booked", "2026-11-30T21:00:00.000Z"), c("h")];
     const columns = jobColumns({ callsById: new Map(calls.map((one) => [one.id, one])), actionable: [], snoozed: [t("w")], handled: [t("h", undefined, "handled")], nowMs: NOW, date: () => "Nov 30", back: (value) => backLabel(value, NOW, TZ) });
-    expect(plain(columns[1]!.cards[0]!.when)).toBe("Back at 10:18 PM");
+    expect(plain(columns[1]!.cards[0]!.when)).toBe("Back in 45 min");
     // Without the words for it: still "Back" first, never a bare date.
     const bare = jobColumns({ callsById: new Map([["w", c("w")]]), actionable: [], snoozed: [t("w")], handled: [], nowMs: NOW, date: () => "Dec 1" });
     expect(bare[1]!.cards[0]!.when).toBe("Back Dec 1");

@@ -13,7 +13,7 @@ import { CallAlertsCard } from "@/components/app/call-alerts"
 import { cents, monthlyOf, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/components/app/plan-picker"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { api, ApiError } from "@/lib/api"
-import { money, perCall } from "@/lib/format"
+import { ADDON_NAME, money, perCall } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeStart, PlanId } from "@/lib/types"
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
@@ -24,7 +24,7 @@ import { alertPercents, emergencyChoicesFor, joinEmergencies, joinServices, othe
 import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVACY, SMS_CONSENT_TERMS } from "@/lib/sms-consent"
 import { forwardingOn } from "@/lib/line-status"
 import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
-import { ANYTIME_STEPS, callFlow, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
+import { ANYTIME_STEPS, AREA_NEEDED_HINT, callFlow, feeHint, hasSaved, type StepNeeds, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
@@ -178,6 +178,16 @@ export function BusinessSection() {
   const staleGreeting = savedName.length > 1 && newName.length > 1 && newName !== savedName && text("greeting").includes(savedName)
   // Only one whole state ("FL") so far: offer the owner's own area, from their mobile's area code.
   const suggestion = settings.areaSuggestion && /^\s*[A-Za-z]{2}\s*$/.test(text("serviceAreaTerms")) ? settings.areaSuggestion : null
+  // The area check is on (it needs the address) and there are no cities: the step's link lands here.
+  const areaEmpty = flag("stepAskAddress") && flag("stepCheckServiceArea") && !hasSaved(text("serviceAreaTerms"))
+  const { hash } = useLocation()
+  useEffect(() => {
+    if (hash !== "#where-you-work") return
+    requestAnimationFrame(() => {
+      document.getElementById("where-you-work")?.scrollIntoView({ block: "start" })
+      document.getElementById("service-area")?.focus({ preventScroll: true })
+    })
+  }, [hash])
   return (
     <>
       <SettingsCard title="Your business">
@@ -198,8 +208,10 @@ export function BusinessSection() {
         <ToggleRow id="recordingNotice" label="Play a recording notice when a call is put through to you" checked={flag("recordingNotice")} onChange={(value) => set("recordingNotice", value)}
           hint={recordingHint(flag("recordingNotice"), text("serviceAreaTerms"))} />
       </SettingsCard>
-      <SettingsCard title="Where you work" description="Otto checks each caller’s address against this list.">
-        <Field label="Cities and ZIP codes" hint="A city with its state, like “Sarasota FL”, or a 5-digit ZIP."><Textarea rows={2} placeholder="Sarasota FL, 34236" className={areaClass} {...bind("serviceAreaTerms")} /></Field>
+      <SettingsCard id="where-you-work" title="Where you work" description="Otto checks each caller’s address against this list.">
+        <Field label="Cities and ZIP codes" hint="A city with its state, like “Sarasota FL”, or a 5-digit ZIP."><Textarea id="service-area" rows={2} placeholder="Sarasota FL, 34236" className={areaClass} {...bind("serviceAreaTerms")} /></Field>
+        {/* Walk 12 (D10): the area check is on with no cities, so say what Otto does until there are some. */}
+        {areaEmpty && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{AREA_NEEDED_HINT}</p>}
         {suggestion && (
           <div role="status" className="grid gap-2 rounded-lg bg-accent px-3 py-2.5 text-[15px] text-accent-foreground sm:flex sm:items-center sm:justify-between sm:gap-4">
             <span>Your area, from your phone number: <strong className="font-semibold">{suggestion}</strong></span>
@@ -295,7 +307,16 @@ export function AnsweringSection() {
   // calls nobody picks up, at any hour), so it shows as Ring my phone first.
   const everyCall = text("operationMode") === "always"
   const mode = everyCall ? "always" : "overflow"
-  const forwarding = dashboard?.line.number ? (forwardingOn(dashboard.line) ? (dashboard.line.business.update ? "Finish your change" : "Works") : "Not on yet") : null
+  // A saved change still waiting on its code: dial it (office lines change it in the phone company's website). One
+  // way to say it here, in the row below and in the menu (walk 12: "Finish your change" read as setup not done).
+  const update = Boolean(dashboard?.line.business.update)
+  const newCode = dashboard?.line.business.plan?.on ? "Dial your new code" : "Change forwarding in your phone company’s website"
+  // An unsaved change to how calls ring: the "after you save" line, never next to the saved change's box.
+  const routingEdited = text("operationMode") !== String(settings.values.operationMode ?? "") || text("answerAfterRings") !== String(settings.values.answerAfterRings ?? "")
+  // The row says what to do next: never "turn it off" before it's on (walk 12).
+  const forwarding = dashboard?.line.number
+    ? (forwardingOn(dashboard.line) ? (update ? `${newCode}, then test it.` : "Works. See, test or turn it off.") : "Not on yet. Set it up and test it.")
+    : null
   return (
     <>
       <SettingsCard title="Answering">
@@ -313,15 +334,15 @@ export function AnsweringSection() {
           </RadioGroup>
         </fieldset></div>
         {/* Ring time only matters when the phone rings first. */}
-        {!everyCall && <div className="sm:max-w-80"><RingFirstField rings={Number(text("answerAfterRings"))} onChange={(value) => set("answerAfterRings", value)} family={dashboard?.line.business.carrier?.family ?? null} confirmed={Boolean(dashboard?.line.confirmedAt)} /></div>}
-        {dashboard?.line.business.update && (
+        {!everyCall && <div className="sm:max-w-80"><RingFirstField rings={Number(text("answerAfterRings"))} onChange={(value) => set("answerAfterRings", value)} family={dashboard?.line.business.carrier?.family ?? null} confirmed={Boolean(dashboard?.line.confirmedAt)} edited={routingEdited} /></div>}
+        {update && !routingEdited && (
           <p className="rounded-md border border-brand-ink/15 bg-accent px-3 py-2.5 text-sm text-accent-foreground" role="status">
-            Finish your change to apply it. <Link className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" to="/app/start?step=forward&from=settings">Show me how</Link>
+            {newCode}. Until you do, calls still work the old way. <Link className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" to="/app/start?step=forward&from=settings">Show me how</Link>
           </p>
         )}
         {forwarding && (
           <Link to="/app/start?step=forward&from=settings" className="group flex min-h-12 items-center justify-between gap-3 border-t pt-3 text-[15px]">
-            <span className="grid"><strong className="font-semibold group-hover:underline">Call forwarding</strong><span className="text-sm text-muted-foreground">{forwarding}. See, test or turn it off.</span></span>
+            <span className="grid"><strong className="font-semibold group-hover:underline">Call forwarding</strong><span className="text-sm text-muted-foreground">{forwarding}</span></span>
             <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
           </Link>
         )}
@@ -403,11 +424,14 @@ function CallStepsCard() {
  * shows "Saved" beside it. While the save is out the switch shows the new side; a refused save puts it back and says why.
  */
 function StepSwitch({ row, last, icon }: { row: StepRow; last: boolean; icon: ReactNode }) {
-  const { flag, saveField } = useSettings()
+  const { flag, saveField, settings } = useSettings()
   const [pending, setPending] = useState<boolean | null>(null)
   const [mark, flash] = useSavedMark()
+  // What Otto has to work from: the saved lists (walk 12: area and prices on with nothing saved checked nothing).
+  const saved = settings.values
+  const content = { area: hasSaved(saved.serviceAreaTerms), prices: hasSaved(saved.priceSnippets), answers: hasSaved(saved.approvedKnowledge) }
   // The row as it will be once the save lands (the service-area row follows the address switch).
-  const state = stepState(row, (field) => (field === row.field && pending !== null ? pending : flag(field)))
+  const state = stepState(row, (field) => (field === row.field && pending !== null ? pending : flag(field)), content)
   const change = async (value: boolean) => {
     if (pending !== null) return
     setPending(value)
@@ -419,9 +443,15 @@ function StepSwitch({ row, last, icon }: { row: StepRow; last: boolean; icon: Re
   return (
     <FlowStep last={last} skipped={!state.checked} icon={icon}>
       <ToggleRow id={row.field} label={row.label} hint={state.hint} checked={state.checked} disabled={state.disabled} onChange={(value) => void change(value)}
-        saved={<>{mark}{!state.checked ? <span className="text-xs font-semibold text-muted-foreground uppercase">Skipped</span> : null}</>} />
+        saved={<>{mark}{!state.checked ? <span className="text-xs font-semibold text-muted-foreground uppercase">Skipped</span> : state.needs?.badge ? <span className="text-xs font-semibold whitespace-nowrap text-amber-800 uppercase">{state.needs.badge}</span> : null}</>} />
+      {state.needs && <NeedsLink needs={state.needs} />}
     </FlowStep>
   )
+}
+
+/** The link that fills in what a switch needs ("Add your cities"): under its row, outside the switch's label. */
+function NeedsLink({ needs }: { needs: StepNeeds }) {
+  return <Link to={needs.to} className="inline-flex min-h-11 w-fit items-center text-sm font-semibold text-brand-ink underline underline-offset-4">{needs.label}</Link>
 }
 
 /**
@@ -629,11 +659,12 @@ function EmergencyCallSwitch() {
  * "Ring my phone first", in what the owner gets: the GSM forwarding timer (about 6 s a ring, 5–30 s). Verizon's
  * timer is fixed, and in "every call" mode the phone never rings, so both show it locked with the reason.
  */
-function RingFirstField({ rings, onChange, family, confirmed }: { rings: number; onChange: (value: string) => void; family: string | null; confirmed: boolean }) {
+function RingFirstField({ rings, onChange, family, confirmed, edited }: { rings: number; onChange: (value: string) => void; family: string | null; confirmed: boolean; edited: boolean }) {
   const verizon = family === "verizon"
   const choices = ringChoicesWith(rings)
+  // "After you save" only while there is an unsaved change: once saved, the box below says what's left (walk 12).
   const hint = verizon ? VERIZON_RING_LINE
-    : family === "gsm" && confirmed ? "After you save, dial the new code once to apply it."
+    : family === "gsm" && confirmed && edited ? "After you save, dial the new code once to apply it."
     : family === "office" ? "For an office line, set the ring time in your phone company’s website or app."
     : undefined
   return (
@@ -800,6 +831,9 @@ function CallerExample({ caller, otto }: { caller: string; otto: string }) {
 
 export function AnswersSection() {
   const { flag, text, settings } = useSettings()
+  // "Add answers" on How calls are answered lands on the answers.
+  const { hash } = useLocation()
+  useEffect(() => { if (hash === "#answers") requestAnimationFrame(() => document.getElementById("answers")?.scrollIntoView({ block: "start" })) }, [hash])
   // The sample offering fits the shop's trade (a heating shop never sees a drain cleaning price).
   const sample = offeringSample(splitServices(text("serviceCategories"), settings.catalog?.trades ?? []).picked)
   return (
@@ -809,7 +843,7 @@ export function AnswersSection() {
         {!flag("stepQuotePrices") && <OffNote>Otto isn’t giving prices right now.</OffNote>}
         <SavedPairs name="priceSnippets" columns={["Offering", "Price"]} example={[sample.name, sample.price]} notes={{ label: "Notes (optional)", example: sample.notes }} addLabel="Add an offering" savedToast="Offering saved." empty="No offerings yet. Without a price, Otto takes a message." />
       </SettingsCard>
-      <SettingsCard title="Answers to common questions" description="When a caller asks about one of these topics, Otto says your answer. Anything else, Otto takes a message.">
+      <SettingsCard id="answers" title="Answers to common questions" description="When a caller asks about one of these topics, Otto says your answer. Anything else, Otto takes a message.">
         <CallerExample caller="Do you work on Trane?" otto="We service all major brands." />
         {!flag("stepAnswerQuestions") && <OffNote>Otto isn’t answering questions right now.</OffNote>}
         <SavedPairs name="approvedKnowledge" columns={["Topic", "What Otto says"]} example={["Brands", "We service all major brands."]} addLabel="Add an answer" savedToast="Answer saved." empty="No answers yet. Add the questions callers ask most, like brands, warranty or payment." />
@@ -884,6 +918,8 @@ export function AlertsSection() {
   }
   // The text switches work once the owner ticked the box; before texting turns on, their picks wait.
   const switchHint = (on: string) => (!texts.on ? "Tick the box above first." : on)
+  // Each new call by text (once ticked) and by email: one switch on the server (ownerRealtimeSmsEnabled).
+  const eachCall = flag("ownerRealtimeSmsEnabled")
   const urgent = settings.urgentCalls
   return (
     <>
@@ -935,6 +971,18 @@ export function AlertsSection() {
           under Texts (walk 11-26). */}
       {i.weeklyEmailAvailable && (
         <SettingsCard title="Email">
+          {/* Walk 12 (P2): the email for each call is the one alert that always works; say it's on, and where. It
+              follows the each-call switch (src/application/call-service.ts: urgent calls are always emailed). */}
+          {eachCall ? (
+            <p className="flex items-start gap-2 text-[15px]"><CheckCircle2 aria-hidden className="mt-0.5 size-4.5 shrink-0 text-emerald-700" /><span>Each new call is emailed to you right away.</span></p>
+          ) : (
+            <div className="grid gap-1">
+              <p className="text-[15px]">Only urgent calls are emailed to you right away.</p>
+              {texts.on
+                ? <p className="text-sm text-muted-foreground">Turn on “Text me about each new call” above to get every call by email too.</p>
+                : <button type="button" className="inline-flex min-h-11 w-fit items-center text-sm font-semibold underline underline-offset-4" onClick={() => set("ownerRealtimeSmsEnabled", true)}>Email me each new call</button>}
+            </div>
+          )}
           <ToggleRow id="ownerWeeklyEmailEnabled" label="Sunday email" hint="Who to call back and next week’s jobs." checked={flag("ownerWeeklyEmailEnabled")} onChange={(value) => set("ownerWeeklyEmailEnabled", value)} />
           {flag("ownerWeeklyEmailEnabled") && (
             <Field label="Send it at" className="sm:max-w-60">
@@ -945,7 +993,7 @@ export function AlertsSection() {
       )}
       {/* Phone notifications after texts and email: they're the only alerts that need the Home Screen app on an
           iPhone, and nothing else on this page does (walk 11-30). */}
-      <CallAlertsCard className="my-6 p-4 md:p-5" />
+      <CallAlertsCard className="my-6 p-4 md:p-5" reach={{ texts: texts.live && texts.on && eachCall, email: i.weeklyEmailAvailable && eachCall, textsAvailable: texts.live }} />
       <SettingsCard title="Running low on calls" description={settings.plan.unlimited && settings.plan.unlimitedOffer ? `One alert when you reach this share of your ${settings.plan.unlimitedOffer.fairUseCalls.toLocaleString("en-US")} calls a month, and one if you use them all.` : `One alert when you reach this share of your ${settings.plan.includedCalls} calls, and one if you use them all.`}>
         <Field label="Alert me" className="sm:max-w-60">
           <NativeSelect {...bind("usageAlertPercent")}>
@@ -981,6 +1029,8 @@ export function CalendarSection() {
   const minutes = Number(text("minimumLeadTimeMinutes"))
   const notice: Array<[number, string]> = [[0, "No minimum"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"], [1440, "Next day"], [2880, "2 days"]]
   if (!notice.some(([value]) => value === minutes)) notice.push([minutes, `${minutes} minutes`])
+  // The prices switch and the price list save on their own, so the saved values are what Otto reads today.
+  const fee = feeHint({ on: flag("requireDiagnosticFeeAcceptance"), quotePrices: flag("stepQuotePrices"), pricesSaved: hasSaved(settings.values.priceSnippets) })
   return (
     <>
       <SettingsCard title="Google Calendar">
@@ -1018,7 +1068,9 @@ export function CalendarSection() {
         {i.directBookingAvailable ? (
           <Field label="When a caller picks a time"><NativeSelect {...bind("bookingMode")}><option value="confirm">Take the details; I’ll confirm</option><option value="direct">Book it on my calendar</option></NativeSelect></Field>
         ) : <p className="text-sm text-muted-foreground">Otto takes the time the caller wants. You confirm it.</p>}
-        <ToggleRow id="requireDiagnosticFeeAcceptance" label={FEE_SWITCH_LABEL} hint="Otto tells them your fee first. No yes, no booking." checked={flag("requireDiagnosticFeeAcceptance")} onChange={(value) => set("requireDiagnosticFeeAcceptance", value)} />
+        {/* Walk 12 (D23): where the fee comes from, and what happens when there is none to read. */}
+        <ToggleRow id="requireDiagnosticFeeAcceptance" label={FEE_SWITCH_LABEL} hint={fee.hint} checked={flag("requireDiagnosticFeeAcceptance")} onChange={(value) => set("requireDiagnosticFeeAcceptance", value)} />
+        {fee.needs && <NeedsLink needs={fee.needs} />}
       </SettingsCard>
       <SettingsCard title="Teammates’ calendars" description="Each teammate connects their own calendar and sets their own hours on the Team page.">
         <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/team">Open the Team page</a></Button>
@@ -1234,12 +1286,12 @@ function confirmWords(input: { quote: BillingQuote; from: { label: string; unlim
       ? `Nothing is charged today. The unused ${about}${cents(quote.creditCents)} comes off your next bill on ${day}.`
       : "Nothing is charged today."
   if (!planChanged && quote.unlimited && to.unlimited) {
-    return { title: "Add Unlimited calls?", body: `Add Unlimited calls for ${cents(to.unlimited.addOnCents)} a month. ${today}`, action: quote.todayCents > 0 ? `Add for ${about}${cents(quote.todayCents)}` : "Add Unlimited calls" }
+    return { title: `Add ${ADDON_NAME}?`, body: `Add ${ADDON_NAME} for ${cents(to.unlimited.addOnCents)} a month: ${to.unlimited.fairUseCalls.toLocaleString("en-US")} calls a month with no extra charges. ${today}`, action: quote.todayCents > 0 ? `Add for ${about}${cents(quote.todayCents)}` : `Add ${ADDON_NAME}` }
   }
   if (!planChanged && !quote.unlimited) {
-    return { title: "Turn off Unlimited calls?", body: `You go back to ${cents(quote.monthlyCents)} a month. ${today}`, action: "Turn off" }
+    return { title: `Turn off ${ADDON_NAME}?`, body: `You go back to ${cents(quote.monthlyCents)} a month. ${today}`, action: "Turn off" }
   }
-  return { title: `Switch to ${to.label}?`, body: `${to.label}${quote.unlimited ? " with Unlimited calls" : ""} is ${cents(quote.monthlyCents)} a month. ${today}`, action: quote.todayCents > 0 ? `Switch for ${about}${cents(quote.todayCents)}` : `Switch to ${to.label}` }
+  return { title: `Switch to ${to.label}?`, body: `${to.label}${quote.unlimited ? ` with ${ADDON_NAME}` : ""} is ${cents(quote.monthlyCents)} a month. ${today}`, action: quote.todayCents > 0 ? `Switch for ${about}${cents(quote.todayCents)}` : `Switch to ${to.label}` }
 }
 
 const BRANDS: Record<string, string> = { visa: "Visa", mastercard: "Mastercard", amex: "Amex", discover: "Discover", diners: "Diners", jcb: "JCB", unionpay: "UnionPay" }
@@ -1511,7 +1563,7 @@ export function PlanSection() {
       await api("/api/app/billing/change", { method: "POST", body: { plan: target.id, unlimited: proposalUnlimited, confirm } })
       setConfirmOpen(false)
       await reload()
-      toast.success(quote && quote.todayCents > 0 ? `Done. ${cents(quote.todayCents)} charged.` : proposalUnlimited !== plan.unlimited && proposal.plan === plan.id ? (proposalUnlimited ? "Unlimited calls are on." : "Unlimited calls are off.") : `You’re on ${target.label}.`)
+      toast.success(quote && quote.todayCents > 0 ? `Done. ${cents(quote.todayCents)} charged.` : proposalUnlimited !== plan.unlimited && proposal.plan === plan.id ? (proposalUnlimited ? `${ADDON_NAME} turned on.` : `${ADDON_NAME} turned off.`) : `You’re on ${target.label}.`)
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         // The price moved (or went stale): show the new one in the same dialog. Nothing was charged.
@@ -1550,7 +1602,7 @@ export function PlanSection() {
             : !summary && <span aria-hidden className="h-6 w-4/5 animate-pulse rounded bg-muted motion-reduce:animate-none" />
         )}
         <div className="grid gap-2">
-          <span className="text-[15px] font-semibold text-muted-foreground">Your plan: {plan.label}{plan.unlimited ? " with Unlimited calls" : ""}</span>
+          <span className="text-[15px] font-semibold text-muted-foreground">Your plan: {plan.label}{plan.unlimited ? ` with ${ADDON_NAME}` : ""}</span>
           {comp ? <strong className="text-[40px] leading-none font-semibold tracking-tight">Free</strong> : <Price cents={monthly} />}
           {!plan.sold && <span className="text-sm text-muted-foreground">No longer offered. Yours to keep.</span>}
         </div>
@@ -1574,7 +1626,7 @@ export function PlanSection() {
           {changed && <PriceSummary label="New price" big={<>{cents(newMonthly)}<span className="text-[15px] font-medium text-muted-foreground"> a month</span></>} line={todayLine}>
             <span className="grid gap-2 sm:flex sm:items-center">
               <Button size="tap" variant="brand" className={actionClass} disabled={busy || (plan.paid && !quote)} onClick={() => (plan.paid ? setConfirmOpen(true) : void apply())}>
-                {target && target.id !== plan.id ? `Switch to ${target.label}` : proposalUnlimited ? "Add Unlimited calls" : "Turn off Unlimited calls"}
+                {target && target.id !== plan.id ? `Switch to ${target.label}` : proposalUnlimited ? `Add ${ADDON_NAME}` : `Turn off ${ADDON_NAME}`}
               </Button>
               <Button size="tap" variant="ghost" className="sm:w-auto" disabled={busy} onClick={revert}>Keep my plan</Button>
             </span>

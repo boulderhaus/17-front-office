@@ -260,7 +260,7 @@ describe("walk 12, W5: the bell lists the alerts we sent, from the call page's o
       tasks: [{ callId: "a", status: "open", priority: "normal", dueAt: "2026-11-30T14:15:00.000Z", updatedAt: "2026-11-30T14:02:00.000Z" }],
       nowMs: base.nowMs, sent,
     });
-    expect(waiting.filter((alert) => alert.callId === "a")).toEqual([{ kind: "callback", callId: "a", at: "2026-11-30T14:02:06.000Z", title: "Jordan Sample is waiting", detail: "Leaky faucet" }]);
+    expect(waiting.filter((alert) => alert.callId === "a")).toEqual([{ kind: "callback", callId: "a", at: "2026-11-30T14:02:06.000Z", title: "Call back Jordan Sample", detail: "Leaky faucet" }]);
     // An urgent alert sent about a call already handled is history: it never hides that caller's newer open call back.
     const handled = { id: "old", startedAt: "2026-11-30T10:00:00.000Z", endedAt: "2026-11-30T10:02:00.000Z", durationSeconds: 120, outcome: "pending_confirmation", phone: "+15555550123", fields: { callerName: "Casey Sample", problemDescription: "", requestedStart: null }, emergency: null };
     const fresh = { ...handled, id: "new", startedAt: "2026-11-30T12:00:00.000Z", endedAt: "2026-11-30T12:02:00.000Z" };

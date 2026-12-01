@@ -1,7 +1,9 @@
 /**
  * Sets up Call Otto billing in Stripe as four products, so checkout pages and receipts name the plan:
  *   "Call Otto Solo", "Call Otto Team", "Call Otto Fleet"  (one monthly price each)
- *   "Unlimited calls"                                              (the add-on: one price per plan, a second subscription item)
+ *   "Triple calls"                                                 (the add-on: one price per plan, a second subscription item;
+ *                                                                   named "Unlimited calls" before walk 12, and renamed in
+ *                                                                   place on the next run, found by its metadata)
  * plus the "first month half off" coupon (50% off, duration once, no product restriction, so it covers the whole
  * first invoice, add-on included). Pro is no longer sold, so no Pro price is made (existing Pro prices keep working).
  *
@@ -25,7 +27,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_OVERAGE_CENTS_PER_CALL, DEFAULT_PLANS, FAIR_USE_MULTIPLIER, SOLD_PLAN_IDS, perCall, type PlanId } from "../src/domain/plans.js";
+import { ADDON_NAME, DEFAULT_OVERAGE_CENTS_PER_CALL, DEFAULT_PLANS, FAIR_USE_MULTIPLIER, SOLD_PLAN_IDS, perCall, type PlanId } from "../src/domain/plans.js";
 
 export type ProductKey = PlanId | "unlimited";
 /** image: one https URL shown on checkout and receipts, the same on all four products (null: leave images alone). */
@@ -66,7 +68,7 @@ export function planStripeSetup(env: Record<string, string | undefined>): Stripe
       description: `Up to ${plan.includedCalls} answered calls a month, then ${perCall(overage)} per extra call.`,
       image,
     })),
-    { key: "unlimited", name: "Unlimited calls", description: "No extra-call charges on your Call Otto plan. Fair use: up to 3× your plan’s calls.", image },
+    { key: "unlimited", name: ADDON_NAME, description: `Triples your Call Otto plan’s calls each month with no extra-call charges, then ${perCall(overage)} per extra call.`, image },
   ];
   const prices: PlannedPrice[] = [
     ...plans.map((plan): PlannedPrice => ({
@@ -74,7 +76,7 @@ export function planStripeSetup(env: Record<string, string | undefined>): Stripe
       includedCalls: plan.includedCalls, lookupKey: `front_office_${plan.plan}_${plan.unitAmount}_monthly`,
     })),
     ...plans.map((plan): PlannedPrice => ({
-      plan: plan.plan, kind: "unlimited", product: "unlimited", envName: `STRIPE_PRICE_ID_UNLIMITED_${plan.key}`, label: `${plan.label} Unlimited calls`, unitAmount: plan.addOn,
+      plan: plan.plan, kind: "unlimited", product: "unlimited", envName: `STRIPE_PRICE_ID_UNLIMITED_${plan.key}`, label: `${plan.label} ${ADDON_NAME}`, unitAmount: plan.addOn,
       includedCalls: plan.includedCalls * FAIR_USE_MULTIPLIER, lookupKey: `front_office_unlimited_${plan.plan}_${plan.addOn}_monthly`,
     })),
   ];

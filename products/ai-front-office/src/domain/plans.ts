@@ -8,8 +8,14 @@ export const SOLD_PLAN_IDS: readonly PlanId[] = ["solo", "team", "fleet"];
 
 /** The Unlimited add-on's fair use: no extra-call charges up to this many times the plan's included calls. */
 export const FAIR_USE_MULTIPLIER = 3;
-/** The fair-use line, word for word, shown right next to every Unlimited toggle. */
+/** The fair-use line, word for word, shown right next to every add-on switch. */
 export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s calls.";
+/**
+ * The add-on's name wherever an owner reads it (pricing page, signup, Plan and billing, Terms, Stripe). Walk 12: it
+ * was "Unlimited calls", but it has a cap (3× the plan's calls) and a per-call charge past it, so the name says what
+ * it is. The code, the form field and the Stripe ids keep "unlimited".
+ */
+export const ADDON_NAME = "Triple calls";
 
 /** What every plan charges per answered call past its included calls. */
 export const DEFAULT_OVERAGE_CENTS_PER_CALL = 75;

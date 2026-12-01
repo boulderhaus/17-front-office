@@ -19,7 +19,7 @@ import { joinTeam, teamApi } from "./team-routes.js";
 import { CALL_PATH_SCRIPT, renderCallPath, renderOwnerCallRecord, renderOwnerSettings } from "../admin/owner-app.js";
 import { buildCallPath, type CallPath } from "../domain/call-path.js";
 import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
-import { addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
+import { ADDON_NAME, addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
 import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
 import { isCallLinkCode } from "../domain/call-links.js";
@@ -155,6 +155,8 @@ const FOUNDER_RETURN_COOKIE = "afo_google_founder_k";
 const FOUNDER_OAUTH_PATH = "/app/integrations/google";
 /** The return cookie of a connect started with admin access: no link, just "go back to the admin page". */
 const FOUNDER_RETURN_ADMIN = "admin";
+/** The number the owner asked our team to call for a setup call (secret "founder" / this key), when theirs reaches Otto. */
+const FOUNDER_CALL_NUMBER = "call_number";
 
 /** Otto's AI setup helper's call to an owner, as the help endpoint and the call's webhooks write it. */
 interface SetupCallRecord {
@@ -1605,8 +1607,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const model = apiDashboard({
       account, config, calls: [...calls, ...older], tasks, usage, googleConnected, subscription, csrf, lineNumber, ownerMobile,
       smsConsent: Boolean(smsConsent), textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED, helpTeam: Boolean(helpTeamAt && helpAskedAt && helpTeamAt >= helpAskedAt),
-      // "Didn't ring? Book a time": the same signed booking page our team's email links to.
-      helpBookUrl: dependencies.env.SESSION_SIGNING_KEY ? `/book-setup?t=${encodeURIComponent(founderBookingToken(dependencies.env.SESSION_SIGNING_KEY, account.tenantId, dependencies.clock.now()))}` : null,
+      // "Didn't ring? Book a time": the same signed booking page our team's email links to. Only while booking is
+      // open (a team calendar is connected); otherwise the app offers our team's email instead (walk 12: the link
+      // opened "Online booking isn't open yet" and asked for a reply to an email the owner never got).
+      helpBookUrl: dependencies.env.SESSION_SIGNING_KEY && await founderCalendars.connected().catch(() => false) ? `/book-setup?t=${encodeURIComponent(founderBookingToken(dependencies.env.SESSION_SIGNING_KEY, account.tenantId, dependencies.clock.now()))}` : null,
       googleAvailable: anyGoogleClient(dependencies.env),
       chargeNote: stripeClient ? planCharge(currentPlan(known, config.planId), config.timezone, config.unlimitedCalls === true) : null,
       plans: apiPlans(config.timezone),
@@ -1906,9 +1910,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // After a test the phone answered itself: "Let Otto answer every call" (forward-all, no phone settings) or
       // "Keep my phone ringing first" (back to missed calls only). Shows the matching code to dial.
       if (!owner) throw new HttpError(403, "Only the owner can change call forwarding");
-      const body = await readApiJson(request, session, 1_000) as { mode?: unknown };
+      const body = await readApiJson(request, session, 1_000) as { mode?: unknown; dialed?: unknown };
       if (body.mode !== "always" && body.mode !== "overflow") throw new HttpError(400, "Pick every call or missed calls only");
       const mode = body.mode;
+      // The app saw the every-call code dialed on this visit (copied, then back from the Phone app). Only dialing or a
+      // test counts as evidence of forward-all; a tap on the choice never does (walk 12).
+      const dialedEveryCall = body.dialed === "every-call";
       if (!limiter.allow(`forwarding-mode:${account.tenantId}`, 20, 60 * 60_000)) throw new HttpError(429, "Too many tries. Please try again in a bit.");
       const changed = await dependencies.store.withLock(`config:${account.tenantId}`, async () => {
         const current = await dependencies.store.getConfig(account.tenantId);
@@ -1922,7 +1929,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           log({ level: "error", event: "forwarding_mode_save_failed", tenantId: account.tenantId, error: safeError(error) });
           throw new HttpError(502, "We couldn’t change that just now. Nothing was changed. Try again in a minute.");
         });
-        await rememberLegacyTestedFor(account.tenantId, current, next);
+        await rememberLegacyTestedFor(account.tenantId, current, next, { dialedEveryCall });
         await keepRingFirstMisses(account.tenantId);
         if (mode === "always") await dependencies.store.saveIntegrationSecret(account.tenantId, "forwarding", "mode_before_every_call", current.operationMode);
         return next;
@@ -2120,7 +2127,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return sendJson(response, 200, await billingSummary(account));
     }
     if (method === "POST" && (url.pathname === "/api/app/billing/change" || url.pathname === "/api/app/billing/plan" || url.pathname === "/api/app/billing/unlimited")) {
-      if (!owner) throw new HttpError(403, url.pathname.endsWith("/unlimited") ? "Only the owner can change Unlimited calls" : "Only the owner can change the plan");
+      if (!owner) throw new HttpError(403, url.pathname.endsWith("/unlimited") ? `Only the owner can change ${ADDON_NAME}` : "Only the owner can change the plan");
       const body = await readApiJson(request, session, 2_000) as { plan?: unknown; unlimited?: unknown; on?: unknown; confirm?: unknown };
       const config = await dependencies.store.getConfig(account.tenantId);
       // /plan and /unlimited are the older one-field forms; /change names both. All three need the confirmed quote once paying.
@@ -2244,7 +2251,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ]);
       const now = dependencies.clock.now();
       // A call the owner marked Booked reads Booked, at the time they picked, as it does in the app.
-      const body = callsCsv(withOwnerBookings(callsInRange(calls, range, now, config.timezone), tasks), config.timezone, now);
+      const body = callsCsv(withOwnerBookings(callsInRange(calls, range, now, config.timezone), tasks), config.timezone, now, tasks);
       response.writeHead(200, {
         "content-type": "text/csv; charset=utf-8",
         "content-disposition": `attachment; filename="${callsCsvFileName(now, range, config.timezone)}"`,
@@ -2283,16 +2290,17 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dependencies.store.listNotifications(call.id),
         dependencies.store.listToolEvents(call.id),
       ]);
-      const recordingState = await callRecordingState(call, await dependencies.store.getConfig(account.tenantId));
+      const config = await dependencies.store.getConfig(account.tenantId);
+      const recordingState = await callRecordingState(call, config);
       const detail: ApiCallDetail = {
-        call: apiCall(call),
+        call: apiCall(call, config),
         recordingUrl: recordingState === "available" ? `/app/provider/telnyx/recordings/${encodeURIComponent(call.providerCallId)}?stream=1` : null,
         recordingState,
         booking: booking ? { status: booking.status, requestedStart: booking.requestedStart } : null,
         task: task && task.tenantId === account.tenantId ? apiTask(task) : null,
         alerts: notifications.filter((item) => item.channel === "sms" && item.tenantId === account.tenantId).map((item) => ({ priority: item.priority, state: item.state })),
         canDelete: owner,
-        path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(await dependencies.store.getConfig(account.tenantId)) }),
+        path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
       };
       return sendJson(response, 200, detail);
     }
@@ -2303,7 +2311,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!call || call.tenantId !== account.tenantId) throw new HttpError(404, "Call not found");
       response.setHeader("cache-control", "no-store");
       // The call too, so the header, safety note and facts tick along with the path.
-      return sendJson(response, 200, { path: await callPathFor(call), call: apiCall(call) });
+      return sendJson(response, 200, { path: await callPathFor(call), call: apiCall(call, await dependencies.store.getConfig(account.tenantId)) });
     }
     throw new HttpError(404, "Not found");
   }
@@ -2514,17 +2522,21 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   async function ownerTaskActionLocked(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes: number | undefined, choice: TaskChoice): Promise<CallbackTask> {
-    const task = await dependencies.store.getCallbackTaskForCall(callId);
-    if (!task || task.tenantId !== account.tenantId) throw new HttpError(404, "Task not found");
+    const found = await dependencies.store.getCallbackTaskForCall(callId);
     const now = dependencies.clock.now();
+    if (!found) return ottoBookingAction(account, callId, action, choice, now);
+    const task = found;
+    if (task.tenantId !== account.tenantId) throw new HttpError(404, "Task not found");
     let next: CallbackTask;
     if (action === "complete") {
       // A second Done for the same call (a double-click, a second tab) changes nothing: the first completion stands.
-      // The one change allowed: "Change time" on a job the owner marked Booked sets a new visit time (or none).
-      const newTime = task.status === "completed" && task.ownerOutcome === "booked" && choice.outcome === "booked" && (choice.bookedFor ?? null) !== (task.bookedFor ?? null);
+      // The one change allowed: "Change time" on a booked job (one the owner marked Booked, or a visit Otto booked
+      // that closed its follow-up) sets a new visit time (or none).
+      const bookedJob = task.ownerOutcome === "booked" || task.completionSource === "verified_booking";
+      const newTime = task.status === "completed" && bookedJob && choice.outcome === "booked" && (task.ownerOutcome !== "booked" || (choice.bookedFor ?? null) !== (task.bookedFor ?? null));
       if (task.status === "completed" && !newTime) return task;
       if (newTime) {
-        next = { ...task, bookedFor: choice.bookedFor ?? null, updatedAt: now.toISOString() };
+        next = { ...task, ownerOutcome: "booked", bookedFor: choice.bookedFor ?? null, updatedAt: now.toISOString() };
         await dependencies.store.saveCallbackTask(next);
         return next;
       }
@@ -2543,6 +2555,29 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     await dependencies.store.saveCallbackTask(next);
     return next;
+  }
+
+  /**
+   * A visit Otto booked itself has no follow-up (walk 12: the call page offered only "Delete this call record"). Its
+   * Change time and Reopen make one: Change time a closed booked job at the new time (Otto's booking still closed it),
+   * Reopen an open call back, due now. Anything else on a call with no follow-up is not found, as before.
+   */
+  async function ottoBookingAction(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", choice: TaskChoice, now: Date): Promise<CallbackTask> {
+    const call = await dependencies.store.getCall(callId);
+    const changeTime = action === "complete" && choice.outcome === "booked";
+    if (!call || call.tenantId !== account.tenantId || call.outcome !== "booked" || (!changeTime && action !== "reopen")) throw new HttpError(404, "Task not found");
+    const config = await dependencies.store.getConfig(account.tenantId);
+    const at = now.toISOString();
+    const task: CallbackTask = {
+      id: randomUUID(), tenantId: call.tenantId, callId: call.id, ownerRef: config.ownerNotificationRefs[0] ?? "shop-owner",
+      reason: "Call back about their visit", priority: "normal",
+      ...(changeTime
+        ? { status: "completed" as const, dueAt: at, completedAt: at, completionSource: "verified_booking" as const, ownerOutcome: "booked" as const, bookedFor: choice.bookedFor ?? null }
+        : { status: "open" as const, dueAt: at, completedAt: null, completionSource: null, ownerOutcome: null, bookedFor: null }),
+      createdAt: at, updatedAt: at,
+    };
+    await dependencies.store.saveCallbackTask(task);
+    return task;
   }
 
   async function handleOwner(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
@@ -3022,7 +3057,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    */
   async function quoteChange(account: OwnerAccount, plan: Plan, unlimitedAsked: boolean, prorationDate?: number): Promise<BillingQuote> {
     const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
-    if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? "Unlimited calls aren’t available on this plan yet." : `Unlimited calls aren’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
+    if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
     const unlimited = wantsUnlimited(plan, unlimitedAsked);
     const current = billedPlan(known, config);
     const base = { plan: plan.id, unlimited, monthlyCents: monthlyCents(plan, unlimited), renewsAt: subscription?.currentPeriodEnd ?? null };
@@ -3049,7 +3084,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function applyChange(account: OwnerAccount, plan: Plan, unlimitedAsked: boolean, confirm: ConfirmedQuote | null): Promise<void> {
     await dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
       const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
-      if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? "Unlimited calls aren’t available on this plan yet." : `Unlimited calls aren’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
+      if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
       const unlimited = wantsUnlimited(plan, unlimitedAsked);
       if (isOnPlan(config, plan, unlimited)) return;
       const live = liveSubscription(subscription);
@@ -3947,13 +3982,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
   }
 
-  /** What the team's calendar event and confirmation need about the shop. */
+  /**
+   * What the team's calendar event and confirmation need about the shop. The number our team calls: the one the
+   * owner gave on the booking page (FOUNDER_CALL_NUMBER, when their own forwards every call to Otto), else their
+   * mobile, else the business number.
+   */
   async function founderBookingFacts(account: OwnerAccount): Promise<FounderBookingFacts> {
-    const [config, state, ownerPhone, lineNumber] = await Promise.all([
+    const [config, state, ownerPhone, lineNumber, callAt] = await Promise.all([
       dependencies.store.getConfig(account.tenantId),
       readForwarding(account.tenantId),
       dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary"),
       dependencies.store.getIntegrationSecret(account.tenantId, "telnyx", "inbound_number"),
+      dependencies.store.getIntegrationSecret(account.tenantId, "founder", FOUNDER_CALL_NUMBER),
     ]);
     const family = state.carrier?.family ?? null;
     const plan = family && lineNumber && state.carrier ? shopForwardingPlan(state.carrier, lineNumber, config.operationMode, config.answerAfterRings, state.ringFirstMisses) : null;
@@ -3962,7 +4002,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       email: account.email,
       businessName: config.businessName,
       timezone: config.timezone,
-      callNumber: ownerPhone ?? state.businessNumber,
+      callNumber: callAt ?? ownerPhone ?? state.businessNumber,
       businessNumber: state.businessNumber,
       carrier: state.carrier?.name ?? null,
       forwardingCode: plan?.on ?? null,
@@ -3989,15 +4029,54 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // A picked time is posted, then shown at its own address (POST, redirect, GET): Back and reload never ask to
     // "Confirm Form Resubmission" (walk 11-30). The signed token stays the only key.
     const here = (flag: "booked" | "taken") => `/book-setup?t=${encodeURIComponent(token)}&${flag}=1`;
-    const booked = (slot: { start: string; end: string }, justBooked: boolean) => view({ state: "booked", slot, timeZone: facts.timezone, callNumber: prettyPhone(facts.callNumber), justBooked });
+    // Our call would reach Otto (walk 12: a one-phone shop on every call booked a call to the number that forwards
+    // every call to Otto): the booked page says to switch to Ring my phone first before the call.
+    const booked = async (slot: { start: string; end: string }, justBooked: boolean) => view({
+      state: "booked", slot, timeZone: facts.timezone, callNumber: prettyPhone(facts.callNumber), justBooked,
+      reachesOtto: await teamCallReachesOtto(account.tenantId, facts.callNumber) ? { href: "/app/start?step=forward" } : null,
+    });
     // An existing booking also gets its confirmation queued here, if a failure skipped it (queued once).
     const existing = await founder.bookedCall(account.tenantId, facts);
-    if (existing) return form ? redirect(response, here("booked")) : sendHtml(response, 200, booked(existing, url.searchParams.get("booked") === "1"));
-    const taken = !form && url.searchParams.get("taken") === "1";
+    if (existing) return form ? redirect(response, here("booked")) : sendHtml(response, 200, await booked(existing, url.searchParams.get("booked") === "1"));
+    /** The open times, and (when the number we'd call reaches Otto) the box for another number. */
+    const pick = async (input: { taken: boolean; callAt?: { typed: string; error: string } }): Promise<{ status: number; html: string }> => {
+      if (!await founderCalendars.connected()) {
+        log({ level: "warn", event: "founder_calendar_not_connected", tenantId: account.tenantId });
+        return { status: 200, html: view({ state: "reply", reason: "no_calendar" }) };
+      }
+      let slots;
+      try {
+        slots = await founder.openSlots();
+      } catch (error) {
+        log({ level: "error", event: "founder_slots_failed", tenantId: account.tenantId, error: safeError(error) });
+        return { status: 503, html: view({ state: "reply", reason: "unavailable" }) };
+      }
+      if (slots.length === 0) return { status: 200, html: view({ state: "reply", reason: "nothing_open" }) };
+      const loops = await teamCallReachesOtto(account.tenantId, facts.callNumber);
+      return {
+        status: input.callAt ? 400 : 200,
+        html: view({ state: "pick", token, businessName: facts.businessName, timeZone: facts.timezone, slots, taken: input.taken, reachesOtto: loops ? { number: prettyPhone(facts.callNumber) ?? "your number" } : null, callAt: input.callAt ?? null }),
+      };
+    };
     if (form) {
       if (!limiter.allow(`${requestIp(request)}:book-setup`, 20, 10 * 60_000)) throw new HttpError(429, "Too many tries. Please wait a few minutes.");
+      // Another number to call, given because the one on file forwards every call to Otto. Kept for this shop's
+      // setup calls; a number that would reach Otto too is refused with the fix.
+      let bookFacts = facts;
+      const typed = (form.get("callAt") ?? "").trim().slice(0, 40);
+      if (typed) {
+        const number = normalizeUsPhone(typed);
+        const problem = !number ? "Enter a 10-digit US number, like (941) 555-0123."
+          : await teamCallReachesOtto(account.tenantId, number) ? "Otto answers every call to that number too. Give us another one, or leave it blank." : null;
+        if (problem) {
+          const page = await pick({ taken: false, callAt: { typed, error: problem } });
+          return sendHtml(response, page.status, page.html);
+        }
+        await dependencies.store.saveIntegrationSecret(account.tenantId, "founder", FOUNDER_CALL_NUMBER, number!);
+        bookFacts = { ...facts, callNumber: number };
+      }
       try {
-        const result = await founder.book(account.tenantId, form.get("start") ?? "", facts);
+        const result = await founder.book(account.tenantId, form.get("start") ?? "", bookFacts);
         if (result.status === "booked") return redirect(response, here("booked"));
         if (result.status === "no_calendar") return sendHtml(response, 200, view({ state: "reply", reason: "no_calendar" }));
         return redirect(response, here("taken"));
@@ -4006,19 +4085,26 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         return sendHtml(response, 503, view({ state: "reply", reason: "unavailable" }));
       }
     }
-    if (!await founderCalendars.connected()) {
-      log({ level: "warn", event: "founder_calendar_not_connected", tenantId: account.tenantId });
-      return sendHtml(response, 200, view({ state: "reply", reason: "no_calendar" }));
-    }
-    let slots;
-    try {
-      slots = await founder.openSlots();
-    } catch (error) {
-      log({ level: "error", event: "founder_slots_failed", tenantId: account.tenantId, error: safeError(error) });
-      return sendHtml(response, 503, view({ state: "reply", reason: "unavailable" }));
-    }
-    if (slots.length === 0) return sendHtml(response, 200, view({ state: "reply", reason: "nothing_open" }));
-    return sendHtml(response, 200, view({ state: "pick", token, businessName: facts.businessName, timeZone: facts.timezone, slots, taken }));
+    const page = await pick({ taken: url.searchParams.get("taken") === "1" });
+    return sendHtml(response, page.status, page.html);
+  }
+
+  /**
+   * Our team ringing `number` would reach Otto, not the owner: the shop's own Otto line, or the business number while
+   * the latest evidence says it sends every call to Otto (everyCallLikelyOn, the rule Call me now uses).
+   */
+  async function teamCallReachesOtto(tenantId: string, number: string | null): Promise<boolean> {
+    if (!number) return false;
+    const [config, state, lineNumber] = await Promise.all([
+      dependencies.store.getConfig(tenantId),
+      readForwarding(tenantId),
+      dependencies.store.getIntegrationSecret(tenantId, "telnyx", "inbound_number"),
+    ]);
+    if (number === lineNumber) return true;
+    if (number !== state.businessNumber) return false;
+    const now = dependencies.clock.now().toISOString();
+    const latest = state.check ? { startedAt: state.check.startedAt, choice: state.check.choice ?? null, status: forwardingCheckStatus(state.check, state.confirmedAt, now) } : null;
+    return everyCallLikelyOn({ mode: config.operationMode, testedFor: currentTestedFor(state, now), latest });
   }
 
   /**
@@ -4398,21 +4484,24 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   /**
    * Before a mode or ring-time change, write down what the phone may be set up for, since a pass only records what
-   * a test proved:
-   * - Leaving every call once its code (or website step) was on screen: the owner may have dialed forward-all, and it
-   *   wins over the ring-first code. Recorded as every call unless a test already says so, so the card asks for the
-   *   off code first and Otto keeps off the number (helper, urgent calls, transfers) until a ring-first test passes.
+   * a test proved. Only dialing or a test is evidence; picking a choice never is (walk 12: "Otto answers every call"
+   * tapped and then "Ring my phone first", nothing dialed, recorded every call as on and made Call me now refuse).
+   * - Leaving every call after the app saw its code dialed on this visit (`dialedEveryCall`): forward-all may be on,
+   *   and it wins over the ring-first code. Recorded as every call unless a test already says so, so Otto keeps off
+   *   the number (helper, urgent calls, transfers) until a ring-first test passes. Dialed where the app couldn't see
+   *   it (another phone): a ring-first test that reaches Otto with no ring records it then, and a setup call that
+   *   comes back to the Otto line ends as looped.
    * - Forwarding that worked before any test recorded anything: assume the old settings, so the change still shows
    *   the one new code to dial.
    */
-  async function rememberLegacyTestedFor(tenantId: string, config: BusinessConfig, nextMode: ForwardingMode): Promise<void> {
+  async function rememberLegacyTestedFor(tenantId: string, config: BusinessConfig, nextMode: ForwardingMode, evidence: { dialedEveryCall?: boolean } = {}): Promise<void> {
     const [state, lineNumber] = await Promise.all([
       readForwarding(tenantId),
       dependencies.store.getIntegrationSecret(tenantId, "telnyx", "inbound_number"),
     ]);
     const plan = lineNumber && state.businessNumber && state.carrier ? shopForwardingPlan(state.carrier, lineNumber, config.operationMode, config.answerAfterRings, state.ringFirstMisses) : null;
     const leavingEveryCall = config.operationMode === "always" && nextMode !== "always" && plan !== null && plan.family !== "unknown";
-    if (leavingEveryCall) {
+    if (leavingEveryCall && evidence.dialedEveryCall) {
       if (state.testedFor?.mode === "every-call") return;
       await saveTestedFor(tenantId, { mode: "every-call", code: plan.on, at: dependencies.clock.now().toISOString() });
       return;

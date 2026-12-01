@@ -1,6 +1,6 @@
 import type { CallRecord } from "./models.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "./call-transcript.js";
-import { callerFirstName, OWNER_ALERT_RANK, ownerAlertKind, OWNER_SMS_PREFIX, ownerTextParts } from "./owner-sms.js";
+import { callerFirstName, OUTSIDE_AREA_FLAG, OUTSIDE_AREA_LINE, OWNER_ALERT_RANK, ownerAlertKind, OWNER_SMS_PREFIX, ownerTextParts } from "./owner-sms.js";
 import {
   EMAIL_AI_NOTE, EMAIL_COMPANY_LINE, EMAIL_HELP_ADDRESS, escapeHtml, renderEmailHtml, safeHref, trimBase,
   type EmailBadge, type EmailBlock, type EmailDetailRow, type EmailFooter,
@@ -65,9 +65,11 @@ type CallEmailKind = "emergency" | "urgent" | "owner" | "booked" | "missed" | "n
 /**
  * The owner's email about a call: what happened and who in the headline, a badge when it's urgent, the call's summary
  * as the lead line when it has one ("Kitchen sink is backing up. Wants someone tomorrow morning."), every detail Otto
- * took (the caller, their number, the problem, the place, the time, the shop's own questions), when the call came in,
- * then "See the call" and the number to call back. A missed call says how long they stayed on the line and what they
- * said, never a reason Otto doesn't know. The plain-text part keeps the owner text's lines first, exactly as before,
+ * took (the caller, their number, the problem, the place and whether it is outside the shop's area, the time, the
+ * shop's own questions), when the call came in, then "See the call" and the number to call back. The problem as Otto
+ * saved it shows only when there is no summary: the summary already says it (walk 12: an emergency said it three
+ * times). A call that left nothing ("Call ended - no details left") says how long they stayed on the line and what
+ * they said, never a reason Otto doesn't know. The plain-text part keeps the owner text's lines first, exactly as before,
  * then the same facts as plain lines.
  */
 export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmailContent {
@@ -94,12 +96,14 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   // The call's summary (what the caller wanted, in a sentence or two) leads, when the call ended with one.
   const summary = kind === "missed" ? "" : oneLine(call.fields.summary ?? "");
   const lead = summary ? sentences([summary]) : leadLine(kind, headline, smsDetails);
+  // Outside the shop's area: a row of its own, unless the lead already says so.
+  const outsideArea = call.qualityFlags.includes(OUTSIDE_AREA_FLAG) && !(lead && /\boutside\b[^.!?]*\barea\b/i.test(lead));
   const instruction = call.emergency?.emergency && call.emergency.severity === "life_safety" ? oneLine(call.emergency.immediateInstruction ?? "") : "";
   // What Otto told the caller to do, never an order to the owner.
   const safetyLine = instruction ? `Otto told the caller: ${instruction}` : null;
 
-  // A missed call: who called when, then only what we know. The call may have dropped (closed blind), the caller may
-  // have said nothing, or said something Otto couldn't use; it never claims they hung up.
+  // A call that left nothing: who called when, then only what we know. The call may have dropped (closed blind), the
+  // caller may have said nothing, or said something Otto couldn't use; it never claims they hung up.
   const missed = kind === "missed";
   const speech = missed ? clip(oneLine(callerSpeech(call.transcript)), 200) : "";
   const said = speech ? `“${speech}”` : null;
@@ -116,8 +120,10 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   if (call.fields.companyName?.trim()) rows.push({ label: "Company", value: oneLine(call.fields.companyName) });
   // A missed call's number is in its headline or its Call back line already.
   if (phone && !missed) rows.push({ label: "Callback number", value: prettyNumber(phone), href: `tel:${phone}` });
-  if (problem) rows.push({ label: "Problem", value: problem });
+  // The summary already says what's wrong (walk 12: headline, summary and Problem row said it three times).
+  if (problem && !summary) rows.push({ label: "Problem", value: problem });
   if (address) rows.push({ label: "Address", value: address });
+  if (outsideArea) rows.push({ label: "Service area", value: OUTSIDE_AREA_LINE });
   if (call.fields.equipmentDetails?.trim()) rows.push({ label: "Equipment", value: oneLine(call.fields.equipmentDetails) });
   if (call.fields.accessNotes?.trim()) rows.push({ label: "Access notes", value: oneLine(call.fields.accessNotes) });
   if (when) rows.push({ label: call.outcome === "booked" ? "Booked for" : "Wants", value: when });
@@ -198,7 +204,8 @@ function callEmailKind(input: OwnerCallEmailInput, headline: string): CallEmailK
     if (alert === "owner" && /^URGENT - /.test(headline)) return "owner";
   }
   if (/^Booked\b/.test(headline)) return "booked";
-  if (/^Missed call\b/.test(headline)) return "missed";
+  // "Missed call" is how the text read before walk 12.
+  if (/^(?:Call ended|Missed call)\b/.test(headline)) return "missed";
   if (/^EMERGENCY - /.test(headline)) return "emergency";
   if (/^URGENT - /.test(headline)) return "urgent";
   return "new";
@@ -210,7 +217,7 @@ function callBadge(kind: CallEmailKind): EmailBadge {
     case "urgent": return { label: "Urgent", tone: "alert" };
     case "owner": return { label: "Urgent", tone: "alert" };
     case "booked": return { label: "Booked", tone: "info" };
-    case "missed": return { label: "Missed call", tone: "quiet" };
+    case "missed": return { label: "No details", tone: "quiet" };
     case "update": return { label: "Update", tone: "info" };
     case "new": return { label: "New call", tone: "brand" };
   }
@@ -225,7 +232,8 @@ function callHeading(kind: CallEmailKind, headline: string, first: string | null
     case "urgent": return after(/^URGENT - /) || "Urgent call";
     case "owner": return `${first ?? "A caller"} asked to talk to you`;
     case "booked": return first ? `Otto booked a visit with ${first}` : "Otto booked a visit";
-    case "missed": return who ? `Missed call from ${who}` : "Missed call";
+    // Otto answered: "Missed call" read as Otto not picking up (walk 12).
+    case "missed": return `${who ?? "A caller"} left no details`;
     case "update": return capitalize(headline.split(" - ")[0]!.trim()) || "Call update";
     case "new": return `New call from ${who ?? "a caller"}`;
   }
@@ -379,7 +387,7 @@ const KINDS: Record<EmailKind, KindCopy> = {
   password_reset: { heading: () => "Reset your password", preheader: () => "Choose a new password. The link works for 30 minutes.", button: "Choose a new password", fallback: true, reason: () => "You're getting this because someone asked to reset the password for the Call Otto account with this email address." },
   confirm_email: { heading: () => "Confirm your email", preheader: () => "Tap Confirm to finish. The link works for 30 minutes.", button: "Confirm my email", fallback: true, reason: () => "You're getting this because someone asked to confirm this email address for a Call Otto account." },
   team_invite: { heading: (shop) => shop ? `Join ${shop} on Call Otto` : "Join your team on Call Otto", preheader: () => INVITE_PREHEADER, button: "Join the shop", fallback: true, reason: (shop) => `You're getting this because someone at ${shop ?? "a shop"} invited this email address to their team on Call Otto.` },
-  line_live: { heading: () => "Your Otto line is ready", preheader: () => "One step left: forward your missed calls so Otto can answer them.", button: "Finish forwarding", reason: ownerReason, badge: { label: "Live", tone: "brand" } },
+  line_live: { heading: () => "Your Otto line is ready", preheader: () => "One step left: forward your calls so Otto can answer them.", button: "Finish forwarding", reason: ownerReason, badge: { label: "Live", tone: "brand" } },
   forwarding_code: { heading: () => "Your forwarding code", preheader: () => "Open it on the phone your customers call. The link works for 24 hours.", button: "Open my forwarding code", fallback: true, reason: (shop) => `You're getting this because you asked Call Otto to email the forwarding steps${shop ? ` for ${shop}` : ""}.` },
   forwarding_help: { reason: () => "You're getting this because a shop asked for help setting up call forwarding in Call Otto." },
   owner_notice: { reason: ownerReason },

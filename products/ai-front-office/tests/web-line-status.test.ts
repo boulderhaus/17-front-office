@@ -31,9 +31,13 @@ describe("the line's status in the menu and on Calls", () => {
     expect(status).toMatchObject({ tone: "on", label: "Answering calls you miss" });
   });
 
-  it("a changed choice whose new code (or iPhone switch) isn't done yet: Finish your change", () => {
+  it("a changed choice whose new code isn't dialed yet: Dial your new code, never 'finish setup' (walk 12)", () => {
     const status = lineStatus(withLine({ confirmedAt: "2026-11-25T10:00:00Z", check: { status: "passed" }, business: { everyCallOn: false, update: { clearFirst: null, leavingEveryCall: false }, plan: { on: "*72" } } }));
-    expect(status).toMatchObject({ tone: "pending", label: "Finish your change", to: "/app/start?step=forward" });
+    expect(status).toMatchObject({ tone: "pending", label: "Dial your new code", detail: "Until you do, calls still work the old way.", to: "/app/start?step=forward" });
+    expect(status.detail).not.toMatch(/setup/i);
+    // An office line has no code: the change is made in the phone company's website.
+    const office = lineStatus(withLine({ confirmedAt: "2026-11-25T10:00:00Z", check: { status: "passed" }, business: { everyCallOn: false, update: { clearFirst: null, leavingEveryCall: false }, plan: { on: null } } }));
+    expect(office).toMatchObject({ label: "Finish your change", detail: "Until you do, calls still work the old way." });
   });
 
   it("calls reach Otto but not the way the owner picked: never Not getting calls yet", () => {

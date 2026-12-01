@@ -31,7 +31,28 @@ export const STEP_ROWS: StepRow[] = [
 /** Live transfer: shown only where it is turned on for this account. */
 export const TRANSFER_ROW: StepRow = { field: "warmTransferEnabled", label: "Put callers through to you", on: "When a caller asks for a person, Otto rings your mobile and connects them.", off: "When a caller asks for a person, Otto says you’ll call back." }
 
-export interface StepState { checked: boolean; disabled: boolean; hint: string }
+/** A step that is on but has nothing to work from yet: one line on what Otto does meanwhile, and the link that fixes it. */
+export interface StepNeeds { label: string; to: string; badge?: string }
+export interface StepState { checked: boolean; disabled: boolean; hint: string; needs?: StepNeeds }
+
+/** What the owner has saved that a step works from (the saved lists, not unsaved edits: Otto uses what is saved). */
+export interface StepContent { area: boolean; prices: boolean; answers: boolean }
+
+/** Where each list is filled in. */
+export const AREA_LINK = "/app/settings/business#where-you-work"
+export const PRICES_LINK = "/app/settings/answers"
+export const ANSWERS_LINK = "/app/settings/answers#answers"
+
+/**
+ * Walk 12 (D10): a new shop can have "Check your service area" on with no cities saved, and "Give your prices" on with
+ * no prices. The switch stays on (the owner's choice), and the row says what Otto really does until the list is filled:
+ * with no area the server answers "unconfigured", so Otto offers no times and the owner confirms the address
+ * (src/application/call-service.ts checkServiceArea); with no prices Otto never gives one; with no answers it takes a
+ * message.
+ */
+export const AREA_NEEDED_HINT = "No cities saved yet, so Otto offers no times and you confirm each address."
+export const PRICES_NEEDED_HINT = "No prices saved yet, so Otto gives none and takes a message."
+export const ANSWERS_NEEDED_HINT = "No answers saved yet, so Otto takes a message."
 
 /** The prices row, off, while the service-call fee question (Calendar > Booking) is on. */
 /** The service-call fee switch's name in Calendar > Booking (plain words, walk 11-30); the prices hint names it. */
@@ -43,12 +64,36 @@ export const PRICES_OFF_FEE_ON_HINT = `Otto never gives a price. Bookings wait f
  * (the saved choice comes back with the address). Prices off while the service-call fee question is on means
  * every booking waits for the owner's OK, and the row says so.
  */
-export function stepState(row: StepRow, flag: (field: string) => boolean): StepState {
+export function stepState(row: StepRow, flag: (field: string) => boolean, content?: StepContent): StepState {
   if (row.field === "stepCheckServiceArea" && !flag("stepAskAddress")) return { checked: false, disabled: true, hint: "Off, because Otto isn’t asking for the address." }
   const checked = flag(row.field)
   // Prices off while the fee question is on (Calendar > Booking): Otto can't read the fee, so it books nothing itself.
   if (row.field === "stepQuotePrices" && !checked && flag("requireDiagnosticFeeAcceptance") && flag("stepOfferTimes")) return { checked, disabled: false, hint: PRICES_OFF_FEE_ON_HINT }
+  // On, with nothing saved to work from: say what Otto does until then, with the link that adds it.
+  if (checked && content) {
+    if (row.field === "stepCheckServiceArea" && !content.area) return { checked, disabled: false, hint: AREA_NEEDED_HINT, needs: { label: "Add your cities", to: AREA_LINK, badge: "Needs cities" } }
+    if (row.field === "stepQuotePrices" && !content.prices) return { checked, disabled: false, hint: PRICES_NEEDED_HINT, needs: { label: "Add your prices", to: PRICES_LINK, badge: "Needs prices" } }
+    if (row.field === "stepAnswerQuestions" && !content.answers) return { checked, disabled: false, hint: ANSWERS_NEEDED_HINT, needs: { label: "Add answers", to: ANSWERS_LINK, badge: "Needs answers" } }
+  }
   return { checked, disabled: false, hint: checked ? row.on : row.off }
+}
+
+/** True when a saved list (one item per line, or comma separated) has anything in it. */
+export function hasSaved(value: unknown): boolean {
+  return String(value ?? "").split(/[\n,]/).some((item) => item.trim().length > 0)
+}
+
+/**
+ * The service-fee switch's line (Calendar > Booking; walk 12, D23: it had no place for the fee and never said where
+ * Otto gets it). Otto reads the fee from Your offerings and prices (src/domain/call-steps.ts feeGate): with "Give your
+ * prices" off, or no price saved, there is no fee to read, so each booking waits for the owner's OK.
+ */
+export function feeHint(input: { on: boolean; quotePrices: boolean; pricesSaved: boolean }): { hint: string; needs?: StepNeeds } {
+  const where = "Otto reads your fee from Your offerings and prices. No yes, no booking."
+  if (!input.on) return { hint: where }
+  if (!input.quotePrices) return { hint: "“Give your prices” is off, so Otto can’t read your fee. Each booking waits for your OK.", needs: { label: "Turn it on", to: "/app/settings/answering#call-steps" } }
+  if (!input.pricesSaved) return { hint: "No fee saved yet, so each booking waits for your OK.", needs: { label: "Add your fee", to: PRICES_LINK } }
+  return { hint: where }
 }
 
 export const MAX_QUESTIONS = 3
