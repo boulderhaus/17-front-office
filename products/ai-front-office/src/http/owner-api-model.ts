@@ -585,6 +585,47 @@ const SETTINGS_FIELDS = new Set([
 ]);
 
 /**
+ * How calls reach Otto (walk 12: a Settings save of Days off flipped "Ring my phone first" back to "Otto answers every
+ * call"). The general Settings save changes these only when the request says it changed them (in changedFrom); a
+ * page that loaded before the forwarding card changed them, or a draft restored after a reload, can't put an old
+ * value back.
+ */
+export const ROUTING_FIELDS: ReadonlySet<string> = new Set(["operationMode", "answerAfterRings"]);
+
+/** A Settings save: the fields the owner changed, what each was when the page loaded, and the version it loaded. */
+export interface SettingsUpdate {
+  fields: Record<string, unknown>;
+  changedFrom: Record<string, string | boolean>;
+  version: string | null;
+}
+
+/** The PUT body: changed fields at the top level, plus changedFrom and version. Throws on anything malformed. */
+export function settingsUpdate(body: unknown): SettingsUpdate {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Settings must be an object");
+  const { changedFrom, version, ...fields } = body as Record<string, unknown>;
+  if (changedFrom !== undefined && changedFrom !== null && (typeof changedFrom !== "object" || Array.isArray(changedFrom)
+    || Object.values(changedFrom).some((value) => typeof value !== "string" && typeof value !== "boolean"))) throw new Error("Invalid changedFrom");
+  if (version !== undefined && version !== null && typeof version !== "string") throw new Error("Invalid version");
+  // Each field is checked the way a full form is (types, on/off switches), before anything is read or written.
+  settingsForm(fields);
+  return { fields, changedFrom: (changedFrom ?? {}) as Record<string, string | boolean>, version: typeof version === "string" ? version : null };
+}
+
+/**
+ * The whole form to save: the shop's settings as saved right now, with only the fields this request sent on top. A
+ * field the request leaves out keeps its saved value (a partial update), and a routing field it sends without naming
+ * it in changedFrom is left as saved (an old page sending every field).
+ */
+export function mergedSettingsForm(saved: Record<string, string | boolean>, update: SettingsUpdate): URLSearchParams {
+  const merged: Record<string, unknown> = { ...saved };
+  for (const [key, value] of Object.entries(update.fields)) {
+    if (ROUTING_FIELDS.has(key) && !Object.hasOwn(update.changedFrom, key)) continue;
+    merged[key] = value;
+  }
+  return settingsForm(merged);
+}
+
+/**
  * Turn the JSON settings body into the exact form the HTML page posts: true checkboxes become "on",
  * false ones are left out, unknown keys are dropped (owners never send free-text recording notices).
  */
@@ -604,4 +645,49 @@ export function settingsForm(body: unknown): URLSearchParams {
     else throw new Error(`Invalid value for ${key}`);
   }
   return form;
+}
+
+/**
+ * One alert we sent the owner about a call, for the bell (walk 12: the bell said "No alerts yet" while the call page
+ * listed the text we sent). Built from the same outbox the call page reads: the text, push, email and phone call
+ * copies of one alert are one row. kind: "call" (a new call), "urgent" (an emergency or an urgent call back),
+ * "reminder" (a call back the owner put off came due). Texts to callers are not alerts to the owner.
+ */
+export interface ApiSentAlert {
+  callId: string;
+  kind: "call" | "urgent" | "reminder";
+  at: string;
+  call: { phone: string | null; outcome: string; fields: { callerName: string | null; problemDescription: string } };
+}
+
+/** The owner alerts: what each idempotency key starts with (see call-service, snooze-reminders, owner-alerts). */
+const OWNER_ALERT_KEYS: ReadonlyArray<[string, ApiSentAlert["kind"] | null]> = [
+  ["human-handoff:", null], ["call-summary:", null], ["recovery-summary:", null],
+  ["urgent-owner-call:", "urgent"], ["snooze-reminder:", "reminder"],
+];
+
+/** Newest first, one row per call and kind (the copies, and a summary after an urgent alert, are the same news). */
+export function sentAlerts(calls: CallRecord[], notifications: OutboxNotification[], limit = 30): ApiSentAlert[] {
+  const byCall = new Map(calls.map((call) => [call.id, call]));
+  const rows = new Map<string, ApiSentAlert>();
+  for (const item of notifications) {
+    const call = item.callId ? byCall.get(item.callId) : undefined;
+    // Never sent and never will be (texts before approval, or replaced by a newer copy): not an alert the owner got.
+    if (!call || item.tenantId !== call.tenantId || item.state === "cancelled" || item.state === "held") continue;
+    const match = OWNER_ALERT_KEYS.find(([prefix]) => item.idempotencyKey.startsWith(prefix));
+    if (!match) continue;
+    const kind = match[1] ?? (item.priority === "high" ? "urgent" : "call");
+    // A new call and its urgent alert are one row: urgent when either was.
+    const slot = kind === "reminder" ? "reminder" : "call";
+    const key = `${call.id}:${slot}`;
+    const at = item.sentAt ?? item.createdAt;
+    const known = rows.get(key);
+    const merged: ApiSentAlert["kind"] = known?.kind === "urgent" || kind === "urgent" ? "urgent" : kind;
+    if (known && known.at >= at) { known.kind = merged; continue; }
+    rows.set(key, {
+      callId: call.id, kind: merged, at,
+      call: { phone: apiCall(call).phone, outcome: call.outcome, fields: { callerName: call.fields.callerName, problemDescription: call.fields.problemDescription } },
+    });
+  }
+  return [...rows.values()].sort((left, right) => right.at.localeCompare(left.at)).slice(0, limit);
 }

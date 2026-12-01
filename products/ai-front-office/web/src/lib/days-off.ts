@@ -6,7 +6,7 @@
 export interface DayRange { start: string; end: string }
 
 /** The server's limits (src/domain/days-off.ts): entries kept at once, the longest stretch, and how far ahead. */
-export const MAX_DAYS_OFF = 30
+export const MAX_DAYS_OFF = 100
 export const MAX_DAYS_OFF_SPAN = 92
 export const MAX_MONTHS_AHEAD = 23
 

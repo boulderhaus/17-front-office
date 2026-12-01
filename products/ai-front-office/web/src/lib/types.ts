@@ -268,6 +268,8 @@ export interface ApiSettings {
   /** Owner text alerts: live (approved), on (consent on file), and the saved mobile, masked. */
   texts?: { live: boolean; on: boolean; mobile: string | null }
   csrf: string
+  /** Changes on every save, from anywhere (Settings, the forwarding card, a plan change): a draft kept for a reload is used only while it matches. */
+  version: string
   values: SettingsValues
   /** Tick boxes for "What you fix" and "What counts as an emergency"; the stored values stay plain word lists. */
   catalog?: SettingsCatalog
@@ -312,7 +314,7 @@ export interface BillingDetails {
   /** brand "link": a Stripe Link wallet (no card number; email names it). */
   /** notSetToPay: saved on the account, but Stripe has no card set to pay the bills. */
   card: { brand: string; last4: string; expMonth: number; expYear: number; email?: string; notSetToPay?: boolean } | null
-  invoices: Array<{ id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; pdfUrl: string | null }>
+  invoices: Array<{ id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; viewUrl: string | null; pdfUrl: string | null }>
   cardChange: "embedded" | "hosted" | null
   /** Stripe refused a card read: the card is unknown, not missing. */
   cardUnknown?: boolean

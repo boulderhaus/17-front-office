@@ -37,7 +37,7 @@ function fakeStripe() {
     if (request.method === "GET" && path === "subscriptions/sub_synthetic") return json({ id: "sub_synthetic", status: "active", customer: "cus_synthetic", metadata: {}, cancel_at_period_end: state.cancelling, current_period_end: PERIOD_END, items: { data: [{ id: "si_plan", price: { id: "price_solo_synthetic" }, current_period_end: PERIOD_END }] } });
     if (request.method === "GET" && path.startsWith("customers/cus_synthetic?")) return json({ id: "cus_synthetic", invoice_settings: { default_payment_method: state.customerCard } });
     if (request.method === "GET" && path.startsWith("invoices?customer=cus_synthetic")) return json({ data: [
-      { id: "in_paid", status: "paid", amount_paid: 4_999, amount_due: 4_999, created: PERIOD_END - 30 * 86_400, invoice_pdf: "https://pay.stripe.com/invoice/synthetic/pdf" },
+      { id: "in_paid", status: "paid", amount_paid: 4_999, amount_due: 4_999, created: PERIOD_END - 30 * 86_400, invoice_pdf: "https://pay.stripe.com/invoice/synthetic/pdf", hosted_invoice_url: "https://invoice.stripe.com/i/synthetic" },
       { id: "in_failed", status: "open", amount_paid: 0, amount_due: 4_999, attempt_count: 2, created: PERIOD_END - 2 * 86_400, invoice_pdf: "https://pay.stripe.com/invoice/synthetic2/pdf" },
       { id: "in_draft", status: "draft", amount_due: 900, created: PERIOD_END - 86_400 },
       { id: "in_zero", status: "paid", amount_paid: 0, amount_due: 0, created: PERIOD_END - 60 * 86_400 },
@@ -114,15 +114,16 @@ describe("Plan and billing on our own page: card, bills, card change, cancel", (
     return { baseUrl, store, stripe, shop, teammate, webhook };
   }
 
-  it("shows the card on file and the past bills, paid or failed, with Stripe's PDF; drafts and $0 bills left out", async () => {
+  it("shows the card on file and the past bills, paid or failed, with Stripe's invoice page and PDF; drafts and $0 bills left out", async () => {
     const app = await start();
     const owner = await app.shop("owner@example.test");
     const details = await (await owner.get("/api/app/billing/details")).json();
     expect(details).toEqual({
       card: { brand: "visa", last4: "4242", expMonth: 8, expYear: 2028 },
       invoices: [
-        { id: "in_failed", at: new Date((PERIOD_END - 2 * 86_400) * 1_000).toISOString(), amountCents: 4_999, status: "failed", pdfUrl: "https://pay.stripe.com/invoice/synthetic2/pdf" },
-        { id: "in_paid", at: new Date((PERIOD_END - 30 * 86_400) * 1_000).toISOString(), amountCents: 4_999, status: "paid", pdfUrl: "https://pay.stripe.com/invoice/synthetic/pdf" },
+        // Walk 12: Stripe's hosted invoice page is what the app opens (a PDF in a new tab left an iPhone on a blank page).
+        { id: "in_failed", at: new Date((PERIOD_END - 2 * 86_400) * 1_000).toISOString(), amountCents: 4_999, status: "failed", viewUrl: null, pdfUrl: "https://pay.stripe.com/invoice/synthetic2/pdf" },
+        { id: "in_paid", at: new Date((PERIOD_END - 30 * 86_400) * 1_000).toISOString(), amountCents: 4_999, status: "paid", viewUrl: "https://invoice.stripe.com/i/synthetic", pdfUrl: "https://pay.stripe.com/invoice/synthetic/pdf" },
       ],
       cardChange: "hosted",
     });
@@ -327,7 +328,7 @@ describe("StripeBillingClient card details", () => {
       return new Response(JSON.stringify({ data: [{ id: "in_1", status: "uncollectible", amount_due: 1_000, created: 1_800_000_000 }] }));
     }) as typeof fetch;
     const client = new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo" }, fetcher);
-    expect(await client.paymentDetails("cus_x", "sub_x")).toEqual({ card: { brand: "discover", last4: "1117", expMonth: 12, expYear: 2030 }, invoices: [{ id: "in_1", at: new Date(1_800_000_000_000).toISOString(), amountCents: 1_000, status: "failed", pdfUrl: null }], cardReadErrors: [] });
+    expect(await client.paymentDetails("cus_x", "sub_x")).toEqual({ card: { brand: "discover", last4: "1117", expMonth: 12, expYear: 2030 }, invoices: [{ id: "in_1", at: new Date(1_800_000_000_000).toISOString(), amountCents: 1_000, status: "failed", viewUrl: null, pdfUrl: null }], cardReadErrors: [] });
     expect(urls.every((url) => !url.includes("/charges") && !url.includes("/refunds"))).toBe(true);
   });
 

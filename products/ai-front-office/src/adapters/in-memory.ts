@@ -55,6 +55,8 @@ export class InMemoryStore implements Store {
   readonly toolEvents = new Map<string, ToolEvent[]>();
   readonly notifications = new Map<string, OutboxNotification>();
   readonly configs = new Map<string, BusinessConfig>();
+  /** Bumped on every saveConfig: the stand-in for Postgres updated_at. */
+  private readonly configRevisions = new Map<string, number>();
   readonly customers = new Map<string, CustomerRecord>();
   readonly webhookEvents = new Map<string, string>();
   readonly deletedProviderCalls = new Set<string>();
@@ -96,6 +98,12 @@ export class InMemoryStore implements Store {
 
   async saveConfig(config: BusinessConfig): Promise<void> {
     this.configs.set(config.tenantId, structuredClone(config));
+    this.configRevisions.set(config.tenantId, (this.configRevisions.get(config.tenantId) ?? 0) + 1);
+  }
+
+  async getConfigRevision(tenantId: string): Promise<string | null> {
+    const revision = this.configRevisions.get(tenantId);
+    return revision === undefined ? null : `r${revision}`;
   }
 
   async getIntegrationSecret(tenantId: string, provider: string, key: string): Promise<string | null> {

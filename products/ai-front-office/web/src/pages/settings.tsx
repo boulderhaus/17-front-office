@@ -10,7 +10,7 @@ import { settingsPage, settingsPageHref } from "@/components/app/settings-pages"
 import { api, useApi } from "@/lib/api"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { leavesSettings } from "@/lib/nav"
-import { applyDraft, draftOf, readDraft, writeDraft } from "@/lib/settings-draft"
+import { afterSave, applyDraft, draftOf, readDraft, rebase, sameValue, settingsChanges, writeDraft } from "@/lib/settings-draft"
 import type { ApiSettings, SettingsValues } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { AlertsSection, AnsweringSection, AnswersSection, BusinessSection, CalendarSection, DataSection, PlanSection, TeamSection } from "./settings-sections"
@@ -65,8 +65,8 @@ export interface SettingsContextValue {
   /** One field the server already saved on its own ("Say it"): it shows as saved, and every other unsaved edit stays. */
   markSaved: (name: string, saved: string, local: string, patch?: (current: ApiSettings) => ApiSettings) => void
   /**
-   * Saves one field right away (a question, a price, an answer, a call-step switch: walk 11-30), with every other field as it was last
-   * saved, so an unsaved edit elsewhere on the page is neither sent nor lost. Resolves null once saved, else the
+   * Saves one field right away (a question, a price, an answer, a call-step switch: walk 11-30). Only that field is
+   * sent, so an unsaved edit elsewhere on the page is neither sent nor lost. Resolves null once saved, else the
    * server's one-line reason.
    */
   saveField: (name: string, value: string | boolean) => Promise<string | null>
@@ -107,28 +107,53 @@ export function SettingsArea() {
       setUrgentBusy(false)
     }
   }
-  // Only a new set of saved values resets the form: a patch (consent, the mobile) never throws away an unsaved edit.
-  // markSaved changes one saved value and keeps the rest of the form as it is.
+  // markSaved changes one saved value and keeps the form as it is (its own field included).
   const keepEdits = useRef(false)
   const loaded = useRef(false)
+  // The saved values the form was built on. Newer ones (a save, a plan change, the page back in view) come in with
+  // every unsaved edit kept on top, except where the server's value changed (rebase). Walk 12: a plan change reloaded
+  // the whole form and dropped an unsaved day off.
+  const base = useRef<SettingsValues | null>(null)
+  // What a save just sent: those fields take the server's saved value; everything else unsaved stays.
+  const justSent = useRef<SettingsValues | null>(null)
   // What the server last saved, for a field saved on its own (saveField).
   const latestSaved = useRef<SettingsValues | null>(null)
   // saveField calls run one after another (see saveField).
   const fieldSaves = useRef<Promise<unknown>>(Promise.resolve())
+  const savingNow = useRef(false)
   useEffect(() => { latestSaved.current = settings.data?.values ?? null }, [settings.data?.values])
   useEffect(() => {
     if (!settings.data) return
+    const fresh = settings.data.values
+    const before = base.current
+    base.current = fresh
+    const sent = justSent.current
+    justSent.current = null
     if (keepEdits.current) { keepEdits.current = false; return }
-    // First load after a reload: unsaved edits from before it come back, with the Save bar (see settings-draft).
-    const first = !loaded.current
-    loaded.current = true
-    setValues(first ? applyDraft(settings.data.values, readDraft(sessionStore(), settings.data.shopId)) : settings.data.values)
+    if (!loaded.current) {
+      // First load: unsaved edits from before a reload come back, with the Save bar, only if nothing was saved since
+      // they were made (see settings-draft). Nothing shows until the server has answered: never a default or a draft.
+      loaded.current = true
+      setValues(applyDraft(fresh, readDraft(sessionStore(), settings.data.shopId), settings.data.version))
+      return
+    }
+    setValues((current) => (!current || !before ? fresh : sent ? afterSave(current, before, sent, fresh) : rebase(current, before, fresh)))
   }, [settings.data?.values]) // eslint-disable-line react-hooks/exhaustive-deps
-  // Every unsaved edit is kept for a reload; saving or discarding clears it.
+  // Every unsaved edit is kept for a reload, with the version it was made on; saving or discarding clears it.
   useEffect(() => {
     if (!settings.data || !values) return
-    writeDraft(sessionStore(), draftOf(values, settings.data.values), settings.data.shopId)
+    writeDraft(sessionStore(), draftOf(values, settings.data.values, settings.data.version), settings.data.shopId)
   }, [values, settings.data])
+  // Back in view (another tab, the phone unlocked, a page restored from the back-forward cache): the server's
+  // settings again, so a page left open never shows, or saves on top of, what was true when it loaded (walk 12).
+  const reloadSettings = settings.reload
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState === "visible" && !savingNow.current) void reloadSettings() }
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) refresh() }
+    document.addEventListener("visibilitychange", refresh)
+    window.addEventListener("pageshow", restored)
+    return () => { document.removeEventListener("visibilitychange", refresh); window.removeEventListener("pageshow", restored) }
+  }, [reloadSettings])
   const section = SECTIONS.find((item) => item.id === sectionId) ?? null
 
   const context = useMemo<SettingsContextValue | null>(() => {
@@ -143,15 +168,21 @@ export function SettingsArea() {
       flag: (name) => values[name] === true,
       set,
       bind: (name) => ({ name, value: text(name), onChange: (event) => set(name, event.target.value) }),
-      dirty: Object.keys(values).some((key) => values[key] !== saved[key]),
+      // Only a real difference from what was loaded: the same words in another order is no change (walk 12).
+      dirty: Object.keys(values).some((key) => !sameValue(key, values[key], saved[key])),
       discard: () => setValues(saved),
       saving,
       save: async () => {
+        // Only what the owner changed, with what each was: never the whole form (walk 12: a Days off save sent the
+        // page's old "every call" with it and undid the owner's "ring first").
+        const changes = settingsChanges(values, saved)
+        if (!changes) { setValues(saved); return true }
         setSaving(true)
+        savingNow.current = true
         try {
-          const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: values })
+          const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...changes.fields, changedFrom: changes.changedFrom, version: settings.data!.version } })
+          justSent.current = changes.fields
           settings.setData(next)
-          setValues(next.values)
           await reloadDashboard()
           toast.success("Saved.")
           return true
@@ -159,6 +190,7 @@ export function SettingsArea() {
           toast.error(error instanceof Error ? error.message : "That didn’t save. Please try again.")
           return false
         } finally {
+          savingNow.current = false
           setSaving(false)
         }
       },
@@ -168,16 +200,15 @@ export function SettingsArea() {
       // Functional updates: a patch that lands late (a clip saving) never puts back older settings.
       patchSettings: (patch) => settings.setData((current) => (current ? patch(current) : current)),
       saveField: (name, value) => {
-        // One at a time, in order: two switches flipped at once each send the whole form, so the second waits for
-        // the first and builds on what it saved (never putting the first one's old value back).
+        // One at a time, in order: the second of two switches flipped at once says what the first one saved.
         const run = async (): Promise<string | null> => {
           try {
-            const base = latestSaved.current ?? saved
-            const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...base, [name]: value } })
+            const from = (latestSaved.current ?? saved)[name]
+            const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { [name]: value, ...(from === undefined ? {} : { changedFrom: { [name]: from } }) } })
             latestSaved.current = next.values
-            keepEdits.current = true
+            // This field shows as saved; every other unsaved edit stays, on top of anything saved elsewhere meanwhile.
+            justSent.current = { ...justSent.current, [name]: value }
             settings.setData(next)
-            set(name, typeof value === "boolean" ? next.values[name] === true : String(next.values[name] ?? ""))
             return null
           } catch (error) {
             return error instanceof Error ? error.message : "That didn’t save. Please try again."
@@ -302,12 +333,36 @@ function UnsavedBar() {
 }
 
 /**
+ * True while a phone's keyboard is up: a text box has focus on a touch screen. The Save bar pinned to the bottom steps
+ * aside then, so it never sits over the box being typed in (walk 12: it covered the field on an iPhone).
+ */
+function useKeyboardUp(): boolean {
+  const [up, setUp] = useState(false)
+  useEffect(() => {
+    const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false
+    if (!touch) return
+    const typing = (node: Element | null): boolean => node instanceof HTMLTextAreaElement
+      || (node instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image", "hidden"].includes(node.type))
+      || (node instanceof HTMLElement && node.isContentEditable)
+    const update = () => setUp(typing(document.activeElement))
+    // Focus moving from one box to the next passes through the page for a moment: read it once focus has landed.
+    const later = () => requestAnimationFrame(update)
+    document.addEventListener("focusin", update)
+    document.addEventListener("focusout", later)
+    return () => { document.removeEventListener("focusin", update); document.removeEventListener("focusout", later) }
+  }, [])
+  return up
+}
+
+/**
  * Save: on a computer it sits top right in the page's own sticky header, always in view and disabled until
  * something changes (Stripe and Vercel put it with the content it saves, never floating mid-screen).
- * On a phone it is a bar pinned to the bottom of the screen, shown only while there is something to save.
+ * On a phone it is a bar pinned to the bottom of the screen, shown only while something differs from what was
+ * loaded, and out of the way while the keyboard is up.
  */
 function SectionPage({ section }: { section: SectionDef }) {
   const { save, saving, dirty, discard } = useSettings()
+  const keyboardUp = useKeyboardUp()
   const location = useLocation()
   useEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
   const saveButton = (className?: string) => dirty || saving
@@ -334,7 +389,7 @@ function SectionPage({ section }: { section: SectionDef }) {
   return (
     <form className="grid max-w-3xl gap-2" onSubmit={(event) => { event.preventDefault(); void save() }}>
       {body}
-      {dirty && (
+      {dirty && !keyboardUp && (
         // Flush with the bottom of the screen: it takes the page's bottom padding, so no empty band shows under it.
         <div className="sticky bottom-0 z-10 -mx-4 -mb-[calc(2.5rem+env(safe-area-inset-bottom))] flex items-center gap-3 border-t bg-card px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:hidden">
           <Button type="button" variant="outline" size="tap" className="flex-1" onClick={discard}>Discard</Button>
