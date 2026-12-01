@@ -6,9 +6,9 @@ import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { CallLink, Empty, ListBox, MoreLink, Muted, SectionTitle, ToneBadge, usePage } from "@/components/app/bits"
-import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, Transcript, type Action } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, LaterMenu, phoneFact, SafetyNote, SpamNote, ConfirmNote, Transcript, type Action } from "@/components/app/call-parts"
 import { AlertsOffNotice, LineStatus } from "@/components/app/shell"
 import { api } from "@/lib/api"
 import { derive, forwardingOn, shortAddress, urgency } from "@/lib/derive"
@@ -22,6 +22,8 @@ import type { ApiCall, ApiDashboard, ApiTask } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
 import { callOrigin, JUMP } from "@/lib/nav"
 import { usageTile } from "@/lib/usage-tile"
+import { backLabel, laterChoices, laterHint, laterThen, ownerGetsTexts, quietWords } from "@/lib/waiting"
+import { useFreshDashboard } from "@/lib/fresh"
 
 // One gate for every Done, Later and Undo on the page: one save at a time, and a double-click never reaches the next caller.
 const taskGate = createTaskGate()
@@ -49,21 +51,33 @@ export function useTaskActions() {
 export function useAskOutcome() {
   const { dashboard } = useMode()
   const act = useTaskActions()
+  const later = useLater()
   return (callId: string, call: ApiCall | undefined, run: (action: TaskAction, minutes: number | undefined, options: TaskOptions) => Promise<boolean> = (action, minutes, options) => act(callId, action, minutes, {}, options)) => askOutcome({
     name: call?.fields.callerName?.trim().split(/\s+/)[0] || null,
     tz: dashboard?.shop.timezone ?? "America/New_York",
     requestedStart: call?.fields.requestedStart ?? null,
+    laterNote: later.then,
     run,
   })
 }
 
-const LATER: Array<[string, number]> = [["In 1 hour", 60], ["In 4 hours", 240], ["Tomorrow", 1440]]
+/**
+ * Later's choices, each with the time it brings the call back, and one line on what happens then (walk 12: "you're
+ * gonna remind me in an hour. How? Through text?"). "we text you" only when texts reach the owner.
+ */
+export function useLater() {
+  const { dashboard } = useMode()
+  const tz = dashboard?.shop.timezone ?? "America/New_York"
+  const texts = dashboard ? ownerGetsTexts({ role: dashboard.viewer.role, alertsOn: dashboard.shop.alertsOn, textsLive: dashboard.shop.textsLive }) : false
+  return { choices: laterChoices(Date.now(), tz), note: laterHint(texts), then: laterThen(texts) }
+}
 
 /** Done / Later for an open follow-up, Reopen for a handled one: the same tiles everywhere a call is shown. */
 export function useTaskTiles() {
   const { preview, dashboard, reload } = useMode()
   const act = useTaskActions()
   const ask = useAskOutcome()
+  const later = useLater()
   // From the click until the list has reloaded, and a moment longer when the panel moved on to the next caller,
   // the status buttons are disabled: a second click never lands on the next caller's Done.
   const [pending, setPending] = useState(false)
@@ -112,7 +126,7 @@ export function useTaskTiles() {
     }
     return [
       { key: "done", label: "Done", icon: <Check />, group: "status", disabled: pending, busy: pending, onClick: () => ask(task.callId, call, run) },
-      { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menu: LATER.map(([label, minutes]) => ({ label, onSelect: () => void run("snooze", minutes) })) },
+      { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menuNote: later.note, menu: later.choices.map((choice) => ({ label: choice.label, detail: choice.at, onSelect: () => void run("snooze", choice.minutes) })) },
     ]
   }
 }
@@ -122,6 +136,7 @@ export function TodayPage() {
   const [params] = useSearchParams()
   const location = useLocation()
   const wide = useMediaQuery("(min-width: 1024px)")
+  useFreshDashboard()
   if (!dashboard) return null
   // Old links: /app?view=pipeline|calendar
   const legacy = params.get("view")
@@ -137,7 +152,10 @@ export function TodayPage() {
   const panelCall = caughtUp ? null : selected ?? d.callsById.get(d.actionable[0]?.callId ?? "") ?? dashboard.calls[0] ?? null
   // One lit row: the one that was clicked (from=all marks the "All calls" list).
   const from = params.get("from")
-  const waiting = new Set(d.actionable.map((task) => task.callId))
+  // Rows with a list of their own above "All calls": Needs reply and Waiting.
+  const listed = new Set([...d.actionable, ...d.snoozed].map((task) => task.callId))
+  // Nothing needs a reply: "all caught up" only when nothing is waiting either (walk 12).
+  const quiet = quietWords(d.snoozed.map((task) => task.dueAt), d.nowMs, d.tz)
   const owner = !preview && dashboard.viewer.role === "owner"
   // No calls yet: one column. A side panel saying "No calls yet" only repeated the page beside it.
   const panel = dashboard.calls.length > 0
@@ -157,11 +175,12 @@ export function TodayPage() {
         <section aria-labelledby="attention" className="grid gap-2.5 scroll-mt-20" id="attention-list">
           <SectionTitle id="attention" title="Needs reply" count={d.actionable.length} urgent={d.urgentCount > 0} />
           {d.actionable.length ? (
-            <ListBox className="@container">{d.actionable.map((task) => <TaskRow key={task.callId} task={task} call={d.callsById.get(task.callId)} due={d.due(task)} calls={1 + (d.earlier.get(task.callId)?.length ?? 0)} selected={attentionRowSelected({ wide, panelId: panelCall?.id, callId: task.callId, from })} open={wide && panelCall?.id === task.callId} wide={wide} />)}</ListBox>
+            <ListBox className="@container">{d.actionable.map((task) => <TaskRow key={task.callId} task={task} call={d.callsById.get(task.callId)} due={d.due(task)} nowMs={d.nowMs} calls={1 + (d.earlier.get(task.callId)?.length ?? 0)} selected={attentionRowSelected({ wide, panelId: panelCall?.id, callId: task.callId, from })} open={wide && panelCall?.id === task.callId} wide={wide} />)}</ListBox>
           ) : (
-            <Empty image title="You’re all caught up." text="Emergencies, callbacks and times to confirm show up here the moment a call ends." />
+            <Empty image={d.snoozed.length === 0} title={quiet.title} text={quiet.text} />
           )}
         </section>
+        <WaitingList dashboard={dashboard} panelId={wide ? panelCall?.id ?? null : null} from={from} />
         {/* Forwarding not on (or a new code to dial): one titled row to its own screen. Otherwise the line's state
             on a phone (a computer has it in the side menu). Never both: they'd say the same thing. */}
         {owner && dashboard.onboarding.completed && dashboard.viewer.status === "active" && dashboard.line.number && (!forwardingOn(dashboard.line) || dashboard.line.business.update) ? (
@@ -175,11 +194,11 @@ export function TodayPage() {
         )}
         <Summary dashboard={dashboard} />
         <ComingUp dashboard={dashboard} />
-        <AllCalls dashboard={dashboard} panelId={wide ? panelCall?.id ?? null : null} from={from} waiting={waiting} />
+        <AllCalls dashboard={dashboard} panelId={wide ? panelCall?.id ?? null : null} from={from} waiting={listed} />
         {owner && dashboard.onboarding.completed && <CalendarCard dashboard={dashboard} />}
       </div>
       {panel && <aside className={cn("lg:sticky lg:top-8", !selected && "max-lg:hidden")}>
-        <CallPanel call={panelCall} task={panelCall ? d.taskFor(panelCall.id) : undefined} tz={d.tz} standalone={Boolean(selected)} linked caughtUp={caughtUp}
+        <CallPanel call={panelCall} task={panelCall ? d.taskFor(panelCall.id) : undefined} tz={d.tz} standalone={Boolean(selected)} linked caughtUp={caughtUp ? quiet : undefined}
           next={(doneId) => nextOpenCall(d.actionable.map((task) => task.callId), stillOpenCalls(dashboard.calls, (callId) => d.taskFor(callId)?.status), doneId)} />
       </aside>}
     </div>
@@ -240,12 +259,13 @@ function Meta({ icon, children }: { icon: ReactNode; children: ReactNode }) {
  * Wide screens: the row selects; every row but the open one carries one quiet Done. The open call's buttons live
  * once, in the pane on the right (`open`, whichever list it was opened from; `selected` is the lit row).
  */
-function TaskRow({ task, call, due, selected, open, wide, calls = 1 }: { task: ApiTask; call: ApiCall | undefined; due: string; selected: boolean; open: boolean; wide: boolean; calls?: number }) {
+function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { task: ApiTask; call: ApiCall | undefined; due: string; nowMs: number; selected: boolean; open: boolean; wide: boolean; calls?: number }) {
   const { preview } = useMode()
   const act = useTaskActions()
   const ask = useAskOutcome()
+  const later = useLater()
   const [pending, setPending] = useState(false)
-  const badge = urgency(task, call)
+  const badge = urgency(task, call, nowMs)
   const address = shortAddress(call)
   const body = (
     <>
@@ -302,14 +322,41 @@ function TaskRow({ task, call, due, selected, open, wide, calls = 1 }: { task: A
             <Button size="tap" variant="outline" className="w-full" aria-label={`Mark ${call?.fields.callerName ?? "call"} handled`} onClick={() => ask(task.callId, call)}><Check />Done</Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button size="tap" variant="outline" className="w-full"><Clock />Later</Button></DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-44">
-                {LATER.map(([label, minutes]) => <DropdownMenuItem key={label} className="min-h-11 text-[15px]" onSelect={() => void act(task.callId, "snooze", minutes)}>{label}</DropdownMenuItem>)}
-              </DropdownMenuContent>
+              <LaterMenu note={later.note} items={later.choices.map((choice) => ({ label: choice.label, detail: choice.at, onSelect: () => void act(task.callId, "snooze", choice.minutes) }))} />
             </DropdownMenu>
           </>
         )}
       </div>
     </article>
+  )
+}
+
+/**
+ * Calls put off with Later, soonest back first, each saying when it comes back to Needs reply (walk 12: Calls said
+ * "You're all caught up" while one sat in Waiting). Only when something is waiting.
+ */
+function WaitingList({ dashboard, panelId, from }: { dashboard: ApiDashboard; panelId: string | null; from: string | null }) {
+  const d = derive(dashboard)
+  const waiting = [...d.snoozed].sort((left, right) => left.dueAt.localeCompare(right.dueAt))
+  if (!waiting.length) return null
+  return (
+    <section aria-labelledby="waiting" className="grid gap-2.5">
+      <SectionTitle id="waiting" title="Waiting" count={waiting.length} />
+      <ListBox>{waiting.map((task) => {
+        const call = d.callsById.get(task.callId)
+        const selected = panelId === task.callId && from !== "all"
+        return (
+          <CallLink key={task.callId} callId={task.callId} aria-current={selected} className={cn("flex min-h-16 items-center gap-3 px-4 py-3 hover:bg-muted/50", ROW_FOCUS, selected && SELECTED_ROW)}>
+            <span className="grid min-w-0 flex-1 gap-0.5">
+              <strong className="truncate text-base font-semibold">{callerLabel(call)}</strong>
+              <span className="truncate text-[15px] text-muted-foreground">{call?.fields.problemDescription || task.reason}</span>
+              <span className="tabular flex items-center gap-1.5 text-sm text-muted-foreground"><Clock className="size-3.5 shrink-0" />{backLabel(task.dueAt, d.nowMs, d.tz)}</span>
+            </span>
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground lg:hidden" />
+          </CallLink>
+        )
+      })}</ListBox>
+    </section>
   )
 }
 
@@ -364,7 +411,7 @@ function AllCalls({ dashboard, panelId, from, waiting }: { dashboard: ApiDashboa
       <SectionTitle title="All calls" />
       {dashboard.calls.length ? (
         <>
-          <ListBox>{rows.map((call) => <CallRow key={call.id} call={call} task={d.taskFor(call.id)} tz={d.tz} list="all" selected={allCallsRowSelected({ panelId, callId: call.id, from, actionable: waiting })} />)}</ListBox>
+          <ListBox>{rows.map((call) => <CallRow key={call.id} call={call} task={d.taskFor(call.id)} tz={d.tz} nowMs={d.nowMs} list="all" selected={allCallsRowSelected({ panelId, callId: call.id, from, actionable: waiting })} />)}</ListBox>
           {pager}
         </>
       ) : <ListBox><Muted>No calls yet. Your first answered call shows up here.</Muted></ListBox>}
@@ -372,8 +419,8 @@ function AllCalls({ dashboard, panelId, from, waiting }: { dashboard: ApiDashboa
   )
 }
 
-export function CallRow({ call, task, tz, selected, list }: { call: ApiCall; task: ApiTask | undefined; tz: string; selected: boolean; list?: "all" }) {
-  const badge = urgency(task, call)
+export function CallRow({ call, task, tz, nowMs, selected, list }: { call: ApiCall; task: ApiTask | undefined; tz: string; nowMs?: number; selected: boolean; list?: "all" }) {
+  const badge = urgency(task, call, nowMs)
   const spam = call.outcome === "ignored_spam"
   return (
     <CallLink callId={call.id} list={list} aria-current={selected} className={cn("grid min-h-16 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-4 py-3 hover:bg-muted/50", ROW_FOCUS, selected && SELECTED_ROW)}>
@@ -489,7 +536,8 @@ function revealLitRow() {
  * With `next` (Calls), Done or Later on a wide screen moves the panel to the next caller; Undo brings it back.
  * `linked` (Calls only) ties the panel to the lit row: the matching ink left edge and the yellow header band.
  */
-export function CallPanel({ call, task, tz, standalone, next, linked = false, caughtUp = false, hasCalls = false }: { call: ApiCall | null; task: ApiTask | undefined; tz: string; standalone: boolean; next?: (doneId: string) => string | null; linked?: boolean; caughtUp?: boolean; hasCalls?: boolean }) {
+/** `caughtUp`: nobody left to reply to; what the panel says then (quietWords: "all caught up" only with nothing waiting). */
+export function CallPanel({ call, task, tz, standalone, next, linked = false, caughtUp, hasCalls = false }: { call: ApiCall | null; task: ApiTask | undefined; tz: string; standalone: boolean; next?: (doneId: string) => string | null; linked?: boolean; caughtUp?: { title: string; text: string }; hasCalls?: boolean }) {
   const { base, dashboard } = useMode()
   const asksAddress = dashboard?.shop.asksAddress
   const tiles = useTaskTiles()
@@ -512,8 +560,8 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
       return (
         <Card>
           <CardContent className="grid gap-1.5">
-            <h2 className="text-lg font-semibold">You’re all caught up.</h2>
-            <p className="text-[15px] text-muted-foreground">Emergencies, callbacks and times to confirm show up here the moment a call ends.</p>
+            <h2 className="text-lg font-semibold">{caughtUp.title}</h2>
+            <p className="text-[15px] text-muted-foreground">{caughtUp.text}</p>
           </CardContent>
         </Card>
       )
@@ -537,7 +585,7 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
       </Card>
     )
   }
-  const badge = urgency(task, call)
+  const badge = urgency(task, call, dashboard ? Date.parse(dashboard.now) : undefined)
   const spam = call.outcome === "ignored_spam"
   const facts: Array<[string, string]> = [
     phoneFact(call),

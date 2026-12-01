@@ -5,7 +5,8 @@ import { outcomeLabel, withOwnerBookings } from "./outcome"
 
 export type Tone = "danger" | "warn" | "good" | "neutral"
 
-export function urgency(task: ApiTask | undefined, call: ApiCall | undefined): { tone: Tone; label: string } {
+/** `nowMs`: a call put off with Later whose time has come is back in Needs reply, so it reads "Call back", not "Waiting". */
+export function urgency(task: ApiTask | undefined, call: ApiCall | undefined, nowMs?: number): { tone: Tone; label: string } {
   if (call?.outcome === "ignored_spam") return { tone: "neutral", label: "Likely spam" }
   if (call?.outcome === "in_progress") return { tone: "warn", label: "On the call" }
   // Closed: what the owner said happened (walk 11-30), or Done for a plain Done.
@@ -16,7 +17,7 @@ export function urgency(task: ApiTask | undefined, call: ApiCall | undefined): {
   if (call?.fields.requestedStart) return { tone: "warn", label: "Confirm time" }
   // No open follow-up: the call was answered and nothing is waiting on the owner.
   if (!task || task.status === "cancelled") return { tone: "neutral", label: "Answered" }
-  if (task.status === "snoozed") return { tone: "neutral", label: "Waiting" }
+  if (task.status === "snoozed" && (nowMs === undefined || Date.parse(task.dueAt) > nowMs)) return { tone: "neutral", label: "Waiting" }
   return { tone: "neutral", label: "Call back" }
 }
 

@@ -24,7 +24,7 @@ import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedO
 import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
 import { isCallLinkCode } from "../domain/call-links.js";
 import { ownerCallLink } from "../application/call-links.js";
-import { callsCsv, callsCsvFileName } from "./calls-csv.js";
+import { callsCsv, callsCsvFileName, callsCsvRange, callsInRange } from "./calls-csv.js";
 import { hoursFromChoice } from "../domain/hours.js";
 import { SMS_CONSENT_VERSION } from "../admin/footer.js";
 import { renderDialHandoff, renderErrorPage } from "../admin/error-page.js";
@@ -38,7 +38,7 @@ import { MAX_USAGE_ALERT_PERCENT, MIN_USAGE_ALERT_PERCENT, currentBillingPeriod,
 
 export { currentBillingPeriod };
 import { localDate, parseDaysOff } from "../domain/days-off.js";
-import { apiCall, apiDashboard, apiSettings, apiTask, CALL_STEP_FIELDS, maskedPhone, ownerMobileShown, settingsForm, textsOn, type ApiCallDetail, type ApiPlan } from "./owner-api-model.js";
+import { apiCall, apiDashboard, apiSettings, apiTask, CALL_STEP_FIELDS, maskedPhone, ownerMobileShown, settingsForm, textsOn, type ApiCallDetail, type ApiPlan, type ApiRecordingState } from "./owner-api-model.js";
 import { approvedAnswer } from "../domain/approved-answer.js";
 import { isExplicitHumanRequest } from "../domain/human-request.js";
 import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assistant-config.js";
@@ -58,7 +58,7 @@ import type { BusinessConfig, CallbackTask, CallRecord, OwnerAccount, PilotSignu
 import type { OwnerSession } from "../security/owner-auth.js";
 import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, PASSWORDLESS_HASH, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
 import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, verifiedSignupEmail, type PendingSignup } from "./owner-sign-in.js";
-import { buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE } from "../voice/system-prompt.js";
+import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE } from "../voice/system-prompt.js";
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { isVoiceLabTenant } from "../application/voice-lab.js";
@@ -114,7 +114,7 @@ import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptio
 import { noopTelemetry, type Telemetry } from "../adapters/posthog.js";
 import { TelnyxTranscriber, type Transcriber } from "../adapters/telnyx-transcribe.js";
 import { cleanHeard, parseClipUpload, respell, withPronunciation, wordFromHeard, WORD_CLIP_MAX_BYTES } from "../domain/word-clips.js";
-import { taskChoice, type TaskChoice } from "../domain/task-outcome.js";
+import { taskChoice, withOwnerBookings, type TaskChoice } from "../domain/task-outcome.js";
 import { injectAnalytics, POSTHOG_PROXY_PREFIX, proxyToPostHog } from "./posthog-proxy.js";
 import {
   adminCookie,
@@ -1496,6 +1496,20 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     recordingUrls.set(providerCallId, { url, expiresAt: now + (url ? 4 : 5) * 60_000 });
     return url;
   }
+  /**
+   * Whether the owner app can play this call's recording. Telnyx is asked (cached, see recordingDownloadUrl), never the
+   * link saved with the call: a link saved for a call with no audio (a shop that records transcript only) showed the
+   * owner an error (walk 12). A caller who said no never gets a player, even if deleting the audio failed.
+   */
+  async function callRecordingState(call: CallRecord, config: BusinessConfig): Promise<ApiRecordingState> {
+    if (call.consentState === "declined") return "declined";
+    const none: ApiRecordingState = audioRecordingEnabled(config) ? "none" : "transcript_only";
+    if (call.outcome === "in_progress") return "none";
+    if (!recordingClient) return call.recordingUrl?.startsWith("https://") ? "unavailable" : none;
+    const found = await recordingDownloadUrl(call.providerCallId).then((url) => Boolean(url), () => null);
+    if (found === null) return "unavailable";
+    return found ? "available" : none;
+  }
   async function streamRecording(request: IncomingMessage, response: ServerResponse, providerCallId: string, downloadUrl: string): Promise<void> {
     const range = typeof request.headers.range === "string" && /^bytes=\d*-\d*$/.test(request.headers.range) ? request.headers.range : null;
     // Abort the download if Telnyx's storage is slow or the listener leaves.
@@ -1565,8 +1579,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       dependencies.store.getIntegrationSecret(account.tenantId, "forwarding", "help_team_at"),
       dependencies.store.getIntegrationSecret(account.tenantId, "forwarding", "help_requested_at"),
     ]);
+    // Every caller still waiting on the owner (Needs reply or Waiting) has their call in the list, however many newer
+    // calls came in, so Calls, the menu's count and Jobs count the same jobs (walk 12). Older ones go at the end.
+    const listed = new Set(calls.map((call) => call.id));
+    const waitingOn = tasks.filter((task) => (task.status === "open" || task.status === "snoozed") && !listed.has(task.callId)).slice(0, 50);
+    const older = (await Promise.all(waitingOn.map((task) => dependencies.store.getCall(task.callId))))
+      .filter((call): call is CallRecord => call !== null && call.tenantId === account.tenantId)
+      .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
     const model = apiDashboard({
-      account, config, calls, tasks, usage, googleConnected, subscription, csrf, lineNumber, ownerMobile,
+      account, config, calls: [...calls, ...older], tasks, usage, googleConnected, subscription, csrf, lineNumber, ownerMobile,
       smsConsent: Boolean(smsConsent), textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED, helpTeam: Boolean(helpTeamAt && helpAskedAt && helpTeamAt >= helpAskedAt),
       // "Didn't ring? Book a time": the same signed booking page our team's email links to.
       helpBookUrl: dependencies.env.SESSION_SIGNING_KEY ? `/book-setup?t=${encodeURIComponent(founderBookingToken(dependencies.env.SESSION_SIGNING_KEY, account.tenantId, dependencies.clock.now()))}` : null,
@@ -2186,14 +2207,21 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Another shop's id is simply not found: never confirm that it exists.
       if (exportMatch[1] !== account.tenantId) throw new HttpError(404, "Not found");
       if (!owner) throw new HttpError(403, "Only the owner can export the shop's calls");
-      const [config, calls] = await Promise.all([
+      // Walk 12: a calls spreadsheet only, for the range the owner picked (today, 7 or 30 days, every call), counted in
+      // the shop's own days. No range: every call (the link the app always had).
+      const range = callsCsvRange(url.searchParams.get("range"));
+      if (!range) throw new HttpError(400, "Pick today, the last 7 days, the last 30 days or all calls.");
+      const [config, calls, tasks] = await Promise.all([
         dependencies.store.getConfig(account.tenantId),
         dependencies.store.listCalls(account.tenantId, 100_000),
+        dependencies.store.listCallbackTasks(account.tenantId, 100_000),
       ]);
-      const body = callsCsv(calls, config.timezone, dependencies.clock.now());
+      const now = dependencies.clock.now();
+      // A call the owner marked Booked reads Booked, at the time they picked, as it does in the app.
+      const body = callsCsv(withOwnerBookings(callsInRange(calls, range, now, config.timezone), tasks), config.timezone, now);
       response.writeHead(200, {
         "content-type": "text/csv; charset=utf-8",
-        "content-disposition": `attachment; filename="${callsCsvFileName(dependencies.clock.now())}"`,
+        "content-disposition": `attachment; filename="${callsCsvFileName(now, range, config.timezone)}"`,
         "cache-control": "no-store",
         "content-length": Buffer.byteLength(body),
       });
@@ -2229,14 +2257,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dependencies.store.listNotifications(call.id),
         dependencies.store.listToolEvents(call.id),
       ]);
-      // The end-of-call webhook saves the recording link; a call it never reached (or a recording Telnyx finished
-      // later) is looked up once (cached), so a recorded call always has its player and an unrecorded one none.
-      // A caller who said no to recording never gets a player, even if deleting the audio failed.
-      const recorded = call.consentState !== "declined" && (call.recordingUrl?.startsWith("https://")
-        || (call.outcome !== "in_progress" && recordingClient !== null && Boolean(await recordingDownloadUrl(call.providerCallId).catch(() => null))));
+      const recordingState = await callRecordingState(call, await dependencies.store.getConfig(account.tenantId));
       const detail: ApiCallDetail = {
         call: apiCall(call),
-        recordingUrl: recorded ? `/app/provider/telnyx/recordings/${encodeURIComponent(call.providerCallId)}?stream=1` : null,
+        recordingUrl: recordingState === "available" ? `/app/provider/telnyx/recordings/${encodeURIComponent(call.providerCallId)}?stream=1` : null,
+        recordingState,
         booking: booking ? { status: booking.status, requestedStart: booking.requestedStart } : null,
         task: task && task.tenantId === account.tenantId ? apiTask(task) : null,
         alerts: notifications.filter((item) => item.channel === "sms" && item.tenantId === account.tenantId).map((item) => ({ priority: item.priority, state: item.state })),
@@ -2353,7 +2378,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const call = callMatch?.[1] ? demo.calls.find((item) => item.id === callMatch[1]) : undefined;
     if (!call) throw new HttpError(404, "Not found");
     const task = demo.tasks.find((item) => item.callId === call.id);
-    const detail: ApiCallDetail = { call: apiCall(call), recordingUrl: null, booking: null, task: task ? apiTask(task) : null, alerts: [], canDelete: false, path: null };
+    const detail: ApiCallDetail = { call: apiCall(call), recordingUrl: null, recordingState: "none", booking: null, task: task ? apiTask(task) : null, alerts: [], canDelete: false, path: null };
     return sendJson(response, 200, detail);
   }
 
@@ -2454,6 +2479,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   /** Owner follow-up actions, shared by the form posts and the JSON API. Another shop's call is a 404. */
   async function ownerTaskAction(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes?: number, choice: TaskChoice = {}): Promise<CallbackTask> {
+    // The same lock the snooze reminders take (application/snooze-reminders.ts): a due "Later" coming back never
+    // overwrites the owner's Done or a new time.
+    return dependencies.store.withLock(`callback-task:${callId}`, () => ownerTaskActionLocked(account, callId, action, minutes, choice));
+  }
+
+  async function ownerTaskActionLocked(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes: number | undefined, choice: TaskChoice): Promise<CallbackTask> {
     const task = await dependencies.store.getCallbackTaskForCall(callId);
     if (!task || task.tenantId !== account.tenantId) throw new HttpError(404, "Task not found");
     const now = dependencies.clock.now();
@@ -4574,7 +4605,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         const existing = await dependencies.store.getCallByProviderId(callback.providerCallId);
         if (existing) {
           const ownerPortal = await dependencies.store.getOwnerAccountByTenant(existing.tenantId) ? "/app" : "/admin";
-          const recordingUrl = `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}${ownerPortal}/provider/telnyx/recordings/${encodeURIComponent(callback.providerCallId)}`;
+          // Only a recording Telnyx has: a shop that records transcript only (the recording notice on) has none, and a
+          // link saved anyway showed the owner a broken player (walk 12). A recording that lands later is found when the
+          // call is opened (see the call detail's recording lookup).
+          const recordingAvailable = recordingClient
+            ? await recordingClient.getDownloadUrl(callback.providerCallId).then(Boolean).catch(() => false)
+            : false;
+          const recordingUrl = recordingAvailable
+            ? `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}${ownerPortal}/provider/telnyx/recordings/${encodeURIComponent(callback.providerCallId)}`
+            : null;
           trackFinalizedCall(await service.finalize(toTelnyxTexmlCallSummary(
             rawBody,
             existing.tenantId,

@@ -34,3 +34,14 @@ export function layoutVisits(starts: number[], span: number, minSpan: number): V
   close()
   return slots
 }
+
+/**
+ * Where Day and Week open in their midnight-to-midnight grid, in minutes from midnight (walk 12): with today in view,
+ * an hour above the current time, so the red line shows with some context; otherwise half an hour above the first
+ * visit, or 7 AM on a day with none.
+ */
+export function openingMinutes(input: { hasToday: boolean; nowMinutes: number; visitMinutes: number[] }): number {
+  if (input.hasToday) return Math.max(0, input.nowMinutes - 60)
+  if (input.visitMinutes.length) return Math.max(0, Math.min(...input.visitMinutes) - 30)
+  return 7 * 60
+}

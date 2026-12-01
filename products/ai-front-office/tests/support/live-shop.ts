@@ -254,15 +254,18 @@ export type LiveShop = Awaited<ReturnType<typeof liveShop>>;
  */
 export async function ownerAppNumbers(dashboard: ApiDashboard) {
   const specifier: string = "../../web/src/lib/derive.ts";
-  const { derive } = await import(specifier) as { derive: (data: ApiDashboard) => { actionable: Array<{ callId: string }>; booked: unknown[]; remaining: number; used: number; included: number; callsById: Map<string, unknown> } };
+  const { derive } = await import(specifier) as { derive: (data: ApiDashboard) => { actionable: Array<{ callId: string }>; snoozed: Array<{ callId: string }>; booked: unknown[]; remaining: number; used: number; included: number; callsById: Map<string, unknown> } };
   const d = derive(dashboard);
   return {
-    /** Today: the "To call back" number, and the list under "Needs your attention". */
+    /** Today: the "Needs reply" number and list (and the menu's count). */
     toCallBack: d.actionable.length,
-    /** Today shows "You’re all caught up." exactly when nobody is waiting. */
-    allCaughtUp: d.actionable.length === 0,
-    /** Jobs: rows under "Needs reply"; "Nobody is waiting on a reply." when there are none. */
+    /** Today shows "You’re all caught up." exactly when nobody needs a reply and nothing is waiting (walk 12). */
+    allCaughtUp: d.actionable.length === 0 && d.snoozed.length === 0,
+    /** Jobs: rows under "Needs reply"; "Nobody needs a reply." when there are none. */
     jobsNeedingReply: d.actionable.filter((task) => d.callsById.has(task.callId)).length,
+    /** Today's "Waiting" list, and the Jobs board's Waiting column. */
+    waiting: d.snoozed.length,
+    jobsWaiting: d.snoozed.filter((task) => d.callsById.has(task.callId)).length,
     booked: d.booked.length,
     callsLeft: d.remaining,
     answered: d.used,

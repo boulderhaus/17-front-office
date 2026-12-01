@@ -113,6 +113,29 @@ export function stepAskedBy(plan: readonly PlanStep[], text: string): PlanStepId
   return found;
 }
 
+/**
+ * The voice asked for one of the caller's details (name, number, address, what to tell the owner) or for anything
+ * else: the caller's opening words about their problem are over.
+ */
+export function asksForDetails(text: string): boolean {
+  return [ASKS.name, ASKS.callback, ASKS.address, ASKS.problem, ASKS.recap].some((pattern) => pattern?.test(text));
+}
+
+/**
+ * The voice told the caller to get out or to call 911 or the gas utility ("please leave the building now and call nine
+ * one one"), and not that they need not ("no need to call 911"). On a real call (walk 12) it said so, and that "the
+ * owner has been alerted", for words the server's triage had not caught: the server now escalates when it hears this.
+ */
+export function givesSafetyInstruction(text: string): boolean {
+  const pattern = /\b(?:leave|get out of|evacuate|step out of)\s+(?:the|your)\s+(?:house|home|building|apartment|place|property)\b|\bcall\s+(?:9[\s-]?1[\s-]?1|nine[\s-]one[\s-]one)\b|\b(?:call|contact)\s+(?:your|the)\s+gas\s+(?:utility|company)\b/gi;
+  for (const match of text.matchAll(pattern)) {
+    const before = text.slice(0, match.index ?? 0).split(/[.!?;]/).at(-1) ?? "";
+    if (/(?:\b(?:no need|not necessary|never|not)\b|n't)[^,]*$/i.test(before)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Plan steps an assistant turn carried out by saying them (a lookup's result, the safety line). */
 export function stepsReportedBy(plan: readonly PlanStep[], text: string): PlanStepId[] {
   return plan.filter((step) => step.kind !== "ask" && step.kind !== "recap" && REPORTS[step.id]?.test(text)).map((step) => step.id);
@@ -167,11 +190,27 @@ export class CallPlanTracker {
   callerDone = false;
   /** The caller said the number they are calling from is not the best one: the callback step asks for a number. */
   callbackDeclined = false;
+  /**
+   * The address is not known to be covered (outside the area, no area set, or no city after asking): no times are
+   * offered, the owner confirms the area and calls back. On a real call (walk 12) the voice said "outside our service
+   * area" and then offered three times.
+   */
+  timesBlocked = false;
   readonly #questions: string[];
 
   constructor(private readonly config: Pick<BusinessConfig, "callSteps" | "customQuestions" | "emergencyKeywords" | "emergencyThreshold">, questions?: readonly string[]) {
     this.#questions = [...(questions ?? normalizeCustomQuestions(config.customQuestions))];
     this.plan = buildCallPlan(config, "normal", this.#questions);
+  }
+
+  /** The voice has asked (or the record holds) one of the plan's own steps: the caller's opening words are over. */
+  get started(): boolean {
+    return this.#furthest >= 0 || this.asked !== null || [...this.done].some((id) => id !== "problem" && id !== "safety");
+  }
+
+  /** The voice gave the safety instruction on its own: the call is a life-safety emergency from here. */
+  escalate(): void {
+    this.switchMode("emergency", true);
   }
 
   /** The voice spoke. Returns the step it asked, if any. */
@@ -223,9 +262,14 @@ export class CallPlanTracker {
    * that step then waits for the caller's pick like a question.
    */
   onToolResult(tool: string, body: Record<string, unknown>): void {
-    if (tool === "check_service_area") { this.done.add("area"); this.#reach("area"); }
+    if (tool === "check_service_area") {
+      this.done.add("area");
+      this.#reach("area");
+      if (body.status === "covered") this.timesBlocked = false;
+      else if (body.status === "outside" || body.status === "unconfigured") this.timesBlocked = true;
+    }
     // Never over a question the caller is still answering (a lookup can finish while they talk: Nov 30 lab call).
-    if (tool === "check_availability" && body.status !== "invalid_window" && this.plan.some((step) => step.id === "times") && !this.done.has("times") && (this.asked === null || this.asked === "times")) this.asked = "times";
+    if (tool === "check_availability" && body.status !== "invalid_window" && !this.timesBlocked && this.plan.some((step) => step.id === "times") && !this.done.has("times") && (this.asked === null || this.asked === "times")) this.asked = "times";
     if (tool === "book_slot") this.done.add("times");
     if ((tool === "triage_call" || tool === "save_intake") && body.emergency === true) this.switchMode("emergency", body.severity === "life_safety");
     if (tool === "request_human" && this.mode === "normal") this.switchMode("human");
@@ -263,15 +307,20 @@ export class CallPlanTracker {
     if (fields.problemDescription?.trim()) this.done.add("problem");
     const answered = new Set((fields.extraAnswers ?? []).map((item) => item.question));
     this.#questions.forEach((question, index) => { if (answered.has(question)) this.done.add(`question_${index + 1}` as PlanStepId); });
+    let coverage: unknown = null;
     for (const event of facts.toolEvents ?? []) {
-      // An address was checked: it was given, and the area step is done (unless it lacked a city or ZIP code).
+      // An address was checked: it was given, and the area step is done (unless it lacked a city or zip code).
       if (event.tool === "coverage.check" && event.metadata?.status !== "incomplete") { this.done.add("area"); this.done.add("address"); }
+      if (event.tool === "coverage.check" && event.result === "success") coverage = event.metadata?.status;
       // Checked, and not waiting on the caller's pick: the times step is behind us.
       if (event.tool === "calendar.availability" && this.asked !== "times") this.done.add("times");
       if (event.tool === "tool.failed" && event.metadata?.tool === "check_service_area") this.done.add("area");
       if (event.tool === "tool.failed" && event.metadata?.tool === "check_availability") this.done.add("times");
     }
     if (facts.booked) this.done.add("times");
+    // The latest check decides: a corrected address that is covered gets its times again.
+    if (coverage === "covered") this.timesBlocked = false;
+    else if (coverage === "outside" || coverage === "unconfigured") this.timesBlocked = true;
   }
 
   /** The first step not yet done, or null when only the goodbye is left. */
@@ -295,7 +344,7 @@ export class CallPlanTracker {
 
   #from(index: number, skip?: PlanStepId): PlanStep | null {
     // The step the caller is answering now is never "next".
-    const open = (step: PlanStep) => !this.done.has(step.id) && step.id !== this.asked && step.id !== skip;
+    const open = (step: PlanStep) => !this.done.has(step.id) && step.id !== this.asked && step.id !== skip && !(step.id === "times" && this.timesBlocked);
     const work = (step: PlanStep) => open(step) && step.kind !== "recap";
     return this.plan.slice(index + 1).find(work) ?? this.plan.slice(0, index + 1).find(work) ?? this.plan.find(open) ?? null;
   }

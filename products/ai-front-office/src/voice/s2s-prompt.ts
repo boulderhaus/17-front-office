@@ -48,47 +48,49 @@ export function estimateTokens(text: string): number {
 export const S2S_AGENT_NAME = "Otto";
 
 /** One step of the plan as the voice reads it. The wording is the plan's own (domain/call-plan.ts). */
-function stepLine(step: PlanStep): string {
+function stepLine(step: PlanStep, areaChecked: boolean): string {
   if (step.id === "callback") return `Right after the name, confirm the callback number: "${CALLBACK_QUESTION}"`;
   if (step.kind === "ask") return `Ask: "${step.question}"`;
   if (step.id === "area") return "The office checks the address. Tell the caller what it says.";
-  if (step.id === "times") return "The office looks up open times. Offer only those, or ask what day and time suits them.";
+  // Out of the area (or not yet confirmed) there are no times to offer: the owner confirms coverage first (walk 12).
+  if (step.id === "times") return `${areaChecked ? "If the address is covered, the" : "The"} office looks up open times. Offer only those, or ask what day and time suits them.`;
   return "Give a one-sentence recap and ask: \"Anything else?\"";
 }
 
 export function buildSpeechToSpeechPrompt(config: BusinessConfig): string {
   // The extras (how to say names, the area list) give way first if a shop's own words push it past the band.
-  for (const extras of ["all", "no_pronunciations", "short_area"] as const) {
+  for (const extras of ["all", "no_pronunciations", "short_area", "no_area"] as const) {
     const prompt = renderSpeechToSpeechPrompt(config, extras);
-    if (prompt.length <= S2S_PROMPT_MAX_CHARS || extras === "short_area") return prompt;
+    if (prompt.length <= S2S_PROMPT_MAX_CHARS || extras === "no_area") return prompt;
   }
-  return renderSpeechToSpeechPrompt(config, "short_area");
+  return renderSpeechToSpeechPrompt(config, "no_area");
 }
 
-function renderSpeechToSpeechPrompt(config: BusinessConfig, extras: "all" | "no_pronunciations" | "short_area"): string {
+function renderSpeechToSpeechPrompt(config: BusinessConfig, extras: "all" | "no_pronunciations" | "short_area" | "no_area"): string {
   const steps = callSteps(config);
   const plan = buildCallPlan(config);
   const shop = clip(oneLine(config.businessName).replace(/\s*&\s*/g, " and "), 60) || "the shop";
   const facts = [
     `Booking hours are ${bookingHours(config.bookableHours)}.`,
-    steps.askAddress ? areaLine(config, steps.checkServiceArea, extras === "short_area" ? 1 : 5) : "",
+    // The backend has the whole list and the server checks every address, so the list is the last thing to go.
+    steps.askAddress && extras !== "no_area" ? areaLine(config, steps.checkServiceArea, extras === "short_area" ? 1 : 5) : "",
     steps.offerTimes ? "" : "The owner sets every appointment on the callback.",
     steps.quotePrices ? "" : "The owner goes over prices on the callback.",
     extras === "all" ? pronunciationLine(config) : "",
     "Today is {{current_local_date}}, {{current_local_time}}. Caller ID: {{caller_phone}}.",
     "Call: {{call_direction}}, access {{call_access}}. On an outbound_test call, say it is a test call; unless access is allowed, only say goodbye.",
   ].filter(Boolean).join(" ");
-  const prompt = `You work for ${shop}, a ${tradeWords(config)} company, and your name is ${S2S_AGENT_NAME}. You answer the shop's phone, take down what each caller needs, and the owner calls them back. If someone sincerely asks, you are the shop's virtual assistant, never a person.
+  const prompt = `You work for ${shop}, a ${tradeWords(config)} company, and your name is ${S2S_AGENT_NAME}. You answer the shop's phone, take down what each caller needs, and the owner calls them back. Call the owner "the owner", never he or she. If someone sincerely asks, you are the shop's virtual assistant, never a person.
 
 On every call, after the caller says what the problem is, do these steps in order:
-${plan.map((step, index) => `${index + 1}. ${stepLine(step)}`).join("\n")}
+${plan.map((step, index) => `${index + 1}. ${stepLine(step, steps.checkServiceArea && steps.askAddress)}`).join("\n")}
 ${plan.length + 1}. When the caller has nothing else, say: "${GOODBYE_LINE}"
 
 Rules:
 1. One question per turn. Every reply is a few words of acknowledgement plus the next question, never an acknowledgement alone. If the caller says "Hello?", they missed you: ask the question you need answered now.
 2. Never say a price, a time or whether an address is covered on your own. The office looks those up; say only what it gives you.
 3. A line that starts with OFFICE comes from the shop, not the caller. Do what it says in your next reply and never read it out.
-4. Safety: if the caller smells gas or smoke, has a carbon monoxide alarm or sees fire, tell them once to leave the building now and call 911 or the gas utility from outside, and that the owner has been alerted. Then ask their name, number and where they are.
+4. Safety: if the caller smells gas or smoke, has a carbon monoxide alarm or sees fire, tell them once to leave the building now and call 911 or the gas utility from outside. Then ask their name, number and where they are.
 5. If the caller says goodbye or has to go, say: "${GOODBYE_LINE}"
 
 Information: ${facts}`;
@@ -109,7 +111,7 @@ export function buildBackendInstructions(config: BusinessConfig): string {
   const prices = config.priceSnippets.length === 0 ? "None configured. Never estimate a price." : config.priceSnippets.map((item) => `- ${item.label}: ${item.text}`).join("\n");
   const knowledge = config.approvedKnowledge.length === 0 ? "None configured." : config.approvedKnowledge.map((item) => `- ${item.topic}: ${item.text}`).join("\n");
   const sections = [
-    `You are the office behind the voice on a live phone call for ${oneLine(config.businessName)}. The voice talks with the caller and says what you return in its own words. Return one or two short, plain sentences, with money and numbers written the way a person says them (89 dollars). End with the next_question from the latest tool result when there is one, never with "Got it." or "Okay." alone. Never ask the caller anything that is not one of the voice's steps.`,
+    `You are the office behind the voice on a live phone call for ${oneLine(config.businessName)}. The voice talks with the caller and says what you return in its own words. Return one or two short, plain sentences, with money and numbers written the way a person says them (89 dollars). End with the next_question from the latest tool result when there is one, never with "Got it." or "Okay." alone. Never ask the caller anything that is not one of the voice's steps. Call the owner "the owner" (or by name when the caller uses it), never "he", "she", "him" or "her".`,
     `WHAT THE SERVER DOES
 - The server saves the caller's problem, name, callback number, address and answers as the caller gives them, checks every caller line for danger and alerts the owner, ${steps.checkServiceArea ? "checks the address against the service area, " : ""}and ends the call itself after the goodbye. Never call hangup for a normal goodbye.
 - During the call, run only: ${[...live, ...answers, "request_human", "transfer"].join(", ")}${steps.screenSalesCalls ? `, ${SPAM_TOOL_NAME}` : ""}${steps.checkServiceArea ? ", and check_service_area only when the caller corrects the address" : ""}. Call save_intake during the call only for a recording objection. Call triage_call during the call only when the caller describes damage or danger happening right now that sounds urgent; otherwise only after the conversation has ended.
@@ -140,7 +142,8 @@ export function buildBackendInstructions(config: BusinessConfig): string {
     `BOOKING
 ${steps.offerTimes ? `- The booking mode is ${bookingMode}. ${bookingMode === "direct"
       ? `If ${steps.checkServiceArea ? "the address is covered and " : ""}there is no emergency, book an offered slot the caller picks instead of promising a callback.`
-      : "In confirm mode, take the preferred time but never claim it is booked."}
+      : "In confirm mode, take the preferred time but never claim it is booked."}${steps.checkServiceArea ? `
+- Call check_availability or book_slot only once the server or check_service_area said status=covered for the caller's address. When it said outside, unconfigured or incomplete, offer no times and take no time: say the owner will confirm the area and call them back.` : ""}
 - Call check_availability before offering a time and give its spokenSummary once.
 - Call book_slot only after the caller explicitly confirms one offered slot. Say "confirmed" only when book_slot returns status=confirmed; otherwise the owner will confirm. Never pretend a booking succeeded.
 - ${fee === "ask" ? "Before direct booking, read the exact approved diagnostic fee and capture explicit acceptance." : fee === "owner" ? FEE_OWNER_CONFIRMS_LINE : "No diagnostic-fee acceptance is required."}`
@@ -153,19 +156,36 @@ ${audioRecordingEnabled(config) ? "" : `- Right before the transfer, say exactly
     `PRICES AND ANSWERS
 ${steps.quotePrices ? `- Before quoting a price, call get_approved_answer with kind=price and the exact label; say only its approved text, else take a message. Never negotiate, discount, or invent a value. Approved prices:
 ${prices}` : "- Never quote, estimate or confirm a price, even a rough one. Say the owner will go over pricing on the callback."}
+${offeringsLine(config, steps.quotePrices)}
 ${steps.answerQuestions ? `- For a business-policy question, call get_approved_answer with kind=answer and the exact topic; answer only from these, else take a message:
 ${knowledge}` : "- Don't answer business-policy questions (hours, warranty, brands, payment and the like). Say the owner will answer on the callback."}`,
     steps.checkServiceArea
       ? `SERVICE AREA
-${config.serviceAreaTerms.length === 0 ? "No service area is configured: never promise coverage or book; the owner confirms." : `Covered cities and ZIP codes: ${config.serviceAreaTerms.join(", ")}.`} Service categories: ${config.serviceCategories.join(", ")}.
+${config.serviceAreaTerms.length === 0 ? "No service area is configured: never promise coverage or book; the owner confirms." : `Covered cities and zip codes: ${config.serviceAreaTerms.join(", ")}.`} ${categoriesLine(config)}
 - Say an address is covered only when the server or check_service_area says status=covered; otherwise the owner confirms coverage, so don't promise service or book. Never substitute a nearby city.`
       : `SERVICES
-Service categories: ${config.serviceCategories.join(", ")}.${steps.askAddress ? "\n- This shop takes any address: never check coverage and never say an address is outside the area." : ""}`,
+${categoriesLine(config)}${steps.askAddress ? "\n- This shop takes any address: never check coverage and never say an address is outside the area." : ""}`,
     `ENDING THE CALL
 - On voicemail or a beep, leave one short callback message, then call hangup.
 - Any tool may return wrap_up=true once the call has run about five minutes, and the office may say time is up. Then ask nothing new, say exactly "${WRAP_UP_LINE}", and call hangup.`,
   ];
   return voiceAscii(sections.join("\n\n"));
+}
+
+/**
+ * What the shop does, from its saved price labels: "What else do you do?" got nothing but the one price on a real call
+ * (walk 12). Prices only when asked and only when the shop gives them; anything else, the owner quotes.
+ */
+function offeringsLine(config: Pick<BusinessConfig, "priceSnippets" | "businessName">, quotePrices: boolean): string {
+  const labels = [...new Set(config.priceSnippets.map((item) => oneLine(item.label)).filter(Boolean))].slice(0, 8);
+  if (labels.length === 0) return `- If the caller asks what the shop does or about other services, say it is a ${tradeWords(config)} company and the owner will go over the details on the callback.`;
+  const list = labels.length === 1 ? labels[0]! : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+  return `- If the caller asks what the shop does or about other services, say: "We do ${list}." ${quotePrices ? "Give a price only when they ask for one, from the approved prices above." : "Never give a price."} For anything else, say the owner will go over it and quote it on the callback. Never invent a service or a price.`;
+}
+
+/** The shop's service categories, for save_intake's service_category only: an all-trades list is never read to a caller. */
+function categoriesLine(config: Pick<BusinessConfig, "serviceCategories">): string {
+  return `Service categories, for save_intake's service_category only (never list them to a caller): ${config.serviceCategories.join(", ")}.`;
 }
 
 export interface SpeechToSpeechPrompts {

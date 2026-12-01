@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useSearchParams } from "react-router-dom"
-import { BellRing, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Pencil, PhoneIncoming, Plus, X } from "lucide-react"
+import { BellRing, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CreditCard, Download, ExternalLink, Loader2, Lock, LogOut, Pencil, PhoneIncoming, PhoneOff, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -24,10 +24,11 @@ import { alertPercents, emergencyChoicesFor, joinEmergencies, joinServices, othe
 import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVACY, SMS_CONSENT_TERMS } from "@/lib/sms-consent"
 import { forwardingOn } from "@/lib/line-status"
 import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
-import { callFlow, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
+import { ANYTIME_STEPS, callFlow, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
+import { joinPrice, offeringSample, priceTextFor, splitPrice } from "@/lib/offerings"
 import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
 
@@ -271,6 +272,12 @@ const urgencyChoice = (value: number) => (value < 0.6 ? 0.5 : value <= 0.8 ? 0.7
 export function AnsweringSection() {
   const { text, set, settings } = useSettings()
   const { dashboard } = useMode()
+  // Links from Alerts and Your offerings land on their part of this page (after the page's own scroll to the top).
+  const { hash } = useLocation()
+  useEffect(() => {
+    const id = hash.slice(1)
+    if (id === "emergency-calls" || id === "call-steps") requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" }))
+  }, [hash])
   // Said when they pick Paused, and only when every call may go to Otto (the saved choice or the last passed test).
   const business = dashboard?.line.business
   const paused = text("serviceState") === "paused"
@@ -371,6 +378,13 @@ function CallStepsCard() {
           )
         })}
       </ol>
+      {/* Walk 12: ending a sales call can happen at any point, so it sits under the flow, not numbered on it. */}
+      <div className="grid gap-3 border-t pt-4">
+        <h4 className="text-[15px] font-semibold">Any time on the call</h4>
+        <ul className="grid">
+          {ANYTIME_STEPS.map((row) => <StepSwitch key={row.field} row={row} last icon={<PhoneOff className="size-3.5" />} />)}
+        </ul>
+      </div>
     </SettingsCard>
   )
 }
@@ -571,15 +585,34 @@ function EmergenciesSection() {
           ))}
         </RadioGroup>
       </fieldset></div>
-      {/* Only where the Emergency calls switch exists in Alerts (the server can place the call): never a link to
-          a switch that isn't there (walk 11-30). */}
-      {settings.urgentCalls?.available && (
-        <Link className="group flex min-h-12 items-center justify-between gap-3 border-t pt-3 text-[15px]" to="/app/settings/alerts">
-          <span className="grid"><strong className="font-semibold group-hover:underline">Want a phone call too?</strong><span className="text-sm text-muted-foreground">{settings.integrations.ownerPhoneConfigured ? "Turn on emergency calls in Alerts." : "Add your mobile in Alerts first."}</span></span>
-          <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
-        </Link>
-      )}
+      {/* Walk 12: the phone call for an emergency sits here with the other emergency choices, not in Alerts. Only
+          where the server can place the call: never a switch that does nothing (walk 11-30). */}
+      {settings.urgentCalls?.available && <EmergencyCallSwitch />}
     </SettingsCard>
+  )
+}
+
+/**
+ * "Want a phone call too?": the automated emergency call to the owner's mobile. Saved on its own, right away (it
+ * records or withdraws the owner's consent), with "Saved" beside it. Needs a mobile on file, which lives in Alerts.
+ */
+function EmergencyCallSwitch() {
+  const { settings, urgentBusy, toggleUrgentCalls } = useSettings()
+  const [saved, flashSaved] = useSavedMark()
+  const urgent = settings.urgentCalls
+  if (!urgent) return null
+  const mobile = settings.integrations.ownerPhoneConfigured
+  return (
+    <div id="emergency-calls" className="grid scroll-mt-24 gap-2 border-t pt-4">
+      <ToggleRow id="urgentCalls" label="Call me about emergencies" checked={urgent.on} disabled={urgentBusy || (!mobile && !urgent.on)} saved={saved}
+        hint={<>
+          {urgent.disclosure}
+          {/* The mobile is the business number and may send every call to Otto: Otto can't ring it, so it says why. */}
+          {urgent.on && urgent.held && <span className="mt-1 block font-medium text-amber-900">On, but waiting: Otto can’t ring this number while it sends every call to Otto. You still get an alert and an email.</span>}
+        </>}
+        onChange={(on) => void toggleUrgentCalls(on).then((ok) => { if (ok) flashSaved() })} />
+      {!mobile && <Link to="/app/settings/alerts" className="inline-flex min-h-11 w-fit items-center text-sm font-semibold underline underline-offset-4">Add your mobile in Alerts first</Link>}
+    </div>
   )
 }
 
@@ -607,18 +640,23 @@ function RingFirstField({ rings, onChange, family, confirmed }: { rings: number;
   )
 }
 
-/* ---------------------------------------------------------------- Your prices and answers */
+/* ---------------------------------------------------------------- Your offerings and prices */
 
 interface PairWords {
   name: string
   /** What each half is called, for the boxes and screen readers. */
   columns: [string, string]
-  /** A filled-in example: shown when the list is empty, and as the boxes' placeholders. */
+  /** A sample: shown (marked Sample) when the list is empty, filled in by "Fill in an example", and as placeholders. */
   example: [string, string]
   addLabel: string
   /** "Price saved." */
   savedToast: string
   empty: string
+  /**
+   * Offerings (walk 12): the second half is a price plus optional notes ("plus parts"), saved as one text after the
+   * price (lib/offerings), so the saved shape stays {label, text}. The notes box's label and sample.
+   */
+  notes?: { label: string; example: string }
 }
 
 const parsePairs = (value: string): Array<[string, string]> => value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
@@ -629,19 +667,28 @@ const joinPairs = (list: Array<[string, string]>) => list.filter(([left, right])
 
 /**
  * Prices and answers (walk 11-30: "I need it to either tell me that it was saved... or I need a save button there"):
- * each saved line is text with a pencil and a remove button. Add opens two boxes with Save and Cancel, and Save saves
- * that line right away ("Saved"), not with the page's Save button. An empty list shows an example to start from.
+ * each saved line is text with a pencil and a remove button. Add opens the boxes with Save and Cancel, and Save saves
+ * that line right away ("Saved"), not with the page's Save button. An empty list shows a sample, marked as one, that
+ * "Fill in an example" puts in the boxes for the owner to change (walk 12: "why is a service call price an example?").
  */
-function SavedPairs({ name, columns, example, addLabel, savedToast, empty }: PairWords) {
+function SavedPairs({ name, columns, example, addLabel, savedToast, empty, notes }: PairWords) {
   const { text, saveField } = useSettings()
   const saved = parsePairs(text(name))
   const [editing, setEditing] = useState<number | null>(null)
   const [draft, setDraft] = useState<[string, string]>(["", ""])
+  const [draftNotes, setDraftNotes] = useState("")
+  // The sample was filled in: the boxes say so until the owner changes them.
+  const [sample, setSample] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [mark, flash] = useSavedMark()
-  const open = (index: number, start?: [string, string]) => { setEditing(index); setDraft(start ?? saved[index] ?? ["", ""]); setError(null) }
-  const cancel = () => { setEditing(null); setDraft(["", ""]); setError(null) }
+  const open = (index: number, start?: { pair: [string, string]; notes?: string }) => {
+    const pair = start?.pair ?? saved[index] ?? ["", ""]
+    // An offering's saved words split back into its price and notes boxes.
+    const parts = notes && !start ? splitPrice(pair[1]) : { price: pair[1], notes: start?.notes ?? "" }
+    setEditing(index); setDraft([pair[0], notes ? parts.price : pair[1]]); setDraftNotes(notes ? parts.notes : ""); setSample(Boolean(start)); setError(null)
+  }
+  const cancel = () => { setEditing(null); setDraft(["", ""]); setDraftNotes(""); setSample(false); setError(null) }
   const commit = async (next: Array<[string, string]>, message: string) => {
     setBusy(true)
     const problem = await saveField(name, joinPairs(next))
@@ -654,21 +701,29 @@ function SavedPairs({ name, columns, example, addLabel, savedToast, empty }: Pai
   const saveDraft = async () => {
     if (editing === null || busy) return
     if (!draft[0].trim() || !draft[1].trim()) { setError(`Fill in both: ${columns[0].toLowerCase()} and ${columns[1].toLowerCase()}.`); return }
+    // The sample is never saved as it is: it would become a real price Otto quotes.
+    if (sample) { setError("That’s the sample. Change it to yours first."); return }
     const next = [...saved]
-    if (editing >= next.length) next.push(draft)
-    else next[editing] = draft
+    const words: [string, string] = notes ? [draft[0], priceTextFor(saved[editing]?.[1] ?? null, draft[1], draftNotes)] : draft
+    if (editing >= next.length) next.push(words)
+    else next[editing] = words
     if (await commit(next, savedToast)) cancel()
   }
   const remove = async (index: number) => {
     if (busy) return
     await commit(saved.filter((_, at) => at !== index), "Removed.")
   }
+  const edit = (change: () => void) => { change(); setSample(false); setError(null) }
+  const onEnter = (event: React.KeyboardEvent) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void saveDraft() } }
+  // Offerings: name, price and notes in a row on a computer. Answers: topic and answer.
+  const grid = notes ? "sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)]" : "sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
   const editor = () => (
     <div className="grid gap-3">
-      <div className="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <Field label={columns[0]}><Input className={fieldClass} placeholder={example[0]} value={draft[0]} autoFocus onChange={(event) => { setDraft([event.target.value.replace(/:/g, ""), draft[1]]); setError(null) }} /></Field>
-        <Field label={columns[1]}><Input className={fieldClass} placeholder={example[1]} value={draft[1]} onChange={(event) => { setDraft([draft[0], event.target.value]); setError(null) }}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void saveDraft() } }} /></Field>
+      {sample && <p role="status" className="rounded-md bg-accent px-3 py-2 text-sm text-accent-foreground">This is a sample. Change it to yours, then tap Save.</p>}
+      <div className={cn("grid gap-3", grid)}>
+        <Field label={columns[0]}><Input className={fieldClass} placeholder={example[0]} value={draft[0]} autoFocus onChange={(event) => edit(() => setDraft([event.target.value.replace(/:/g, ""), draft[1]]))} /></Field>
+        <Field label={columns[1]}><Input className={fieldClass} placeholder={example[1]} value={draft[1]} onChange={(event) => edit(() => setDraft([draft[0], event.target.value]))} onKeyDown={onEnter} /></Field>
+        {notes && <Field label={notes.label}><Input className={fieldClass} placeholder={notes.example} value={draftNotes} onChange={(event) => edit(() => setDraftNotes(event.target.value))} onKeyDown={onEnter} /></Field>}
       </div>
       {error && <p role="alert" className="text-sm font-medium text-red-700">{error}</p>}
       <div className="flex gap-2">
@@ -677,6 +732,18 @@ function SavedPairs({ name, columns, example, addLabel, savedToast, empty }: Pai
       </div>
     </div>
   )
+  // One saved row (or the sample): an offering reads name, price, notes; an answer reads topic, answer.
+  const cells = (left: string, right: string) => {
+    if (!notes) return <><span className="text-[15px] font-semibold break-words">{left}</span><span className="text-[15px] break-words text-foreground/85">{right}</span></>
+    const parts = splitPrice(right)
+    return (
+      <>
+        <span className="text-[15px] font-semibold break-words">{left}</span>
+        <span className="tabular text-[15px] font-medium break-words">{parts.price}</span>
+        {parts.notes ? <span className="text-[15px] break-words text-muted-foreground">{parts.notes}</span> : <span aria-hidden className="hidden sm:block" />}
+      </>
+    )
+  }
   return (
     <div className="grid gap-3">
       {saved.length > 0 ? (
@@ -685,10 +752,7 @@ function SavedPairs({ name, columns, example, addLabel, savedToast, empty }: Pai
             <li key={`${index}-${left}`} className="px-3 py-2">
               {editing === index ? <div className="py-1">{editor()}</div> : (
                 <div className="flex items-center gap-2">
-                  <span className="grid min-w-0 flex-1 gap-0.5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-3">
-                    <span className="text-[15px] font-semibold break-words">{left}</span>
-                    <span className="text-[15px] break-words text-foreground/85">{right}</span>
-                  </span>
+                  <span className={cn("grid min-w-0 flex-1 gap-0.5 sm:gap-3", grid)}>{cells(left, right)}</span>
                   <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label={`Edit ${left}`} disabled={busy || editing !== null} onClick={() => open(index)}><Pencil className="size-4.5" /></Button>
                   <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground" aria-label={`Remove ${left}`} disabled={busy || editing !== null} onClick={() => void remove(index)}><X className="size-5" /></Button>
                 </div>
@@ -699,10 +763,11 @@ function SavedPairs({ name, columns, example, addLabel, savedToast, empty }: Pai
       ) : editing === null && (
         <div className="grid gap-2 rounded-lg border border-dashed bg-card/60 px-3 py-3">
           <p className="text-[15px] text-muted-foreground">{empty}</p>
-          <p className="grid gap-0.5 rounded-md bg-secondary px-3 py-2 text-[15px] sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-3">
-            <span className="font-semibold">{example[0]}</span><span>{example[1]}</span>
-          </p>
-          <Button type="button" size="tap" variant="outline" className={cn(actionClass, "bg-card")} onClick={() => open(0, example)}>Start from this example</Button>
+          <div className="grid gap-1 rounded-md bg-secondary px-3 py-2">
+            <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Sample</span>
+            <p className={cn("grid gap-0.5 text-[15px] sm:gap-3", grid)}>{cells(example[0], notes ? joinPrice(example[1], notes.example) : example[1])}</p>
+          </div>
+          <Button type="button" size="tap" variant="outline" className={cn(actionClass, "bg-card")} onClick={() => open(0, { pair: example, notes: notes?.example })}>Fill in an example</Button>
         </div>
       )}
       {editing !== null && editing >= saved.length && <div className="rounded-lg border bg-card px-3 py-3">{editor()}</div>}
@@ -725,18 +790,20 @@ function CallerExample({ caller, otto }: { caller: string; otto: string }) {
 }
 
 export function AnswersSection() {
-  const { flag } = useSettings()
+  const { flag, text, settings } = useSettings()
+  // The sample offering fits the shop's trade (a heating shop never sees a drain cleaning price).
+  const sample = offeringSample(splitServices(text("serviceCategories"), settings.catalog?.trades ?? []).picked)
   return (
     <>
-      <SettingsCard title="Your prices" description="Otto reads these word for word when a caller asks about price. It never makes one up.">
-        <CallerExample caller="How much to come out?" otto="$89, and it goes toward the repair." />
+      <SettingsCard title="Offerings" description="Otto quotes these word for word when a caller asks. It never makes a price up.">
+        <CallerExample caller={sample.ask} otto={joinPrice(sample.price, sample.notes)} />
         {!flag("stepQuotePrices") && <OffNote>Otto isn’t giving prices right now.</OffNote>}
-        <SavedPairs name="priceSnippets" columns={["Service", "Price"]} example={["Service call", "$89, and it goes toward the repair."]} addLabel="Add a price" savedToast="Price saved." empty="No prices yet. Without one, Otto takes a message. For example:" />
+        <SavedPairs name="priceSnippets" columns={["Offering", "Price"]} example={[sample.name, sample.price]} notes={{ label: "Notes (optional)", example: sample.notes }} addLabel="Add an offering" savedToast="Offering saved." empty="No offerings yet. Without a price, Otto takes a message." />
       </SettingsCard>
-      <SettingsCard title="Your answers" description="When a caller asks about one of these topics, Otto says your answer. Anything else, Otto takes a message.">
+      <SettingsCard title="Answers to common questions" description="When a caller asks about one of these topics, Otto says your answer. Anything else, Otto takes a message.">
         <CallerExample caller="Do you work on Trane?" otto="We service all major brands." />
         {!flag("stepAnswerQuestions") && <OffNote>Otto isn’t answering questions right now.</OffNote>}
-        <SavedPairs name="approvedKnowledge" columns={["Topic", "What Otto says"]} example={["Brands", "We service all major brands."]} addLabel="Add an answer" savedToast="Answer saved." empty="No answers yet. Add the questions callers ask most, like brands, warranty or payment. For example:" />
+        <SavedPairs name="approvedKnowledge" columns={["Topic", "What Otto says"]} example={["Brands", "We service all major brands."]} addLabel="Add an answer" savedToast="Answer saved." empty="No answers yet. Add the questions callers ask most, like brands, warranty or payment." />
       </SettingsCard>
     </>
   )
@@ -755,7 +822,7 @@ function OffNote({ children }: { children: ReactNode }) {
 /* ---------------------------------------------------------------- Alerts */
 
 export function AlertsSection() {
-  const { text, flag, set, bind, settings, urgentBusy, toggleUrgentCalls, patchSettings } = useSettings()
+  const { text, flag, set, bind, settings, patchSettings } = useSettings()
   const { reload: reloadDashboard } = useMode()
   const { integrations: i } = settings
   const { hash } = useLocation()
@@ -765,7 +832,6 @@ export function AlertsSection() {
   const [textsBusy, setTextsBusy] = useState(false)
   const [textsError, setTextsError] = useState<string | null>(null)
   const [textsSaved, flashTextsSaved] = useSavedMark()
-  const [urgentSaved, flashUrgentSaved] = useSavedMark()
   const mobile = texts.mobile ?? i.ownerPhoneMasked ?? null
   // Sent here from the card step: the card waits until there is a mobile on file.
   const [params] = useSearchParams()
@@ -831,18 +897,14 @@ export function AlertsSection() {
           </Field>
         )}
         {mobile && editingMobile && <button type="button" className="-mt-2 inline-flex min-h-11 w-fit items-center text-sm font-semibold underline underline-offset-4" onClick={() => { set("ownerPhone", ""); setEditingMobile(false) }}>Keep {mobile}</button>}
+        {/* Walk 12: the emergency phone call's switch moved to How calls are answered, next to the emergency choices. */}
+        {urgent?.available && (
+          <Link to="/app/settings/answering#emergency-calls" className="group flex min-h-12 items-center justify-between gap-3 border-t pt-3 text-[15px]">
+            <span className="grid"><strong className="font-semibold group-hover:underline">Emergency calls</strong><span className="text-sm text-muted-foreground">{urgent.on ? "On" : "Off"}. Change it in How calls are answered.</span></span>
+            <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
+          </Link>
+        )}
       </SettingsCard>
-      {urgent?.available && (
-        <SettingsCard title="Emergency calls">
-          <ToggleRow id="urgentCalls" label="Call me about emergencies" checked={urgent.on} disabled={urgentBusy} saved={urgentSaved}
-            hint={<>
-              {urgent.disclosure}
-              {/* The mobile is the business number and may send every call to Otto: Otto can't ring it, so it says why. */}
-              {urgent.on && urgent.held && <span className="mt-1 block font-medium text-amber-900">On, but waiting: Otto can’t ring this number while it sends every call to Otto. You still get an alert and an email.</span>}
-            </>}
-            onChange={(on) => void toggleUrgentCalls(on).then((ok) => { if (ok) flashUrgentSaved() })} />
-        </SettingsCard>
-      )}
       <SettingsCard id="texts" title="Texts" action={textsSaved}>
         {/* The consent box: its words are carrier-reviewed and never change (see lib/sms-consent). */}
         <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
@@ -1020,8 +1082,8 @@ const WEEKDAYS: Array<[string, string]> = [["S", "Sunday"], ["M", "Monday"], ["T
 
 /**
  * Holidays, a trade show, a week away: whole days Otto books nothing (walk 11-30: a month calendar, not first and
- * last day boxes). Tap any days; "Several days in a row" marks a run with two taps. Saved with the page's Save,
- * like the hours, as the same ranges the server always took.
+ * last day boxes). Each tap turns one day off or back on (walk 12: no "Several days in a row" mode). Saved with the
+ * page's Save, like the hours, as the same ranges the server always took.
  */
 function DaysOffCard() {
   const { text, set, settings } = useSettings()
@@ -1033,8 +1095,6 @@ function DaysOffCard() {
   const unsaved = text("daysOff") !== String(settings.values.daysOff ?? "")
   // Always opens on this month (walk 11-30: on the 30th it opened on next month, with today nowhere in sight).
   const [month, setMonth] = useState(thisMonth)
-  const [runMode, setRunMode] = useState(false)
-  const [anchor, setAnchor] = useState<string | null>(null)
   // The one day button in the tab order (arrow keys move it), APG date grid style.
   const [focusDay, setFocusDay] = useState<string>(() => (month === thisMonth ? today : `${month}-01`))
   const gridRef = useRef<HTMLTableElement>(null)
@@ -1042,10 +1102,7 @@ function DaysOffCard() {
   const apply = (next: Set<string>) => set("daysOff", joinDaysOff(rangesFromDays(next)))
   const tap = (day: string) => {
     if (day < today) return
-    if (!runMode) { apply(toggleDays(picked, [day], today)); return }
-    if (!anchor) { setAnchor(day); return }
-    apply(toggleDays(picked, daysBetween(anchor, day), today))
-    setAnchor(null)
+    apply(toggleDays(picked, [day], today))
   }
   const showMonth = (next: string, focus?: string) => {
     const bounded = next < thisMonth ? thisMonth : next > lastMonth ? lastMonth : next
@@ -1090,18 +1147,15 @@ function DaysOffCard() {
                   if (!day) return <td key={column} />
                   const off = picked.has(day)
                   const past = day < today
-                  const start = anchor === day
                   return (
                     <td key={column} className="p-0">
                       <button type="button" data-day={day} tabIndex={day === focusDay ? 0 : -1} disabled={past} aria-pressed={off}
-                        aria-label={`${dayLabel(day, { weekday: "long", month: "long", day: "numeric" })}${off ? ", day off" : ""}${start ? ", first day of the run" : ""}${day === today ? ", today" : ""}`}
+                        aria-label={`${dayLabel(day, { weekday: "long", month: "long", day: "numeric" })}${off ? ", day off" : ""}${day === today ? ", today" : ""}`}
                         onClick={() => { setFocusDay(day); tap(day) }}
                         className={cn(
                           "tabular grid h-11 w-full place-items-center rounded-lg text-[15px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink",
                           past ? "cursor-default text-muted-foreground/50" : off ? "bg-brand-ink font-semibold text-white" : "hover:bg-muted",
-                          start && !off && "bg-brand-yellow ring-2 ring-brand-ink",
-                          start && off && "ring-2 ring-brand-yellow ring-offset-1",
-                          day === today && !off && !start && "ring-1 ring-brand-ink/40",
+                          day === today && !off && "ring-1 ring-brand-ink/40",
                         )}>
                         {Number(day.slice(8))}
                       </button>
@@ -1112,12 +1166,7 @@ function DaysOffCard() {
             ))}
           </tbody>
         </table>
-        <div className="grid gap-1">
-          <Button type="button" variant="outline" size="tap" aria-pressed={runMode} className={cn("w-full", runMode && "border-2 border-brand-ink bg-accent")} onClick={() => { setRunMode(!runMode); setAnchor(null) }}>
-            {runMode ? <Check /> : <CalendarDays />}Several days in a row
-          </Button>
-          <p className="text-sm text-muted-foreground" role="status">{runMode ? (anchor ? `From ${dayLabel(anchor, { month: "short", day: "numeric" })}. Now tap the last day.` : "Tap the first day, then the last.") : "Tap a day again to clear it."}</p>
-        </div>
+        <p className="text-sm text-muted-foreground">Tap a day again to clear it.</p>
       </div>
       {problem && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{problem}</p>}
       {ranges.length > 0 ? (
@@ -1586,14 +1635,29 @@ export function TeamSection() {
 
 /* ---------------------------------------------------------------- Your data */
 
-function DownloadRow({ title, text, href }: { title: string; text: string; href: string }) {
+/** Which calls the spreadsheet holds; the server counts the days in the shop's time zone (src/http/calls-csv.ts). */
+const CSV_RANGES: Array<[string, string]> = [["today", "Today"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["all", "All time"]]
+
+/**
+ * Walk 12: the export is a calls spreadsheet only, no settings (the owner: one "everything" file was not what they
+ * wanted). Pick the range, then Download.
+ */
+function CallsDownload({ shopId }: { shopId: string }) {
+  const [range, setRange] = useState("30d")
   return (
-    <div className="grid gap-3 border-t pt-4 first:border-t-0 first:pt-0 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-6">
-      <div className="grid gap-0.5">
-        <strong className="text-[15px] font-semibold">{title}</strong>
-        <span className="text-sm text-muted-foreground">{text}</span>
-      </div>
-      <Button size="tap" variant="outline" className="w-full sm:w-40" asChild><a href={href} download><Download />Download</a></Button>
+    <div className="grid gap-4">
+      <fieldset className="grid gap-2">
+        <legend className="mb-1.5 text-[15px] font-medium">Which calls</legend>
+        <RadioGroup value={range} onValueChange={setRange} className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
+          {CSV_RANGES.map(([value, label]) => (
+            <label key={value} className="flex min-h-11 cursor-pointer items-center gap-3">
+              <RadioGroupItem value={value} className="size-5 bg-card" />
+              <span className="text-[15px] font-medium">{label}</span>
+            </label>
+          ))}
+        </RadioGroup>
+      </fieldset>
+      <Button size="tap" variant="outline" className={actionClass} asChild><a href={`/api/app/shops/${encodeURIComponent(shopId)}/calls.csv?range=${range}`} download><Download />Download spreadsheet</a></Button>
     </div>
   )
 }
@@ -1634,9 +1698,8 @@ export function DataSection() {
   }, [deleteBack, badPassword, badConfirm, askPassword])
   return (
     <>
-      <SettingsCard title="Download your data" description="We keep every call until you delete it. Files save straight to this phone or computer.">
-        <DownloadRow title="Calls spreadsheet (.csv)" text="Every call: date, caller, callback number, address, problem and outcome. Opens in Excel or Google Sheets." href={`/api/app/shops/${encodeURIComponent(settings.shopId)}/calls.csv`} />
-        <DownloadRow title="Everything in one file" text="Your settings, calls, what was said on each call, call backs and appointments, to keep or hand to someone else. Recordings aren’t included." href="/app/account/export" />
+      <SettingsCard title="Download your calls" description="Your calls as a spreadsheet. Opens in Excel or Google Sheets.">
+        <CallsDownload shopId={settings.shopId} />
       </SettingsCard>
       <SettingsCard title="Sign out">
         <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-6">

@@ -833,15 +833,16 @@ describe("call steps: the older owner pages and the spreadsheet", () => {
   it("the calls spreadsheet carries the answers in one column, and is unchanged for a shop that never asked a question", () => {
     const zone = "America/New_York";
     const plain = callsCsv([call()], zone, new Date(now));
-    expect(plain.split("\r\n")[0]).toBe('\ufeff"Date","Caller name","Callback number","Address","Problem","Outcome"');
-    expect(plain.split("\r\n")[1]).toMatch(/"Bike needs a tune-up","Needs your OK"$/);
+    // Walk 12: booked time and length follow the outcome (empty for a call that isn't booked, or not over yet).
+    expect(plain.split("\r\n")[0]).toBe('\ufeff"Date","Caller name","Callback number","Address","Problem","Outcome","Booked time","Duration"');
+    expect(plain.split("\r\n")[1]).toMatch(/"Bike needs a tune-up","Needs your OK","","[^"]*"$/);
     const answered = call({ extraAnswers: [{ question: QUESTIONS[0]!, answer: "We own it" }, { question: "Gate code", answer: "1234 | then \"star\"" }] }, "55555555-5555-4555-8555-555555555555");
     const lines = callsCsv([{ ...answered, startedAt: "2026-01-15T08:05:00.000Z" }, call()], zone, new Date(now)).trimEnd().split("\r\n");
-    expect(lines[0]).toBe(`\ufeff"Date","Caller name","Callback number","Address","Problem","Outcome","${ANSWERS_COLUMN}"`);
+    expect(lines[0]).toBe(`\ufeff"Date","Caller name","Callback number","Address","Problem","Outcome","Booked time","Duration","${ANSWERS_COLUMN}"`);
     expect(ANSWERS_COLUMN).toBe("Your questions");
     // "question: answer" pairs joined with " | "; quotes doubled like every other cell; a call with none is empty.
-    expect(lines[1]).toMatch(/,"Needs your OK","Do you own or rent the home\?: We own it \| Gate code: 1234 \/ then ""star"""$/);
-    expect(lines[2]).toMatch(/,"Needs your OK",""$/);
+    expect(lines[1]).toMatch(/,"Needs your OK","","[^"]*","Do you own or rent the home\?: We own it \| Gate code: 1234 \/ then ""star"""$/);
+    expect(lines[2]).toMatch(/,"Needs your OK","","[^"]*",""$/);
     // A caller (or a question) can't plant a formula: the cell is guarded like the others, and stays one line.
     for (const start of ["=", "+", "-", "@"]) {
       const planted = callsCsv([call({ extraAnswers: [{ question: `${start}HYPERLINK("https://example.test")`, answer: "=1+1\n=2+2" }] })], zone, new Date(now)).trimEnd().split("\r\n");

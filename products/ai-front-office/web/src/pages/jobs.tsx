@@ -10,6 +10,8 @@ import { useMediaQuery, useMode } from "@/lib/mode"
 import { callOrigin } from "@/lib/nav"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { useFreshDashboard } from "@/lib/fresh"
+import { backLabel } from "@/lib/waiting"
 
 /**
  * Jobs, the way Linear and Notion show a board. Computer: four columns in the order a job moves (Needs reply,
@@ -21,9 +23,10 @@ export function JobsPage() {
   const { dashboard } = useMode()
   const [params, setParams] = useSearchParams()
   const board = useMediaQuery("(min-width: 1024px)")
+  useFreshDashboard()
   if (!dashboard) return null
   const d = derive(dashboard)
-  const columns = jobColumns({ callsById: d.callsById, actionable: d.actionable, snoozed: d.snoozed, handled: d.handled, nowMs: d.nowMs, date: (iso) => compactDate(iso, d.tz) })
+  const columns = jobColumns({ callsById: d.callsById, actionable: d.actionable, snoozed: d.snoozed, handled: d.handled, nowMs: d.nowMs, date: (iso) => compactDate(iso, d.tz), back: (iso) => backLabel(iso, d.nowMs, d.tz) })
   if (board) {
     return (
       // One row as tall as the board (minmax(0,1fr)), so each column's max-h-full is a real height and its list scrolls on its own.
@@ -147,8 +150,10 @@ function useJob(card: JobCard<ApiCall>, status: boolean) {
 
 const OPEN = "min-w-0 truncate font-semibold outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-brand-ink"
 
-function When({ card }: { card: JobCard<ApiCall> }) {
-  return <span className="tabular min-w-0 truncate text-sm text-muted-foreground"><span className="sr-only">{card.whenLabel}: </span>{card.when}</span>
+/** `wrap`: a computer card's narrow column wraps "Back tomorrow at 9:00 AM" instead of cutting it off. */
+function When({ card, wrap = false }: { card: JobCard<ApiCall>; wrap?: boolean }) {
+  const label = card.showLabel ? `${card.whenLabel} ` : card.when.startsWith(card.whenLabel) ? "" : null
+  return <span className={cn("tabular min-w-0 text-sm text-muted-foreground", !wrap && "truncate")}>{label === null ? <span className="sr-only">{card.whenLabel}: </span> : label}{card.when}</span>
 }
 
 /**
@@ -165,9 +170,10 @@ function Card({ card, status }: { card: JobCard<ApiCall>; status: boolean }) {
         {job.calls}
         {job.badge}
       </div>
-      <p className="truncate text-sm text-foreground/80">{call.fields.problemDescription || "No summary"}</p>
+      {/* Two lines: a column is narrow, and one line cut most problems to a few words (walk 12). */}
+      <p className="line-clamp-2 text-sm text-foreground/80">{call.fields.problemDescription || "No summary"}</p>
       <div className="flex min-h-8 items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5 truncate"><Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /><When card={card} /></span>
+        <span className="flex min-w-0 items-center gap-1.5"><Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /><When card={card} wrap /></span>
         {job.dial && <CallButton call={call} className="size-11 pointer-fine:size-9" icon="size-4" />}
       </div>
     </article>

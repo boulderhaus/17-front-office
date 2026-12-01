@@ -447,6 +447,17 @@ export class PostgresStore implements Store {
     return result.rows.map((row) => mapCallbackTask(row as Row));
   }
 
+  async listDueSnoozedCallbackTasks(tenantId: string, now: string, limit: number): Promise<CallbackTask[]> {
+    const result = await this.#pool.query(
+      `SELECT * FROM callback_tasks
+       WHERE tenant_id=$1 AND status='snoozed' AND due_at <= $2
+       ORDER BY due_at ASC
+       LIMIT $3`,
+      [tenantId, now, limit],
+    );
+    return result.rows.map((row) => mapCallbackTask(row as Row));
+  }
+
   async listCallbackTasks(tenantId: string, limit: number): Promise<CallbackTask[]> {
     const result = await this.#pool.query(
       `SELECT * FROM callback_tasks

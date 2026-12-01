@@ -177,9 +177,18 @@ export interface ApiPlan {
   unlimited: { addOnCents: number; priceCents: number; firstMonthCents: number; fairUseCalls: number; chargeNote: string; quote: PriceQuote } | null;
 }
 
+/**
+ * The call's recording, for the owner app: "available" (recordingUrl plays it), "none" (nothing was recorded or it is
+ * not ready yet), "transcript_only" (the shop records no audio: its recording notice is on), "declined" (the caller
+ * said no), "unavailable" (the lookup failed; try again later). Only "available" shows a player.
+ */
+export type ApiRecordingState = "available" | "none" | "transcript_only" | "declined" | "unavailable";
+
 export interface ApiCallDetail {
   call: ApiCall;
+  /** The player's source, only when recordingState is "available". */
   recordingUrl: string | null;
+  recordingState: ApiRecordingState;
   booking: { status: BookingRecord["status"]; requestedStart: string | null } | null;
   task: ApiTask | null;
   alerts: Array<{ priority: OutboxNotification["priority"]; state: OutboxNotification["state"] }>;
