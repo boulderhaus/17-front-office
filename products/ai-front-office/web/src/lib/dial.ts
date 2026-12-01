@@ -122,6 +122,11 @@ export const IPHONE_PHONE_SETTINGS = "Settings\u00a0›\u00a0Apps\u00a0›\u00a0
  * answered itself: the one line that lets the carrier see an unanswered call (walk 11-30: Live Voicemail, on by
  * default, answered our test, so it never reached Otto). iOS 26: Settings › Apps › Phone.
  */
+/**
+ * Walk 13: Ring my phone first on an iPhone gets its own first step, before the code (never inside the code's step):
+ * the one switch that lets the carrier see an unanswered call, and screening that would answer our test.
+ */
+export const IPHONE_RING_FIRST_STEP = `Ring my phone first needs one iPhone switch: ${IPHONE_PHONE_SETTINGS}\u00a0›\u00a0Live\u00a0Voicemail, Off. If Screen Unknown Callers is on, set it to Never.`
 export const IPHONE_RING_FIRST_LINE = `On iPhone, turn off Live Voicemail first: ${IPHONE_PHONE_SETTINGS}\u00a0›\u00a0Live\u00a0Voicemail. Set Screen Unknown Callers to Never.`
 
 /** While the test calls: the phone rings, and the screen says when it's done. */

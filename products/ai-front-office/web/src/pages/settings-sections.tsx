@@ -22,7 +22,7 @@ import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
 import { alertPercents, emergencyChoicesFor, joinEmergencies, joinServices, otherServicesProblem, splitEmergencies, splitServices, type Picks } from "@/lib/settings-picks"
 import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVACY, SMS_CONSENT_TERMS } from "@/lib/sms-consent"
-import { forwardingOn } from "@/lib/line-status"
+import { doneLine, forwardingOn } from "@/lib/line-status"
 import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
 import { ANYTIME_STEPS, AREA_NEEDED_HINT, callFlow, feeHint, hasSaved, type StepNeeds, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
 import type { ApiSettings } from "@/lib/types"
@@ -315,8 +315,11 @@ export function AnsweringSection() {
   // An unsaved change to how calls ring: the "after you save" line, never next to the saved change's box.
   const routingEdited = text("operationMode") !== String(settings.values.operationMode ?? "") || text("answerAfterRings") !== String(settings.values.answerAfterRings ?? "")
   // The row says what to do next: never "turn it off" before it's on (walk 12).
+  // Walk 13: once today's choice is tested and working, the row says so with a green check ("Done. Otto now answers
+  // every call."), from the server's line data only (the saved choice and its passed test), never from a tap here.
+  const forwardingDone = Boolean(dashboard?.line.number) && forwardingOn(dashboard?.line) && !update
   const forwarding = dashboard?.line.number
-    ? (forwardingOn(dashboard.line) ? (update ? `${newCode}, then test it.` : "Works. See, test or turn it off.") : "Not on yet. Set it up and test it.")
+    ? (forwardingOn(dashboard.line) ? (update ? `${newCode}, then test it.` : doneLine(dashboard.line.mode)) : "Not on yet. Set it up and test it.")
     : null
   return (
     <>
@@ -343,7 +346,11 @@ export function AnsweringSection() {
         )}
         {forwarding && (
           <Link to="/app/start?step=forward&from=settings" className="group flex min-h-12 items-center justify-between gap-3 border-t pt-3 text-[15px]">
-            <span className="grid"><strong className="font-semibold group-hover:underline">Call forwarding</strong><span className="text-sm text-muted-foreground">{forwarding}</span></span>
+            <span className="grid"><strong className="font-semibold group-hover:underline">Call forwarding</strong>
+              {forwardingDone
+                ? <span className="flex items-start gap-1.5 text-sm font-medium text-emerald-800"><CheckCircle2 aria-hidden className="mt-px size-4 shrink-0 text-emerald-700" />{forwarding}</span>
+                : <span className="text-sm text-muted-foreground">{forwarding}</span>}
+            </span>
             <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
           </Link>
         )}
@@ -644,11 +651,14 @@ function EmergencyCallSwitch() {
   const mobile = settings.integrations.ownerPhoneConfigured
   return (
     <div id="emergency-calls" className="grid scroll-mt-24 gap-2 border-t pt-4">
+      {/* Walk 13: one plain line (the long disclaimer read as unnecessary); the switch is the owner's consent, recorded
+          under the server's wording version for exactly this line. */}
       <ToggleRow id="urgentCalls" label="Call me about emergencies" checked={urgent.on} disabled={urgentBusy || (!mobile && !urgent.on)} saved={saved}
         hint={<>
           {urgent.disclosure}
-          {/* The mobile is the business number and may send every call to Otto: Otto can't ring it, so it says why. */}
-          {urgent.on && urgent.held && <span className="mt-1 block font-medium text-amber-900">On, but waiting: Otto can’t ring this number while it sends every call to Otto. You still get an alert and an email.</span>}
+          {/* The mobile is the business number and sends every call to Otto, so a call to it would ring Otto, not the
+              owner. Walk 13: said as what happens and the one fix, never as a pending state. */}
+          {urgent.on && urgent.held && <span className="mt-1 block font-medium text-amber-900">Your mobile sends every call to Otto, so Otto can’t ring it. You get an alert and an email instead. To get the call, pick Ring my phone first.</span>}
         </>}
         onChange={(on) => void toggleUrgentCalls(on).then((ok) => { if (ok) flashSaved() })} />
       {!mobile && <Link to="/app/settings/alerts" className="inline-flex min-h-11 w-fit items-center text-sm font-semibold underline underline-offset-4">Add your mobile in Alerts first</Link>}
@@ -1700,10 +1710,17 @@ export function PlanSection() {
       setBusy(false)
     }
   }
+  // Walk 13: the plan card reads top down: plan name and price, then calls used against the plan's calls (a bar),
+  // then when the period renews. The other facts stay as short rows under it.
+  const allowance = plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.fairUseCalls : plan.includedCalls
+  const used = usage ? usage.countedCalls : null
+  const periodEnd = usage ? new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(usage.periodEnd)) : null
+  // Renewal from Stripe's own dates only (never the usage window's): the next bill, or the end of a cancelled plan.
+  // Without them, the usage window's end, as before.
+  const renewLine = summary?.endsAt ? `Ends ${shortDay(summary.endsAt, tz)}` : summary?.next ? `Renews ${shortDay(summary.next.at, tz)}` : periodEnd ? `Period ends ${periodEnd}` : null
   const facts: Array<[string, string]> = [
-    [plan.unlimited ? "Calls with no extra charge" : "Answered calls included", (plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.fairUseCalls : plan.includedCalls).toLocaleString("en-US")],
+    ...(used === null ? [[plan.unlimited ? "Calls with no extra charge" : "Answered calls included", allowance.toLocaleString("en-US")] as [string, string]] : []),
     ["Each extra call", perCall(plan.overageCentsPerCall)],
-    ...(usage ? [["Answered this period", usage.countedCalls.toLocaleString("en-US")] as [string, string], ["Period ends", new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(usage.periodEnd))] as [string, string]] : []),
     ...(leads !== null ? [["Real leads so far", String(leads)] as [string, string]] : []),
   ]
   const topLine = plan.paid && !comp ? paidLine(summary, tz) : null
@@ -1721,14 +1738,27 @@ export function PlanSection() {
             ? <p className="text-[16px] font-semibold text-brand-ink text-balance">{topLine}</p>
             : !summary && <span aria-hidden className="h-6 w-4/5 animate-pulse rounded bg-muted motion-reduce:animate-none" />
         )}
-        <div className="grid gap-2">
-          <span className="text-[15px] font-semibold text-muted-foreground">Your plan: {plan.label}{plan.unlimited ? ` with ${ADDON_NAME}` : ""}</span>
-          {comp ? <strong className="text-[40px] leading-none font-semibold tracking-tight">Free</strong> : <Price cents={monthly} />}
-          {!plan.sold && <span className="text-sm text-muted-foreground">No longer offered. Yours to keep.</span>}
+        <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+          <div className="grid gap-1">
+            <span className="text-[13px] font-semibold tracking-wide text-muted-foreground uppercase">Your plan</span>
+            <strong className="text-[28px] leading-none font-semibold tracking-tight">{plan.label}</strong>
+            {plan.unlimited && <span className="w-fit rounded-md bg-brand-yellow px-2 py-0.5 text-[13px] font-semibold text-brand-ink">+ {ADDON_NAME}</span>}
+          </div>
+          {comp ? <strong className="text-[32px] leading-none font-semibold tracking-tight">Free</strong> : <Price cents={monthly} size="md" />}
         </div>
+        {!plan.sold && <span className="-mt-2 text-sm text-muted-foreground">No longer offered. Yours to keep.</span>}
+        {used !== null && (
+          <div className="grid gap-1.5 rounded-lg bg-brand-paper px-3.5 py-3">
+            <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-[15px]">
+              <span><strong className="tabular text-[20px] font-semibold">{used.toLocaleString("en-US")}</strong><span className="text-muted-foreground"> of {allowance.toLocaleString("en-US")} calls used</span></span>
+              {renewLine && <span className="text-sm text-muted-foreground">{renewLine}</span>}
+            </p>
+            <span aria-hidden className="h-2 overflow-hidden rounded-full bg-brand-ink/10"><span className={cn("block h-full rounded-full", used > allowance ? "bg-amber-500" : "bg-brand-ink")} style={{ width: `${Math.min(100, allowance > 0 ? (used / allowance) * 100 : 0)}%` }} /></span>
+          </div>
+        )}
         <dl className="divide-y border-t">
           {facts.map(([key, value]) => (
-            <div key={key} className="flex items-baseline justify-between gap-4 py-2.5">
+            <div key={key} className="flex items-baseline justify-between gap-4 py-2">
               <dt className="text-[15px] text-muted-foreground">{key}</dt>
               <dd className="tabular text-[15px] font-semibold">{value}</dd>
             </div>
@@ -1741,7 +1771,7 @@ export function PlanSection() {
 
       {plan.plans.length > 0 && (
         <SettingsCard title="Change plan" description={plan.paid ? "Your team shares the plan’s calls. You see the price before anything is charged." : "Your team shares the plan’s calls. We’ll use this plan when you add your card."}>
-          <PlanCards columns plans={plan.plans} picked={proposal.plan} currentId={plan.id} disabled={busy} onPick={(id) => setProposal((current) => ({ ...current, plan: id }))} />
+          <PlanCards compact plans={plan.plans} picked={proposal.plan} currentId={plan.id} disabled={busy} onPick={(id) => setProposal((current) => ({ ...current, plan: id }))} />
           {shownUnlimitedPlan?.unlimited && <UnlimitedAddOn id="settings-unlimited" plan={shownUnlimitedPlan} checked={proposalUnlimited} disabled={busy} onCheckedChange={flipUnlimited} />}
           {changed && <PriceSummary label="New price" big={<>{cents(newMonthly)}<span className="text-[15px] font-medium text-muted-foreground"> a month</span></>} line={todayLine}>
             <span className="grid gap-2 sm:flex sm:items-center">

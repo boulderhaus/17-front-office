@@ -211,11 +211,11 @@ describe("walk 12 A7: sign-up's emergency-call line is short", () => {
     // A grant records the new wording's version; the Settings consent and the SMS consent keep theirs.
     expect(OWNER_CALL_CONSENT_SIGNUP_VERSION).toBe("owner-urgent-calls-signup-2026-11-30");
     expect(OWNER_CALL_CONSENT_VERSION).toBe("owner-urgent-calls-2026-11-23b");
-    expect(OWNER_CALL_CONSENT_SETTINGS_VERSION).toBe("owner-urgent-calls-settings-2026-11-26b");
+    expect(OWNER_CALL_CONSENT_SETTINGS_VERSION).toBe("owner-urgent-calls-settings-2026-12-01");
     expect(SMS_CONSENT_VERSION).toBe("2026-11-23.2");
-    // How to stop is still said on the call itself, and in Settings.
+    // How to stop is still said on the call itself; the Settings switch turns it off.
     expect(OWNER_CALL_STOP_PROMPT).toBe("To stop these calls, press 9.");
-    expect(OWNER_CALL_CONSENT_SETTINGS_DETAIL).toContain("Press 9 on that call");
+    expect(OWNER_CALL_CONSENT_SETTINGS_DETAIL).toBe("Otto calls your mobile with a short automated alert when a caller has an emergency.");
   });
 
   it("leaves the text opt-in byte for byte as reviewed, right before the shorter line", () => {

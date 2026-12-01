@@ -74,7 +74,9 @@ describe("the speech-to-speech prompt: what it says", () => {
     const rules = prompt.indexOf("Rules:");
     const information = prompt.indexOf("Information:");
     expect(steps).toBeGreaterThan(0);
-    expect(steps).toBeLessThan(400);
+    // Dec 1: a short "How you sound" persona for GPT-Live sits between who it is and the steps.
+    expect(steps).toBeLessThan(800);
+    expect(prompt).toContain("How you sound: like a friendly, upbeat person at a small local shop.");
     expect(rules).toBeGreaterThan(steps);
     expect(information).toBeGreaterThan(rules);
     const ruleLines = prompt.slice(rules, information).split("\n").filter((line) => /^\d+\. /.test(line));
@@ -142,7 +144,7 @@ describe("the speech-to-speech prompt: what it says", () => {
 
   it("has none of the rules that failed on the lab calls: no exact lines, no hang-up, no mid-call saves, no \"Got it\" openers", () => {
     expect(prompt).not.toMatch(/say exactly|hangup|hang up|save_intake|triage_call|tool|Got it\.|Open most replies/i);
-    expect(prompt).toContain("never an acknowledgement alone");
+    expect(prompt).toContain("a short, natural reaction, then the next question. Never repeat something you already said.");
     expect(prompt).toContain("A line that starts with OFFICE comes from the shop, not the caller.");
     expect(prompt).toContain("Never say a price, a time or whether an address is covered on your own.");
     // The goodbye is a quoted line, the last step: "say a short goodbye" got "Okay, sounds good." on the Dec 1 lab calls.

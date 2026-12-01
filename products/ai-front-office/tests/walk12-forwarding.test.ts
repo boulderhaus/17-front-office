@@ -175,7 +175,7 @@ describe("walk 12, round 2: forwarding, setup and booking", () => {
 
   it("P16, P17, D14: the forwarding row and notes say what's next, once, in the same words as the menu", () => {
     const sections = source("web/src/pages/settings-sections.tsx");
-    expect(sections).toContain('"Works. See, test or turn it off."');
+    expect(sections).toContain("doneLine(dashboard.line.mode)");
     expect(sections).toContain('"Not on yet. Set it up and test it."');
     expect(sections).toContain("`${newCode}, then test it.`");
     expect(sections).toContain("{newCode}. Until you do, calls still work the old way.");

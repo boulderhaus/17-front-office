@@ -48,9 +48,9 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     // SITE-20 (2026-11-26): Team is $149.99, not $179.99. Only the Team numbers moved.
     ["Team is $149.99 per month and includes 250 answered calls", "Team is $179.99 per month and includes 250 answered calls"],
     ["Team plus $75 per month ($224.99 in total)", "Team plus $75 per month ($254.99 in total)"],
-    // Walk 12 (D9/P11): the add-on is named for what it is (Triple calls, it has a cap), and "fair use" is said plainly.
-    ["the Triple calls add-on included", "the Unlimited calls add-on included"],
-    ["Triple calls add-on Any plan can add Triple calls:", "Unlimited calls add-on Any plan can add Unlimited calls:"],
+    // Walk 12 (D9/P11): the add-on is named for what it is (Busy season boost, it has a cap), and "fair use" is said plainly.
+    ["the Busy season boost add-on included", "the Unlimited calls add-on included"],
+    ["Busy season boost add-on Any plan can add Busy season boost:", "Unlimited calls add-on Any plan can add Unlimited calls:"],
     ["up to 3 times the plan’s included calls in a billing period. Each counted call beyond that is", "up to fair use: 3 times the plan’s included calls in a billing period. Each counted call beyond fair use is"],
   ];
 
@@ -132,7 +132,7 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     }
     // The link other pages already use still lands on its section.
     expect(pages.privacy).toContain('<h2 id="google-calendar">Google Calendar data</h2>');
-    expect(pages.terms).toContain('<h2 id="triple-calls-add-on">Triple calls add-on</h2>');
+    expect(pages.terms).toContain('<h2 id="busy-season-boost-add-on">Busy season boost add-on</h2>');
   });
 
   it("sets a comfortable measure and a calm type scale", () => {

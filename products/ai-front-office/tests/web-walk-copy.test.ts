@@ -8,7 +8,10 @@ describe("owner app words that must match what the screen shows (walk 11-26 re-w
     const dial = readFileSync(new URL("../web/src/lib/dial.ts", import.meta.url), "utf8");
     expect(dial).toContain("On iPhone, turn off Live Voicemail first: ${IPHONE_PHONE_SETTINGS}\\u00a0›\\u00a0Live\\u00a0Voicemail. Set Screen Unknown Callers to Never.");
     const card = source("components/app/forwarding-card.tsx");
-    expect(card).toContain("{iphoneLineFirst && <p className=\"text-sm text-pretty\">{IPHONE_RING_FIRST_LINE}</p>}");
+    // Walk 13: before a ring-first test it is its own step before the code (IPHONE_RING_FIRST_STEP); after a test the
+    // iPhone answered, the result names both settings again.
+    expect(card).toContain("<p className=\"text-sm text-pretty\">{IPHONE_RING_FIRST_STEP}</p>");
+    expect(card).toContain("...(isIphone ? [IPHONE_RING_FIRST_LINE] : [])");
     // One line, never a list of settings steps.
     expect(card).not.toContain("change two settings:");
   });

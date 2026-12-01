@@ -55,6 +55,14 @@ export function forwardingOn(line: LineInput | undefined): boolean {
   return Boolean(line?.confirmedAt) && !line!.business.superseded && ["idle", "passed", "calling"].includes(checkStatus(line!))
 }
 
+/**
+ * The success line once today's choice is tested and working (walk 13: "where is the success icon?"), on the
+ * forwarding card and the Settings row. Callers show it only when the server's own test proved today's choice.
+ */
+export function doneLine(mode: string | undefined): string {
+  return mode === "always" ? "Done. Otto now answers every call." : "Done. Your phone rings first, then Otto answers."
+}
+
 /** "Otto answers every call" or "Ring my phone first": the owner's choice today, in their words. */
 export function choiceName(mode: string | undefined): string {
   return mode === "always" ? "Otto answers every call" : "Ring my phone first"
