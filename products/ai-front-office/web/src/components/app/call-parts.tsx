@@ -122,7 +122,7 @@ export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extr
     // A draft written from the call ("Hi Linda, this is ... Saw you called about ..."): the owner only taps Send.
     // A booked visit: the draft confirms its time instead of asking for one.
     const bookedFor = call.outcome === "booked" && call.fields.requestedStart ? visitWords(call.fields.requestedStart, dashboard?.shop.timezone ?? "America/New_York") : null
-    const draft = smsDraft({ callerName: call.fields.callerName, problem: call.fields.problemDescription, shop: dashboard?.shop.businessName ?? null, bookedFor })
+    const draft = smsDraft({ callerName: call.fields.callerName, problem: call.fields.problemDescription, shop: dashboard?.shop.businessName ?? null, bookedFor, emergency: Boolean(call.emergency?.emergency) })
     const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
     actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...(preview ? { onClick: demo("texts") } : { href: smsHref(call.phone, draft, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac) }), group: "reach" })
   }

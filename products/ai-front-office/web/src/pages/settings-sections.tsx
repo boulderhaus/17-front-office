@@ -917,7 +917,7 @@ export function AlertsSection() {
     }
   }
   // The text switches work once the owner ticked the box; before texting turns on, their picks wait.
-  const switchHint = (on: string) => (!texts.on ? "Tick the box above first." : on)
+  const switchHint = (on: string) => (!texts.on ? "Tap the box above first." : on)
   // Each new call by text (once ticked) and by email: one switch on the server (ownerRealtimeSmsEnabled).
   const eachCall = flag("ownerRealtimeSmsEnabled")
   const urgent = settings.urgentCalls
@@ -932,12 +932,12 @@ export function AlertsSection() {
             <div className="grid gap-0.5">
               <span className="text-[15px] font-medium">Mobile number</span>
               <strong className="tabular text-[17px] font-semibold">{mobile}</strong>
-              <span className="text-sm text-muted-foreground">Emergency calls and texts come here.</span>
+              <span className="text-sm text-muted-foreground">{texts.on ? "Emergency calls and texts come here." : "Emergency calls come here."}</span>
             </div>
             <Button type="button" size="tap" variant="outline" onClick={() => { setEditingMobile(true); requestAnimationFrame(() => document.getElementById("owner-phone")?.focus()) }}>Change</Button>
           </div>
         ) : (
-          <Field label="Mobile number" hint="Emergency calls and texts come here.">
+          <Field label="Mobile number" hint={texts.on ? "Emergency calls and texts come here." : "Emergency calls come here."}>
             <Input id="owner-phone" type="tel" inputMode="tel" autoComplete="tel" className={fieldClass} placeholder="(555) 555-0100" {...bind("ownerPhone")} />
           </Field>
         )}

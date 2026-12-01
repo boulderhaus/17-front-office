@@ -97,7 +97,7 @@ export function setupProven(line: LineInput | undefined): boolean {
 export function lineStatus(data: LineStatusInput): LineStatus {
   const forward = "/app/start?step=forward"
   if (data.preview) return { tone: "on", label: "Answering every call", detail: "Call Otto answers every call to your business number.", to: "/demo" }
-  if (data.viewer.status !== "active") return { tone: "pending", label: "Setting up your line", detail: "We turn it on as soon as it’s approved and let you know.", to: "/app/start" }
+  if (data.viewer.status !== "active") return { tone: "pending", label: "Setting up your line", detail: "Add your card and your line turns on right away.", to: "/app/start" }
   if (data.shop.pausedForBilling) return { tone: "warning", label: "Paused for billing", detail: "Update your card in Plan and billing to turn answering back on.", to: "/app/settings/plan" }
   if (data.shop.paused) return { tone: "paused", label: "Answering paused", detail: "Call Otto isn’t answering. Turn it back on in How calls are answered.", to: "/app/settings/answering" }
   const line = data.line

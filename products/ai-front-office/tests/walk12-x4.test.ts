@@ -45,7 +45,7 @@ describe("walk 12, D9/P11: the add-on is named for what it is (it has a cap)", (
 describe("walk 12, P12: flipping the add-on on a phone shows what changed, right at the switch", () => {
   it("swaps the note under the switch for the new monthly totals", () => {
     const home = renderMarketing(createDemoConfig("demo"), [], { plans: planCatalog(demoEnvironment({})) });
-    expect(home).toContain('<span class="unl">Added to the prices above: Solo $99.99, Team $224.99, Fleet $474.99 a month.</span>');
+    expect(home).toContain('<span class="unl">New totals: Solo $99.99, Team $224.99, Fleet $474.99 a month.</span>');
     // The two lines share one spot, so the box never changes height (the hidden one keeps its space).
     expect(home).toContain(".price-section:has(#unlimited-toggle:checked) .unl-note>span.unl,.price-section:has(#unlimited-toggle:checked) .extras p>span.unl{visibility:visible}");
   });
