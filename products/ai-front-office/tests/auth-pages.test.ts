@@ -44,7 +44,7 @@ describe("signup consent wording", () => {
     }
     // The account screen has no consent boxes at all.
     expect(renderOwnerSignup()).not.toContain("ownerSmsConsent");
-    expect(OWNER_CALL_CONSENT_SIGNUP_VERSION).toBe("owner-urgent-calls-signup-2026-11-26");
+    expect(OWNER_CALL_CONSENT_SIGNUP_VERSION).toBe("owner-urgent-calls-signup-2026-11-30");
   });
 });
 

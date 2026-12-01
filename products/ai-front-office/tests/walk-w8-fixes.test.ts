@@ -407,8 +407,9 @@ describe("11. team: cancel an invite, and people show by name or email", () => {
 describe("14. the link to emergency calls shows only where the switch can", () => {
   it("is tied to the same flag as the switch in Alerts, which the server sets from its calling config", () => {
     const settings = web("pages/settings-sections.tsx");
-    const link = settings.slice(settings.indexOf("{settings.urgentCalls?.available && (\n        <Link"), settings.indexOf("function RingFirstField("));
-    expect(link).toContain("Turn on emergency calls in Alerts.");
+    // Walk 12: the switch itself moved next to the emergency choices; Alerts keeps a pointer. Both only where the
+    // server can place the call.
+    expect(settings).toContain("{settings.urgentCalls?.available && <EmergencyCallSwitch />}");
     expect(settings).toContain("{urgent?.available && (");
     // The config path: every one of these must be set, and never in demo mode.
     const live = { DEMO_MODE: false, TELNYX_API_KEY: "k", TELNYX_PUBLIC_KEY: "p", TELNYX_CHECK_CONNECTION_ID: "c", TELNYX_FROM_NUMBER: "+15555550100" };

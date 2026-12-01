@@ -1,18 +1,21 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { callFlow, joinQuestions, savedQuestions, STEP_ROWS, TRANSFER_ROW, withQuestion } from "../web/src/lib/call-steps.js";
+import { ANYTIME_STEPS, callFlow, joinQuestions, savedQuestions, STEP_ROWS, TRANSFER_ROW, withQuestion } from "../web/src/lib/call-steps.js";
 
 const source = (file: string): string => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
 
 describe("What Otto does on a call, as a call flow (walk 11-30)", () => {
   it("lists every step in call order, from pickup to your alert, with the same switches as before", () => {
     const flow = callFlow(false);
+    // Walk 12: in the order a call goes (the server's call plan); ending a sales call can happen any time, so it sits
+    // under the flow instead of at step 2.
     expect(flow.map((node) => (node.kind === "switch" ? node.row.label : node.label))).toEqual([
-      "A call comes in", "Greeting", "End sales calls", "Safety check", "Name, number and problem", "Ask for the address",
+      "A call comes in", "Greeting", "Safety check", "Name, number and problem", "Ask for the address",
       "Check your service area", "Your questions", "Offer appointment times", "Give your prices", "Answer common questions", "Wrap-up and your alert",
     ]);
-    // Every switch on the card is in the flow, once; live transfer only where it is turned on, just before the wrap-up.
-    expect(flow.filter((node) => node.kind === "switch").map((node) => node.key).sort()).toEqual(STEP_ROWS.map((row) => row.field).sort());
+    expect(ANYTIME_STEPS.map((row) => row.label)).toEqual(["End sales calls"]);
+    // Every switch on the card is in the flow or under it, once; live transfer only where it is turned on, just before the wrap-up.
+    expect([...flow.filter((node) => node.kind === "switch").map((node) => node.key), ...ANYTIME_STEPS.map((row) => row.field)].sort()).toEqual(STEP_ROWS.map((row) => row.field).sort());
     const withTransfer = callFlow(true);
     expect(withTransfer.at(-2)).toMatchObject({ kind: "switch", key: TRANSFER_ROW.field });
     expect(flow.filter((node) => node.kind === "locked").map((node) => node.key)).toEqual(["safety", "caller"]);
@@ -40,7 +43,9 @@ describe("Your questions save one at a time (walk 11-30: \"I expected it to save
     // Prices and answers: the same saved rows, a Save on each, an example when empty, and the page has no Save button.
     const pairs = sections.slice(sections.indexOf("function SavedPairs("), sections.indexOf("export function AnswersSection()"));
     expect(pairs).toContain("saveField(name");
-    expect(pairs).toContain("Start from this example");
+    // Walk 12: the sample is marked as one, and its button fills it in to change ("Fill in an example").
+    expect(pairs).toContain("Fill in an example");
+    expect(pairs).not.toContain("Start from this example");
     expect(source("pages/settings.tsx")).toContain('{ ...settingsPage("answers"), form: false,');
   });
 });
