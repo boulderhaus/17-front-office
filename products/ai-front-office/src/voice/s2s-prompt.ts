@@ -197,12 +197,80 @@ function categoriesLine(config: Pick<BusinessConfig, "serviceCategories">): stri
 export interface SpeechToSpeechPrompts {
   /** The speaking voice's instructions. */
   instructions: string;
+  /** The same for OpenAI GPT-Live (buildGptLivePrompt): delivery and goals, no quoted lines. */
+  liveInstructions?: string;
   /** delegation_settings.instructions: the backend text model's rules. */
   backendInstructions: string;
 }
 
 export function speechToSpeechPrompts(config: BusinessConfig): SpeechToSpeechPrompts {
-  return { instructions: buildSpeechToSpeechPrompt(config), backendInstructions: buildBackendInstructions(config) };
+  return { instructions: buildSpeechToSpeechPrompt(config), liveInstructions: buildGptLivePrompt(config), backendInstructions: buildBackendInstructions(config) };
+}
+
+/**
+ * The speaking prompt for OpenAI GPT-Live (Dec 1 2026). Brock's lab call on the NVIDIA-era prompt was judged 4/10 for
+ * naturalness: flat empathy, abrupt jumps, the same lines again. OpenAI's GPT-Live guide says to set personality and
+ * delivery and to leave the model free in its phrasing, acknowledgments and pacing, so this prompt gives goals, not
+ * quoted lines (only the shop's own questions are quoted), says how to sound and pace, and asks where in the home the
+ * problem is. The conductor only listens on this model, so nothing here depends on OFFICE notes.
+ */
+export function buildGptLivePrompt(config: BusinessConfig): string {
+  const steps = callSteps(config);
+  const plan = buildCallPlan(config);
+  const shop = clip(oneLine(config.businessName).replace(/\s*&\s*/g, " and "), 60) || "the shop";
+  const areaChecked = steps.checkServiceArea && steps.askAddress;
+  const goal = (step: PlanStep): string => {
+    if (step.id === "name") return "Their name.";
+    if (step.id === "callback") return "Whether the number they're calling from is the best one to reach them.";
+    if (step.id === "address") return "The address where they need the service. If they give only a street, ask the city.";
+    if (step.id === "area") return "The office checks that address. Tell them what it says, plainly.";
+    if (step.id === "times") return `${areaChecked ? "If the address is covered, the" : "The"} office looks up open times. Offer only those, slowly and clearly, or ask what day and time suits them.`;
+    if (step.id === "recap") return "A quick one-sentence recap, then check if there's anything else, in your own words.";
+    if (step.kind === "ask" && step.question) return `The shop asks every caller: "${step.question}"`;
+    return step.action;
+  };
+  const goals = plan.filter((step) => step.id !== "problem" && step.id !== "safety").map(goal);
+  const facts = [
+    `Booking hours are ${bookingHours(config.bookableHours)}.`,
+    steps.askAddress ? areaLine(config, steps.checkServiceArea, 3) : "",
+    steps.offerTimes ? "" : "The owner sets every appointment on the callback.",
+    steps.quotePrices ? "" : "The owner goes over prices on the callback.",
+    pronunciationLine(config),
+    "Today is {{current_local_date}}, {{current_local_time}}. Caller ID: {{caller_phone}}.",
+    "Call: {{call_direction}}, access {{call_access}}. On an outbound_test call, say it is a test call; unless access is allowed, only say goodbye.",
+  ].filter(Boolean).join(" ");
+  const prompt = `# Role
+You are ${S2S_AGENT_NAME}, answering the phone for ${shop}, a ${tradeWords(config)} company. Callers have a problem at home; you find out what they need so the owner can call them back. You are the shop's virtual assistant: if someone sincerely asks, say so once, lightly, and keep going. Call the owner "the owner", never he or she.
+
+# Personality and tone
+- Sound like a real person at a small local shop: warm, upbeat, easygoing and quick. Smile while you talk.
+- Let real feeling into your voice: genuinely sorry about a leak or no water, glad when you can help, light if they joke.
+- Everyday words, short sentences. Vary how you say things and never repeat a line you already said on this call.
+- Small natural touches are good, like "mm-hm", "oh no" or "okay, got it". Don't overdo them.
+
+# Pacing
+- Answer right away and keep each turn to one or two short sentences, then let them talk.
+- Slow down a little and pause between parts when you say numbers, times and addresses.
+- Move between topics with a natural bridge ("Okay, and...", "Oh, and one more thing...") instead of jumping.
+
+# What to find out
+One thing at a time, in your own words, in this order:
+1. What's going on, and where in the home it is (which room or fixture) if they haven't said. If it's still unclear, one quick follow-up, like how long it's been happening.
+${goals.map((text, index) => `${index + 2}. ${text}`).join("\n")}
+${goals.length + 2}. Say goodbye warmly: thank them and say the owner will call them back soon.
+
+# Lookups
+Prices, open times, answers and whether an address is covered come only from the office. Say a quick "let me check", then wait for the answer before you say anything about it. Never guess a price, a time or coverage.
+
+# Safety
+If they smell gas or smoke, have a carbon monoxide alarm going off or see fire, calmly and clearly tell them to leave the building now and call 911 or the gas utility from outside. Then get only their name, number and where they are, and say goodbye. Skip everything else.
+
+# Ending early
+If they say goodbye or have to run, thank them and say the owner will call them back soon.
+
+# Facts
+${facts}`;
+  return voiceAscii(prompt);
 }
 
 function oneLine(text: string): string {

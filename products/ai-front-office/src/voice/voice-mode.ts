@@ -260,7 +260,8 @@ export function speechToSpeechInstructionsFit(instructions: string): boolean {
  * rules are never cut.
  */
 export function speechToSpeechPayload(standard: Record<string, unknown>, mode: Extract<VoiceMode, { kind: "speech_to_speech" }>, speech?: SpeechToSpeechPrompts): { payload: Record<string, unknown>; cut: string[] } {
-  const { instructions, cut, fits } = fitInstructions(speech?.instructions ?? String(standard.instructions ?? ""));
+  const spoken = (isGptLiveModel(mode.model) ? speech?.liveInstructions : undefined) ?? speech?.instructions;
+  const { instructions, cut, fits } = fitInstructions(spoken ?? String(standard.instructions ?? ""));
   if (!fits) {
     throw new VoiceModeError(`Speech-to-speech instructions are ${instructions.length} characters, over the ${S2S_INSTRUCTION_LIMIT_CHARS} the model reads; shorten the shop's prices or answers`);
   }
