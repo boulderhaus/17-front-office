@@ -2251,7 +2251,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ]);
       const now = dependencies.clock.now();
       // A call the owner marked Booked reads Booked, at the time they picked, as it does in the app.
-      const body = callsCsv(withOwnerBookings(callsInRange(calls, range, now, config.timezone), tasks), config.timezone, now);
+      const body = callsCsv(withOwnerBookings(callsInRange(calls, range, now, config.timezone), tasks), config.timezone, now, tasks);
       response.writeHead(200, {
         "content-type": "text/csv; charset=utf-8",
         "content-disposition": `attachment; filename="${callsCsvFileName(now, range, config.timezone)}"`,
@@ -2290,16 +2290,17 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dependencies.store.listNotifications(call.id),
         dependencies.store.listToolEvents(call.id),
       ]);
-      const recordingState = await callRecordingState(call, await dependencies.store.getConfig(account.tenantId));
+      const config = await dependencies.store.getConfig(account.tenantId);
+      const recordingState = await callRecordingState(call, config);
       const detail: ApiCallDetail = {
-        call: apiCall(call),
+        call: apiCall(call, config),
         recordingUrl: recordingState === "available" ? `/app/provider/telnyx/recordings/${encodeURIComponent(call.providerCallId)}?stream=1` : null,
         recordingState,
         booking: booking ? { status: booking.status, requestedStart: booking.requestedStart } : null,
         task: task && task.tenantId === account.tenantId ? apiTask(task) : null,
         alerts: notifications.filter((item) => item.channel === "sms" && item.tenantId === account.tenantId).map((item) => ({ priority: item.priority, state: item.state })),
         canDelete: owner,
-        path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(await dependencies.store.getConfig(account.tenantId)) }),
+        path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
       };
       return sendJson(response, 200, detail);
     }
@@ -2310,7 +2311,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!call || call.tenantId !== account.tenantId) throw new HttpError(404, "Call not found");
       response.setHeader("cache-control", "no-store");
       // The call too, so the header, safety note and facts tick along with the path.
-      return sendJson(response, 200, { path: await callPathFor(call), call: apiCall(call) });
+      return sendJson(response, 200, { path: await callPathFor(call), call: apiCall(call, await dependencies.store.getConfig(account.tenantId)) });
     }
     throw new HttpError(404, "Not found");
   }
@@ -2521,17 +2522,21 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   async function ownerTaskActionLocked(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", minutes: number | undefined, choice: TaskChoice): Promise<CallbackTask> {
-    const task = await dependencies.store.getCallbackTaskForCall(callId);
-    if (!task || task.tenantId !== account.tenantId) throw new HttpError(404, "Task not found");
+    const found = await dependencies.store.getCallbackTaskForCall(callId);
     const now = dependencies.clock.now();
+    if (!found) return ottoBookingAction(account, callId, action, choice, now);
+    const task = found;
+    if (task.tenantId !== account.tenantId) throw new HttpError(404, "Task not found");
     let next: CallbackTask;
     if (action === "complete") {
       // A second Done for the same call (a double-click, a second tab) changes nothing: the first completion stands.
-      // The one change allowed: "Change time" on a job the owner marked Booked sets a new visit time (or none).
-      const newTime = task.status === "completed" && task.ownerOutcome === "booked" && choice.outcome === "booked" && (choice.bookedFor ?? null) !== (task.bookedFor ?? null);
+      // The one change allowed: "Change time" on a booked job (one the owner marked Booked, or a visit Otto booked
+      // that closed its follow-up) sets a new visit time (or none).
+      const bookedJob = task.ownerOutcome === "booked" || task.completionSource === "verified_booking";
+      const newTime = task.status === "completed" && bookedJob && choice.outcome === "booked" && (task.ownerOutcome !== "booked" || (choice.bookedFor ?? null) !== (task.bookedFor ?? null));
       if (task.status === "completed" && !newTime) return task;
       if (newTime) {
-        next = { ...task, bookedFor: choice.bookedFor ?? null, updatedAt: now.toISOString() };
+        next = { ...task, ownerOutcome: "booked", bookedFor: choice.bookedFor ?? null, updatedAt: now.toISOString() };
         await dependencies.store.saveCallbackTask(next);
         return next;
       }
@@ -2550,6 +2555,29 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     await dependencies.store.saveCallbackTask(next);
     return next;
+  }
+
+  /**
+   * A visit Otto booked itself has no follow-up (walk 12: the call page offered only "Delete this call record"). Its
+   * Change time and Reopen make one: Change time a closed booked job at the new time (Otto's booking still closed it),
+   * Reopen an open call back, due now. Anything else on a call with no follow-up is not found, as before.
+   */
+  async function ottoBookingAction(account: OwnerAccount, callId: string, action: "complete" | "reopen" | "snooze", choice: TaskChoice, now: Date): Promise<CallbackTask> {
+    const call = await dependencies.store.getCall(callId);
+    const changeTime = action === "complete" && choice.outcome === "booked";
+    if (!call || call.tenantId !== account.tenantId || call.outcome !== "booked" || (!changeTime && action !== "reopen")) throw new HttpError(404, "Task not found");
+    const config = await dependencies.store.getConfig(account.tenantId);
+    const at = now.toISOString();
+    const task: CallbackTask = {
+      id: randomUUID(), tenantId: call.tenantId, callId: call.id, ownerRef: config.ownerNotificationRefs[0] ?? "shop-owner",
+      reason: "Call back about their visit", priority: "normal",
+      ...(changeTime
+        ? { status: "completed" as const, dueAt: at, completedAt: at, completionSource: "verified_booking" as const, ownerOutcome: "booked" as const, bookedFor: choice.bookedFor ?? null }
+        : { status: "open" as const, dueAt: at, completedAt: null, completionSource: null, ownerOutcome: null, bookedFor: null }),
+      createdAt: at, updatedAt: at,
+    };
+    await dependencies.store.saveCallbackTask(task);
+    return task;
   }
 
   async function handleOwner(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {

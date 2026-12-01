@@ -79,10 +79,9 @@ describe("B3. the menu opens on the first tap after Back and Forward", () => {
 
 describe("B4. Done and Later on the call page say what they do", () => {
   it("offers Later as reminders with the time each brings the call back", () => {
-    expect(laterChoices(NOW, TZ).map((choice) => [choice.label, choice.minutes, plain(choice.at)])).toEqual([
-      ["Remind me in 1 hour", 60, "10:33 PM"],
-      ["Remind me in 4 hours", 240, "Tue 1:33 AM"],
-      ["Remind me tomorrow", 1440, "Tue 9:33 PM"],
+    // Walk 12 round 2 (P7, D17): at 9:33 PM nothing lands in the night; "tomorrow" is the shop's opening time.
+    expect(laterChoices(NOW, TZ).map((choice) => [choice.label, choice.minutes, choice.until, plain(choice.at)])).toEqual([
+      ["Remind me tomorrow", undefined, "2026-12-01T13:00:00.000Z", "Tue 8:00 AM"],
     ]);
   });
   it("says it moves to Waiting and comes back, and texts only when texts reach the owner", () => {
@@ -98,7 +97,8 @@ describe("B4. Done and Later on the call page say what they do", () => {
   });
   it("puts the call's details first, then Done and Later, with no 'After the call' label", () => {
     const call = web("pages/call.tsx");
-    const order = ["<ActionBar call={call} reachNote", "<Facts rows={facts} />", "<Recording url=", "<Transcript call={call} />", "<StatusBar actions={tiles(", "Alerts we sent you"].map((marker) => call.indexOf(marker));
+    // Walk 12 round 2 (D4, P10): Done and Later right after the details, before Otto's path, the recording and the transcript.
+    const order = ["<ActionBar call={call} reachNote", "<Facts rows={facts} />", "<StatusBar actions={tiles(", "<CallPathCard", "<Recording url=", "<Transcript call={call} />", "Alerts we sent you"].map((marker) => call.indexOf(marker));
     expect(order.every((at) => at > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(web("components/app/call-parts.tsx")).not.toContain("After the call<");
@@ -119,13 +119,16 @@ describe("B5. a call without a playable recording says so plainly", () => {
 describe("B6. Calls never says 'all caught up' while a call is waiting", () => {
   it("names what's waiting and when it comes back", () => {
     expect(quietWords([], NOW, TZ).title).toBe("You’re all caught up.");
-    expect(plain(quietWords(["2026-12-01T03:18:00.000Z"], NOW, TZ).text)).toBe("1 call is waiting. It comes back here at 10:18 PM.");
+    expect(plain(quietWords(["2026-12-01T03:18:00.000Z"], NOW, TZ).text)).toBe("1 call is waiting. It comes back here in 45 min.");
+    expect(plain(quietWords(["2026-12-01T04:18:00.000Z"], NOW, TZ).text)).toBe("1 call is waiting. It comes back here at 11:18 PM.");
     const two = quietWords(["2026-12-01T14:00:00.000Z", "2026-12-01T03:18:00.000Z"], NOW, TZ);
     expect(two.title).toBe("Nothing needs a reply right now.");
-    expect(plain(two.text)).toBe("2 calls are waiting. The next comes back here at 10:18 PM.");
+    expect(plain(two.text)).toBe("2 calls are waiting. The next comes back here in 45 min.");
   });
   it("says when a waiting call is back in the fewest words", () => {
-    expect(plain(backWhen("2026-12-01T03:18:00.000Z", NOW, TZ))).toBe("at 10:18 PM");
+    // Under an hour away: minutes (walk 12 round 2, D17: "Back tomorrow at 12:08 AM" read as a day away).
+    expect(plain(backWhen("2026-12-01T03:18:00.000Z", NOW, TZ))).toBe("in 45 min");
+    expect(plain(backWhen("2026-12-01T04:18:00.000Z", NOW, TZ))).toBe("at 11:18 PM");
     expect(plain(backWhen("2026-12-01T14:00:00.000Z", NOW, TZ))).toBe("tomorrow at 9:00 AM");
     expect(plain(backWhen("2026-12-03T14:00:00.000Z", NOW, TZ))).toBe("Thu at 9:00 AM");
     expect(plain(backWhen("2026-12-10T14:00:00.000Z", NOW, TZ))).toBe("Dec 10 at 9:00 AM");
@@ -175,7 +178,7 @@ describe("B7. the Jobs board says when, on every card", () => {
   it("says when a waiting call comes back, and what each Done date is", () => {
     const calls = [c("w"), c("v", "booked", "2026-11-30T21:00:00.000Z"), c("h")];
     const columns = jobColumns({ callsById: new Map(calls.map((one) => [one.id, one])), actionable: [], snoozed: [t("w")], handled: [t("h", undefined, "handled")], nowMs: NOW, date: () => "Nov 30", back: (value) => backLabel(value, NOW, TZ) });
-    expect(plain(columns[1]!.cards[0]!.when)).toBe("Back at 10:18 PM");
+    expect(plain(columns[1]!.cards[0]!.when)).toBe("Back in 45 min");
     // Without the words for it: still "Back" first, never a bare date.
     const bare = jobColumns({ callsById: new Map([["w", c("w")]]), actionable: [], snoozed: [t("w")], handled: [], nowMs: NOW, date: () => "Dec 1" });
     expect(bare[1]!.cards[0]!.when).toBe("Back Dec 1");

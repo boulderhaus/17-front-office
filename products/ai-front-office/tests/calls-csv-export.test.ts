@@ -29,7 +29,7 @@ describe("the calls spreadsheet after a real shop call", () => {
     expect(name).toBe('attachment; filename="call-otto-calls-2026-11-23.csv"');
     expect(name).not.toContain("front-office");
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain('"Dana Miller","(555) 555-0110","100 Main Street, Sarasota FL","AC stopped cooling this morning","Needs your OK"');
+    expect(lines[1]).toContain('"Dana Miller","(555) 555-0110","100 Main Street, Sarasota FL","AC stopped cooling this morning","Took a message"');
   });
 
   it("never exports a call that hung up as still on the call", async () => {

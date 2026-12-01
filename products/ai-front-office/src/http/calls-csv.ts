@@ -1,6 +1,6 @@
 import { CALL_PATH_LIVE_WINDOW_MS, reachableNumber } from "../domain/call-path.js";
 import { zonedTimeToUtc } from "../domain/founder-booking.js";
-import type { CallRecord } from "../domain/models.js";
+import type { CallbackTask, CallRecord, OwnerOutcome } from "../domain/models.js";
 import { callLength } from "../domain/owner-email.js";
 
 /**
@@ -46,14 +46,21 @@ export function callsCsvFileName(now: Date, range: CallsCsvRange = "all", timeZo
   return `call-otto-calls-${RANGE_WORDS[range] ? `${RANGE_WORDS[range]}-` : ""}${day}.csv`;
 }
 
+/** What Otto got on the call, never a to-do (the same words as the call page: web/src/lib/format.ts outcomeWords). */
 const OUTCOME_WORDS: Record<string, string> = {
   in_progress: "On the call",
   booked: "Booked",
-  pending_confirmation: "Needs your OK",
-  handoff_queued: "Call back",
+  pending_confirmation: "Took a message",
+  handoff_queued: "Took a message",
   ignored_spam: "Spam",
-  failed: "Failed",
+  failed: "Call dropped",
 };
+
+/** What the owner marked a call they closed (web/src/lib/outcome.ts OUTCOME_LABEL); a plain Done is "Done". */
+const OWNER_WORDS: Record<OwnerOutcome, string> = { booked: "Booked", callback_later: "Waiting", handled: "Handled", declined: "Not a fit", spam: "Spam" };
+
+/** The follow-up the Outcome column reads, when there is one. */
+export type CsvTask = Pick<CallbackTask, "callId" | "status" | "dueAt" | "completionSource" | "ownerOutcome">;
 
 /**
  * One cell, quoted for CSV. A value a spreadsheet would run as a formula (=, +, -, @, tab, return)
@@ -75,9 +82,15 @@ function phone(value: string | null): string | null {
  * A call still marked in progress after it hung up (its record not back yet) or long past any real call's
  * length is not "On the call" in a spreadsheet read later.
  */
-function outcome(call: CallRecord, now: Date | undefined): string {
+function outcome(call: CallRecord, now: Date | undefined, task: CsvTask | undefined): string {
+  // Walk 12: one status, the same as the app. A call the owner closed reads what they marked, never Otto's
+  // "Needs your OK" beside it; one put off with Later reads Waiting.
+  if (task?.status === "completed" && task.completionSource !== "verified_booking") return task.ownerOutcome ? OWNER_WORDS[task.ownerOutcome] : "Done";
+  if (task?.status === "snoozed" && (!now || Date.parse(task.dueAt) > now.getTime())) return "Waiting";
   if (call.outcome === "in_progress" && (call.endedAt !== null || (now && now.getTime() - Date.parse(call.startedAt) >= CALL_PATH_LIVE_WINDOW_MS))) return "Call ended";
-  return OUTCOME_WORDS[call.outcome] ?? call.outcome;
+  // "Needs your OK" only while a time the caller asked for waits on the owner.
+  if (call.outcome === "pending_confirmation" && call.fields.requestedStart && (task?.status === "open" || task?.status === "snoozed")) return "Needs your OK";
+  return OUTCOME_WORDS[call.outcome] ?? "Took a message";
 }
 
 /** The column for the callers' answers to the shop's own questions (Settings > "Ask every caller"). */
@@ -97,9 +110,11 @@ function answers(call: CallRecord): string | null {
  * The shop's calls as a spreadsheet: date and time, caller name, callback number, address, problem, outcome, the
  * booked time (a booked call only) and how long the call was. Times in the shop's time zone. Newest first. One more
  * column, the answers to the shop's own questions, only when a call in the export has any (a shop that never asked
- * one gets no empty column). Pass the calls with the owner's own bookings applied (withOwnerBookings).
+ * one gets no empty column). Pass the calls with the owner's own bookings applied (withOwnerBookings), and their
+ * follow-ups (`tasks`), so the Outcome column says what the owner marked.
  */
-export function callsCsv(calls: CallRecord[], timeZone: string, now?: Date): string {
+export function callsCsv(calls: CallRecord[], timeZone: string, now?: Date, tasks: CsvTask[] = []): string {
+  const taskFor = new Map(tasks.map((task) => [task.callId, task]));
   const date = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", minute: "2-digit" });
   const when = (iso: string | null): string | null => (iso && !Number.isNaN(Date.parse(iso)) ? date.format(new Date(iso)) : null);
   const withAnswers = calls.some((call) => (call.fields.extraAnswers ?? []).length > 0);
@@ -111,7 +126,7 @@ export function callsCsv(calls: CallRecord[], timeZone: string, now?: Date): str
       phone(reachableNumber(call)),
       call.fields.address?.trim() || null,
       call.fields.problemDescription.trim() || null,
-      outcome(call, now),
+      outcome(call, now, taskFor.get(call.id)),
       call.outcome === "booked" ? when(call.fields.requestedStart) : null,
       callLength(call.durationSeconds),
       ...(withAnswers ? [answers(call)] : []),

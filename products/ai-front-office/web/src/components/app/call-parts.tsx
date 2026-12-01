@@ -27,12 +27,16 @@ export function CallHeader({ call, tone, label, page = false }: { call: ApiCall;
   )
 }
 
+/**
+ * What Otto told the caller to do in an emergency, said as that (walk 12: on its own it read as an order to the owner
+ * to leave the house). The same words as the owner's email.
+ */
 export function SafetyNote({ call }: { call: ApiCall }) {
   if (!call.emergency?.immediateInstruction) return null
   return (
-    <p className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2.5 text-[15px] font-semibold text-red-800 ring-1 ring-red-200 ring-inset">
+    <p className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2.5 text-[15px] text-red-800 ring-1 ring-red-200 ring-inset">
       <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-      {call.emergency.immediateInstruction}
+      <span>Otto told the caller: <strong className="font-semibold">{call.emergency.immediateInstruction}</strong></span>
     </p>
   )
 }
@@ -62,10 +66,10 @@ export function ConfirmNote({ call, when }: { call: ApiCall; when: string }) {
   )
 }
 
-/** "Call Linda": who you're about to call, not a generic "Call back". */
+/** "Call Linda": who you're about to call. No name: a plain "Call" (walk 12: "Call back" beside a "Call back" badge read as a status). */
 export function callLabel(call: ApiCall): string {
   const first = call.fields.callerName?.trim().split(/\s+/)[0]
-  return first && first.length <= 10 ? `Call ${first}` : "Call back"
+  return first && first.length <= 10 ? `Call ${first}` : "Call"
 }
 
 /**
@@ -230,10 +234,14 @@ export function ExtraAnswers({ call }: { call: ApiCall }) {
   )
 }
 
-/** The Address row: left out for a shop that takes no address, unless this call has one anyway. */
+/**
+ * The Address row: left out for a shop that takes no address, unless this call has one anyway. "Not given" when the
+ * caller gave none (walk 12: "Not confirmed" read as given but unchecked); "(outside your area)" when Otto found it so.
+ */
 export function addressFact(call: ApiCall, asksAddress: boolean | undefined): Array<[string, string]> {
   const address = call.fields.address?.trim()
-  return address || asksAddress !== false ? [["Address", address || "Not confirmed"]] : []
+  if (!address) return asksAddress !== false ? [["Address", "Not given"]] : []
+  return [["Address", call.outsideArea ? `${address} (outside your area)` : address]]
 }
 
 export function phoneFact(call: ApiCall): [string, string] {

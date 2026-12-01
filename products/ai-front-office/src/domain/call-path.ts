@@ -187,8 +187,11 @@ export function buildCallPath(input: {
   const lastTimes = last(availability);
   const offered = lastTimes ? Number(meta(lastTimes, "count") ?? 0) : 0;
   const book = first((event) => event.tool === "calendar.book");
+  // Skipped on purpose, said why (walk 12: a bare "7 Open times" read as a step Otto missed).
+  // The booking step below already says "You're calling them back".
+  const skipWhy = emergency ? "Skipped for the emergency" : call.fields.humanRequested ? "Skipped, they asked for you" : null;
   found.push(firstTimes ? { state: "done", at: firstTimes.completedAt, note: offered > 0 ? `Offered ${offered} time${offered === 1 ? "" : "s"}` : "No open times" }
-    : handedOff && !booking ? { state: "skipped", at: null, note: null } : null);
+    : handedOff && !booking ? { state: "skipped", at: null, note: skipWhy } : null);
   const bookedAt = book?.completedAt ?? booking?.createdAt ?? null;
   found.push(booking?.status === "confirmed" ? { state: "done", at: booking.writeVerifiedAt ?? bookedAt, note: "Booked on your calendar" }
     : booking?.status === "pending" ? (taskHandled ? { state: "done", at: bookedAt, note: "You handled it" } : { state: "waiting", at: bookedAt, note: "Waiting on your OK" })
@@ -265,7 +268,8 @@ function summaryWords(status: AlertStatus): string {
   if (status === "sent") return "summary sent";
   if (status === "sending") return "summary sending";
   if (status === "failed") return "summary didn't go through";
-  return "summary is here";
+  // Nothing went out (walk 12: "summary is here" read as internal wording).
+  return "no text sent";
 }
 
 function recapLead(call: CallRecord, booking: BookingRecord | null, taskHandled: boolean): string {
@@ -273,7 +277,8 @@ function recapLead(call: CallRecord, booking: BookingRecord | null, taskHandled:
   if (booking?.status === "pending") return taskHandled ? "Handled" : "Waiting on your OK";
   if (booking?.status === "unknown" || booking?.status === "conflict" || booking?.status === "checking") return "Check the booking";
   if (call.outcome === "handoff_queued") return taskHandled ? "Handled" : "Call them back";
-  if (call.outcome === "pending_confirmation") return taskHandled ? "Handled" : "Needs your OK";
+  // "Needs your OK" only while a time the caller asked for waits on the owner; otherwise a call back (walk 12).
+  if (call.outcome === "pending_confirmation") return taskHandled ? "Handled" : call.fields.requestedStart ? "Needs your OK" : "Call them back";
   if (call.outcome === "failed") return "Call dropped";
   return "Done";
 }

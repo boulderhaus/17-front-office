@@ -130,7 +130,7 @@ describe("Owner JSON API and React app serving", () => {
     expect(response.headers.get("content-disposition")).toMatch(/^attachment; filename="call-otto-calls-2026-01-15\.csv"$/);
     const lines = (await response.text()).replace(/^﻿/, "").trimEnd().split("\r\n");
     expect(lines[0]).toBe('"Date","Caller name","Callback number","Address","Problem","Outcome","Booked time","Duration"');
-    expect(lines[1]).toBe('"01/15/2026, 2:30 AM","Synthetic Caller","(212) 555-0177","100 Main St, Albany, NY 12207","No heat overnight","Call back","","4 min"');
+    expect(lines[1]).toBe('"01/15/2026, 2:30 AM","Synthetic Caller","(212) 555-0177","100 Main St, Albany, NY 12207","No heat overnight","Took a message","","4 min"');
     expect(lines[2]).toContain('"\'=HYPERLINK(""x"")"');
     expect(lines[2]).toContain('"Says ""no air"""');
     expect(lines[2]).toMatch(/"Booked","[^"]*","[^"]*"$/);
