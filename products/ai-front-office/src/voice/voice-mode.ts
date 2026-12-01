@@ -73,6 +73,16 @@ export interface SpeechToSpeechSettings {
    * voice on the shop's step plan (application/call-conductor.ts). Unset: no stream (local runs, tests).
    */
   eventStreamUrl?: string | undefined;
+  /**
+   * The Telnyx integration secret holding the provider key for a speech-to-speech model billed on our own key
+   * (OpenAI GPT-Live, model "openai/..."): llm_api_key_ref on the assistant.
+   */
+  llmKeyRef?: string | undefined;
+}
+
+/** OpenAI GPT-Live on Telnyx (Dec 1 2026): full duplex, needs our OpenAI key by reference, and takes no OFFICE notes. */
+export function isGptLiveModel(model: string | null | undefined): boolean {
+  return typeof model === "string" && model.startsWith("openai/");
 }
 
 /**
@@ -83,16 +93,17 @@ export type VoiceFallback = "s2s_model_not_set" | "s2s_voice_not_set" | "no_back
 
 export type VoiceMode =
   | { kind: "standard"; fallback?: VoiceFallback }
-  | { kind: "speech_to_speech"; model: string; voice: string; backendModel: string; eventStreamUrl?: string | undefined };
+  | { kind: "speech_to_speech"; model: string; voice: string; backendModel: string; eventStreamUrl?: string | undefined; llmKeyRef?: string | undefined };
 
 export class VoiceModeError extends Error {}
 
-export function speechToSpeechSettings(env: Pick<Environment, "TELNYX_S2S_TENANT_IDS" | "TELNYX_S2S_MODEL" | "TELNYX_S2S_VOICE" | "TELNYX_S2S_BACKEND_MODEL"> & Partial<Pick<Environment, "TELNYX_VOICE_MODE" | "TELNYX_STANDARD_TENANT_IDS" | "DEFAULT_TENANT_ID" | "PUBLIC_BASE_URL" | "TOOL_TOKEN">>): SpeechToSpeechSettings {
+export function speechToSpeechSettings(env: Pick<Environment, "TELNYX_S2S_TENANT_IDS" | "TELNYX_S2S_MODEL" | "TELNYX_S2S_VOICE" | "TELNYX_S2S_BACKEND_MODEL"> & Partial<Pick<Environment, "TELNYX_VOICE_MODE" | "TELNYX_STANDARD_TENANT_IDS" | "DEFAULT_TENANT_ID" | "PUBLIC_BASE_URL" | "TOOL_TOKEN" | "TELNYX_S2S_LLM_KEY_REF">>): SpeechToSpeechSettings {
   const eventStreamUrl = env.PUBLIC_BASE_URL && env.TOOL_TOKEN ? conversationEventsUrl(env.PUBLIC_BASE_URL, env.TOOL_TOKEN) : null;
   return {
     tenantIds: env.TELNYX_S2S_TENANT_IDS ?? [], model: env.TELNYX_S2S_MODEL, voice: env.TELNYX_S2S_VOICE, backendModel: env.TELNYX_S2S_BACKEND_MODEL,
     defaultMode: env.TELNYX_VOICE_MODE ?? "standard", standardTenantIds: env.TELNYX_STANDARD_TENANT_IDS ?? [], demoTenantId: env.DEFAULT_TENANT_ID,
     ...(eventStreamUrl ? { eventStreamUrl } : {}),
+    ...(env.TELNYX_S2S_LLM_KEY_REF ? { llmKeyRef: env.TELNYX_S2S_LLM_KEY_REF } : {}),
   };
 }
 
@@ -148,7 +159,8 @@ export function resolveVoiceMode(settings: SpeechToSpeechSettings | undefined, t
   const backendModel = settings.backendModel ?? currentTextModel(existing);
   if (!backendModel) return cannot("no_backend_model", "No backend text model: set TELNYX_S2S_BACKEND_MODEL or read the shop's assistant first");
   if (backendModel === settings.model) return cannot("backend_model_is_s2s_model", "The backend text model can't be the speech-to-speech model");
-  return { kind: "speech_to_speech", model: settings.model, voice: settings.voice, backendModel, ...(settings.eventStreamUrl ? { eventStreamUrl: settings.eventStreamUrl } : {}) };
+  if (isGptLiveModel(settings.model) && !settings.llmKeyRef) return cannot("s2s_model_not_set", "TELNYX_S2S_LLM_KEY_REF is not set, so the OpenAI speech-to-speech model has no key");
+  return { kind: "speech_to_speech", model: settings.model, voice: settings.voice, backendModel, ...(settings.eventStreamUrl ? { eventStreamUrl: settings.eventStreamUrl } : {}), ...(isGptLiveModel(settings.model) && settings.llmKeyRef ? { llmKeyRef: settings.llmKeyRef } : {}) };
 }
 
 export interface ShopAssistantPayload {
@@ -265,6 +277,7 @@ export function speechToSpeechPayload(standard: Record<string, unknown>, mode: E
       ...shop,
       instructions,
       model: mode.model,
+      ...(mode.llmKeyRef ? { llm_api_key_ref: mode.llmKeyRef } : {}),
       // The speaking model's own voice; voice_speed is a text-to-speech setting, so it is left out.
       voice_settings: { voice: mode.voice, ...(voiceSettings.tool_call_audio ? { tool_call_audio: voiceSettings.tool_call_audio } : {}) },
       delegation_settings: { enabled: true, mode: "telnyx", model: mode.backendModel, speak_results: true, instructions: speech?.backendInstructions ?? BACKEND_TOOL_REMINDER },
