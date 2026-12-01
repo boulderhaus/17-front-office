@@ -257,7 +257,7 @@ export function founderConfirmationEmail(input: { firstName: string | null; busi
   const call = input.callNumber ? `We'll call you at ${input.callNumber}` : "Reply with the best number to reach you and we'll call you";
   return {
     subject: `You're set: ${input.when}`,
-    text: `${greeting(input.firstName)}\n\nYou're set for ${input.when}. ${call}, and we'll get call forwarding on for ${input.businessName}. It takes about 10 minutes.\n\nNeed a different time? Just reply.\n\n${SIGNATURE}`,
+    text: `${greeting(input.firstName)}\n\nYou're booked for ${input.when}. ${call}, and we'll get call forwarding on for ${input.businessName}. It takes about 10 minutes.\n\nNeed a different time? Just reply.\n\n${SIGNATURE}`,
   };
 }
 
