@@ -199,7 +199,7 @@ async function shop(summarizeCall: CallSummarizer | null, summaryTimeoutMs = 4_0
     fields: { ...fields, ...extra }, transcript, recordingUrl: null, consentState: "disclosed",
   });
   const texts = (callId: string) => [...store.notifications.values()].filter((item) => item.channel === "sms" && item.callId === callId).map((item) => item.body);
-  return { store, tenantId, finish, texts };
+  return { store, tenantId, service, finish, texts };
 }
 
 describe("the end of a call writes the summary, or falls back to the saved problem", () => {
@@ -236,6 +236,28 @@ describe("the end of a call writes the summary, or falls back to the saved probl
       expect(call.fields.summary, name).toBeUndefined();
       expect(s.texts(call.id)[0]!.replace(/c\/[0-9A-Za-z]{10}$/, ""), name).toBe(expected);
     }
+  });
+
+  it("skips spam only when the call is really dropped as spam (review: screening off, the call still alerts)", async () => {
+    let asked = 0;
+    const s = await shop(async () => { asked += 1; return "Wants to talk about a supplier quote."; });
+    const spam = await s.finish("spam-1", {}, TRANSCRIPT);
+    expect(spam.fields.summary).toBeDefined();
+    expect(asked).toBe(1);
+    const flagged = await s.service.finalize({
+      webhookEventId: "end:spam-2", tenantId: s.tenantId, providerCallId: "spam-2", fromNumber: "+15555550142", startedAt: "2026-01-15T13:55:00.000Z", endedAt: "2026-01-15T14:00:00.000Z", durationSeconds: 95,
+      fields, transcript: TRANSCRIPT, recordingUrl: null, consentState: "disclosed", isSpam: true,
+    });
+    expect(flagged.billingDisposition).toBe("spam_excluded");
+    expect(asked).toBe(1);
+    await s.store.saveConfig({ ...(await s.store.getConfig(s.tenantId)), callSteps: { screenSalesCalls: false } });
+    const unscreened = await s.service.finalize({
+      webhookEventId: "end:spam-3", tenantId: s.tenantId, providerCallId: "spam-3", fromNumber: "+15555550142", startedAt: "2026-01-15T13:55:00.000Z", endedAt: "2026-01-15T14:00:00.000Z", durationSeconds: 95,
+      fields, transcript: TRANSCRIPT, recordingUrl: null, consentState: "disclosed", isSpam: true,
+    });
+    expect(unscreened.billingDisposition).toBe("billable");
+    expect(asked).toBe(2);
+    expect(unscreened.fields.summary).toBe("Wants to talk about a supplier quote.");
   });
 
   it("never asks about a call with nothing said, and keeps a missed call a missed call", async () => {

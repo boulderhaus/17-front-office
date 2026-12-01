@@ -976,7 +976,7 @@ export class CallService {
     const controller = new AbortController();
     try {
       const existing = await this.store.getCallByProviderId(input.providerCallId);
-      if (existing && (existing.tenantId !== input.tenantId || existing.billingDisposition === "spam_excluded" || existing.endedAt)) return null;
+      if (existing && (existing.tenantId !== input.tenantId || existing.endedAt)) return null;
       const config = await this.store.getConfig(input.tenantId);
       const saved = existing?.fields ?? EMPTY_FIELDS;
       // As finalizeClaimed merges them: the transcript's opening words never replace a problem saved during the call.
@@ -984,7 +984,10 @@ export class CallService {
       const transcript = input.transcript?.trim() ? input.transcript : existing?.transcript ?? null;
       const emergency = mergeEmergencyDecision(existing?.emergency ?? null,
         triageEmergency([fields.problemDescription, callerSpeech(transcript)].filter(Boolean).join("\n"), config, input.llmEmergencyScore, input.llmEmergencyReason));
-      if (input.isSpam && !emergency.emergency && !fields.humanRequested) return null;
+      // Spam exactly as finalizeClaimed decides it: no owner alert goes out, so no summary is written.
+      const spamExcluded = !emergency.emergency && !fields.humanRequested && !existing?.qualityFlags.includes(SPAM_REFUSED)
+        && (existing?.billingDisposition === "spam_excluded" || (input.isSpam === true && callSteps(config).screenSalesCalls));
+      if (spamExcluded) return null;
       const facts = callSummaryFacts({ config, fields, transcript, emergency, wants: this.wantsLine(fields.requestedStart, config.timezone) });
       if (!hasSomethingToSummarize(facts)) return null;
       const timer = setTimeout(() => controller.abort(), this.#summaryTimeoutMs);
