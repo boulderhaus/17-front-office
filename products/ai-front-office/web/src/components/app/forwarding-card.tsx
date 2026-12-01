@@ -566,12 +566,13 @@ function loopedRingLine(book: boolean, label = "Call me again"): string {
 }
 
 /**
- * Walk 13: our setup call rang out and the phone sent it on to Otto before the owner picked up. What to change, in
- * this device's words, then the same button again. Every call needs no iPhone settings, so it's the other way out.
+ * Walk 13: our setup call ended without the owner picking up. The server's "missed" also covers a busy or declined
+ * call, so it says the likely cause as a likely cause: the phone sending our call on to Otto. What to change, in this
+ * device's words, then the same button again. Every call needs no iPhone settings, so it's the other way out.
  */
 function missedBackLine(masked: string, label: string): string {
-  const fix = isAndroid ? "Turn off Do Not Disturb" : "Turn off Live Voicemail (Settings, Apps, Phone, Live Voicemail)"
-  return `We called ${masked}, but your phone sent our call to Otto before you picked up. ${fix}, then tap ${label}. Or pick Otto answers every call above: it needs no ${isAndroid ? "phone" : "iPhone"} settings.`
+  const fix = isAndroid ? "turn off Do Not Disturb" : "turn off Live Voicemail (Settings, Apps, Phone, Live Voicemail)"
+  return `We called ${masked}, but it didn’t reach you. Your phone likely sent our call to Otto before you picked up: ${fix}, then tap ${label}. Or pick Otto answers every call above: it needs no ${isAndroid ? "phone" : "iPhone"} settings.`
 }
 
 /** "•••• 0199": only the last four on screen. */

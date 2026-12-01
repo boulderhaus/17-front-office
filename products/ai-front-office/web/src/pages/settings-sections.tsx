@@ -1595,6 +1595,9 @@ export function PlanSection() {
   const allowance = plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.fairUseCalls : plan.includedCalls
   const used = usage ? usage.countedCalls : null
   const periodEnd = usage ? new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(usage.periodEnd)) : null
+  // Renewal from Stripe's own dates only (never the usage window's): the next bill, or the end of a cancelled plan.
+  // Without them, the usage window's end, as before.
+  const renewLine = summary?.endsAt ? `Ends ${shortDay(summary.endsAt, tz)}` : summary?.next ? `Renews ${shortDay(summary.next.at, tz)}` : periodEnd ? `Period ends ${periodEnd}` : null
   const facts: Array<[string, string]> = [
     ...(used === null ? [[plan.unlimited ? "Calls with no extra charge" : "Answered calls included", allowance.toLocaleString("en-US")] as [string, string]] : []),
     ["Each extra call", perCall(plan.overageCentsPerCall)],
@@ -1628,7 +1631,7 @@ export function PlanSection() {
           <div className="grid gap-1.5 rounded-lg bg-brand-paper px-3.5 py-3">
             <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-[15px]">
               <span><strong className="tabular text-[20px] font-semibold">{used.toLocaleString("en-US")}</strong><span className="text-muted-foreground"> of {allowance.toLocaleString("en-US")} calls used</span></span>
-              {periodEnd && <span className="text-sm text-muted-foreground">{comp ? "Resets" : summary?.endsAt ? "Ends" : "Renews"} {periodEnd}</span>}
+              {renewLine && <span className="text-sm text-muted-foreground">{renewLine}</span>}
             </p>
             <span aria-hidden className="h-2 overflow-hidden rounded-full bg-brand-ink/10"><span className={cn("block h-full rounded-full", used > allowance ? "bg-amber-500" : "bg-brand-ink")} style={{ width: `${Math.min(100, allowance > 0 ? (used / allowance) * 100 : 0)}%` }} /></span>
           </div>

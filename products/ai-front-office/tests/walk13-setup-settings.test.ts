@@ -129,13 +129,17 @@ describe("walk 13: Plan and billing", () => {
 
   it("reads plan name, price, calls used against the plan, then when it renews", () => {
     const top = between(sections, '<section className="grid gap-4 rounded-xl border-2 border-brand-ink bg-card p-4 md:p-5">', "</section>");
-    const order = ["Your plan</span>", "{plan.label}</strong>", "<Price cents={monthly} size=\"md\" />", "calls used</span>", '{comp ? "Resets" : summary?.endsAt ? "Ends" : "Renews"} {periodEnd}', "{facts.map("];
+    const order = ["Your plan</span>", "{plan.label}</strong>", "<Price cents={monthly} size=\"md\" />", "calls used</span>", "{renewLine && <span", "{facts.map("];
     let at = -1;
     for (const piece of order) {
       const next = top.indexOf(piece);
       expect(next, piece).toBeGreaterThan(at);
       at = next;
     }
+  });
+
+  it("takes the renewal date from Stripe's dates, never the usage window's", () => {
+    expect(sections).toContain("const renewLine = summary?.endsAt ? `Ends ${shortDay(summary.endsAt, tz)}` : summary?.next ? `Renews ${shortDay(summary.next.at, tz)}` : periodEnd ? `Period ends ${periodEnd}` : null");
   });
 
   it("lists the plans as compact rows", () => {
@@ -176,8 +180,8 @@ describe("walk 13 (orchestrator): setup help and the easiest choice", () => {
     expect(card).toContain('const missedBack = helpCallState === "ended" && helpPlaced && line.helpCall?.outcome === "missed"');
     const stuck = between(card, ": callMeLabel}\n                </Button>", "</div>");
     expect(stuck).toContain("{missedBack && <p className=\"text-sm text-pretty\" role=\"status\">{missedBackLine(maskPhone(line.helpCall!.to), callMeLabel)}</p>}");
-    expect(card).toContain("We called ${masked}, but your phone sent our call to Otto before you picked up. ${fix}, then tap ${label}. Or pick Otto answers every call above: it needs no ${isAndroid ? \"phone\" : \"iPhone\"} settings.");
-    expect(card).toContain('"Turn off Live Voicemail (Settings, Apps, Phone, Live Voicemail)"');
+    expect(card).toContain("We called ${masked}, but it didn’t reach you. Your phone likely sent our call to Otto before you picked up: ${fix}, then tap ${label}. Or pick Otto answers every call above: it needs no ${isAndroid ? \"phone\" : \"iPhone\"} settings.");
+    expect(card).toContain('"turn off Live Voicemail (Settings, Apps, Phone, Live Voicemail)"');
     // A looped call (every call on) says what happened under its button too, "We called" only when one was placed.
     const looped = between(card, "{looped && (", "{bookLink\n");
     expect(looped.indexOf("role=\"status\"><PhoneCall")).toBeGreaterThan(looped.indexOf("</Button>"));
