@@ -1,6 +1,6 @@
 import type { CallRecord } from "./models.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "./call-transcript.js";
-import { callerFirstName, OWNER_ALERT_RANK, ownerAlertKind, OWNER_SMS_PREFIX } from "./owner-sms.js";
+import { callerFirstName, OWNER_ALERT_RANK, ownerAlertKind, OWNER_SMS_PREFIX, ownerTextParts } from "./owner-sms.js";
 import {
   EMAIL_AI_NOTE, EMAIL_COMPANY_LINE, EMAIL_HELP_ADDRESS, escapeHtml, renderEmailHtml, safeHref, trimBase,
   type EmailBadge, type EmailBlock, type EmailDetailRow, type EmailFooter,
@@ -47,11 +47,11 @@ export const MISSED_CALL_AI_NOTE = "Otto is an AI assistant. See the call before
 
 /**
  * The owner text's lines as the email has always carried them: the headline and details, the caller's answers to the
- * shop's own questions before the blank line, then the labelled link.
+ * shop's own questions before the blank line above the link, then the labelled link.
  */
 export function ownerCallAlertLines(smsBody: string, extraAnswers: ReadonlyArray<{ question: string; answer: string }> = []): string[] {
   const lines = withoutPrefix(smsBody).split("\n");
-  const blank = lines.indexOf("");
+  const blank = lines.lastIndexOf("");
   const answers = extraAnswers.map((item) => `${oneLine(item.question)}${/[?.!:]$/.test(oneLine(item.question)) ? "" : ":"} ${oneLine(item.answer)}`);
   return blank === -1 ? [...lines, ...answers] : [...lines.slice(0, blank), ...answers, ...lines.slice(blank)];
 }
@@ -63,7 +63,8 @@ export function ownerCallEmailSubject(smsBody: string): string {
 type CallEmailKind = "emergency" | "urgent" | "owner" | "booked" | "missed" | "new" | "update";
 
 /**
- * The owner's email about a call: what happened and who in the headline, a badge when it's urgent, every detail Otto
+ * The owner's email about a call: what happened and who in the headline, a badge when it's urgent, the call's summary
+ * as the lead line when it has one ("Kitchen sink is backing up. Wants someone tomorrow morning."), every detail Otto
  * took (the caller, their number, the problem, the place, the time, the shop's own questions), when the call came in,
  * then "See the call" and the number to call back. A missed call says how long they stayed on the line and what they
  * said, never a reason Otto doesn't know. The plain-text part keeps the owner text's lines first, exactly as before,
@@ -72,10 +73,9 @@ type CallEmailKind = "emergency" | "urgent" | "owner" | "booked" | "missed" | "n
 export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmailContent {
   const { call } = input;
   const answers = (call.fields.extraAnswers ?? []).filter((item) => oneLine(item.question) && oneLine(item.answer));
-  const smsLines = withoutPrefix(input.smsBody).split("\n");
-  const headline = smsLines[0] || "New call";
-  const blank = smsLines.indexOf("");
-  const smsDetails = (blank === -1 ? smsLines.slice(1) : smsLines.slice(1, blank)).map((line) => line.trim()).filter(Boolean);
+  const parts = ownerTextParts(input.smsBody);
+  const headline = parts.headline || "New call";
+  const smsDetails = parts.details;
   const subject = ownerCallEmailSubject(input.smsBody);
   const alertLines = ownerCallAlertLines(input.smsBody, call.fields.extraAnswers ?? []);
   const settingsLine = `Change your call alerts in Settings: ${input.settingsUrl}`;
@@ -91,7 +91,9 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   const problem = oneLine(call.fields.problemDescription ?? "");
   const address = oneLine(call.fields.address ?? "");
   const heading = callHeading(kind, headline, first, fullName, phone);
-  const lead = leadLine(kind, headline, smsDetails);
+  // The call's summary (what the caller wanted, in a sentence or two) leads, when the call ended with one.
+  const summary = kind === "missed" ? "" : oneLine(call.fields.summary ?? "");
+  const lead = summary ? sentences([summary]) : leadLine(kind, headline, smsDetails);
   const instruction = call.emergency?.emergency && call.emergency.severity === "life_safety" ? oneLine(call.emergency.immediateInstruction ?? "") : "";
   // What Otto told the caller to do, never an order to the owner.
   const safetyLine = instruction ? `Otto told the caller: ${instruction}` : null;
@@ -148,7 +150,7 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   };
   // The preview line inbox lists show: the missed-call sentence, else the lead and the text's details, each once (the
   // caller's quote is in the lead when they asked for the owner), as sentences.
-  const previewDetails = smsDetails.filter((line) => !(kind === "owner" && lead && /^".+"$/.test(line)));
+  const previewDetails = smsDetails.filter((line) => !(kind === "owner" && lead && /^".+"$/.test(line)) && !(summary && sameWords(summary).startsWith(sameWords(line.replace(/\.\.\.$/, "")))));
   const html = renderEmailHtml({
     baseUrl: input.baseUrl,
     title: subject,

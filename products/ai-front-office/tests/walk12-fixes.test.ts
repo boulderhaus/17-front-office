@@ -120,7 +120,8 @@ describe("walk 12 fixes", () => {
     const call = await service.finalize(ended);
     expect(call.fields.problemDescription).toBe("The furnace is making a loud banging noise every few minutes.");
     const text = (await store.listNotifications(call.id)).find((item) => item.channel === "sms")!.body;
-    expect(text.split("\n")[1]).toMatch(/^The furnace is making a loud banging noise/);
+    // Line 2 is the blank line after the headline; the problem follows it.
+    expect(text.split("\n")[2]).toMatch(/^The furnace is making a loud banging noise/);
     expect(text).not.toMatch(/Hi there|issue|all good|charge/);
 
     // A problem saved during the call is never replaced by the transcript's opening words.

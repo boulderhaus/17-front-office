@@ -47,6 +47,11 @@ export interface CollectedCallFields {
    * one. Absent on a call from before the snapshot existed, or for a shop with no questions then.
    */
   askedQuestions?: string[];
+  /**
+   * One or two short sentences about what the caller wanted, written by a text model when the call ended
+   * (domain/call-summary.ts). Absent when none was written (no model, a failure, too slow, or a call from before it).
+   */
+  summary?: string;
 }
 
 export interface EmergencyDecision {
