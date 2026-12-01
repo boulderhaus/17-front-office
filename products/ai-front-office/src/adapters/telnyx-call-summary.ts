@@ -28,6 +28,10 @@ export interface TelnyxCallSummaryOptions {
   fetcher?: typeof fetch;
   log?: Log;
   now?: () => number;
+  /** The answer's token budget (the summary's 800 when unset). "Fill from your website" asks for a longer list. */
+  maxTokens?: number;
+  /** The log events' name ("call_summary" when unset), so another use of this model logs as itself. */
+  purpose?: string;
 }
 
 export function telnyxCallSummarizer(options: TelnyxCallSummaryOptions): CallSummarizer {
@@ -37,6 +41,7 @@ export function telnyxCallSummarizer(options: TelnyxCallSummaryOptions): CallSum
   const fixed = options.models.map((model) => model?.trim()).find((model): model is string => Boolean(model)) ?? null;
   const headers = { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json", accept: "application/json" };
   const cache = new Map<string, { model: string | null; until: number }>();
+  const purpose = options.purpose ?? "call_summary";
 
   /** The shop assistant's text model, read from Telnyx; null when it can't be read. */
   async function assistantModel(tenantId: string, signal: AbortSignal): Promise<string | null> {
@@ -56,24 +61,24 @@ export function telnyxCallSummarizer(options: TelnyxCallSummaryOptions): CallSum
     try {
       const model = fixed ?? await assistantModel(tenantId, signal);
       if (!model) {
-        log({ level: "warn", event: "call_summary_skipped", tenantId, reason: "no_model" });
+        log({ level: "warn", event: `${purpose}_skipped`, tenantId, reason: "no_model" });
         return null;
       }
-      return await chatCompletion(fetcher, headers, model, messages, signal);
+      return await chatCompletion(fetcher, headers, model, messages, signal, options.maxTokens);
     } catch (error) {
-      log({ level: "warn", event: "call_summary_failed", tenantId, error: redactError(error) });
+      log({ level: "warn", event: `${purpose}_failed`, tenantId, error: redactError(error) });
       throw error;
     }
   };
 }
 
 /** One chat completion: the answer's text, or null when it has none. Throws on an HTTP or network failure. */
-export async function chatCompletion(fetcher: typeof fetch, headers: Record<string, string>, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<string | null> {
+export async function chatCompletion(fetcher: typeof fetch, headers: Record<string, string>, model: string, messages: ChatMessage[], signal: AbortSignal, maxTokens = 800): Promise<string | null> {
   const response = await fetcher(TELNYX_CHAT_COMPLETIONS_URL, {
     method: "POST",
     headers,
     // Room for a reasoning model's thinking (zai-org/GLM-5.3-Flash used 250 tokens of it for a 112-character note).
-    body: JSON.stringify({ model, messages, max_tokens: 800, temperature: 0.2 }),
+    body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.2 }),
     signal,
   });
   if (!response.ok) throw new Error(`Chat completion failed with HTTP ${response.status}`);
