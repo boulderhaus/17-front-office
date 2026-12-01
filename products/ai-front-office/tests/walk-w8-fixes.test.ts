@@ -193,7 +193,9 @@ describe("3, 4, 5. setup's forwarding step", () => {
     const card = web("components/app/forwarding-card.tsx");
     expect(card).not.toMatch(/<Step n=\{/);
     expect(card).not.toContain("Step {n}");
-    expect(card.match(/<Step icon=\{/g)).toHaveLength(3);
+    // Three steps, plus walk 13's Live Voicemail step for Ring my phone first on an iPhone (before the code).
+    expect(card.match(/<Step icon=\{/g)).toHaveLength(4);
+    expect(card).toContain("{ringFirstIphone && (\n                  <Step icon={Smartphone}");
   });
 
   it("offers Code didn't work? where there is no iPhone switch, with fixes that need no phone settings", () => {
@@ -267,11 +269,11 @@ describe("8, 12, 13. pricing and plain words", () => {
 
   it("says the cap plainly, with no Fair use or ADD-ON jargon", () => {
     expect(FAIR_USE_LINE).toBe("No extra-call charges up to 3× your plan’s calls.");
-    // Walk 12: with the add-on on, Solo's card says the calls it gives (180), and the add-on is named Triple calls.
-    expect(html).toContain("<strong>180 answered calls a month</strong><small>About 6 a day, with Triple calls</small>");
+    // Walk 12: with the add-on on, Solo's card says the calls it gives (180), and the add-on is named Busy season boost.
+    expect(html).toContain("<strong>180 answered calls a month</strong><small>About 6 a day, with Busy season boost</small>");
     expect(html).not.toMatch(/fair use/i);
     expect(html).not.toContain(">Add-on<");
-    expect(html).toContain('<span class="unl-label">Triple calls</span>');
+    expect(html).toContain('<span class="unl-label">Busy season boost</span>');
     expect(web("components/app/plan-picker.tsx")).not.toContain(">Add-on<");
     expect(web("lib/format.ts")).toContain(`export const FAIR_USE_LINE = "${FAIR_USE_LINE}"`);
   });

@@ -192,7 +192,7 @@ export function CallAlertsCard({ className, compact = false, reach }: { classNam
         <BellRing className="mt-0.5 size-5 shrink-0 text-brand-ink" />
         <div className="grid gap-1">
           <strong className="text-[15px] font-semibold">Alerts on this {device}</strong>
-          <span className="text-[14px] text-muted-foreground">{device === "phone" ? "Your phone buzzes the moment Otto takes a call." : "A pop-up the moment Otto takes a call."} Optional. Texts and emails don’t need it.</span>
+          <span className="text-[14px] text-muted-foreground">{device === "phone" ? "Get a notification on this phone the moment Otto takes a call." : "Get a pop-up on this computer the moment Otto takes a call."} Texts and emails work without it.</span>
         </div>
       </div>
       {state === "checking" && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Checking this {device}…</p>}
@@ -252,7 +252,7 @@ function IphoneSteps({ compact = false }: { compact?: boolean }) {
   return (
     <div className="grid gap-2 rounded-lg bg-brand-paper px-3 py-3 text-[15px]">
       <strong className="font-semibold">For alerts on this phone, add Call Otto to your Home Screen</strong>
-      <span className="text-[14px]">Only for these alerts: iPhones show them only from a Home Screen app.</span>
+      <span className="text-[14px]">iPhones only show these alerts from a Home Screen app.</span>
       {steps}
       <span className="text-[13px] text-muted-foreground">Needs iOS 16.4 or newer.</span>
     </div>

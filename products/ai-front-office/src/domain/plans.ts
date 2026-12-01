@@ -12,10 +12,14 @@ export const FAIR_USE_MULTIPLIER = 3;
 export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s calls.";
 /**
  * The add-on's name wherever an owner reads it (pricing page, signup, Plan and billing, Terms, Stripe). Walk 12: it
- * was "Unlimited calls", but it has a cap (3× the plan's calls) and a per-call charge past it, so the name says what
- * it is. The code, the form field and the Stripe ids keep "unlimited".
+ * was "Unlimited calls", but it has a cap (3× the plan's calls) and a per-call charge past it, so it became "Triple
+ * calls". Walk 13 (12-01): the owner wanted "Unlimited" back; a capped "unlimited" is what the FTC called deceptive
+ * (FTC v. AT&T Mobility, $60M, 2019, throttled "unlimited" data), so it is "Busy season boost", with ADDON_LINE under
+ * it. The code, the form field and the Stripe ids keep "unlimited".
  */
-export const ADDON_NAME = "Triple calls";
+export const ADDON_NAME = "Busy season boost";
+/** The add-on's one line under its name, word for word (web/src/lib/format.ts ADDON_LINE). */
+export const ADDON_LINE = "3× your monthly calls";
 
 /** What every plan charges per answered call past its included calls. */
 export const DEFAULT_OVERAGE_CENTS_PER_CALL = 75;

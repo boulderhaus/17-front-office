@@ -162,7 +162,7 @@ ${planCss}
   // Walk 11-26 (SIGNUP-04..07): Solo, Team and Fleet side by side as cards, Solo picked; Unlimited is a switch in its
   // own add-on box; one price summary above the button follows every choice (CSS only: strict CSP, no inline script).
   const radio = (plan: SignupPlan): string => `<input type="radio" name="plan" id="plan-${escapeHtml(plan.id)}" value="${escapeHtml(plan.id)}" ${plan.id === picked ? "checked" : ""}>`;
-  // The add-on (Triple calls): off unless the owner turns it on (here or on the pricing page). Its cap sits right next to it.
+  // The add-on (Busy season boost): off unless the owner turns it on (here or on the pricing page). Its cap sits right next to it.
   const unlimitedOn = values.unlimited === "yes";
   // With Unlimited on, a plan's calls line says what they get then, not its included calls.
   const callsLine = (plan: SignupPlan, standard: string): string => plan.unlimited ? `<span class="std">${standard}</span><span class="unl">${plan.unlimited.fairUseCalls.toLocaleString("en-US")}&nbsp;calls&nbsp;a&nbsp;month, no&nbsp;extra&nbsp;charge</span>` : standard;
