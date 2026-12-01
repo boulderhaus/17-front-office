@@ -149,6 +149,9 @@ describe("walk 12, W2 and W4: newer saved values never throw away an unsaved edi
     const area = web("pages/settings.tsx");
     expect(area).toContain("sent ? afterSave(current, before, sent, fresh) : rebase(current, before, fresh)");
     expect(area).toContain('document.addEventListener("visibilitychange", refresh)');
+    // A read already on its way when a save starts is dropped, never painted over the save.
+    expect(area).toContain("if (ticket !== refreshes.current) return");
+    expect(area.match(/refreshes\.current\+\+/g)).toHaveLength(2);
     expect(area).toContain("!context ? <div className=\"grid gap-3\">");
     // The Plan page's reload goes through the same path: it never sets the form straight from the server.
     expect(area).not.toContain("setValues(next.values)");
@@ -258,6 +261,16 @@ describe("walk 12, W5: the bell lists the alerts we sent, from the call page's o
       nowMs: base.nowMs, sent,
     });
     expect(waiting.filter((alert) => alert.callId === "a")).toEqual([{ kind: "callback", callId: "a", at: "2026-11-30T14:02:06.000Z", title: "Jordan Sample is waiting", detail: "Leaky faucet" }]);
+    // An urgent alert sent about a call already handled is history: it never hides that caller's newer open call back.
+    const handled = { id: "old", startedAt: "2026-11-30T10:00:00.000Z", endedAt: "2026-11-30T10:02:00.000Z", durationSeconds: 120, outcome: "pending_confirmation", phone: "+15555550123", fields: { callerName: "Casey Sample", problemDescription: "", requestedStart: null }, emergency: null };
+    const fresh = { ...handled, id: "new", startedAt: "2026-11-30T12:00:00.000Z", endedAt: "2026-11-30T12:02:00.000Z" };
+    const both = buildAlerts({
+      calls: [fresh, handled],
+      tasks: [{ callId: "old", status: "completed", priority: "high", dueAt: handled.endedAt }, { callId: "new", status: "open", priority: "normal", dueAt: fresh.endedAt }],
+      nowMs: Date.parse("2026-11-30T13:00:00.000Z"),
+      sent: [{ callId: "old", kind: "urgent", at: handled.endedAt, call: handled }],
+    });
+    expect(both.map((alert) => [alert.callId, alert.kind, alert.detail])).toEqual([["new", "callback", "Wants a call back"], ["old", "urgent", "Urgent call"]]);
     const bell = web("components/app/alerts-bell.tsx");
     expect(bell).toContain('api<{ alerts: SentAlert[] }>("/api/app/alerts")');
   });

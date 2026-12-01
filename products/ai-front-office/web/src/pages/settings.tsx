@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, Navigate, useBlocker, useLocation, useParams } from "react-router-dom"
 import { Check, ChevronRight, LogOut, type LucideIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppShell } from "@/components/app/shell"
 import { settingsPage, settingsPageHref } from "@/components/app/settings-pages"
-import { api, useApi } from "@/lib/api"
+import { api, setCsrf, useApi } from "@/lib/api"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { leavesSettings } from "@/lib/nav"
 import { afterSave, applyDraft, draftOf, readDraft, rebase, sameValue, settingsChanges, writeDraft } from "@/lib/settings-draft"
@@ -144,9 +144,23 @@ export function SettingsArea() {
     if (!settings.data || !values) return
     writeDraft(sessionStore(), draftOf(values, settings.data.values, settings.data.version), settings.data.shopId)
   }, [values, settings.data])
+  // The server's settings again (a plan change, the page back in view). A save that starts meanwhile has the newer
+  // values, so a read already on its way is dropped rather than painted over the save.
+  const refreshes = useRef(0)
+  const setSettings = settings.setData
+  const reloadSettings = useCallback(async () => {
+    const ticket = ++refreshes.current
+    try {
+      const next = await api<ApiSettings>("/api/app/settings")
+      if (ticket !== refreshes.current) return
+      if (next.csrf) setCsrf(next.csrf)
+      setSettings(next)
+    } catch {
+      // Couldn't read them: the page keeps what it has.
+    }
+  }, [setSettings])
   // Back in view (another tab, the phone unlocked, a page restored from the back-forward cache): the server's
   // settings again, so a page left open never shows, or saves on top of, what was true when it loaded (walk 12).
-  const reloadSettings = settings.reload
   useEffect(() => {
     const refresh = () => { if (document.visibilityState === "visible" && !savingNow.current) void reloadSettings() }
     const restored = (event: PageTransitionEvent) => { if (event.persisted) refresh() }
@@ -179,6 +193,7 @@ export function SettingsArea() {
         if (!changes) { setValues(saved); return true }
         setSaving(true)
         savingNow.current = true
+        refreshes.current++
         try {
           const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { ...changes.fields, changedFrom: changes.changedFrom, version: settings.data!.version } })
           justSent.current = changes.fields
@@ -194,7 +209,7 @@ export function SettingsArea() {
           setSaving(false)
         }
       },
-      reload: async () => { await settings.reload(); await reloadDashboard() },
+      reload: async () => { await reloadSettings(); await reloadDashboard() },
       urgentBusy,
       toggleUrgentCalls,
       // Functional updates: a patch that lands late (a clip saving) never puts back older settings.
@@ -204,6 +219,7 @@ export function SettingsArea() {
         const run = async (): Promise<string | null> => {
           try {
             const from = (latestSaved.current ?? saved)[name]
+            refreshes.current++
             const next = await api<ApiSettings>("/api/app/settings", { method: "PUT", body: { [name]: value, ...(from === undefined ? {} : { changedFrom: { [name]: from } }) } })
             latestSaved.current = next.values
             // This field shows as saved; every other unsaved edit stays, on top of anything saved elsewhere meanwhile.
@@ -229,7 +245,7 @@ export function SettingsArea() {
       },
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, values, saving, reloadDashboard, urgentBusy])
+  }, [settings, values, saving, reloadDashboard, reloadSettings, urgentBusy])
 
   const dirty = context?.dirty ?? false
 
