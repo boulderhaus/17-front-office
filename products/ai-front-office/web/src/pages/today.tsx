@@ -58,7 +58,7 @@ export function useAskOutcome() {
     requestedStart: call?.fields.requestedStart ?? null,
     laterNote: later.then,
     // The same reminders as the Later menu (walk 12: the two Later paths behaved differently).
-    laterPicks: later.choices,
+    laterPicks: later.choices(call),
     // A caller's other open calls close with this one (one job per caller): the question names them first.
     alsoCloses: dashboard ? alsoClosesWith(dashboard, callId) : [],
     ...(mode === "pick-later" ? { pickLater: true } : {}),
@@ -76,19 +76,20 @@ function alsoClosesWith(dashboard: ApiDashboard, callId: string): string[] {
 /**
  * Later's choices, each with the time it brings the call back, and one line on what happens then (walk 12: "you're
  * gonna remind me in an hour. How? Through text?"). "we text you" only when texts reach the owner. Never in the night:
- * the last choice is the shop's opening time.
+ * the last choice is the shop's opening time. An emergency call gets only the quick reminders, never the morning.
  */
 export function useLater() {
   const { dashboard } = useMode()
   const tz = dashboard?.shop.timezone ?? "America/New_York"
   const texts = dashboard ? ownerGetsTexts({ role: dashboard.viewer.role, alertsOn: dashboard.shop.alertsOn, textsLive: dashboard.shop.textsLive }) : false
-  return { choices: laterChoices(Date.now(), tz, dashboard?.shop.opensAt), note: laterHint(texts), then: laterThen(texts) }
+  const choices = (call?: ApiCall | null) => laterChoices(Date.now(), tz, dashboard?.shop.opensAt, { emergency: Boolean(call?.emergency?.emergency) })
+  return { choices, note: laterHint(texts), then: laterThen(texts) }
 }
 
-/** Later's menu: each reminder, then "Pick a time…" (the Done question's day and time boxes). */
-function laterMenu(later: ReturnType<typeof useLater>, snooze: (minutes: number | undefined, options: TaskOptions) => void, pick: () => void): NonNullable<Action["menu"]> {
+/** Later's menu for this call: each reminder, then "Pick a time…" (the Done question's day and time boxes). */
+function laterMenu(later: ReturnType<typeof useLater>, call: ApiCall | null | undefined, snooze: (minutes: number | undefined, options: TaskOptions) => void, pick: () => void): NonNullable<Action["menu"]> {
   return [
-    ...later.choices.map((choice) => ({ label: choice.label, detail: choice.at, onSelect: () => snooze(choice.minutes, choice.until ? { until: choice.until } : {}) })),
+    ...later.choices(call).map((choice) => ({ label: choice.label, detail: choice.at, onSelect: () => snooze(choice.minutes, choice.until ? { until: choice.until } : {}) })),
     { label: "Pick a time…", onSelect: pick },
   ]
 }
@@ -153,7 +154,7 @@ export function useTaskTiles() {
     }
     return [
       { key: "done", label: "Done", icon: <Check />, group: "status", disabled: pending, busy: pending, onClick: () => ask(callId, call, run) },
-      { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menuNote: later.note, menu: laterMenu(later, (minutes, options) => void run("snooze", minutes, options), () => ask(callId, call, run, "pick-later")) },
+      { key: "later", label: "Later", icon: <Clock />, group: "status", disabled: pending, busy: pending, menuNote: later.note, menu: laterMenu(later, call, (minutes, options) => void run("snooze", minutes, options), () => ask(callId, call, run, "pick-later")) },
     ]
   }
 }
@@ -355,7 +356,7 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
             <Button size="tap" variant="outline" className="w-full" aria-label={`Mark ${call?.fields.callerName ?? "call"} handled`} onClick={() => ask(task.callId, call)}><Check />Done</Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button size="tap" variant="outline" className="w-full"><Clock />Later</Button></DropdownMenuTrigger>
-              <LaterMenu note={later.note} items={laterMenu(later, (minutes, options) => void act(task.callId, "snooze", minutes, {}, options), () => ask(task.callId, call, undefined, "pick-later"))} />
+              <LaterMenu note={later.note} items={laterMenu(later, call, (minutes, options) => void act(task.callId, "snooze", minutes, {}, options), () => ask(task.callId, call, undefined, "pick-later"))} />
             </DropdownMenu>
           </>
         )}

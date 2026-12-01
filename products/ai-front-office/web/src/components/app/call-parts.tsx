@@ -183,10 +183,13 @@ export function StatusBar({ actions, className }: { actions: Action[]; className
   )
 }
 
-/** Later's menu: what it does, once at the top, then each choice with the time it means. */
+/**
+ * Later's menu: what it does, once at the top, then each choice with the time it means. collisionPadding: on a phone
+ * the menu is pushed in from the screen's edge, never flush against it (walk 12: its words touched the left edge).
+ */
 export function LaterMenu({ items, note }: { items: NonNullable<Action["menu"]>; note?: string }) {
   return (
-    <DropdownMenuContent align="end" className="w-72 max-w-[calc(100vw-2rem)]">
+    <DropdownMenuContent align="end" collisionPadding={16} className="w-72 max-w-[calc(100vw-2rem)]">
       {note && <DropdownMenuLabel className="px-2 pt-2 pb-1.5 text-[13px] leading-snug font-normal text-muted-foreground text-pretty">{note}</DropdownMenuLabel>}
       {items.map((item) => (
         <DropdownMenuItem key={item.label} className="min-h-11 justify-between gap-3 text-[15px]" onSelect={item.onSelect}>

@@ -128,7 +128,8 @@ describe("D11 and D22. the calendar", () => {
     expect(calendar).not.toContain("<aside");
     expect(calendar).toContain('<Sheet open={Boolean(selected)} onOpenChange={(open) => { if (!open) close() }} modal={false}>');
     expect(calendar).toContain('const KEEP_OPEN = "[data-visit], [role=dialog], [role=alertdialog], [role=menu], [data-sonner-toaster]"');
-    expect(calendar).toContain("closest?.(KEEP_OPEN)) event.preventDefault()");
+    // A press on another visit, or on the week's scrollbar (it scrolls sideways beside the panel), keeps it open.
+    expect(calendar).toContain("closest?.(KEEP_OPEN) || onScrollbar(original)) event.preventDefault()");
     // Done asks what happened in a dialog outside the panel: focus moving there must not close the panel under it.
     expect(calendar).toContain("onFocusOutside={(event) => event.preventDefault()}");
     expect(calendar.match(/callId=\{visit\.call\.id\} aria-current=\{selectedId === visit\.call\.id\} data-visit/g)).toHaveLength(2);
