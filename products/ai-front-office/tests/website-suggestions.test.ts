@@ -1,7 +1,8 @@
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
-import { blockedAddress, fetchPublicPage, htmlToText, LABEL_MAX, pagesToRead, parseSuggestions, priceOnSite, TEXT_MAX, websiteSuggestions, websiteUrl, WebsiteError, type PageFetcher, type Resolver, type SuggestionModel } from "../src/application/website-suggestions.js";
+import { gzipSync } from "node:zlib";
+import { blockedAddress, fetchPublicPage, nodePageFetcher, htmlToText, LABEL_MAX, pagesToRead, parseSuggestions, priceOnSite, TEXT_MAX, websiteSuggestions, websiteUrl, WebsiteError, type PageFetcher, type Resolver, type SuggestionModel } from "../src/application/website-suggestions.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
@@ -102,8 +103,36 @@ describe("Fill from your website: reading the pages", () => {
   it("never stalls on a huge page with unclosed tags", () => {
     const started = Date.now();
     htmlToText("<script>".repeat(50_000) + "x".repeat(500_000));
+    htmlToText("<".repeat(400_000) + ">");
+    htmlToText("<title " + "<meta ".repeat(100_000) + ">");
     pagesToRead("<a ".repeat(50_000), new URL("https://sampleplumbing.example.test/"));
+    pagesToRead("<a href=/pricing>".repeat(50_000) + "x".repeat(500_000) + "</a>", new URL("https://sampleplumbing.example.test/"));
     expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it("gives up on a slow DNS lookup when the time runs out", async () => {
+    const never: Resolver = () => new Promise(() => undefined);
+    await expect(fetchPublicPage(websiteUrl("sampleplumbing.example.test"), { resolve: never, fetchPage: async () => html("x"), signal: AbortSignal.timeout(50) })).rejects.toThrow(/couldn’t open/);
+  });
+
+  it("settles a cut-off compressed page at the timeout, and keeps only the first 1.5 MB", async () => {
+    const full = gzipSync(Buffer.from("<p>Drain cleaning $189</p>".repeat(2_000)));
+    const local = createServer((request, response) => {
+      if (request.url === "/cut") { response.writeHead(200, { "content-type": "text/html", "content-encoding": "gzip" }); response.write(full.subarray(0, 40)); return; }
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("x".repeat(2_000));
+    });
+    await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+    const port = (local.address() as { port: number }).port;
+    try {
+      const address = { address: "127.0.0.1", family: 4 };
+      await expect(nodePageFetcher({ url: new URL(`http://sampleplumbing.example.test:${port}/cut`), address, signal: AbortSignal.timeout(300), maxBytes: 1_500_000 })).rejects.toThrow();
+      const capped = await nodePageFetcher({ url: new URL(`http://sampleplumbing.example.test:${port}/big`), address, signal: AbortSignal.timeout(2_000), maxBytes: 500 });
+      expect(capped.body).toHaveLength(500);
+    } finally {
+      local.closeAllConnections();
+      await new Promise<void>((resolve) => local.close(() => resolve()));
+    }
   });
 });
 

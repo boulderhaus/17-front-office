@@ -864,9 +864,10 @@ function WebsiteFill({ onNeedsPrice }: { onNeedsPrice: (row: SuggestionRow) => v
       setBusy(false)
     }
   }
-  // Saved since (by Add, or by hand below): a waiting row whose name is on the list now reads Added.
-  const savedNames = new Set([...text("priceSnippets").split("\n"), ...text("approvedKnowledge").split("\n")].map((line) => line.split(":")[0]!.trim().toLowerCase()))
-  const shown = (rows ?? []).filter((row) => row.state !== "skipped").map((row) => (row.state === "new" && savedNames.has(row.label.trim().toLowerCase()) ? { ...row, state: "added" as const } : row))
+  // Saved since (by Add, or by hand below): a waiting row whose name is on its own list now reads Added.
+  const namesIn = (field: string) => new Set(text(field).split("\n").map((line) => line.split(":")[0]!.trim().toLowerCase()))
+  const savedNames = { offering: namesIn("priceSnippets"), answer: namesIn("approvedKnowledge") }
+  const shown = (rows ?? []).filter((row) => row.state !== "skipped").map((row) => (row.state === "new" && savedNames[row.kind].has(row.label.trim().toLowerCase()) ? { ...row, state: "added" as const } : row))
   const add = async (adding: SuggestionRow[]) => {
     if (saving || adding.length === 0) return
     setSaving(true)

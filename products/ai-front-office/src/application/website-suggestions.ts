@@ -101,6 +101,16 @@ function checkUrlShape(url: URL): void {
   if (!host.includes(".") || /(?:^|\.)(?:localhost|local|internal|intranet|lan|home|corp|localdomain|home\.arpa)$/.test(host)) throw new WebsiteError(400, NOT_PUBLIC);
 }
 
+/** The promise, or a rejection once the signal fires (whichever comes first). */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error("timed out"));
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new Error("timed out"));
+    signal.addEventListener("abort", stop, { once: true });
+    promise.then((value) => { signal.removeEventListener("abort", stop); resolve(value); }, (error: unknown) => { signal.removeEventListener("abort", stop); reject(error); });
+  });
+}
+
 /** Resolve the host and refuse it when any of its addresses is not public. Returns the address to connect to. */
 async function checkedAddress(url: URL, resolve: Resolver): Promise<ResolvedAddress> {
   checkUrlShape(url);
@@ -120,8 +130,9 @@ export interface FetchDeps { resolve: Resolver; fetchPage: PageFetcher; signal?:
 export async function fetchPublicPage(start: URL, deps: FetchDeps): Promise<{ url: URL; html: string }> {
   let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const address = await checkedAddress(url, deps.resolve);
+    // The 6 seconds start before the DNS lookup, so a slow lookup counts too.
     const signal = deps.signal ? AbortSignal.any([deps.signal, AbortSignal.timeout(PAGE_TIMEOUT_MS)]) : AbortSignal.timeout(PAGE_TIMEOUT_MS);
+    const address = await checkedAddress(url, (host) => untilAborted(deps.resolve(host), signal));
     let page: Awaited<ReturnType<PageFetcher>>;
     try { page = await deps.fetchPage({ url, address, signal, maxBytes: PAGE_MAX_BYTES }); } catch { throw new WebsiteError(422, COULD_NOT_OPEN); }
     if (page.status >= 300 && page.status < 400 && page.location) {
@@ -180,12 +191,16 @@ function dropComments(html: string): string {
 /** The words a person reads on the page, one block per line: title and description first. */
 export function htmlToText(html: string): string {
   const clean = dropComments(html);
-  const title = /<title\b[^>]*>([^<]{0,300})/i.exec(clean)?.[1] ?? "";
-  const description = /<meta\b[^>]*name\s*=\s*["']description["'][^>]*>/i.exec(clean)?.[0];
+  // Tag patterns never cross a "<": a page full of unclosed "<" can't make the work quadratic.
+  const title = /<title\b[^<>]{0,500}>([^<]{0,300})/i.exec(clean)?.[1] ?? "";
+  let description: string | undefined;
+  for (const meta of clean.matchAll(/<meta\b[^<>]{0,1000}>/gi)) {
+    if (/\bname\s*=\s*["']?description\b/i.test(meta[0])) { description = meta[0]; break; }
+  }
   const descriptionText = description ? /content\s*=\s*"([^"]{0,500})"|content\s*=\s*'([^']{0,500})'/i.exec(description) : null;
   const body = dropElements(clean, ["script", "style", "noscript", "svg", "template", "iframe", "head", "select"])
-    .replace(/<\/?(?:p|div|br|li|ul|ol|h[1-6]|tr|td|th|section|article|header|footer|nav|main|aside|table|dt|dd|dl|blockquote|form|label|button|hr)\b[^>]*>/gi, "\n")
-    .replace(/<[^>]*>/g, " ");
+    .replace(/<\/?(?:p|div|br|li|ul|ol|h[1-6]|tr|td|th|section|article|header|footer|nav|main|aside|table|dt|dd|dl|blockquote|form|label|button|hr)\b[^<>]*>/gi, "\n")
+    .replace(/<[^<>]*>/g, " ");
   const lines = [title, descriptionText?.[1] ?? descriptionText?.[2] ?? "", ...decodeEntities(body).split("\n")]
     .map((line) => decodeEntities(line).replace(/[\s ]+/g, " ").trim())
     .filter(Boolean);
@@ -217,22 +232,24 @@ export function pagesToRead(page: string, home: URL): URL[] {
   const lower = html.toLowerCase();
   const scored = new Map<string, { url: URL; score: number }>();
   for (let start = lower.indexOf("<a"); start >= 0; start = lower.indexOf("<a", start + 2)) {
-    const tagEnd = lower.indexOf(">", start);
-    if (tagEnd < 0) break;
-    const attributes = html.slice(start + 2, Math.min(tagEnd, start + 2_000));
+    // Each link's tag and words are looked for close by only, so a page of unclosed tags stays quick.
+    const near = lower.slice(start, start + 2_000).indexOf(">");
+    if (near < 0) continue;
+    const tagEnd = start + near;
+    const attributes = html.slice(start + 2, tagEnd);
     if (!/^\s/.test(attributes)) continue;
     const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attributes);
     const target = href?.[1] ?? href?.[2] ?? href?.[3];
     if (!target) continue;
-    const close = lower.indexOf("</a", tagEnd);
-    const inner = html.slice(tagEnd + 1, close < 0 ? tagEnd + 300 : Math.min(close, tagEnd + 300));
+    const closeNear = lower.slice(tagEnd, tagEnd + 300).indexOf("</a");
+    const inner = html.slice(tagEnd + 1, closeNear < 0 ? tagEnd + 300 : tagEnd + closeNear);
     let url: URL;
     try { url = new URL(decodeEntities(target), home); } catch { continue; }
     if ((url.protocol !== "http:" && url.protocol !== "https:") || !sameSite(url, home) || NOT_A_PAGE.test(url.pathname)) continue;
     url.hash = "";
     url.search = "";
     if (url.pathname === home.pathname || url.pathname === "/") continue;
-    const words = `${url.pathname} ${decodeEntities(inner.replace(/<[^>]*>/g, " "))}`.toLowerCase().replace(/[\s_]+/g, "-");
+    const words = `${url.pathname} ${decodeEntities(inner.replace(/<[^<>]*>/g, " "))}`.toLowerCase().replace(/[\s_]+/g, "-");
     const score = PAGE_WORDS.reduce((total, [pattern, points]) => total + (pattern.test(words) ? points : 0), 0);
     if (score === 0) continue;
     const key = url.href;
@@ -395,8 +412,11 @@ export const nodePageFetcher: PageFetcher = ({ url, address, signal, maxBytes })
       // Enough of the page: keep what came and stop reading.
       if (size >= maxBytes) { finish(); response.destroy(); }
     });
+    const fail = (error: unknown) => { if (!done) { done = true; reject(error); } };
     stream.on("end", finish);
-    stream.on("error", (error) => { if (!done) { done = true; reject(error); } });
+    stream.on("error", fail);
+    // A body that stops (a cut-off compressed page never ends) settles at the timeout.
+    signal.addEventListener("abort", () => { fail(new Error("timed out")); response.destroy(); if (stream !== response) stream.destroy(); }, { once: true });
   });
   outgoing.on("error", reject);
   outgoing.end();
