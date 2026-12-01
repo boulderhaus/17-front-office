@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { ownerAlertClientState, ownerAlertState, TelnyxOwnerCallSender, type OwnerAlertState } from "../src/adapters/telnyx-owner-call.js";
-import { OWNER_CALL_CONSENT_KEY, OWNER_CALL_CONSENT_SIGNUP_LABEL, OWNER_CALL_CONSENT_SIGNUP_VERSION } from "../src/domain/owner-call-consent.js";
+import { OWNER_CALL_CONSENT_KEY, OWNER_CALL_CONSENT_SIGNUP_LABEL, OWNER_CALL_CONSENT_SIGNUP_VERSION, OWNER_CALL_CONSENT_SETTINGS_DETAIL } from "../src/domain/owner-call-consent.js";
 import { CallService } from "../src/application/call-service.js";
 import { urgentCallSpeech, urgentOwnerCallNotification } from "../src/application/owner-alerts.js";
 import { loadEnvironment } from "../src/config/environment.js";
@@ -191,7 +191,9 @@ describe("consent to automated emergency calls", () => {
     expect(await store.getIntegrationSecret(no.tenantId, "notifications", OWNER_CALL_CONSENT_KEY)).toBeNull();
     const settings = await (await fetch(`${base}/api/app/settings`, { headers: { cookie: no.cookie } })).json() as { csrf: string; urgentCalls: { available: boolean; on: boolean; disclosure: string } };
     expect(settings.urgentCalls).toMatchObject({ available: true, on: false });
-    expect(settings.urgentCalls.disclosure).toContain("artificial-voice");
+    // Walk 13: one plain line (who calls, an automated alert, your mobile, emergencies only); the switch is the yes.
+    expect(settings.urgentCalls.disclosure).toBe(OWNER_CALL_CONSENT_SETTINGS_DETAIL);
+    expect(settings.urgentCalls.disclosure).toContain("automated alert");
     const toggle = (on: boolean) => fetch(`${base}/api/app/alerts/urgent-calls`, { method: "POST", headers: { cookie: no.cookie, "content-type": "application/json", "x-csrf-token": settings.csrf }, body: JSON.stringify({ on }) });
     expect(await (await toggle(true)).json()).toMatchObject({ urgentCalls: { available: true, on: true } });
     expect(JSON.parse((await store.getIntegrationSecret(no.tenantId, "notifications", OWNER_CALL_CONSENT_KEY))!)).toMatchObject({ source: "settings" });

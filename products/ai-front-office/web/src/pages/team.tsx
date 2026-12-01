@@ -313,7 +313,7 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
         {link && sentTo && (
           <div role="status" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 rounded-lg bg-secondary p-3">
             {sentTo.emailed
-              ? <span className="flex items-start gap-2.5"><MailCheck className="mt-0.5 size-5 shrink-0 text-emerald-700" /><span className="grid min-w-0"><span className="text-[15px] font-semibold break-words">Invite sent to {sentTo.email}</span><span className="text-sm text-muted-foreground">Or copy the link and text it. It works once, for 2 days.</span></span></span>
+              ? <span className="flex items-start gap-2.5"><MailCheck className="mt-0.5 size-5 shrink-0 text-emerald-700" /><span className="grid min-w-0"><span className="text-[15px] font-semibold">Invite sent</span><span className="ph-no-capture truncate text-[15px]" title={sentTo.email}>{sentTo.email}</span><span className="text-sm text-muted-foreground">Or copy the link and text it. It works once, for 2 days.</span></span></span>
               : <span className="grid"><span className="text-[15px] font-semibold">Send them this link</span><span className="text-sm text-muted-foreground">We couldn’t email it. It works once, for 2 days.</span></span>}
             <div className="flex min-w-0 items-center gap-2">
               <code className="ph-no-capture min-w-0 flex-1 truncate rounded-md bg-card px-3 py-2.5 text-sm">{link}</code>
@@ -326,15 +326,13 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
             <h3 className="text-[15px] font-semibold">Waiting to join</h3>
             <ul className="divide-y rounded-lg border">
               {data.invites!.map((invite) => (
-                // Walk 12: full width on a phone. The email on the left, when it expires on the right, then Resend and
-                // Cancel as full-size buttons on their own row. A computer has room for one line.
+                // Walk 13 (iPhone 16): the email alone on its first line (cut with "…" if it's long, never wrapped), how
+                // it was sent and when it expires on the next, then Resend and Cancel as full-size buttons on their own
+                // row. A computer has room for the buttons on the right.
                 <li key={invite.email} className="grid gap-3 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4">
-                  <span className="flex min-w-0 items-start justify-between gap-3">
-                    <span className="grid min-w-0">
-                      <span className="ph-no-capture truncate text-[15px] font-medium">{invite.email}</span>
-                      <span className="text-sm text-muted-foreground">{invite.emailedAt ? "Emailed" : "Link only"}</span>
-                    </span>
-                    <span className="shrink-0 text-sm text-muted-foreground">Expires {new Intl.DateTimeFormat("en-US", { timeZone: data.timezone, month: "short", day: "numeric" }).format(new Date(invite.expiresAt))}</span>
+                  <span className="grid min-w-0 gap-0.5">
+                    <span className="ph-no-capture truncate text-[15px] font-medium" title={invite.email}>{invite.email}</span>
+                    <span className="text-sm text-muted-foreground">{invite.emailedAt ? "Emailed" : "Link only"} · Expires {new Intl.DateTimeFormat("en-US", { timeZone: data.timezone, month: "short", day: "numeric" }).format(new Date(invite.expiresAt))}</span>
                   </span>
                   <span className="grid grid-cols-2 gap-2 sm:flex">
                     <Button type="button" variant="outline" size="tap" className="w-full sm:w-28" disabled={rowBusy !== null || busy} aria-label={`Resend the invite to ${invite.email}`} onClick={() => void sendInvite(invite.email, true)}>{rowBusy === invite.email ? <Loader2 className="animate-spin" /> : null}Resend</Button>

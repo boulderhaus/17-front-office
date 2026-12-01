@@ -119,8 +119,13 @@ export const LEAD_GUARANTEE = "If Call Otto doesn’t send you at least one real
 /** Shown right next to every add-on switch, word for word (src/domain/plans.ts FAIR_USE_LINE). */
 export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s calls."
 
-/** The add-on's name, word for word (src/domain/plans.ts ADDON_NAME): it triples the plan's calls, it isn't unlimited. */
-export const ADDON_NAME = "Triple calls"
+/**
+ * The add-on's name, word for word (src/domain/plans.ts ADDON_NAME). It triples the plan's calls with a cap, so it is
+ * never called "Unlimited" (walk 13: FTC v. AT&T Mobility, capped "unlimited" data).
+ */
+export const ADDON_NAME = "Busy season boost"
+/** Its one line, under the name (src/domain/plans.ts ADDON_LINE). */
+export const ADDON_LINE = "3× your monthly calls"
 
 /** Whole calendar days from today to that day in the shop's time zone (negative: in the past). */
 function daysFrom(value: string, nowMs: number, tz: string): number {

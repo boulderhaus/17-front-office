@@ -19,17 +19,17 @@ describe("walk 12, D9/P11: the add-on is named for what it is (it has a cap)", (
   const plans = planCatalog(demoEnvironment({}));
   const home = renderMarketing(createDemoConfig("demo"), [], { plans });
 
-  it("is Triple calls on the server and in the app, word for word", () => {
-    expect(ADDON_NAME).toBe("Triple calls");
+  it("is Busy season boost on the server and in the app, word for word", () => {
+    expect(ADDON_NAME).toBe("Busy season boost");
     expect(WEB_ADDON_NAME).toBe(ADDON_NAME);
   });
 
   it("never says Unlimited calls where an owner reads it", () => {
     expect(home).not.toMatch(/unlimited calls/i);
-    expect(home).toContain('<span class="unl-label">Triple calls</span>');
+    expect(home).toContain('<span class="unl-label">Busy season boost</span>');
     const signup = renderOwnerSignup("", {}, { plans: plans.map((plan) => ({ ...plan, chargeNote: "" })), verified: { email: "owner@synthetic.example", provider: "google" } });
     expect(signup).not.toMatch(/unlimited calls/i);
-    expect(signup).toContain('<span class="unlname">Triple calls</span>');
+    expect(signup).toContain('<span class="unlname">Busy season boost</span>');
     for (const file of ["components/app/plan-picker.tsx", "pages/settings-sections.tsx", "pages/start.tsx"]) expect(web(file), file).not.toMatch(/"[^"]*Unlimited calls[^"]*"|`[^`]*Unlimited calls[^`]*`|>\s*Unlimited calls/);
     expect(source("src/http/app.ts")).not.toMatch(/"[^"]*Unlimited calls[^"]*"|`[^`]*Unlimited calls[^`]*`/);
     expect(source("src/admin/owner-app.ts")).not.toContain("Unlimited calls on");
@@ -38,7 +38,7 @@ describe("walk 12, D9/P11: the add-on is named for what it is (it has a cap)", (
   it("states the cap and what comes past it next to every switch", () => {
     // The add-on's own line on the card step and in Settings: its calls, no extra charges, then the per-call price.
     expect(web("components/app/plan-picker.tsx")).toContain("calls a month with no extra charges. Past that, {perCall(plan.overageCentsPerCall)} each.");
-    expect(home).toContain("With Triple calls, each call past 3× your plan’s calls is&nbsp;75¢.");
+    expect(home).toContain("With Busy season boost, each call past 3× your plan’s calls is&nbsp;75¢.");
   });
 });
 

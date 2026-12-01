@@ -377,8 +377,10 @@ describe("dialing a code on this device", () => {
     expect(sameLineLine("(941) 555-0123")).toBe("Both choices send calls to your Otto line, (941)\u00a0555-0123. Only the code around it changes.");
     const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
     const dial = card.slice(card.indexOf("function DialCode"), card.indexOf("const HANDOFF_REFRESH_MS"));
-    expect(dial).toContain(">your Otto line</span>");
+    expect(dial).toContain(">Underlined: your Otto line</span>");
     expect(dial).toContain("{parts && ottoNumber && <p className=\"text-sm text-muted-foreground\">{sameLineLine(ottoNumber)}</p>}");
+    // Walk 13: the "both choices" line only once a choice was picked on this visit (the page was too long).
+    expect(card).toContain("ottoNumber={picked && line.number ? formatPhone(line.number) : null}");
   });
   it("offers the same ring choices as the server, and says Verizon's 30 seconds can't be shortened", () => {
     expect(WEB_RING_CHOICES).toEqual(RING_CHOICES);
@@ -611,17 +613,22 @@ describe("after a test the phone took itself (walk 11-30): what happened, then t
     expect(elapsedLabel(-3_000)).toBe("0:00");
   });
 
-  it("the card: the iPhone line sits before the test (never in the dial step), and a failed ring first is never steered to every call", () => {
+  it("the card: the iPhone switch is its own step before the code (never inside the code's step), and a failed ring first is never steered to every call", () => {
     const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
-    const stepOne = card.slice(card.indexOf('<Step icon={PhoneIncoming}'), card.indexOf('<Step icon={Hash}'));
+    const stepOne = card.slice(card.indexOf('<Step icon={PhoneIncoming}'), card.indexOf("{ringFirstIphone && ("));
     expect(stepOne).toContain("<ModeChoice");
     expect(stepOne).not.toMatch(/Settings|Live Voicemail|IPHONE_RING_FIRST_LINE/);
+    // Walk 13: Ring my phone first on an iPhone starts with the Live Voicemail switch, as its own step before the code.
+    const iphoneStep = card.slice(card.indexOf("{ringFirstIphone && ("), card.indexOf('<Step icon={Hash}'));
+    expect(iphoneStep).toContain("<Step icon={Smartphone}");
+    expect(iphoneStep).toContain("{IPHONE_RING_FIRST_STEP}");
+    expect(card.indexOf("{ringFirstIphone && (")).toBeGreaterThan(card.indexOf('<Step icon={PhoneIncoming}'));
+    expect(card.indexOf("{ringFirstIphone && (")).toBeLessThan(card.indexOf('<Step icon={Hash}'));
+    expect(card).toContain('const ringFirstIphone = Boolean(plan?.on) && !plan?.forwardsAll && (isIphone || platform === "desktop")');
     const stepTwo = card.slice(card.indexOf('<Step icon={Hash}'), card.indexOf('<Step icon={PhoneCall}'));
-    expect(stepTwo).not.toContain("IPHONE_RING_FIRST_LINE");
+    expect(stepTwo).not.toMatch(/IPHONE_RING_FIRST/);
     const stepThree = card.slice(card.indexOf('<Step icon={PhoneCall}'), card.indexOf("</ol>"));
-    expect(stepThree.indexOf("{iphoneLineFirst && <p")).toBeGreaterThan(stepThree.indexOf("<CheckResult"));
-    expect(stepThree.indexOf("{iphoneLineFirst && <p")).toBeLessThan(stepThree.indexOf("<Button ref={testRef}"));
-    expect(card).toContain('const iphoneLineFirst = Boolean(plan?.on) && !plan?.forwardsAll && (isIphone || platform === "desktop") && !resultSaysIphoneLine');
+    expect(stepThree).not.toContain("{iphoneLineFirst && <p");
     expect(stepThree).toContain("Calling your phone… <TestTimer startedAt={line.check.startedAt} now={dashboard.now} />");
     expect(stepThree).toContain("{testCallingLine(plan.forwardsAll)}");
     expect(card).not.toMatch(/Switch to Otto answers every call|EVERY_CALL_FIX_LINE|KeepRingFirst|IphoneSettings|Someone picked up/);

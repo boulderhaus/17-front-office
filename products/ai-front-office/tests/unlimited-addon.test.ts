@@ -424,12 +424,12 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
 describe("homepage pricing and terms", () => {
   const config = createDemoConfig();
 
-  it("shows Solo, Team and Fleet with a Triple calls switch that is off, and the fair-use line right next to it", () => {
+  it("shows Solo, Team and Fleet with a Busy season boost switch that is off, and the fair-use line right next to it", () => {
     const plans = planCatalog(demoEnvironment({}));
     const html = renderMarketing(config, [], { plans });
     expect(html).toMatch(/<input[^>]*id="unlimited-toggle"[^>]*>/);
     expect(html).not.toMatch(/<input[^>]*id="unlimited-toggle"[^>]*checked/);
-    expect(html).toMatch(/Triple calls<\/span><\/label><span class="fair">No extra-call charges up to 3× your plan’s calls\.<\/span>/);
+    expect(html).toMatch(/Busy season boost<\/span><\/label><span class="fair">No extra-call charges up to 3× your plan’s calls\.<\/span>/);
     expect(html).not.toContain(">Pro<");
     for (const price of ["$49.99", "$149.99", "$349.99", "$99.99", "$224.99", "$474.99"]) expect(html).toContain(price);
     // Nothing is half off without the coupon.
@@ -461,9 +461,9 @@ describe("homepage pricing and terms", () => {
     expect(off).not.toContain("half off");
   });
 
-  it("puts the add-on (Triple calls) and its limit in the terms", () => {
+  it("puts the add-on (Busy season boost) and its limit in the terms", () => {
     const terms = renderTerms(config, planCatalog(demoEnvironment({})));
-    expect(terms).toContain("Triple calls");
+    expect(terms).toContain("Busy season boost");
     expect(terms).not.toContain("Unlimited calls");
     expect(terms).toContain("3 times the plan’s included calls");
     expect(terms).toContain("75¢");

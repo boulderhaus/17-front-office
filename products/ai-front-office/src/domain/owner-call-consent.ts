@@ -20,11 +20,15 @@ export const OWNER_CALL_CONSENT_DETAIL = "By choosing this, you agree that Call 
 export const OWNER_CALL_CONSENT_SIGNUP_VERSION = "owner-urgent-calls-signup-2026-11-30";
 export const OWNER_CALL_CONSENT_SIGNUP_LABEL = "Call Otto may call my mobile with an automated alert when a caller has an emergency. Optional.";
 /**
- * The Settings switch: one line that says what turning it on does, with the same consent terms (who calls, automated
- * message, this number, emergencies only, optional, how to stop). Recorded under its own wording version.
+ * The Settings switch: one plain line that says what turning it on does (who calls, an automated alert, your mobile,
+ * emergencies only); the switch itself is the optional yes, and the call says how to stop ("To stop these calls,
+ * press 9", OWNER_CALL_STOP_PROMPT). Walk 13 (12-01): the owner found the old line an unnecessary disclaimer, so it is
+ * one sentence. A grant from Settings records this version, so the proof names the words the owner saw. Earlier:
+ * - owner-urgent-calls-settings-2026-11-26b: "Call Otto (Dutchworks LLC) calls this mobile with an automated,
+ *   artificial-voice message when a caller has an emergency. Optional. Press 9 on that call, or turn this off, to stop."
  */
-export const OWNER_CALL_CONSENT_SETTINGS_VERSION = "owner-urgent-calls-settings-2026-11-26b";
-export const OWNER_CALL_CONSENT_SETTINGS_DETAIL = "Call Otto (Dutchworks LLC) calls this mobile with an automated, artificial-voice message when a caller has an emergency. Optional. Press 9 on that call, or turn this off, to stop.";
+export const OWNER_CALL_CONSENT_SETTINGS_VERSION = "owner-urgent-calls-settings-2026-12-01";
+export const OWNER_CALL_CONSENT_SETTINGS_DETAIL = "Otto calls your mobile with a short automated alert when a caller has an emergency.";
 /** Integration secret (provider "notifications") holding the active consent; absent means no automated calls. */
 export const OWNER_CALL_CONSENT_KEY = "owner_call_consent";
 /** Every grant ever given and how it ended, kept after a stop as proof of the consent behind earlier calls. */

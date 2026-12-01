@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react"
-import { CalendarClock, Check, Copy, Hash, LifeBuoy, Loader2, Mail, Phone, PhoneCall, PhoneForwarded, PhoneIncoming, type LucideIcon } from "lucide-react"
+import { CalendarClock, Check, CheckCircle2, Copy, Hash, LifeBuoy, Loader2, Mail, Phone, PhoneCall, PhoneForwarded, PhoneIncoming, Smartphone, type LucideIcon } from "lucide-react"
 import { QrCode } from "@/components/app/qr-code"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
-import { afterDialLine, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, forwardingClear, forwardingSteps, IPHONE_RING_FIRST_LINE, phoneAnsweredLines, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, sameLineLine, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, testCallingLine, VERIZON_RING_LINE } from "@/lib/dial"
+import { afterDialLine, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, forwardingClear, forwardingSteps, IPHONE_RING_FIRST_LINE, IPHONE_RING_FIRST_STEP, phoneAnsweredLines, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, sameLineLine, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, testCallingLine, VERIZON_RING_LINE } from "@/lib/dial"
 import { formatPhone } from "@/lib/format"
-import { checkStatus, untestedChoice, untestedLine } from "@/lib/line-status"
+import { checkStatus, doneLine, untestedChoice, untestedLine } from "@/lib/line-status"
 import { dialKey, dialStepDone, readDialedMark, testProven, writeDialedMark, type DialedMark } from "@/lib/dial-done"
 import { useMode } from "@/lib/mode"
 import type { ApiDashboard, CarrierFamily, ForwardingPlan } from "@/lib/types"
@@ -212,7 +212,13 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
   const looped = helpCallState === "ended" && line.helpCall?.outcome === "looped"
   // One tap is enough: once it reached someone, the button goes (after a support call, "Call me again" stays).
   const helpDone = (Boolean(helpLine) && !line.helpCall) || looped
-  const helpEnded = helpCallState === "ended" && !looped ? endedLine(line.helpCall!) : null
+  // Walk 13: a call was really placed (a "looped" record that starts and ends at once was never dialed: the server
+  // knew it would only reach Otto). Only then does the button say "Call me again".
+  const helpPlaced = Boolean(line.helpCall) && !(line.helpCall!.outcome === "looped" && line.helpCall!.endedAt === line.helpCall!.startedAt)
+  const callMeLabel = helpPlaced ? "Call me again" : "Call me now"
+  // Our call rang out and the phone sent it on to Otto before the owner picked up: said in plain words under the button.
+  const missedBack = helpCallState === "ended" && helpPlaced && line.helpCall?.outcome === "missed"
+  const helpEnded = helpCallState === "ended" && !looped && !missedBack ? endedLine(line.helpCall!) : null
   const bookLink = line.helpBookUrl ?? null
   const asking = !editing && !business.number && Boolean(business.suggested)
   // What the owner dialed on this visit since the last test, sent with "Call me now": the server can't see the phone,
@@ -223,10 +229,9 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
   const cancelTest = () => void post("check", "/api/app/line/check/cancel")
   // After a change the old pass was for another choice: this is the first test of the new one.
   const testLabel = status === "idle" || (status === "passed" && Boolean(business.update)) ? "Test it" : "Test again"
-  // Ring first by code, on an iPhone (or a computer, whose owner may carry one): the Live Voicemail line before the
-  // test, unless the last result already said it.
-  const resultSaysIphoneLine = isIphone && (status === "phone_answers" || (status === "you_answered" && !line.check.personHungUp) || status === "voicemail")
-  const iphoneLineFirst = Boolean(plan?.on) && !plan?.forwardsAll && (isIphone || platform === "desktop") && !resultSaysIphoneLine
+  // Ring first by code, on an iPhone (or a computer, whose owner may carry one): the Live Voicemail step first.
+  // Walk 13: its own step before the code (the line used to sit only right before the test).
+  const ringFirstIphone = Boolean(plan?.on) && !plan?.forwardsAll && (isIphone || platform === "desktop")
   const changeButton = (label: string, inline = false) => <button type="button" aria-label="Change your business number" className={cn(inline && "-my-2.5 align-middle", "inline-flex min-h-11 min-w-11 items-center font-semibold whitespace-nowrap text-brand-ink underline underline-offset-4 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-brand-ink focus-visible:outline-none")} onClick={() => setEditing(true)}>{label}</button>
   // In a title line: still a 44px target, without making the line taller.
   const change = changeButton("Change", true)
@@ -249,7 +254,8 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
             ) : (
               <strong className="text-lg font-semibold tracking-tight text-muted-foreground">On its way</strong>
             )}
-            {line.number && <p className="text-sm text-muted-foreground">Customers keep calling your number. You never need to save or share this one.</p>}
+            {/* Walk 13: one short line (the page was too long). */}
+            {line.number && <p className="text-sm text-muted-foreground">Customers keep calling your number, not this one.</p>}
           </div>
           {current && <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-emerald-800"><Check className="size-3.5" />Forwarding works</span>}
           {untested && <span className="inline-flex items-center rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-foreground" role="status">{untestedLine(line)}</span>}
@@ -301,6 +307,14 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
                 </Step>
 
+                {/* Walk 13: Ring my phone first on an iPhone (or a computer, whose owner may carry one) starts with the one
+                    iPhone switch, as its own step before the code: never only after a failed test. */}
+                {ringFirstIphone && (
+                  <Step icon={Smartphone} done={(passed && !clearing && !noCodes) || dialDone} title={isIphone ? "Turn off Live Voicemail" : "On an iPhone? Turn off Live Voicemail"}>
+                    <p className="text-sm text-pretty">{IPHONE_RING_FIRST_STEP}</p>
+                  </Step>
+                )}
+
                 {/* A green check once the owner copied (or opened) the code and came back from the Phone app, the same
                     done mark as every other step (walk 11-30: a gray check read as "not done"). Never on the copy
                     itself, before they've dialed (walk 12). The test below says whether it worked. The number and
@@ -330,7 +344,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                     : viaSettings && ottoDigits
                     ? (clearing ? <SwitchOff before={!forwardsAll} /> : <SettingsSwitch number={line.number!} digits={ottoDigits} codeRef={codeRef} copied={copied === ottoDigits} onCopied={() => setCopied(ottoDigits)} />)
                     : dialCode
-                      ? <DialCode key={dialCode} code={dialCode} dialLink={dialLink} family={family} codeRef={codeRef} copied={copied === dialCode} onCopied={() => setCopied(dialCode)} ottoNumber={line.number ? formatPhone(line.number) : null} />
+                      ? <DialCode key={dialCode} code={dialCode} dialLink={dialLink} family={family} codeRef={codeRef} copied={copied === dialCode} onCopied={() => setCopied(dialCode)} ottoNumber={picked && line.number ? formatPhone(line.number) : null} />
                       : <p className="text-sm">{what}</p>}
                   {/* Always there while clearing: the code may be dialed from the QR page, typed by hand, or after a reload. */}
                   {clearing && (
@@ -373,9 +387,6 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   ) : (
                     <>
                       {!forwardsAll && <CheckResult status={status} plan={plan} viaSettings={onViaSettings} instead={retry === "instead"} personHungUp={line.check.personHungUp === true} />}
-                      {/* Ring first on an iPhone: the one line that lets the carrier see an unanswered call, before the test
-                          (never with the code itself). Said once: a result that already gives it doesn't repeat it here. */}
-                      {iphoneLineFirst && <p className="text-sm text-pretty">{IPHONE_RING_FIRST_LINE}</p>}
                       <p className="text-[15px] font-semibold">{clearing ? (viaSettings ? "After both steps, test again." : "After both codes, test again.") : plan.forwardsAll ? `${tapWord} ${testLabel}. Your phone won’t ring.` : `${tapWord} ${testLabel}. Your phone will ring. Let it ring.`}</p>
                       <Button ref={testRef} size="tap" variant={clearing || noCodes ? "outline" : "brand"} className={cn(fullButton, (clearing || noCodes) && outlineButton)} disabled={busy === "check"} onClick={startTest}>
                         {busy === "check" ? <><Loader2 className="motion-safe:animate-spin" />Starting…</> : testLabel}
@@ -389,7 +400,15 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
 
             {current && (
               <div className="grid gap-3 text-sm">
-                <p className="text-[15px]">{proofLine(business, dashboard.shop.timezone)}</p>
+                {/* Walk 13: a passed test for today's choice says so with a green check, in plain words (it read as
+                    nothing happened). Only from the server's own line and test data (current), never from a tap. */}
+                <div role="status" className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-emerald-950">
+                  <CheckCircle2 aria-hidden className="mt-0.5 size-6 shrink-0 text-emerald-700" />
+                  <span className="grid gap-0.5">
+                    <strong className="text-base leading-snug font-semibold">{doneLine(line.mode)}</strong>
+                    <span className="text-sm">{proofLine(business, dashboard.shop.timezone)}</span>
+                  </span>
+                </div>
                 {/* On setup too (walk 11-30: the two choices vanished after a pass, though Settings shows them). */}
                 <p className="-mb-1 text-[15px] font-semibold">How calls work</p>
                 <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
@@ -450,22 +469,24 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
               <div className="grid gap-2.5 rounded-lg bg-brand-paper p-3.5">
                 <p className="flex items-start gap-2 text-[15px]"><LifeBuoy aria-hidden className="mt-0.5 size-4.5 shrink-0" /><span><strong className="font-semibold">Stuck?</strong> We call your mobile and walk you through it.</span></p>
                 <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} disabled={busy === "help"} onClick={callMe}>
-                  {busy === "help" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <PhoneCall className="size-4" />}{busy === "help" ? "Calling…" : line.helpCall ? "Call me again" : "Call me now"}
+                  {busy === "help" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <PhoneCall className="size-4" />}{busy === "help" ? "Calling…" : callMeLabel}
                 </Button>
+                {missedBack && <p className="text-sm text-pretty" role="status">{missedBackLine(maskPhone(line.helpCall!.to), callMeLabel)}</p>}
               </div>
             )}
             {looped && (
-              <div className="grid gap-2.5 rounded-lg bg-brand-paper p-3.5" role="status">
-                <p className="flex items-start gap-2 text-[15px]"><PhoneCall aria-hidden className="mt-0.5 size-4.5 shrink-0" /><span>{choice === "always" ? loopedLine(Boolean(bookLink)) : loopedRingLine(Boolean(bookLink))}</span></p>
+              <div className="grid gap-2.5 rounded-lg bg-brand-paper p-3.5">
                 {choice === "always" ? (
                   <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} disabled={busy === "mode"} onClick={() => void setMode("ring")}>
                     {busy === "mode" ? <Loader2 className="motion-safe:animate-spin" /> : <PhoneIncoming />}Ring my phone first
                   </Button>
                 ) : (
                   <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} disabled={busy === "help"} onClick={callMe}>
-                    {busy === "help" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <PhoneCall className="size-4" />}{busy === "help" ? "Calling…" : "Call me again"}
+                    {busy === "help" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <PhoneCall className="size-4" />}{busy === "help" ? "Calling…" : callMeLabel}
                   </Button>
                 )}
+                {/* Walk 13: what happened, right under the button (never a bare retry button). */}
+                <p className="flex items-start gap-2 text-[15px]" role="status"><PhoneCall aria-hidden className="mt-0.5 size-4.5 shrink-0" /><span>{helpPlaced ? `We called ${maskPhone(line.helpCall!.to)}, but your phone sent our call to Otto. ` : ""}{choice === "always" ? loopedLine(Boolean(bookLink)) : loopedRingLine(Boolean(bookLink), callMeLabel)}</span></p>
                 {bookLink
                   ? <a className={cn(linkButton, "inline-flex items-center gap-2 font-normal")} href={bookLink}><CalendarClock aria-hidden className="size-4" />Book a time with our team</a>
                   // Booking isn't open (no team calendar yet): our team's email, never a page that says so (walk 12).
@@ -473,7 +494,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
               </div>
             )}
             {/* The quiet way out: a time with our team, whenever the call didn't ring or didn't get there. */}
-            {bookLink && (helpCalling || (helpEnded && !helpEnded.ok)) && (
+            {bookLink && (helpCalling || (helpEnded && !helpEnded.ok) || missedBack) && (
               <a className={cn(linkButton, "inline-flex items-center gap-2 font-normal")} href={bookLink}><CalendarClock aria-hidden className="size-4" />{helpCalling ? "Didn’t ring? Book a time" : "Book a time with our team"}</a>
             )}
           </div>
@@ -490,7 +511,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
  */
 function Step({ icon: Icon, title, done = false, last = false, children }: { icon: LucideIcon; title: ReactNode; done?: boolean; last?: boolean; children: ReactNode }) {
   return (
-    <li className={cn("grid gap-3 border-t pt-4", !last && "pb-4")}>
+    <li className={cn("grid gap-2.5 border-t pt-3.5", !last && "pb-3.5")}>
       {/* The mark sits with the title; what's under it gets the card's full width (the code never wraps on a phone). */}
       <div className="flex items-start gap-3">
         <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full", done ? "bg-emerald-600 text-white" : "border-2 border-brand-ink text-brand-ink")}>
@@ -540,8 +561,18 @@ function loopedLine(book: boolean): string {
   return `Otto answers every call on your mobile, so our call would reach Otto, not you. Pick Ring my phone first while we talk, or ${book ? "book a time" : "email our team"}.`
 }
 /** The same, once Ring my phone first is already picked: the code above turns every call off. */
-function loopedRingLine(book: boolean): string {
-  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Dial the code above, then tap Call me again, or ${book ? "book a time" : "email our team"}.`
+function loopedRingLine(book: boolean, label = "Call me again"): string {
+  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Dial the code above, then tap ${label}, or ${book ? "book a time" : "email our team"}.`
+}
+
+/**
+ * Walk 13: our setup call ended without the owner picking up. The server's "missed" also covers a busy or declined
+ * call, so it says the likely cause as a likely cause: the phone sending our call on to Otto. What to change, in this
+ * device's words, then the same button again. Every call needs no iPhone settings, so it's the other way out.
+ */
+function missedBackLine(masked: string, label: string): string {
+  const fix = isAndroid ? "turn off Do Not Disturb" : "turn off Live Voicemail (Settings, Apps, Phone, Live Voicemail)"
+  return `We called ${masked}, but it didn’t reach you. Your phone likely sent our call to Otto before you picked up: ${fix}, then tap ${label}. Or pick Otto answers every call above: it needs no ${isAndroid ? "phone" : "iPhone"} settings.`
 }
 
 /** "•••• 0199": only the last four on screen. */
@@ -572,8 +603,9 @@ function proofLine(business: ApiDashboard["line"]["business"], timeZone: string)
  */
 function ModeChoice({ choice, busy, locked, family, ringFirstSeconds, onPick }: { choice: Choice; busy: boolean; locked: boolean; family: CarrierFamily | null; ringFirstSeconds: number | null; onPick: (choice: Choice) => void }) {
   const ringLine = family === "office" ? "Otto takes the calls you miss." : family === "verizon" ? VERIZON_RING_LINE : `Rings ${ringFirstSeconds ?? 10} seconds, then Otto answers.`
-  const options: Array<{ id: Choice; title: string; line: string }> = [
-    { id: "always", title: "Otto answers every call", line: family === "office" ? "Otto picks up right away." : "Your phone won’t ring for this number." },
+  // Walk 13: every call is the recommended choice, the one with nothing to set on the phone.
+  const options: Array<{ id: Choice; title: string; line: string; note?: string }> = [
+    { id: "always", title: "Otto answers every call", line: family === "office" ? "Otto picks up right away." : "Your phone won’t ring for this number.", note: family === "office" ? "Easiest." : isAndroid ? "Easiest. No phone settings." : "Easiest. No iPhone settings." },
     { id: "ring", title: "Ring my phone first", line: ringLine },
   ]
   return (
@@ -590,8 +622,9 @@ function ModeChoice({ choice, busy, locked, family, ringFirstSeconds, onPick }: 
           )}>
             <input type="radio" name="forward-mode" value={option.id} checked={on} onChange={() => onPick(option.id)} className="mt-0.5 size-5 shrink-0 accent-brand-ink focus-visible:outline-none" />
             <span className="grid min-w-0 gap-0.5">
-              <span className="flex items-center gap-2 text-base leading-snug font-semibold">{option.title}{busy && on ? <Loader2 className="size-4 motion-safe:animate-spin" aria-label="Saving" /> : null}</span>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base leading-snug font-semibold">{option.title}{option.note ? <span className="rounded-md bg-emerald-50 px-1.5 py-px text-[12px] font-semibold text-emerald-800">Recommended</span> : null}{busy && on ? <Loader2 className="size-4 motion-safe:animate-spin" aria-label="Saving" /> : null}</span>
               <span className="text-sm text-muted-foreground">{option.line}</span>
+              {option.note && <span className="text-[13px] font-medium text-emerald-800">{option.note}</span>}
             </span>
           </label>
         )
@@ -691,19 +724,20 @@ function DialCode({ code, dialLink, family, codeRef, copied, onCopied, handoff =
   const parts = codeParts(code)
   return (
     <div className="grid gap-2.5">
-      <div ref={codeRef} className="scroll-mt-24 rounded-xl border-2 border-brand-ink bg-brand-yellow px-2 py-3 text-center font-mono text-[17px] leading-snug font-bold select-all min-[400px]:text-xl sm:text-2xl">
+      {/* Walk 13: the code and its label each centered on the pill (the label used to sit under the number part,
+          right of center). The Otto line's digits are underlined, and the label under the whole code names them. */}
+      <div ref={codeRef} className="grid scroll-mt-24 justify-items-center gap-1 rounded-xl border-2 border-brand-ink bg-brand-yellow px-2 py-3 text-center font-mono text-[17px] leading-snug font-bold select-all min-[400px]:text-xl sm:text-2xl">
         <span className="sr-only">{spokenCode(code)}</span>
-        {/* Wrap only between chunks, never inside one ("060 / 4#" read as two numbers). The number part carries its
-            label right under it, so it reads as the same Otto line in every code. */}
+        {/* Wrap only between chunks, never inside one ("060 / 4#" read as two numbers). */}
         {parts ? (
-          <span aria-hidden className="inline-flex flex-wrap items-start justify-center gap-x-[0.5ch]">
-            {parts.before && <span className="whitespace-nowrap">{parts.before}</span>}
-            <span className="inline-grid justify-items-center">
-              <span className="whitespace-nowrap">{parts.number.join(" ")}{parts.after === "#" ? "#" : ""}</span>
-              <span className="font-sans text-[12px] leading-tight font-semibold tracking-normal">your Otto line</span>
+          <>
+            <span aria-hidden className="flex flex-wrap justify-center gap-x-[0.5ch]">
+              {parts.before && <span className="whitespace-nowrap">{parts.before}</span>}
+              <span className="whitespace-nowrap"><span className="underline decoration-2 underline-offset-[5px]">{parts.number.join(" ")}</span>{parts.after === "#" ? "#" : ""}</span>
+              {parts.after && parts.after !== "#" && <span className="whitespace-nowrap">{parts.after}</span>}
             </span>
-            {parts.after && parts.after !== "#" && <span className="whitespace-nowrap">{parts.after}</span>}
-          </span>
+            <span aria-hidden className="font-sans text-[12px] leading-tight font-semibold tracking-normal select-none">Underlined: your Otto line</span>
+          </>
         ) : <span aria-hidden className="whitespace-nowrap">{code}</span>}
       </div>
       {href ? (

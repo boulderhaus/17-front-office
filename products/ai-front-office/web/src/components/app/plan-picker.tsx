@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { Switch } from "@/components/ui/switch"
-import { ADDON_NAME, money, perCall } from "@/lib/format"
+import { ADDON_LINE, ADDON_NAME, money, perCall } from "@/lib/format"
 import type { ApiPlan, PlanId } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -28,7 +28,30 @@ export function monthlyOf(plan: ApiPlan, unlimited: boolean): number {
  * today: the card step (walk 11-30). Each card shows what is charged today (Stripe's quote, Unlimited included when
  * it's on), the regular price struck and "then $X/mo", the same number as the summary and the Pay button.
  */
-export function PlanCards({ plans, picked, onPick, currentId, disabled, columns = false, today }: { plans: ApiPlan[]; picked: PlanId; onPick: (id: PlanId) => void; currentId?: PlanId; disabled?: boolean; columns?: boolean; today?: { unlimited: boolean } }) {
+export function PlanCards({ plans, picked, onPick, currentId, disabled, columns = false, compact = false, today }: { plans: ApiPlan[]; picked: PlanId; onPick: (id: PlanId) => void; currentId?: PlanId; disabled?: boolean; columns?: boolean; compact?: boolean; today?: { unlimited: boolean } }) {
+  // Walk 13 (Plan and billing): one compact row per plan, the radio, the name, its calls and who it's for on one line,
+  // and the price on the right. Same radio group, same picks.
+  if (compact) {
+    return (
+      <div className="grid gap-2" role="radiogroup" aria-label="Plans">
+        {plans.map((plan) => {
+          const on = picked === plan.id
+          return (
+            <button key={plan.id} type="button" role="radio" aria-checked={on} disabled={disabled} onClick={() => onPick(plan.id)}
+              className={cn("flex min-h-14 items-center gap-3 rounded-xl border-2 bg-card px-3.5 py-2.5 text-left transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60",
+                on ? "border-brand-ink shadow-[0_2px_0_rgba(11,37,69,.18)]" : "border-border hover:border-brand-ink/40")}>
+              <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-full border-2", on ? "border-brand-ink" : "border-brand-ink/30")}>{on && <span className="size-2.5 rounded-full bg-brand-ink" />}</span>
+              <span className="grid min-w-0 flex-1">
+                <span className="flex items-center gap-2"><strong className="text-[16px] font-semibold">{plan.label}</strong>{currentId === plan.id && <span className="rounded-md bg-brand-yellow px-1.5 py-px text-[12px] font-semibold text-brand-ink">Current</span>}</span>
+                <span className="flex flex-wrap gap-x-1 text-[14px] text-muted-foreground"><span className="whitespace-nowrap"><span className="tabular font-semibold text-brand-ink">{plan.includedCalls.toLocaleString("en-US")}</span> calls ·</span><span className="whitespace-nowrap">{plan.who}</span></span>
+              </span>
+              <span className="tabular shrink-0 text-[17px] font-semibold whitespace-nowrap">{money(plan.priceCents)}<small className="text-[13px] font-medium text-muted-foreground">/mo</small></span>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
   return (
     <div className={cn("grid gap-2.5", columns && "lg:grid-cols-3")} role="radiogroup" aria-label="Plans">
       {plans.map((plan) => {
@@ -68,8 +91,9 @@ export function PlanCards({ plans, picked, onPick, currentId, disabled, columns 
 }
 
 /**
- * The add-on (Triple calls; walk 12 renamed it from Unlimited, since it has a cap): a box under the plans, with a real
- * switch, its price and one plain line that names the cap and what comes past it.
+ * The add-on (Busy season boost; walk 12 renamed it from Unlimited, since it has a cap, and walk 13 renamed it again):
+ * a box under the plans, with a real switch, its price, "3× your monthly calls" and one plain line that names the cap
+ * and what comes past it.
  */
 export function UnlimitedAddOn({ plan, checked, onCheckedChange, id, disabled }: { plan: ApiPlan; checked: boolean; onCheckedChange: (on: boolean) => void; id: string; disabled?: boolean }) {
   if (!plan.unlimited) return null
@@ -79,7 +103,7 @@ export function UnlimitedAddOn({ plan, checked, onCheckedChange, id, disabled }:
       <label htmlFor={id} className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
         <span className="flex items-center gap-3 text-[16px] font-semibold">
           <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} aria-describedby={`${id}-hint`} />
-          {ADDON_NAME}
+          <span className="grid leading-tight">{ADDON_NAME}<span className="text-[14px] font-medium text-muted-foreground">{ADDON_LINE}</span></span>
         </span>
         <span className="tabular text-[16px] font-semibold whitespace-nowrap">+{money(plan.unlimited.addOnCents)}/mo</span>
       </label>
@@ -88,7 +112,7 @@ export function UnlimitedAddOn({ plan, checked, onCheckedChange, id, disabled }:
   )
 }
 
-/** "Solo with Triple calls": a plan and its add-on, in the words every screen uses. */
+/** "Solo with Busy season boost": a plan and its add-on, in the words every screen uses. */
 export function planName(plan: Pick<ApiPlan, "label" | "unlimited">, unlimited: boolean): string {
   return unlimited && plan.unlimited ? `${plan.label} with ${ADDON_NAME}` : plan.label
 }
