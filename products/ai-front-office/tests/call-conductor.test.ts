@@ -67,6 +67,8 @@ class FakeRecorder implements ConductorRecorder {
   async triage(words: string) { this.triaged.push({ words, at: this.scheduler.now }); return { emergency: /gas|smoke|fire|carbon/i.test(words), severity: "routine" }; }
   async checkServiceArea(address: string) { this.areas.push(address); return { status: this.area }; }
   async callerId() { return CALLER_ID; }
+  readonly raised: Array<string | null> = [];
+  async raiseSafetyAlert(problem: string | null) { this.raised.push(problem); return true; }
 }
 
 function conductorFor(config = shop(), options: { recorder?: "fake" | "none"; area?: string; loadFacts?: () => Promise<ConductorFacts> } = {}) {
@@ -594,8 +596,9 @@ describe("fix 5: the server captures the data", () => {
     const { messenger, recorder, say } = conductorFor();
     await say("assistant", "Thanks for calling. How can I help?");
     await say("user", "Hi. My kitchen faucet has a slow drip.");
-    expect(recorder.saves[0]).toEqual({ fields: { problemDescription: "Hi. My kitchen faucet has a slow drip." } });
-    expect(recorder.triaged.map((item) => item.words)).toEqual(["Hi. My kitchen faucet has a slow drip."]);
+    // The caller's words about the problem, without the greeting (walk 12).
+    expect(recorder.saves[0]).toEqual({ fields: { problemDescription: "My kitchen faucet has a slow drip." } });
+    expect(recorder.triaged.map((item) => item.words)).toEqual(["My kitchen faucet has a slow drip."]);
     await say("assistant", "We can help with that. Can I get your name?");
     await say("user", "Yeah. It's Sam Carter.");
     await say("assistant", "Thanks, Sam. Is the number you're calling from the best callback number?");
@@ -627,12 +630,13 @@ describe("fix 5: the server captures the data", () => {
     expect(recorder.saves.at(-1)).toEqual({ fields: { callbackNumber: "+19415550110" } });
   });
 
-  it("an address with no city or ZIP code: the city is asked for, then the area is checked with both", async () => {
+  it("an address with no city or zip code: the city is asked for, then the area is checked with both", async () => {
     const { messenger, recorder, say } = conductorFor(shop(), { area: "incomplete" });
     await say("assistant", "What's the address where you need the service?");
     await say("user", "42 Elm Street.");
-    expect(messenger.last("system")!.content).toBe('OFFICE: next, ask the caller: "What city or ZIP code is that in?"');
-    await say("assistant", "What city or ZIP code is that in?");
+    // Never "ZIP" in capitals: the voice spelled it "Z P Y" on a real call (walk 12).
+    expect(messenger.last("system")!.content).toBe('OFFICE: next, ask the caller: "What city is that in?"');
+    await say("assistant", "What city is that in?");
     await say("user", "Springfield.");
     expect(recorder.areas).toEqual(["42 Elm Street", "42 Elm Street, Springfield"]);
   });
@@ -837,16 +841,20 @@ describe("tools and transcript", () => {
     const rawBody = JSON.stringify({ data: { record_type: "event", event_type: "call.conversation.ended", id: "e1", occurred_at: "2026-11-30T17:02:00.000Z", payload: {
       assistant_id: "assistant-shop", call_control_id: "v3:lab", from: "+15555550100", duration_sec: 60,
       messages: [
-        { role: "assistant", content: "Can I get your name?" },
+        { role: "assistant", content: "How can I help?" },
         { role: "user", content: FORCE_TURN_LINE },
+        { role: "user", content: "My faucet drips." },
+        { role: "assistant", content: "Can I get your name?" },
         { role: "user", content: `${SERVER_NOTE_PREFIX}, not the caller: the caller is waiting.]` },
         { role: "user", content: "Sam Carter." },
         { role: "user", content: CALLER_GOODBYE_CUE },
       ],
     } } });
     const summary = toTelnyxCallSummary(asTelnyxConversationEnded(parseTelnyxEnvelope(rawBody)), rawBody, "demo", new Date("2026-11-30T17:02:01.000Z"), null);
-    expect(summary.transcript).toBe("Otto: Can I get your name?\nCaller: Sam Carter.");
-    expect(summary.fields.problemDescription).toBe("Sam Carter.");
+    expect(summary.transcript).toBe("Otto: How can I help?\nCaller: My faucet drips.\nOtto: Can I get your name?\nCaller: Sam Carter.");
+    // The caller's words about the problem only, from before the first question (never every caller line: walk 12).
+    expect(summary.fields.problemDescription).toBe("My faucet drips.");
+    expect(summary.problemFromTranscript).toBe(true);
   });
 
   it("a later save with only an answer keeps it", async () => {
@@ -1107,5 +1115,127 @@ describe("review round 4: the caller talking while the call closes", () => {
     expect(harness.messenger.all("caller")).toHaveLength(0);
     await harness.say("user", "Oh, and what are your hours?");
     expect(harness.conductor.phase).toBe("intake");
+  });
+});
+
+describe("walk 12: a loose smell, the voice's own safety line, an address outside the area", () => {
+  it("a caller unsure whether a smell is gas or smoke is an emergency at once: their words about it raise the alert, then the voice says so", async () => {
+    const { conductor, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "Yeah. Hi. I'm having a problem. I I need your help quickly if you can.");
+    // Fillers and a bare ask for help are no problem to save.
+    expect(recorder.saves).toEqual([]);
+    await say("assistant", "Sure, what's going on?");
+    await say("user", "There's this odd smell in the hallway. Can't tell if it's, like, gas or smoke or whatever.");
+    expect(conductor.tracker.mode).toBe("emergency");
+    expect(conductor.tracker.lifeSafety).toBe(true);
+    expect(recorder.triaged.map((item) => item.words)).toEqual(["There's this odd smell in the hallway. Can't tell if it's gas or smoke."]);
+    // "The owner has been alerted" comes from the server's note, once the alert went: never from the voice's own prompt.
+    expect(messenger.last("system")!.content).toBe("OFFICE: in your very next words, tell the caller to leave the building now and call 911 or the gas utility from outside, and say the owner has been alerted.");
+  });
+
+  it("the caller's opening words are the problem, all of them, without the fillers: never one stray line, never the whole call", async () => {
+    const { recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "Hi, um, yeah, I need some help.");
+    await say("assistant", "Of course. What's happening?");
+    await say("user", "My water heater is leaking all over the garage.");
+    await say("assistant", "Sorry to hear that. Can I get your name?");
+    await say("user", "Sam Carter.");
+    expect(recorder.saves.filter((save) => save.fields.problemDescription).map((save) => save.fields.problemDescription)).toEqual(["My water heater is leaking all over the garage."]);
+  });
+
+  it("the voice's own safety line makes the call life-safety and alerts the owner once, when no caller words did", async () => {
+    const { conductor, messenger, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "Something in the basement is hissing and my eyes are stinging.");
+    expect(conductor.tracker.mode).toBe("normal");
+    await say("assistant", "That sounds unsafe. Please leave the house now and call nine one one from outside. Can I get your name?");
+    expect(conductor.tracker.mode).toBe("emergency");
+    expect(conductor.tracker.lifeSafety).toBe(true);
+    expect(conductor.tracker.done.has("safety")).toBe(true);
+    expect(recorder.raised).toEqual(["Something in the basement is hissing and my eyes are stinging."]);
+    await say("user", "Sam Carter.");
+    expect(messenger.last("system")!.content).toBe(`OFFICE: next, ask the caller: "${CALLBACK_QUESTION}"`);
+    // Said again: no second alert.
+    await say("assistant", "Again, please leave the house and call 911. Is this the best number?");
+    expect(recorder.raised).toHaveLength(1);
+  });
+
+  it("an alert for the voice's safety line that failed is tried again on the caller's next words, until it goes", async () => {
+    const { conductor, recorder, say } = conductorFor();
+    let failures = 1;
+    const raised: Array<string | null> = [];
+    recorder.raiseSafetyAlert = async (problem: string | null) => { raised.push(problem); if (failures-- > 0) throw new Error("store down"); return true; };
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "Something in the basement is hissing and my eyes are stinging.");
+    await say("assistant", "Please leave the house now and call 911 from outside. Can I get your name?");
+    expect(raised).toHaveLength(1);
+    await say("user", "Sam Carter.");
+    expect(raised).toHaveLength(2);
+    await say("assistant", "Thanks, Sam. Is this the best number?");
+    await say("user", "Yes.");
+    expect(raised).toHaveLength(2);
+    expect(conductor.tracker.lifeSafety).toBe(true);
+  });
+
+  it("a voice that says no one needs to call 911 raises nothing", async () => {
+    const { conductor, recorder, say } = conductorFor();
+    await say("assistant", "Thanks for calling. How can I help?");
+    await say("user", "The furnace filter light is blinking.");
+    await say("assistant", "No need to call 911 for that, it's just a reminder. Can I get your name?");
+    conductor.onVoiceTurn("start");
+    conductor.onVoiceTurn("text", "You don't need to leave the house for a filter light.");
+    conductor.onVoiceTurn("end");
+    expect(conductor.tracker.mode).toBe("normal");
+    expect(recorder.raised).toEqual([]);
+  });
+
+  for (const status of ["outside", "unconfigured"] as const) {
+    it(`an address ${status === "outside" ? "outside the area" : "with no area set"}: the owner confirms the area and calls back, and no times are ever offered`, async () => {
+      const { conductor, messenger, say } = conductorFor(shop(), { area: status });
+      conductor.tracker.done.add("name");
+      conductor.tracker.done.add("callback");
+      await say("assistant", "What's the address where you need the service?");
+      await say("user", "100 Main Street, Shelbyville.");
+      const heard = status === "outside"
+        ? "The office checked: that address may be outside the service area, so the owner will confirm coverage and call them back."
+        : "The owner will confirm the address is in the service area and call them back.";
+      expect(messenger.last("system")!.content).toBe(`OFFICE: ${heard} Tell the caller that, then ask the caller: "${PETS}".`);
+      // The backend looked up times anyway: that is no step the caller must answer.
+      conductor.onItem({ role: "tool", text: JSON.stringify({ slots: [{ start: "2026-01-16T15:00:00Z" }], spokenSummary: "Friday at 10 AM", status: "available" }) });
+      expect(conductor.tracker.asked).toBeNull();
+      await say("assistant", `The owner will confirm that. ${PETS}`);
+      await say("user", "One small dog.");
+      expect(conductor.tracker.next()?.id).toBe("recap");
+      expect(messenger.last("system")!.content).toBe('OFFICE: next, give a one-sentence recap of what you took down, then ask: "Anything else?".');
+      expect(messenger.sent.some((item) => /open times|schedule/.test(item.content))).toBe(false);
+    });
+  }
+
+  it("the tools' next question skips the times too, from the record's area check", () => {
+    const facts = (status: string) => ({ fields: { callerName: "Sam", callbackNumber: CALLER_ID, address: "100 Main Street", extraAnswers: [{ question: PETS, answer: "No" }] }, toolEvents: [{ tool: "coverage.check", result: "success" as const, metadata: { status } }] });
+    expect(nextStepFromFacts(shop(), [PETS], facts("covered"))?.id).toBe("times");
+    expect(nextStepFromFacts(shop(), [PETS], facts("outside"))?.id).toBe("recap");
+    expect(nextStepFromFacts(shop(), [PETS], facts("unconfigured"))?.id).toBe("recap");
+  });
+
+  it("no city after asking twice: the owner confirms the area, no times, and the city question never says ZIP", async () => {
+    const { conductor, messenger, recorder, say } = conductorFor(shop(), { area: "incomplete" });
+    conductor.tracker.done.add("name");
+    conductor.tracker.done.add("callback");
+    await say("assistant", "What's the address where you need the service?");
+    await say("user", "42 Elm Street.");
+    expect(messenger.last("system")!.content).toBe('OFFICE: next, ask the caller: "What city is that in?"');
+    await say("assistant", "What city is that in?");
+    await say("user", "I'm not sure, hold on.");
+    await say("assistant", "No problem. What city is that in?");
+    await say("user", "Uh, I don't know.");
+    expect(recorder.areas).toEqual(["42 Elm Street"]);
+    expect(messenger.last("system")!.content).toBe(`OFFICE: The owner will confirm the address is in the service area and call them back. Tell the caller that, then ask the caller: "${PETS}".`);
+    await say("assistant", PETS);
+    await say("user", "No pets.");
+    expect(conductor.tracker.next()?.id).toBe("recap");
+    expect(messenger.sent.some((item) => /\bZIP\b|open times|schedule/.test(item.content))).toBe(false);
   });
 });

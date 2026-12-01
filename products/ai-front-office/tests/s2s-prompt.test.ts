@@ -93,7 +93,8 @@ describe("the speech-to-speech prompt: what it says", () => {
       "4. The office checks the address. Tell the caller what it says.",
       `5. Ask: "Do you have pets?"`,
       `6. Ask: "Do you own or rent?"`,
-      "7. The office looks up open times. Offer only those, or ask what day and time suits them.",
+      // Out of the area there are no times (walk 12: "outside our service area", then three times).
+      "7. If the address is covered, the office looks up open times. Offer only those, or ask what day and time suits them.",
       `8. Give a one-sentence recap and ask: "Anything else?"`,
     ]);
     const noAddress = buildSpeechToSpeechPrompt({ ...config, callSteps: { askAddress: false, offerTimes: false } });
@@ -102,8 +103,41 @@ describe("the speech-to-speech prompt: what it says", () => {
     expect(noAddress).toContain("The owner sets every appointment on the callback.");
   });
 
-  it("keeps the safety rule's meaning: leave, call 911 or the gas utility, the owner alerted", () => {
-    expect(prompt).toContain("if the caller smells gas or smoke, has a carbon monoxide alarm or sees fire, tell them once to leave the building now and call 911 or the gas utility from outside, and that the owner has been alerted.");
+  it("keeps the safety rule's meaning: leave, call 911 or the gas utility; only the server says the owner was alerted", () => {
+    expect(prompt).toContain("if the caller smells gas or smoke, has a carbon monoxide alarm or sees fire, tell them once to leave the building now and call 911 or the gas utility from outside. Then ask their name, number and where they are.");
+    // Walk 12: the voice said "the owner has been alerted" on a call the server had triaged routine. The claim now comes
+    // only from the server's OFFICE note, which goes once the owner's alert does (call-plan steeringNote).
+    expect(prompt).not.toMatch(/has been alerted/i);
+  });
+
+  it("never calls the owner he or she, in the voice's rules and the backend's", () => {
+    expect(prompt).toContain('Call the owner "the owner", never he or she.');
+    expect(buildBackendInstructions(createDemoConfig())).toContain('Call the owner "the owner" (or by name when the caller uses it), never "he", "she", "him" or "her".');
+  });
+
+  it("an out-of-area address gets no times: the backend may look up or book only a covered address", () => {
+    const backend = buildBackendInstructions(createDemoConfig());
+    expect(backend).toContain("Call check_availability or book_slot only once the server or check_service_area said status=covered for the caller's address. When it said outside, unconfigured or incomplete, offer no times and take no time: say the owner will confirm the area and call them back.");
+    // A shop that takes any address has no such rule, and its times step reads as before.
+    const anywhere = { ...createDemoConfig(), callSteps: { checkServiceArea: false } };
+    expect(buildBackendInstructions(anywhere)).not.toContain("only once the server or check_service_area said status=covered");
+    expect(buildSpeechToSpeechPrompt(anywhere)).toContain(". The office looks up open times.");
+  });
+
+  it("says what the shop does from its saved price labels, prices only when asked, and never reads out the category list", () => {
+    const config = { ...createDemoConfig(), priceSnippets: [{ label: "Tune-up", text: "$89" }, { label: "Drain cleaning", text: "$150" }, { label: "Water heater flush", text: "$120" }] };
+    const backend = buildBackendInstructions(config);
+    expect(backend).toContain('- If the caller asks what the shop does or about other services, say: "We do Tune-up, Drain cleaning and Water heater flush." Give a price only when they ask for one, from the approved prices above. For anything else, say the owner will go over it and quote it on the callback. Never invent a service or a price.');
+    expect(backend).toContain("Service categories, for save_intake's service_category only (never list them to a caller):");
+    const noPrices = buildBackendInstructions({ ...config, callSteps: { quotePrices: false } });
+    expect(noPrices).toContain('say: "We do Tune-up, Drain cleaning and Water heater flush." Never give a price.');
+    expect(buildBackendInstructions({ ...config, priceSnippets: [] })).toContain("- If the caller asks what the shop does or about other services, say it is a heating and air company and the owner will go over the details on the callback.");
+  });
+
+  it("no spoken line says ZIP in capitals (the voice said \"Z P Y code\")", () => {
+    for (const text of [prompt, buildBackendInstructions(createDemoConfig()), buildSpeechToSpeechPrompt(largestShop()), buildBackendInstructions(largestShop())]) {
+      expect(text).not.toMatch(/\bZIP\b/);
+    }
   });
 
   it("has none of the rules that failed on the lab calls: no exact lines, no hang-up, no mid-call saves, no \"Got it\" openers", () => {
@@ -118,7 +152,7 @@ describe("the speech-to-speech prompt: what it says", () => {
 
   it("the backend gets the tool, booking, spam, wrap-up, service-area and after-call rules", () => {
     const backend = buildBackendInstructions(createDemoConfig());
-    for (const words of ["check_availability", "book_slot", "mark_spam_call", "wrap_up=true", "check_service_area", "Covered cities and ZIP codes: Springfield IL, 62701.", "When you are told the conversation has ended, call save_intake once", "triage_call once", "forwarding_check", "request_human"]) {
+    for (const words of ["check_availability", "book_slot", "mark_spam_call", "wrap_up=true", "check_service_area", "Covered cities and zip codes: Springfield IL, 62701.", "When you are told the conversation has ended, call save_intake once", "triage_call once", "forwarding_check", "request_human"]) {
       expect(backend, words).toContain(words);
     }
     // Prices reach the backend as words the voice can say.

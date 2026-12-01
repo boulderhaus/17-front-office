@@ -90,6 +90,8 @@ export interface Store {
   saveBooking(booking: BookingRecord): Promise<void>;
   getCallbackTaskForCall(callId: string): Promise<CallbackTask | null>;
   listOpenCallbackTasks(tenantId: string, limit: number): Promise<CallbackTask[]>;
+  /** Tasks the owner put off ("Later") whose time has come (due_at at or before `now`), oldest first. */
+  listDueSnoozedCallbackTasks(tenantId: string, now: string, limit: number): Promise<CallbackTask[]>;
   listCallbackTasks(tenantId: string, limit: number): Promise<CallbackTask[]>;
   saveCallbackTask(task: CallbackTask): Promise<void>;
   addToolEvent(event: ToolEvent): Promise<void>;

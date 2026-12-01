@@ -123,6 +123,18 @@ const EMPTY_FIELDS: CollectedCallFields = {
   confidence: 0,
 };
 
+/** The voice gave the safety instruction: what the owner's alert says (alertPhrase reads "gas, smoke or fire"). */
+export const VOICE_SAFETY_DECISION: EmergencyDecision = {
+  emergency: true,
+  severity: "life_safety",
+  score: 1,
+  evidence: ["possible gas, smoke or fire"],
+  immediateInstruction: "Leave the building and call 911 or the gas utility from outside. Do not attempt a repair.",
+};
+
+/** check_availability after the address was found outside the area (or with no area set): no times, the owner confirms. */
+export const OUTSIDE_AREA_TIMES_MESSAGE = "The address is not confirmed inside the service area. Do not offer or take a time: say the owner will confirm the area and call them back.";
+
 /** save_intake's answer when the server's own triage finds an emergency (the owner alert is already queued). */
 export const INTAKE_EMERGENCY_INSTRUCTION = "This is an emergency and the owner has been alerted. Stop booking. Tell the caller the owner will call back as soon as possible; never promise a time.";
 
@@ -459,6 +471,8 @@ export class CallService {
     const call = await this.ensureCall(input.tenantId, input.providerCallId, "unknown", this.clock.now().toISOString());
     if (!callSteps(config).offerTimes) return { slots: [], status: "pending", message: TIMES_OFF_MESSAGE, spokenSummary: null, timezone: config.timezone };
     if (call.emergency?.emergency) return { slots: [], status: "pending", message: "Emergency escalation is active. Do not offer appointments; the owner has been alerted.", spokenSummary: null, timezone: config.timezone };
+    // Checked and not covered: no times (walk 12: "outside our service area", then three times offered).
+    if (await this.outsideCheckedArea(call, config)) return { slots: [], status: "pending", message: OUTSIDE_AREA_TIMES_MESSAGE, spokenSummary: null, timezone: config.timezone };
     // The model has no clock: its window starts at the time the call began, which is in the past a minute into the
     // call. A window that began earlier today and is still open starts now instead of being refused (a real call
     // burned its two availability checks on a start two minutes old, then could not offer a time at all).
@@ -507,6 +521,15 @@ export class CallService {
     }
   }
 
+  /** The shop checks its area and the latest check of this call's address said it is outside, or no area is set. */
+  private async outsideCheckedArea(call: CallRecord, config: BusinessConfig): Promise<boolean> {
+    const steps = callSteps(config);
+    if (!steps.askAddress || !steps.checkServiceArea) return false;
+    const checks = (await this.store.listToolEvents(call.id).catch(() => [])).filter((event) => event.tool === "coverage.check" && event.result === "success");
+    const status = checks.at(-1)?.metadata?.status;
+    return status === "outside" || status === "unconfigured";
+  }
+
   async checkServiceArea(input: {
     tenantId: string;
     providerCallId: string;
@@ -539,7 +562,7 @@ export class CallService {
       : result.status === "unconfigured"
         ? "The owner has not configured a service area. Do not promise service or book; queue owner confirmation."
         : result.status === "incomplete"
-          ? "The address is incomplete. Ask for the city or ZIP code, then check the service area again."
+          ? "The address is incomplete. Ask the caller what city it is in, then check the service area again."
           : "The address is not inside the owner-configured service area. Do not promise service or book; queue owner confirmation.";
     return { status: result.status, message, ...(nextQuestion ? { next_question: nextQuestion } : {}) };
   }
@@ -588,6 +611,28 @@ export class CallService {
         ?? (decision.emergency ? "Stop booking and transfer or queue the owner now." : "Continue the normal intake flow."),
       ...(nextQuestion ? { next_question: nextQuestion } : {}),
     };
+  }
+
+  /**
+   * The voice gave the safety instruction (leave the building, call 911 or the gas utility) on words the triage did not
+   * catch: the call becomes life-safety and the owner gets the emergency alert, as if triage had found it. Idempotent:
+   * the alert goes once per call (see queueHumanHandoffClaimed). `problem` fills an empty problem only.
+   */
+  async raiseSafetyAlert(input: { tenantId: string; providerCallId: string; fromNumber: string; problem?: string | null }): Promise<{ emergency: true; severity: "life_safety" }> {
+    const started = this.clock.now();
+    const existing = await this.store.getCallByProviderId(input.providerCallId).catch(() => null);
+    const problem = input.problem?.trim() && !existing?.fields.problemDescription.trim() ? input.problem.trim() : undefined;
+    await this.queueHumanHandoff({
+      tenantId: input.tenantId,
+      providerCallId: input.providerCallId,
+      fromNumber: input.fromNumber,
+      ...(problem ? { problemDescription: problem } : {}),
+      urgent: VOICE_SAFETY_DECISION,
+      reason: "emergency",
+    });
+    const call = await this.store.getCallByProviderId(input.providerCallId).catch(() => null);
+    if (call?.tenantId === input.tenantId) await this.checkpoint(call, "call.triage", started, { severity: "life_safety", emergency: true, source: "voice_safety" });
+    return { emergency: true, severity: "life_safety" };
   }
 
   async bookConfirmedSlot(input: {
@@ -938,6 +983,9 @@ export class CallService {
       : [];
     const fields = mergeCollectedFields(call.fields, {
       ...input.fields,
+      // The caller's opening words from the transcript fill an empty problem only: a problem saved during the call (the
+      // server's capture, a save_intake) is never replaced by them.
+      problemDescription: input.problemFromTranscript && call.fields.problemDescription.trim() ? "" : input.fields.problemDescription,
       callbackNumber: normalizeCustomerNumber(input.fields.callbackNumber),
       ...(slotAnswers.length > 0 || input.fields.extraAnswers ? { extraAnswers: mergeExtraAnswers(slotAnswers, input.fields.extraAnswers) } : {}),
     });
@@ -1158,8 +1206,12 @@ export class CallService {
     if (!call.fields.serviceCategory?.trim()) flags.push("service_category_missing");
     // Also while Otto gives no prices and so can't read the fee: the caller never said yes to it, so the owner asks.
     if (steps.offerTimes && feeGate(config) !== "none" && !call.fields.diagnosticFeeAccepted) flags.push("diagnostic_fee_not_accepted");
-    if (steps.offerTimes && (booking?.status !== "confirmed" || !booking.writeVerifiedAt)) flags.push("system_write_not_verified");
-    if (steps.offerTimes && config.customerSmsEnabled && !confirmationQueued) flags.push("customer_confirmation_not_queued");
+    // Out of the area (or no area set): the owner confirms coverage first, so no time was taken.
+    if (steps.askAddress && steps.checkServiceArea && call.fields.address?.trim() && !isInServiceArea(call.fields.address, config)) flags.push("outside_service_area");
+    // Only once a time was taken: a calendar write that was not read back, or a time waiting on the owner. A call with
+    // no time taken (the caller didn't pick one, or was out of the area) never wrote anything (walk 12 flagged one).
+    if (steps.offerTimes && booking && (booking.status !== "confirmed" || !booking.writeVerifiedAt)) flags.push("system_write_not_verified");
+    if (steps.offerTimes && booking?.status === "confirmed" && config.customerSmsEnabled && !confirmationQueued) flags.push("customer_confirmation_not_queued");
     return [...new Set(flags)];
   }
 

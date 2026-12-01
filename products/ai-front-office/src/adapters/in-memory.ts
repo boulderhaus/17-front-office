@@ -281,6 +281,13 @@ export class InMemoryStore implements Store {
     return structuredClone([...this.callbackTasks.values()].find((task) => task.callId === callId) ?? null);
   }
 
+  async listDueSnoozedCallbackTasks(tenantId: string, now: string, limit: number): Promise<CallbackTask[]> {
+    return structuredClone([...this.callbackTasks.values()]
+      .filter((task) => task.tenantId === tenantId && task.status === "snoozed" && Date.parse(task.dueAt) <= Date.parse(now))
+      .sort((left, right) => Date.parse(left.dueAt) - Date.parse(right.dueAt))
+      .slice(0, limit));
+  }
+
   async listOpenCallbackTasks(tenantId: string, limit: number): Promise<CallbackTask[]> {
     return structuredClone([...this.callbackTasks.values()]
       .filter((task) => task.tenantId === tenantId && task.status === "open")
