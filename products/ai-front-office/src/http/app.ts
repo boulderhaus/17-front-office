@@ -5948,5 +5948,7 @@ function errorPage(status: number, message: string, path: string): string {
   // A stale form (its CSRF token no longer matches the session), never the raw "Invalid CSRF token".
   if (status === 403 && /csrf/i.test(message)) return renderErrorPage({ status, title: "This page expired", message: "Go back and try again.", back });
   if (status === 403) return renderErrorPage({ status, title: "You can’t do that here", message: message || "Ask the shop owner.", back });
+  // Walk 12 round 2: the signup limit page was a dead end with only the home page.
+  if (status === 429 && path.startsWith("/signup")) return renderErrorPage({ status, title: "Too many tries", message: "Wait an hour and try again. Already have an account? Sign in.", back: { href: "/login", label: "Sign in" } });
   return renderErrorPage({ status, title: "That didn’t work", message: message || "Please try again.", back });
 }

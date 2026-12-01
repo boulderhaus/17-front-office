@@ -40,7 +40,7 @@ function Recording({ url }: { url: string | null }) {
   }, [url])
   return (
     <section className="ph-no-capture grid gap-2">
-      <h3 className="flex items-center gap-2 text-[15px] font-semibold"><Play className="size-4" />Recording</h3>
+      <h3 className="flex items-center gap-2 text-[15px] font-semibold">{state === "none" ? null : <Play className="size-4" aria-hidden="true" />}Recording</h3>
       {state === "none" ? <p className="text-[15px] text-muted-foreground">No recording for this call</p>
         : state === "checking" ? <Skeleton className="h-[54px] w-full rounded-full" />
         // preload=metadata fetches the recording header as the page opens, so Play starts at once.
