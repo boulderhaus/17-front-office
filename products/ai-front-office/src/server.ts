@@ -6,6 +6,7 @@ import { DataDeletionService } from "./application/data-deletion.js";
 import { runRetentionCycle } from "./application/retention.js";
 import { GraceLineService } from "./application/grace-line.js";
 import { OwnerSummaryService } from "./application/owner-summary-service.js";
+import { SnoozeReminders } from "./application/snooze-reminders.js";
 import { CallLengthGuard } from "./application/call-length.js";
 import { CallRecovery } from "./application/call-recovery.js";
 import { LineHealthCheck } from "./application/line-health.js";
@@ -61,6 +62,10 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
             return { emergency: result.emergency, severity: result.severity };
           },
           checkServiceArea: async (address) => recovery.checkServiceArea({ tenantId, providerCallId: callControlId, address }),
+          raiseSafetyAlert: async (problem) => {
+            await recovery.raiseSafetyAlert({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), problem });
+            return true;
+          },
           callerId: async () => {
             const number = await fromNumber();
             return /^\+1[2-9]\d{2}[2-9]\d{6}$/.test(number) ? number : null;
@@ -107,6 +112,8 @@ const deletion = new DataDeletionService(
   runtime.store,
   env.TELNYX_API_KEY ? new TelnyxRecordingClient(env.TELNYX_API_KEY) : null,
 );
+// "Later" on a call: when its time comes it is back in "Needs reply", with one reminder text.
+const snoozeReminders = new SnoozeReminders(runtime.store, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL });
 const summaries = new OwnerSummaryService(runtime.store, systemClock, env.PUBLIC_BASE_URL, { emailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) });
 const graceLine = new GraceLineService({ store: runtime.store, env, clock: systemClock, log: logger });
 // Period-end overage: extra answered calls in a closed billing period, billed once as a Stripe invoice.
@@ -161,6 +168,14 @@ const runWorker = async (): Promise<void> => {
       nextSummaryAt = Date.now() + 60_000;
       const queued = await summaries.runOnce();
       if (queued.smsQueued + queued.emailQueued > 0) logger({ level: "info", event: "owner_summaries_queued", ...queued });
+      // Every minute too: a snoozed call comes back within a minute of its time. Locked per task, keyed in the outbox.
+      try {
+        const reminders = await snoozeReminders.runOnce();
+        if (reminders.reopened > 0) logger({ level: "info", event: "snooze_reminders", ...reminders });
+      } catch (error) {
+        logger({ level: "error", event: "snooze_reminders_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
+        telemetry.captureException(error, { route: "job:snooze_reminders" });
+      }
     }
     if (Date.now() >= nextGraceAt) {
       // Billing grace line: day-23 reminder and day-30 release. Locked and idempotent, so every replica may run it.

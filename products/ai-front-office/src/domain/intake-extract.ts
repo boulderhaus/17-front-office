@@ -68,7 +68,8 @@ export function answerForStep(step: PlanStepId, text: string, options: { callerI
   if (step === "problem") {
     if (/\?\s*$/.test(said) && said.split(" ").length > 2) return null;
     if (/^(?:no|nope|nah|nothing|not really)\b[\s\w,.']{0,20}$/i.test(said) && said.split(" ").length <= 4) return null;
-    return { problemDescription: said.slice(0, 500).trim() };
+    // The caller's words about it, without the fillers; words that only ask for help are kept as said (short).
+    return { problemDescription: problemWords([said]) || said.slice(0, PROBLEM_MAX_CHARS).trim() };
   }
   if (step === "question_1" || step === "question_2" || step === "question_3") {
     if (/\?\s*$/.test(said) && said.split(" ").length > 2) return null;
@@ -202,6 +203,54 @@ export function problemFromOpening(text: string): string | null {
     .filter((sentence) => !isExplicitHumanRequest(sentence) && !/^(?:hi|hello|hey|yes|yeah|ok|okay|good (?:morning|afternoon|evening))\b[^a-z]*$/i.test(sentence))
     .join(" ").trim();
   return rest || null;
+}
+
+/** The longest problem the server saves from the caller's own words: one owner text line, give or take. */
+export const PROBLEM_MAX_CHARS = 160;
+
+/** Greetings and fillers at the start of a sentence: "Yeah. Hey. Um, so..." */
+const PROBLEM_LEAD = /^(?:(?:yeah|yes|yep|yup|hey there|hey|hi|hello|um+|uh+|uhm|er|hmm+|so|well|okay|ok|oh|alright|all right|right|good (?:morning|afternoon|evening))(?![a-z'])[\s,.!-]*)+/i;
+/** Words that, on their own, only say there is a problem or ask for help: "I'm having some trouble", "I need your help pretty quickly if you're available". */
+const EMPTY_PROBLEM_WORDS = new Set((
+  "i i'm im i've ive i'd id we we're we've me my us our you you're your yours a an the some any this that it it's its there there's is are was were be been am " +
+  "need needs needed want wanted wants help helping trouble problem problems issue issues having have has had got get getting " +
+  "pretty really very quickly quick asap soon now today right away fast urgently if possible possibly available please can could would you'll will " +
+  "just kind of sort little bit hoping hope wondering calling call called about because with for to and or but so like um uh yeah hey hi hello okay ok thanks thank"
+).split(" "));
+
+/**
+ * The caller's words about their problem, for the owner: their answer to "How can I help?" and what they added before
+ * the first step, never the whole call. Greetings and fillers go ("Yeah. Hey.", "um", "like,", "or whatever"), a
+ * stutter is said once ("I I need"), and sentences that only ask for help go ("I need your help pretty quickly if
+ * you're available"). At most `max` characters, ending at a word. "" when nothing is left.
+ */
+export function problemWords(lines: readonly string[], max = PROBLEM_MAX_CHARS): string {
+  const sentences = lines.flatMap((line) => line.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s+/));
+  const kept = sentences.flatMap((sentence) => {
+    let said = sentence.replace(PROBLEM_LEAD, "")
+      // "I need some help with my furnace" is "my furnace"; "I need help figuring out this smell" is "figuring out this smell".
+      .replace(/^(?:i|we)\s+(?:really\s+|just\s+)?(?:need|want|would like|'d like)\s+(?:some\s+|your\s+)?help\s+(?:with\s+)?(?=\S+\s+\S)/i, "")
+      .replace(/,\s*(?:like|you know|i mean|um+|uh+),\s*/gi, " ")
+      .replace(/\b(?:um+|uh+|uhm)\b,?\s*/gi, "")
+      .replace(/,?\s+or (?:whatever|something(?: like that)?)(?=[.!?]?$)/gi, "")
+      .replace(/\b(\w+)(?:\s+\1\b)+/gi, "$1")
+      .replace(/\s+([,.!?])/g, "$1")
+      .replace(/^[\s,.!?-]+/, "")
+      .trim();
+    const words = said.toLowerCase().match(/[a-z']+/g) ?? [];
+    if (words.length === 0 || words.every((word) => EMPTY_PROBLEM_WORDS.has(word))) return [];
+    said = said.charAt(0).toUpperCase() + said.slice(1);
+    return [/[.!?]$/.test(said) ? said : `${said}.`];
+  });
+  const text = kept.join(" ").trim();
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max + 1);
+  const end = cut.lastIndexOf(" ");
+  return (end > max / 2 ? cut.slice(0, end) : text.slice(0, max))
+    .replace(/[\s,;:-]+$/, "")
+    .replace(/\s+(?:and|or|but|so|the|a|an|of|to|in|on|at|for|with|if|it's|is|as|was|are)$/i, "")
+    .replace(/[\s,;:-]+$/, "")
+    .trim();
 }
 
 /** The spoken house number at the start, as digits: "one zero zero" -> 100, "eleven hundred" -> 1100, "forty two" -> 42. */

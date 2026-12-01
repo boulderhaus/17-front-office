@@ -560,6 +560,8 @@ describe("HTTP boundary", () => {
     expect(completedCall?.endedAt).toBe(clock.now().toISOString());
     expect(completedCall?.transcript).toContain("Caller: Routine maintenance");
     expect(completedCall?.outcome).toBe("pending_confirmation");
+    // No recording at Telnyx, no link: a link saved anyway showed the owner a broken player (walk 12).
+    expect(completedCall?.recordingUrl).toBeNull();
 
     await store.saveNotification({
       id: "8a8a3d6a-fb2e-4c37-b5a3-95117a9f9026", tenantId: "demo", callId: completedCall!.id,

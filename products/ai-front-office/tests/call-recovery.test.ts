@@ -375,8 +375,8 @@ describe("a call that was already closed blind", () => {
     const dashboard = await shop.dashboard();
     expect(dashboard.usage.countedCalls).toBe(1);
     expect(dashboard.tasks).toHaveLength(1);
-    // The task no longer says the call dropped.
-    expect(dashboard.tasks[0]).toMatchObject({ status: "open", reason: "Check the details and call back" });
+    // The task no longer says the call dropped. No time was taken, so nothing about a calendar write either (walk 12).
+    expect(dashboard.tasks[0]).toMatchObject({ status: "open", reason: "Call back about the job" });
 
     // Running it again finds nothing left to repair.
     expect(await backfill(false)).toEqual([]);

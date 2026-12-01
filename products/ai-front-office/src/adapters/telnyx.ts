@@ -4,7 +4,8 @@ import { withTimeout } from "../application/retry.js";
 import type { CallRecord, CallSummaryInput, CollectedCallFields, OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type NotificationPort } from "../ports.js";
 import { brandOwnerSms, hasStopLanguage, withOwnerSmsCompliance, withoutPhoneNumbers } from "../domain/owner-sms.js";
-import { isServerNote } from "../domain/call-plan.js";
+import { asksForDetails, isServerNote } from "../domain/call-plan.js";
+import { problemWords } from "../domain/intake-extract.js";
 
 const toolCallSchema = z.object({
   id: z.string().optional(),
@@ -202,7 +203,9 @@ export function toTelnyxCallSummary(
     address: text("service_address") ?? text("address"),
     serviceCategory: text("service_category"),
     serviceCategoryConfidence: numeric("service_category_confidence") ?? 0,
-    problemDescription: text("problem_description") ?? userTranscript(payload.messages),
+    // The backend's own summary; else the caller's opening words about the problem, never every caller line (walk 12:
+    // the owner's text read "Yeah. Hey. I'm having some trouble..." through "No. That's it.").
+    problemDescription: text("problem_description") ?? openingProblem(payload.messages),
     equipmentDetails: text("equipment_details"),
     accessNotes: text("access_notes"),
     requestedStart: text("requested_start") ?? text("slot_start"),
@@ -236,6 +239,7 @@ export function toTelnyxCallSummary(
     ...(llmEmergencyReason === null ? {} : { llmEmergencyReason }),
     // "Ask every caller": answers by position; finalize pairs them with the shop's questions.
     ...(extraAnswerSlots.some(Boolean) ? { extraAnswerSlots } : {}),
+    ...(text("problem_description") ? {} : { problemFromTranscript: true }),
   };
 }
 
@@ -308,8 +312,19 @@ function readableTranscript(messages: TelnyxConversationEndedEnvelope["data"]["p
   return lines.length > 0 ? lines.join("\n") : null;
 }
 
-function userTranscript(messages: TelnyxConversationEndedEnvelope["data"]["payload"]["messages"]): string {
-  return messages.filter((message) => message.role === "user" && message.content?.trim() && !isServerNote(message.content)).map((message) => message.content!.trim()).join(" ");
+/**
+ * What the caller said about the problem before the voice asked for any detail (name, number, address): their answer
+ * to "How can I help?" and what they added, cleaned of fillers and capped (domain/intake-extract.ts problemWords).
+ */
+export function openingProblem(messages: TelnyxConversationEndedEnvelope["data"]["payload"]["messages"]): string {
+  const lines: string[] = [];
+  for (const message of messages) {
+    const content = message.content?.trim();
+    if (!content) continue;
+    if (message.role === "assistant" && asksForDetails(content)) break;
+    if (message.role === "user" && !isServerNote(content)) lines.push(content);
+  }
+  return problemWords(lines);
 }
 
 interface TelnyxSmsOptions {

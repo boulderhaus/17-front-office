@@ -427,6 +427,38 @@ describe("Owner JSON API and React app serving", () => {
     expect((await realFetch(`${baseUrl}/app/provider/telnyx/recordings/v3%3Aowner-call?stream=1`, { headers: { cookie: owner.cookie } })).status).toBe(404);
   });
 
+  it("says why there is no player: a saved link Telnyx has no audio for is no recording, never an error (walk 12)", async () => {
+    const owner = await signUp("a@synthetic.example");
+    await seedCall(owner.tenantId, "https://front-office.example/app/provider/telnyx/recordings/v3%3Aowner-call");
+    let lookup: "fail" | "none" | "found" = "fail";
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      if (String(input).startsWith("https://api.telnyx.com/v2/recordings")) {
+        if (lookup === "fail") return new Response(JSON.stringify({ errors: [{ detail: "busy" }] }), { status: 503, headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ data: lookup === "found" ? [{ download_urls: { mp3: "https://recordings.example/owner-call.mp3?sig=1" } }] : [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    const detail = async () => await (await realFetch(`${baseUrl}/api/app/calls/${CALL_ID}`, { headers: { cookie: owner.cookie } })).json() as { recordingUrl: string | null; recordingState: string };
+    // The lookup failed: no player, and the app can say to try later.
+    expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "unavailable" });
+    // Telnyx has nothing for the call (the link was saved anyway): no player, "No recording for this call".
+    lookup = "none";
+    expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "none" });
+    // A shop with the recording notice on records the transcript only.
+    await store.saveConfig({ ...(await store.getConfig(owner.tenantId)), recordingDisclosure: "Calls may be recorded." });
+    expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "transcript_only" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      lookup = "found";
+      expect(await detail()).toMatchObject({ recordingUrl: "/app/provider/telnyx/recordings/v3%3Aowner-call?stream=1", recordingState: "available" });
+    } finally {
+      vi.useRealTimers();
+    }
+    await store.saveCall({ ...(await store.getCall(CALL_ID))!, consentState: "declined" });
+    expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "declined" });
+  });
+
   it("keeps a team member out of shop settings: no read, no change", async () => {
     const owner = await signUp("a@synthetic.example");
     // Inviting needs a proved email (a password sign-up proves nothing).

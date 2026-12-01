@@ -45,6 +45,50 @@ function reported(text: string, pattern: RegExp): boolean {
   return false;
 }
 
+const SMELL_WORD = /^(?:smell(?:s|ed|ing|y)?|smelt|odou?rs?|stink(?:s|y|ing)?|stank|whiff)$/;
+const GAS_WORD = /^(?:gas|gassy|propane)$/;
+const SMOKE_WORD = /^(?:smoke|smoky|smokey|burning)$/;
+/** Words after "gas" or "smoke" that make it a thing, not a hazard: "gas bill", "smoke detector". */
+const NAMES_A_THING = /^(?:station|bill|bills|mileage|price|prices|money|pedal|detector|detectors|alarm|alarms|break)$/;
+/** At most this many words between the smell and the gas or smoke ("this smell is in our house, not sure if it's gas"). */
+export const SMELL_WINDOW_WORDS = 10;
+
+/** A negation right before a word, except doubt: "not sure if it's gas" and "don't know, maybe smoke" still count. */
+function deniedAt(line: string, index: number): boolean {
+  const before = line.slice(0, index).replace(/(?:\bnot|n't|\bno)\s+(?:sure|certain|know|idea)\b/gi, " ");
+  return negated(before, before.length);
+}
+
+/**
+ * A smell said loosely with gas, smoke, propane or burning near it: "trying to figure out what this smell is in the
+ * house, not sure if it's gas or smoke", "there's an odor, might be propane", "is that gas I smell?". Either order,
+ * within SMELL_WINDOW_WORDS words, in one caller turn (one line). A denial of either word cancels the pair ("I don't
+ * smell gas", "the smell isn't smoke"); doubt never does. Null when there is none, else what was smelled.
+ */
+function hazardSmell(text: string): { gas: boolean; smoke: boolean } | null {
+  const found = { gas: false, smoke: false };
+  for (const line of text.split("\n")) {
+    const words = [...line.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)?/g)].map((match) => ({ word: match[0].toLowerCase().replace(/’/g, "'"), index: match.index ?? 0 }));
+    const smells = words.flatMap((item, position) => (SMELL_WORD.test(item.word) && !deniedAt(line, item.index) ? [position] : []));
+    if (smells.length === 0) continue;
+    const hazard = (position: number): boolean => {
+      const item = words[position];
+      if (!item || (!GAS_WORD.test(item.word) && !SMOKE_WORD.test(item.word))) return false;
+      return !NAMES_A_THING.test(words[position + 1]?.word ?? "") && !deniedAt(line, item.index);
+    };
+    const near = (position: number) => smells.some((smell) => Math.abs(smell - position) - 1 <= SMELL_WINDOW_WORDS);
+    words.forEach((item, position) => {
+      if (!hazard(position)) return;
+      // "gas or smoke": the second of a pair counts with the first.
+      const paired = [position - 2, position + 2].some((other) => /^(?:or|and)$/.test(words[(position + other) / 2]?.word ?? "") && hazard(other) && near(other));
+      if (!near(position) && !paired) return;
+      if (GAS_WORD.test(item.word)) found.gas = true;
+      if (SMOKE_WORD.test(item.word)) found.smoke = true;
+    });
+  }
+  return found.gas || found.smoke ? found : null;
+}
+
 const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
   { pattern: /\b(burst pipe|active flooding|water pouring|sewage backup)\b/i, evidence: "active water or sewage damage" },
   { pattern: /\b(no heat|heat (?:is )?out|furnace (?:is )?out)\b/i, evidence: "loss of heat" },
@@ -69,6 +113,18 @@ export function triageEmergency(
         immediateInstruction: rule.instruction,
       };
     }
+  }
+  const smelled = hazardSmell(description);
+  if (smelled) {
+    return {
+      emergency: true,
+      severity: "life_safety",
+      score: 1,
+      evidence: [smelled.gas && smelled.smoke ? "possible gas or smoke smell" : smelled.gas ? "possible gas smell" : "possible smoke smell"],
+      immediateInstruction: smelled.gas
+        ? "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside."
+        : "Leave the danger area and call 911. Do not attempt a repair.",
+    };
   }
 
   let urgentMatches = 0;
