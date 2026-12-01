@@ -61,3 +61,28 @@ export function hiddenVisits(tops: number[], top: number, height: number, peek =
     below: tops.filter((y) => y + peek > top + height).sort((a, b) => a - b),
   }
 }
+
+/**
+ * Computer: where an open visit's panel sits so the calendar's controls and the opened visit stay in view (walk 12:
+ * at 1280px the panel covered Thu to Sat, the Day/Week/Month control and the "more visits below" pill). The panel
+ * starts `gap` below the controls (`controlsBottom`, from the window's top), or at the top once they scroll away, and
+ * the grid ends `gap` left of it: `right` is how much the grid gives up on its right (the calendar's right edge is
+ * `calendarRight`). All in pixels.
+ */
+export function panelRoom(input: { controlsBottom: number; calendarRight: number; viewportWidth: number; panelWidth: number; gap?: number }): { top: number; right: number } {
+  const gap = input.gap ?? 16
+  return {
+    top: Math.max(0, Math.round(input.controlsBottom + gap)),
+    right: Math.max(0, Math.round(input.calendarRight - (input.viewportWidth - input.panelWidth - gap))),
+  }
+}
+
+/**
+ * A week beside the open panel scrolls sideways: where to scroll so the opened visit's day is in view, past the hours
+ * column on the left (`gutter`), or null when it already is. Pixels, from the grid's left edge.
+ */
+export function scrollToShow(column: { left: number; width: number }, frame: { scrollLeft: number; width: number; gutter: number }): number | null {
+  if (column.left < frame.scrollLeft + frame.gutter) return Math.max(0, column.left - frame.gutter)
+  if (column.left + column.width > frame.scrollLeft + frame.width) return column.left + column.width - frame.width
+  return null
+}

@@ -77,9 +77,11 @@ function zoned(day: string, clock: string, tz: string): number {
 /**
  * Later's choices, each with the time it brings the call back: in 1 hour and in 4 hours while that is still daytime,
  * then the shop's opening time ("Remind me tomorrow", Tue 8:00 AM; "in the morning" before it opens), never the
- * same hour tomorrow night (walk 12). `opensAt`: the shop's weekday start, "08:00".
+ * same hour tomorrow night (walk 12). `opensAt`: the shop's weekday start, "08:00". An emergency (a gas smell, water
+ * on the floor) gets only the quick reminders, at any hour, and never the next morning (walk 12: a gas smell offered
+ * "Remind me in the morning").
  */
-export function laterChoices(nowMs: number, tz: string, opensAt = "08:00"): LaterChoice[] {
+export function laterChoices(nowMs: number, tz: string, opensAt = "08:00", options: { emergency?: boolean } = {}): LaterChoice[] {
   const say = (ms: number) => daysAhead(new Date(ms).toISOString(), nowMs, tz) === 0 ? time(new Date(ms).toISOString(), tz) : `${new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(new Date(ms))} ${time(new Date(ms).toISOString(), tz)}`
   const clock = /^\d{2}:\d{2}$/.test(opensAt) ? opensAt : "08:00"
   const today = zoned(dayKey(nowMs, tz), clock, tz)
@@ -92,9 +94,12 @@ export function laterChoices(nowMs: number, tz: string, opensAt = "08:00"): Late
       const lands = nowMs + minutes * 60_000
       const at = clockMinutes(lands, tz)
       // Daytime today, and not within the hour of the opening-time choice (4 hours at 4:55 AM was 8:55 AM beside 9 AM).
+      // An emergency can't wait for the morning: both, whatever the hour (each says the time it means).
+      if (options.emergency) return true
       return daysAhead(new Date(lands).toISOString(), nowMs, tz) === 0 && at >= DAY_FROM && at <= DAY_TO && Math.abs(morning - lands) > 60 * 60_000
     })
     .map(([minutes, label, short]): LaterChoice => ({ minutes, label, short, at: say(nowMs + minutes * 60_000) }))
+  if (options.emergency) return quick
   const sameDay = daysAhead(new Date(morning).toISOString(), nowMs, tz) === 0
   return [...quick, {
     until: new Date(morning).toISOString(),

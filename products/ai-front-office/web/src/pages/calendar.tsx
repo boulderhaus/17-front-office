@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Settings2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -9,7 +9,7 @@ import { derive } from "@/lib/derive"
 import { callerLabel, dateKey, timeOnly } from "@/lib/format"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { JUMP } from "@/lib/nav"
-import { hiddenVisits, layoutVisits, openingMinutes, VISIT_MIN_SPAN } from "@/lib/calendar-layout"
+import { hiddenVisits, layoutVisits, openingMinutes, panelRoom, scrollToShow, VISIT_MIN_SPAN } from "@/lib/calendar-layout"
 import { useFreshDashboard } from "@/lib/fresh"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -56,6 +56,34 @@ export function CalendarHeaderActions() {
   return <Link to={`${base}/settings/calendar`} state={JUMP} className="inline-flex h-11 items-center gap-2 rounded-lg border bg-card px-3 text-[15px] font-semibold hover:bg-muted"><Settings2 className="size-4" />Hours and Google Calendar</Link>
 }
 
+/** The open visit's panel on a computer: wide enough for the call's buttons and details, and no wider. */
+const PANEL = 400
+
+/**
+ * Computer: while a visit's panel is open, where it starts (under the calendar's controls) and how much of the
+ * grid's right side it would cover (lib/calendar-layout panelRoom). Kept up to date as the page scrolls or resizes.
+ */
+function usePanelRoom(open: boolean, controls: RefObject<HTMLElement | null>, calendar: RefObject<HTMLElement | null>) {
+  const [room, setRoom] = useState<{ top: number; right: number } | null>(null)
+  useLayoutEffect(() => {
+    if (!open) { setRoom(null); return }
+    const fit = () => {
+      const bar = controls.current?.getBoundingClientRect()
+      const box = calendar.current?.getBoundingClientRect()
+      if (!bar || !box) return
+      // clientWidth: the panel's right edge is the page's, left of any scrollbar.
+      const next = panelRoom({ controlsBottom: bar.bottom, calendarRight: box.right, viewportWidth: document.documentElement.clientWidth, panelWidth: PANEL })
+      setRoom((current) => current?.top === next.top && current.right === next.right ? current : next)
+    }
+    fit()
+    window.addEventListener("resize", fit)
+    // Capture: the page may scroll inside an element, not the window.
+    window.addEventListener("scroll", fit, true)
+    return () => { window.removeEventListener("resize", fit); window.removeEventListener("scroll", fit, true) }
+  }, [open, controls, calendar])
+  return room
+}
+
 export function CalendarPage() {
   const { dashboard, base, member, preview } = useMode()
   const [params, setParams] = useSearchParams()
@@ -63,6 +91,9 @@ export function CalendarPage() {
   // A phone opens on one day (a week of columns is too cramped there); a computer opens on the week.
   const phone = useMediaQuery("(max-width: 767px)")
   const touch = useRef<{ x: number; y: number } | null>(null)
+  const calendarBox = useRef<HTMLElement>(null)
+  const controls = useRef<HTMLDivElement>(null)
+  const room = usePanelRoom(wide && Boolean(dashboard) && params.has("call"), controls, calendarBox)
   useFreshDashboard()
   if (!dashboard) return null
   const d = derive(dashboard)
@@ -101,7 +132,7 @@ export function CalendarPage() {
   const close = () => { const search = new URLSearchParams(params); search.delete("call"); setParams(search, { replace: true }) }
   return (
     <div className="grid grid-cols-1 gap-6">
-      <section className="grid min-w-0 content-start gap-3">
+      <section ref={calendarBox} className="grid min-w-0 content-start gap-3">
         {/* Not connected yet: the way to connect sits at the top, where people look first. */}
         {!member && !preview && !dashboard.googleConnected && dashboard.googleAvailable && (
           <div className="grid gap-3 rounded-xl border bg-card px-4 py-3 sm:flex sm:items-center sm:justify-between">
@@ -109,7 +140,7 @@ export function CalendarPage() {
             <Button size="tap" variant="brand" className="w-full sm:w-auto" asChild><a href="/app/integrations/google/start">Connect Google Calendar</a></Button>
           </div>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
+        <div ref={controls} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
           <div className="flex items-center gap-1.5">
             <button type="button" aria-label="Previous" onClick={() => step(-1)} className="grid size-11 shrink-0 place-items-center rounded-lg border bg-card hover:bg-muted"><ChevronLeft className="size-5" /></button>
             <button type="button" aria-label="Next" onClick={() => step(1)} className="grid size-11 shrink-0 place-items-center rounded-lg border bg-card hover:bg-muted"><ChevronRight className="size-5" /></button>
@@ -127,7 +158,8 @@ export function CalendarPage() {
           </div>
         </div>
 
-        <div
+        {/* Day and Week beside an open visit's panel end left of it; the week scrolls sideways to the opened day. */}
+        <div className="min-w-0" style={room && selected && view !== "month" ? { marginRight: room.right } : undefined}
           onTouchStart={(event) => { const point = event.touches[0]!; touch.current = { x: point.clientX, y: point.clientY } }}
           onTouchEnd={(event) => {
             const start = touch.current; touch.current = null
@@ -140,7 +172,7 @@ export function CalendarPage() {
           {view === "month"
             ? <MonthGrid anchor={anchor} today={today} visits={visits} isOff={isOff} wide={wide} onDay={(day) => go({ view: "day", date: day })} selectedId={selected?.id ?? null} />
             : view === "week" && phone ? <WeekList days={Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} onDay={(day) => go({ view: "day", date: day })} />
-            : <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} nowMs={d.nowMs} detailed={view === "day" || wide} selectedId={selected?.id ?? null} onDay={(day) => go({ view: "day", date: day })} />}
+            : <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} nowMs={d.nowMs} detailed={view === "day" || wide} selectedId={selected?.id ?? null} sideways={view === "week" && Boolean(selected && room?.right)} onDay={(day) => go({ view: "day", date: day })} />}
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">
@@ -154,8 +186,10 @@ export function CalendarPage() {
           <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
         </Link>}
       </section>
-      {/* Computer: the visit opens in a panel over the calendar's right edge, not beside it (walk 12: a side column
-          squeezed the week until every visit was cut off and moved the Day/Week/Month control). Not modal: another
+      {/* Computer: the visit opens in a panel at the calendar's right, not a side column (walk 12: a side column
+          squeezed the week until every visit was cut off and moved the Day/Week/Month control). It starts under the
+          controls, so Day/Week/Month stays in view, and the week beside it scrolls sideways to the opened visit
+          (walk 12: the panel hid Thu to Sat, the control and a Fri or Sat visit's own block). Not modal: another
           visit in view opens with one click; Esc or Close shuts it. A phone opens the call's own page instead. */}
       {wide && (
         <Sheet open={Boolean(selected)} onOpenChange={(open) => { if (!open) close() }} modal={false}>
@@ -163,9 +197,11 @@ export function CalendarPage() {
             // Closes on a click on the calendar, never when focus moves to Done's question or a toast. A click on another
             // visit opens that one, instead of closing this one after it opened.
             onFocusOutside={(event) => event.preventDefault()}
-            onPointerDownOutside={(event) => { if ((event.detail.originalEvent.target as Element | null)?.closest?.(KEEP_OPEN)) event.preventDefault() }}
+            // A drag on the week's scrollbar scrolls it, and keeps the panel open.
+            onPointerDownOutside={(event) => { const original = event.detail.originalEvent; if ((original.target as Element | null)?.closest?.(KEEP_OPEN) || onScrollbar(original)) event.preventDefault() }}
+            style={room ? { top: room.top } : undefined}
             // block: as a flex item the call's panel was squeezed to the screen's height and cut its details off.
-            className="block overflow-y-auto bg-background p-5 shadow-2xl data-[side=right]:w-[440px] data-[side=right]:sm:max-w-[440px]">
+            className={cn("block overflow-y-auto bg-background p-5 shadow-2xl data-[side=right]:h-auto data-[side=right]:w-[400px] data-[side=right]:sm:max-w-[400px]", room && room.top > 0 && "data-[side=right]:rounded-tl-xl data-[side=right]:border-t")}>
             <SheetTitle className="sr-only">{selected ? callerLabel(selected) : "Visit"}</SheetTitle>
             <div className="mb-2 flex justify-end"><button type="button" onClick={close} className="inline-flex h-11 items-center gap-1.5 rounded-lg px-3 text-[15px] font-semibold hover:bg-muted"><X className="size-4" />Close</button></div>
             {/* The sheet scrolls as one, so the panel's own height cap and scroll are off here. */}
@@ -175,6 +211,14 @@ export function CalendarPage() {
       )}
     </div>
   )
+}
+
+/** A pointer press on an element's own scrollbar, not its content. */
+function onScrollbar(event: Event): boolean {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !("offsetX" in event)) return false
+  const { offsetX, offsetY } = event as PointerEvent
+  return (target.scrollWidth > target.clientWidth && offsetY > target.clientHeight) || (target.scrollHeight > target.clientHeight && offsetX > target.clientWidth)
 }
 
 function DayNumber({ day, today, className }: { day: string; today: boolean; className?: string }) {
@@ -191,13 +235,14 @@ const THREE_LINES = 68
  * first visit in view (see openingMinutes), and a visit the frame hides is named at its edge ("2 more visits below"),
  * one tap away.
  */
-function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId, onDay }: { days: string[]; today: string; visits: Visit[]; isOff: (day: string) => boolean; tz: string; nowMs: number; detailed: boolean; selectedId: string | null; onDay: (day: string) => void }) {
+function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId, sideways = false, onDay }: { days: string[]; today: string; visits: Visit[]; isOff: (day: string) => boolean; tz: string; nowMs: number; detailed: boolean; selectedId: string | null; sideways?: boolean; onDay: (day: string) => void }) {
   const shown = visits.filter((visit) => days.includes(visit.day))
   const first = 0
   const last = 24
   const hours = Array.from({ length: last - first }, (_, index) => first + index)
   const nowMinutes = minutesIn(new Date(nowMs).toISOString(), tz)
   const scroller = useRef<HTMLDivElement>(null)
+  const head = useRef<HTMLDivElement>(null)
   // Each visit's top edge in the scrolling frame: pt-3 (12px) above midnight's line.
   const tops = shown.map((visit) => 12 + ((visit.minutes - first * 60) / 60) * HOUR)
   const [edges, setEdges] = useState<{ above: number[]; below: number[] }>({ above: [], below: [] })
@@ -225,7 +270,25 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
   // A tap on "2 more visits below" brings the nearest one into view, with half an hour above it.
   const reveal = (y: number) => scroller.current?.scrollTo({ top: Math.max(0, y - HOUR / 2), behavior: "smooth" })
   const single = days.length === 1
-  const cols = { gridTemplateColumns: `3rem repeat(${days.length}, minmax(0, 1fr))` }
+  // Beside an open visit's panel (sideways), days keep a readable width and the week scrolls sideways under its
+  // day names, instead of squeezing every visit's name off (walk 12).
+  const cols = { gridTemplateColumns: `3rem repeat(${days.length}, minmax(${sideways && !single ? "7rem" : "0"}, 1fr))` }
+  const scrolled = () => {
+    const frame = scroller.current
+    if (frame && head.current) head.current.scrollLeft = frame.scrollLeft
+    measure()
+  }
+  // The opened visit's day comes into view (walk 12: a Fri or Sat visit's own block sat under the panel).
+  const selectedDay = shown.find((visit) => visit.call.id === selectedId)?.day ?? null
+  useLayoutEffect(() => {
+    const frame = scroller.current
+    const column = selectedDay ? frame?.querySelector<HTMLElement>(`[data-day="${selectedDay}"]`) : null
+    if (!frame || !column || !sideways) return
+    const gutter = frame.querySelector<HTMLElement>("[data-day]")?.offsetLeft ?? 48
+    const left = scrollToShow({ left: column.offsetLeft, width: column.offsetWidth }, { scrollLeft: frame.scrollLeft, width: frame.clientWidth, gutter })
+    if (left !== null) frame.scrollLeft = left
+    if (head.current) head.current.scrollLeft = frame.scrollLeft
+  }, [sideways, selectedDay])
   // A block shows 1.5 hours (1.2 in a phone's week), shorter when the next visit starts sooner; closer visits sit side by side.
   const placed = (day: string) => {
     const mine = shown.filter((visit) => visit.day === day).sort((left, right) => left.minutes - right.minutes)
@@ -241,8 +304,8 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
   }
   return (
     <div className="overflow-hidden rounded-xl border bg-card">
-      <div className={cn("grid border-b", single && "hidden")} style={cols}>
-        <span />
+      <div ref={head} className={cn("grid border-b", single && "hidden", sideways && "overflow-hidden")} style={cols}>
+        <span className={cn(sideways && "sticky left-0 z-10 bg-card")} />
         {days.map((day) => (
           <button key={day} type="button" onClick={() => onDay(day)} disabled={single} className={cn("grid justify-items-center gap-0.5 border-l py-2 disabled:cursor-default", day === today && "bg-brand-yellow/15")}>
             <span className={cn("text-[12px] font-semibold uppercase", day === today ? "text-brand-ink" : "text-muted-foreground")}>{fmt(day, { weekday: single ? "long" : "short" })}</span>
@@ -257,11 +320,11 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
       <div className="relative">
       {edges.above.length > 0 && <EdgeButton direction="up" count={edges.above.length} onClick={() => reveal(edges.above[0]!)} />}
       {edges.below.length > 0 && <EdgeButton direction="down" count={edges.below.length} onClick={() => reveal(edges.below[0]!)} />}
-      <div ref={scroller} data-testid="day-scroll" onScroll={measure} className="max-h-[max(22rem,calc(100dvh-18rem))] overflow-y-auto">
+      <div ref={scroller} data-testid="day-scroll" onScroll={scrolled} className="max-h-[max(22rem,calc(100dvh-18rem))] overflow-y-auto">
       <div className="relative grid pt-3" style={cols}>
-        <div>{hours.map((hour) => <div key={hour} style={{ height: HOUR }} className="relative"><span className="tabular absolute -top-2.5 right-2 text-[12px] font-medium text-muted-foreground">{`${hour % 12 || 12}${hour < 12 ? "a" : "p"}`}</span></div>)}</div>
+        <div className={cn(sideways && "sticky left-0 z-[35] bg-card")}>{hours.map((hour) => <div key={hour} style={{ height: HOUR }} className="relative"><span className="tabular absolute -top-2.5 right-2 text-[12px] font-medium text-muted-foreground">{`${hour % 12 || 12}${hour < 12 ? "a" : "p"}`}</span></div>)}</div>
         {days.map((day) => (
-          <div key={day} className={cn("relative border-l", day === today && "bg-brand-yellow/10", isOff(day) && "bg-muted/60")}>
+          <div key={day} data-day={day} className={cn("relative border-l", day === today && "bg-brand-yellow/10", isOff(day) && "bg-muted/60")}>
             {hours.map((hour) => <div key={hour} style={{ height: HOUR }} className="border-t border-border/70" />)}
             {day === today && (
               <span aria-hidden data-testid="now-line" className="absolute inset-x-0 z-30 h-0.5 bg-red-600" style={{ top: ((nowMinutes - first * 60) / 60) * HOUR }}><i className="absolute -top-1 -left-1 size-2.5 rounded-full bg-red-600" /></span>
