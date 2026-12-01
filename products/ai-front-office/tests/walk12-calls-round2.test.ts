@@ -197,7 +197,7 @@ describe("D5: a visit Otto booked can change time or reopen", () => {
   it("a reopened visit the owner closes as not booked comes off the calendar, the same rule on both sides", () => {
     const booked = [{ id: "v", startedAt: "2026-11-30T20:00:00.000Z", outcome: "booked", fields: { requestedStart: "2026-12-03T14:00:00.000Z" } }];
     for (const mark of ["handled", "declined", "spam"] as const) {
-      expect(withOwnerBookings(booked, [{ callId: "v", status: "completed", ownerOutcome: mark }])[0]!.outcome).toBe("pending_confirmation");
+      expect(withOwnerBookings(booked, [{ callId: "v", status: "completed", ownerOutcome: mark }])[0]).toMatchObject({ outcome: "pending_confirmation", fields: { requestedStart: null } });
       expect(serverOwnerBookings([record("v", { outcome: "booked" })], [{ callId: "v", status: "completed", ownerOutcome: mark, bookedFor: null }])[0]!.outcome).toBe("pending_confirmation");
     }
     // Put off, or reopened: still booked.

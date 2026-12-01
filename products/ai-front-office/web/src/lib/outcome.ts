@@ -48,7 +48,7 @@ export function withOwnerBookings<C extends OutcomeCall>(calls: C[], tasks: Outc
     if (task.ownerOutcome === "booked") return { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } }
     // A visit Otto booked that the owner reopened and closed as Handled, Not a fit or Spam (walk 12: a customer who
     // called to cancel) is off the calendar: no longer booked. Mirrors src/domain/task-outcome.ts.
-    return call.outcome === "booked" ? { ...call, outcome: "pending_confirmation" } : call
+    return call.outcome === "booked" ? { ...call, outcome: "pending_confirmation", fields: { ...call.fields, requestedStart: null } } : call
   })
 }
 

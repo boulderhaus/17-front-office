@@ -67,6 +67,6 @@ export function withOwnerBookings(calls: CallRecord[], tasks: Array<Pick<Callbac
     if (task.ownerOutcome === "booked") return { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } };
     // A visit Otto booked that the owner reopened and closed as Handled, Not a fit or Spam (a customer who called to
     // cancel) is no longer booked (walk 12).
-    return call.outcome === "booked" ? { ...call, outcome: "pending_confirmation" } : call;
+    return call.outcome === "booked" ? { ...call, outcome: "pending_confirmation", fields: { ...call.fields, requestedStart: null } } : call;
   });
 }
