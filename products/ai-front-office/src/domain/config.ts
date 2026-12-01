@@ -132,7 +132,20 @@ export function evaluateServiceArea(address: string | null, config: BusinessConf
 
   const rawComponents = address.split(",").map((component) => component.trim()).filter(Boolean)
     .filter((component, index) => index === 0 || !/^(?:usa|us|u\.s\.a?\.?|united states(?: of america)?)$/i.test(component));
+  // Walk 13 (Dec 1): "41 Palm Ave, Sarasota, Florida" never matched "Sarasota FL": a state written out at the end
+  // of the address is read as its code ("sarasota florida" -> "sarasota fl").
   const addressComponents = rawComponents.map(normalizeCoverageText);
+  const lastComponent = addressComponents.length - 1;
+  if (lastComponent >= 0) {
+    const words = addressComponents[lastComponent]!.split(" ");
+    const zip = words.length > 0 && /^\d{5}(?:-\d{4})?$/.test(words[words.length - 1]!) ? [words.pop()!] : [];
+    for (const size of [3, 2, 1]) {
+      if (words.length < size) continue;
+      const tail = words.slice(-size).join(" ");
+      const code = tail.length > 2 ? stateCode(tail) : null;
+      if (code) { addressComponents[lastComponent] = [...words.slice(0, -size), code.toLowerCase(), ...zip].join(" ").trim(); break; }
+    }
+  }
   // The first component is the street unless it has no digits ("Austin, TX 78701"). House
   // numbers are never read as ZIP codes ("62701 Lake Shore Dr" is not in 627xx).
   const firstIsStreet = /\d/.test(rawComponents[0] ?? "") && rawComponents.length > 1;
