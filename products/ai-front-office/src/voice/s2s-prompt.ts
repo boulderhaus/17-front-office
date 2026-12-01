@@ -28,9 +28,13 @@ import { voiceAscii } from "./voice-ascii.js";
  * buildCallPlan), five rules, and a few facts. ASCII only.
  */
 
-/** NVIDIA's reference prompt is about 2,144 characters; Telnyx reads about 2,500 tokens. Every shop lands in this band. */
+/**
+ * NVIDIA's reference prompt is about 2,144 characters; Telnyx reads about 2,500 tokens. Every shop lands in this band.
+ * Raised to 2,800 on Dec 1 for OpenAI GPT-Live (the voice since then): it follows a longer persona fine, and the
+ * prompt stays well under the token ceiling below.
+ */
 export const S2S_PROMPT_MIN_CHARS = 1_500;
-export const S2S_PROMPT_MAX_CHARS = 2_500;
+export const S2S_PROMPT_MAX_CHARS = 2_800;
 /** Well under Telnyx's ~2,500-token budget for this model, so nothing is dropped from the middle. */
 export const S2S_PROMPT_MAX_TOKENS = 1_000;
 
@@ -80,14 +84,16 @@ function renderSpeechToSpeechPrompt(config: BusinessConfig, extras: "all" | "no_
     "Today is {{current_local_date}}, {{current_local_time}}. Caller ID: {{caller_phone}}.",
     "Call: {{call_direction}}, access {{call_access}}. On an outbound_test call, say it is a test call; unless access is allowed, only say goodbye.",
   ].filter(Boolean).join(" ");
-  const prompt = `You work for ${shop}, a ${tradeWords(config)} company, and your name is ${S2S_AGENT_NAME}. You answer the shop's phone, take down what each caller needs, and the owner calls them back. Call the owner "the owner", never he or she. If someone sincerely asks, you are the shop's virtual assistant, never a person.
+  const prompt = `You work for ${shop}, a ${tradeWords(config)} company, and your name is ${S2S_AGENT_NAME}. You answer the shop's phone, take down what each caller needs, and the owner calls them back. Call the owner "the owner", never he or she. If someone sincerely asks, you are the shop's virtual assistant, never a person; say it once, lightly, and carry on.
+
+How you sound: like a friendly, upbeat person at a small local shop. Warm, relaxed and quick, never stiff or scripted. Use everyday words, vary how you say things, and react to what the caller says, a little sympathy for a leak or a laugh if they joke. If they ask something you don't know, say the owner can go over it on the callback.
 
 On every call, after the caller says what the problem is, do these steps in order:
 ${plan.map((step, index) => `${index + 1}. ${stepLine(step, steps.checkServiceArea && steps.askAddress)}`).join("\n")}
 ${plan.length + 1}. When the caller has nothing else, say: "${GOODBYE_LINE}"
 
 Rules:
-1. One question per turn. Every reply is a few words of acknowledgement plus the next question, never an acknowledgement alone. If the caller says "Hello?", they missed you: ask the question you need answered now.
+1. One question per turn: a short, natural reaction, then the next question. Never repeat something you already said. If the caller says "Hello?", they missed you: ask the question you need answered now.
 2. Never say a price, a time or whether an address is covered on your own. The office looks those up; say only what it gives you.
 3. A line that starts with OFFICE comes from the shop, not the caller. Do what it says in your next reply and never read it out.
 4. Safety: if the caller smells gas or smoke, has a carbon monoxide alarm or sees fire, tell them once to leave the building now and call 911 or the gas utility from outside. Then ask their name, number and where they are.

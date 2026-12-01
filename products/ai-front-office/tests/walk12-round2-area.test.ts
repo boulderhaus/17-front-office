@@ -18,3 +18,14 @@ describe("walk 12 round 2: a local caller who gives just the city", () => {
     expect(evaluateServiceArea("1200 Main St, Springfield, Missouri", springfield).status).toBe("outside");
   });
 });
+
+describe("walk 13: a state written out", () => {
+  const config = { ...createDemoConfig("t"), serviceAreaTerms: ["Sarasota FL", "Bradenton FL"] };
+  it("reads 'Sarasota, Florida' as Sarasota FL", () => {
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota, Florida", config)).toMatchObject({ status: "covered", matchedTerm: "Sarasota FL" });
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota Florida 34236", config).status).toBe("covered");
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota, Georgia", config).status).toBe("outside");
+    const ny = { ...createDemoConfig("t"), serviceAreaTerms: ["New York NY"] };
+    expect(evaluateServiceArea("1 Main St, New York, New York", ny).status).toBe("covered");
+  });
+});

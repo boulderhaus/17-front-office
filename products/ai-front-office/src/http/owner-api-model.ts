@@ -150,6 +150,8 @@ export interface ApiDashboard {
     hours: string;
     /** When the shop opens on a weekday ("08:00", shop time): Later's "Remind me tomorrow" brings a call back then. */
     opensAt: string;
+    /** When booking hours end on a weekday ("17:00", shop time): the phone's Day view opens on the shop's hours. */
+    closesAt: string;
     /** Upcoming days off (whole days in the shop's time zone, both ends included). */
     daysOff: DayOff[];
     flatMonthlyPriceCents: number;
@@ -304,6 +306,7 @@ export function apiDashboard(input: {
       greeting: c.greeting,
       hours: describeHours(c.bookableHours),
       opensAt: c.bookableHours.weekdayStart,
+      closesAt: c.bookableHours.weekdayEnd,
       daysOff: upcomingDaysOff(c.daysOff, localDate(new Date(input.now), c.timezone)),
       flatMonthlyPriceCents: c.flatMonthlyPriceCents,
       includedCalls: c.includedCalls,

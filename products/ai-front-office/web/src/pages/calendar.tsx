@@ -1,15 +1,16 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { Link, useSearchParams } from "react-router-dom"
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Settings2, X } from "lucide-react"
+import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Settings2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { CallLink } from "@/components/app/bits"
 import { CallPanel } from "./today"
 import { derive } from "@/lib/derive"
 import { callerLabel, dateKey, timeOnly } from "@/lib/format"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { JUMP } from "@/lib/nav"
-import { hiddenVisits, layoutVisits, openingMinutes, panelRoom, scrollToShow, VISIT_MIN_SPAN } from "@/lib/calendar-layout"
+import { clockMinutes, dayWindow, hiddenVisits, layoutVisits, minSpanFor, openingMinutes, panelRoom, scrollToShow, VISIT_MIN_SPAN } from "@/lib/calendar-layout"
 import { useFreshDashboard } from "@/lib/fresh"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -142,6 +143,26 @@ export function CalendarPage() {
             <Button size="tap" variant="brand" className="w-full sm:w-auto" asChild><a href="/app/integrations/google/start">Connect Google Calendar</a></Button>
           </div>
         )}
+        {/* A phone: one row (walk 13: three rows of controls left little room for the hours). Day, Week or Month is a
+            short menu; Today shows only away from today. A computer keeps the three tabs. */}
+        {phone ? (
+          <div ref={controls} className="flex min-w-0 items-center gap-1.5">
+            <button type="button" aria-label="Previous" onClick={() => step(-1)} className="grid size-11 shrink-0 place-items-center rounded-lg border bg-card hover:bg-muted"><ChevronLeft className="size-5" /></button>
+            <button type="button" aria-label="Next" onClick={() => step(1)} className="grid size-11 shrink-0 place-items-center rounded-lg border bg-card hover:bg-muted"><ChevronRight className="size-5" /></button>
+            <h2 className="tabular ml-1 min-w-0 flex-1 text-base leading-tight font-semibold tracking-tight">{title}</h2>
+            {anchor !== today && <button type="button" onClick={() => go({ date: today })} className="h-11 shrink-0 rounded-lg border bg-card px-3 text-[15px] font-semibold hover:bg-muted">Today</button>}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" aria-label={`Calendar view: ${view}`} className="inline-flex h-11 shrink-0 items-center gap-1 rounded-lg border bg-card pr-2 pl-3 text-[15px] font-semibold capitalize hover:bg-muted">{view}<ChevronDown className="size-4 text-muted-foreground" /></button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" collisionPadding={16} className="w-40">
+                <DropdownMenuRadioGroup value={view} onValueChange={(value) => go({ view: value as View })}>
+                  {(["day", "week", "month"] as View[]).map((item) => <DropdownMenuRadioItem key={item} value={item} className="min-h-11 text-[15px] capitalize">{item}</DropdownMenuRadioItem>)}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        ) : (
         <div ref={controls} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
           <div className="flex items-center gap-1.5">
             <button type="button" aria-label="Previous" onClick={() => step(-1)} className="grid size-11 shrink-0 place-items-center rounded-lg border bg-card hover:bg-muted"><ChevronLeft className="size-5" /></button>
@@ -159,6 +180,7 @@ export function CalendarPage() {
             </div>
           </div>
         </div>
+        )}
 
         {/* Day and Week beside an open visit's panel end left of it; the week scrolls sideways to the opened day. */}
         <div className="min-w-0" style={room && selected && view !== "month" ? { marginRight: room.right } : undefined}
@@ -174,7 +196,8 @@ export function CalendarPage() {
           {view === "month"
             ? <MonthGrid anchor={anchor} today={today} visits={visits} isOff={isOff} wide={wide} onDay={(day) => go({ view: "day", date: day })} selectedId={selected?.id ?? null} />
             : view === "week" && phone ? <WeekList days={Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} onDay={(day) => go({ view: "day", date: day })} />
-            : <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} nowMs={d.nowMs} detailed={view === "day" || wide} selectedId={selected?.id ?? null} sideways={sideways} onDay={(day) => go({ view: "day", date: day })} />}
+            : <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} nowMs={d.nowMs} detailed={view === "day" || wide} selectedId={selected?.id ?? null} sideways={sideways} onDay={(day) => go({ view: "day", date: day })}
+                fit={phone && view === "day" ? { opens: clockMinutes(dashboard.shop.opensAt, 8 * 60), closes: clockMinutes(dashboard.shop.closesAt, 17 * 60) } : undefined} />}
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">
@@ -227,7 +250,9 @@ function DayNumber({ day, today, className }: { day: string; today: boolean; cla
   return <span className={cn("tabular grid size-8 place-items-center rounded-full text-[15px] font-semibold", today && "bg-brand-yellow text-brand-ink", className)}>{fmt(day, { day: "numeric" })}</span>
 }
 
-const HOUR = 52
+/** Pixels an hour: a computer's grid, and a phone's Day (walk 13: shorter, so the day needs little scrolling). */
+const DESK_HOUR = 52
+const PHONE_HOUR = 40
 /** Minutes a Day block needs for its third line, the problem: 68/60 x 52px - 3 = 56px for 8 + 15 + 16.25 + 16.25. */
 const THREE_LINES = 68
 
@@ -237,12 +262,18 @@ const THREE_LINES = 68
  * first visit in view (see openingMinutes), and a visit the frame hides is named at its edge ("2 more visits below"),
  * one tap away.
  */
-function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId, sideways = false, onDay }: { days: string[]; today: string; visits: Visit[]; isOff: (day: string) => boolean; tz: string; nowMs: number; detailed: boolean; selectedId: string | null; sideways?: boolean; onDay: (day: string) => void }) {
+function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId, sideways = false, onDay, fit }: { days: string[]; today: string; visits: Visit[]; isOff: (day: string) => boolean; tz: string; nowMs: number; detailed: boolean; selectedId: string | null; sideways?: boolean; onDay: (day: string) => void; fit?: { opens: number; closes: number } }) {
   const shown = visits.filter((visit) => days.includes(visit.day))
-  const first = 0
-  const last = 24
-  const hours = Array.from({ length: last - first }, (_, index) => first + index)
   const nowMinutes = minutesIn(new Date(nowMs).toISOString(), tz)
+  // A phone's Day (fit): shorter hours, and only the shop's hours plus that day's visits and the now line, in the
+  // page's one scroll (walk 13: the day scrolled inside the page and the two fought). "Show all hours" opens the rest.
+  const [fullFor, setFullFor] = useState<string | null>(null)
+  const full = !fit || fullFor === days.join()
+  const HOUR = fit ? PHONE_HOUR : DESK_HOUR
+  const { first, last } = full ? { first: 0, last: 24 } : dayWindow({ ...fit!, visitMinutes: shown.map((visit) => visit.minutes), nowMinutes: days.includes(today) ? nowMinutes : null, block: 90 })
+  const minSpan = fit ? minSpanFor(HOUR) : VISIT_MIN_SPAN
+  const threeLines = fit ? minSpanFor(HOUR, 3) : THREE_LINES
+  const hours = Array.from({ length: last - first }, (_, index) => first + index)
   const scroller = useRef<HTMLDivElement>(null)
   const head = useRef<HTMLDivElement>(null)
   // Each visit's top edge in the scrolling frame: pt-3 (12px) above midnight's line.
@@ -294,7 +325,7 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
   // A block shows 1.5 hours (1.2 in a phone's week), shorter when the next visit starts sooner; closer visits sit side by side.
   const placed = (day: string) => {
     const mine = shown.filter((visit) => visit.day === day).sort((left, right) => left.minutes - right.minutes)
-    const slots = layoutVisits(mine.map((visit) => visit.minutes), detailed ? 90 : 72, VISIT_MIN_SPAN)
+    const slots = layoutVisits(mine.map((visit) => visit.minutes), detailed ? 90 : 72, minSpan)
     return mine.map((visit, index) => ({ visit, slot: slots[index]! }))
   }
   // A phone's week: side-by-side lanes in a 30-40px column would be slivers, so visits that share the column show as
@@ -322,7 +353,7 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
       <div className="relative">
       {edges.above.length > 0 && <EdgeButton direction="up" count={edges.above.length} onClick={() => reveal(edges.above[0]!)} />}
       {edges.below.length > 0 && <EdgeButton direction="down" count={edges.below.length} onClick={() => reveal(edges.below[0]!)} />}
-      <div ref={scroller} data-testid="day-scroll" onScroll={scrolled} className="max-h-[max(22rem,calc(100dvh-18rem))] overflow-y-auto">
+      <div ref={scroller} data-testid="day-scroll" onScroll={scrolled} className={cn(!fit && "max-h-[max(22rem,calc(100dvh-18rem))] overflow-y-auto")}>
       <div className="relative grid pt-3" style={cols}>
         <div className={cn(sideways && "sticky left-0 z-[35] bg-card")}>{hours.map((hour) => <div key={hour} style={{ height: HOUR }} className="relative"><span className="tabular absolute -top-2.5 right-2 text-[12px] font-medium text-muted-foreground">{`${hour % 12 || 12}${hour < 12 ? "a" : "p"}`}</span></div>)}</div>
         {days.map((day) => (
@@ -341,7 +372,7 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
                 {detailed ? (
                   <>
                     <strong className="truncate text-[13px] font-semibold">{callerLabel(visit.call)}</strong>
-                    {single && slot.end - slot.start >= THREE_LINES && <span className="truncate text-[13px]">{visit.call.fields.problemDescription}</span>}
+                    {single && slot.end - slot.start >= threeLines && <span className="truncate text-[13px]">{visit.call.fields.problemDescription}</span>}
                   </>
                 ) : <span className="truncate text-[11px]">{(visit.call.fields.callerName ?? "Caller").split(" ")[0]}</span>}
               </CallLink>
@@ -365,6 +396,11 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
       </div>
       </div>
       </div>
+      {!full && (first > 0 || last < 24) && (
+        <button type="button" onClick={() => setFullFor(days.join())} className="flex h-11 w-full items-center justify-center gap-1.5 border-t text-[15px] font-semibold text-muted-foreground hover:bg-muted hover:text-foreground">
+          Show all 24 hours
+        </button>
+      )}
     </div>
   )
 }

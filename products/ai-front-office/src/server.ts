@@ -20,8 +20,8 @@ import { createRuntime } from "./runtime.js";
 import { urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
 import { attachConversationEvents } from "./adapters/telnyx-conversation-events.js";
 import { telnyxCallSummarizer } from "./adapters/telnyx-call-summary.js";
-import { conductorQuestions } from "./application/call-conductor.js";
-import { isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
+import { conductorQuestions, listenOnlyMessenger } from "./application/call-conductor.js";
+import { isGptLiveModel, isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
 
 const env = loadEnvironment(process.env);
 const runtime = await createRuntime(env);
@@ -39,7 +39,10 @@ server.maxRequestsPerSocket = 1_000;
 const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
   ? attachConversationEvents(server, {
       secret: env.TOOL_TOKEN,
-      messenger: new TelnyxAssistantMessenger(env.TELNYX_API_KEY),
+      // GPT-Live (Dec 1 lab calls): the conductor's OFFICE notes made it lose the conversation and start over, twice
+      // a call. On that model the conductor only listens: captures, the instant emergency alert and the hang-up stay;
+      // its notes are never sent.
+      messenger: isGptLiveModel(env.TELNYX_S2S_MODEL) ? listenOnlyMessenger(new TelnyxAssistantMessenger(env.TELNYX_API_KEY)) : new TelnyxAssistantMessenger(env.TELNYX_API_KEY),
       log: logger,
       resolve: async ({ assistantId, callControlId }) => {
         const route = await runtime.store.getProviderRoute("telnyx", assistantId);

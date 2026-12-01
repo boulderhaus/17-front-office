@@ -1,14 +1,14 @@
 import { setupCardLine, setupCardSteps } from "@/lib/dial-done"
 import { useState, type ReactNode } from "react"
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom"
-import { ArrowRight, CalendarClock, Check, ChevronRight, Clock, Loader2, MapPin, MapPinOff, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
+import { ArrowRight, CalendarClock, Check, ChevronRight, Clock, Loader2, MapPin, MapPinOff, MessageSquare, Phone, PhoneForwarded, PhoneIncoming, RotateCcw } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { CallLink, Empty, ListBox, MoreLink, Muted, SectionTitle, ToneBadge, usePage } from "@/components/app/bits"
-import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, LaterMenu, phoneFact, SafetyNote, SpamNote, ConfirmNote, StatusBar, Transcript, type Action } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, LaterMenu, phoneFact, SafetyNote, SpamNote, ConfirmNote, confirmingTime, StatusBar, textHref, Transcript, type Action } from "@/components/app/call-parts"
 import { AlertsOffNotice, LineStatus } from "@/components/app/shell"
 import { api } from "@/lib/api"
 import { derive, forwardingOn, shortAddress, urgency } from "@/lib/derive"
@@ -278,8 +278,9 @@ function Summary({ dashboard }: { dashboard: ApiDashboard }) {
   )
 }
 
-function Meta({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return <span className="inline-flex min-w-0 items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0">{icon}<span className="truncate">{children}</span></span>
+/** `keep`: the when (Call back now, Asked for...) never shrinks; the rest of the line gives way and ends in "…". */
+function Meta({ icon, children, keep = false }: { icon: ReactNode; children: ReactNode; keep?: boolean }) {
+  return <span className={cn("inline-flex min-w-0 items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0", keep && "shrink-0")}>{icon}<span className="truncate">{children}</span></span>
 }
 
 /**
@@ -302,13 +303,15 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
         <strong className="truncate text-[17px] font-semibold">{callerLabel(call)}</strong>
         <ToneBadge tone={badge.tone}>{badge.label}</ToneBadge>
       </span>
-      <span className="line-clamp-2 text-[15px] text-foreground/90">{call?.fields.problemDescription || task.reason}</span>
-      <span className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+      {/* One line each, so every card in the list is the same compact height (walk 13: a long summary or an
+          address wrapped to two lines and made one card taller than the rest). */}
+      <span className="truncate text-[15px] text-foreground/90">{call?.fields.problemDescription || task.reason}</span>
+      <span className="flex min-w-0 gap-x-4 overflow-hidden text-sm text-muted-foreground">
         {/* "Confirm time" says which time (walk 12: the card asked to confirm a time it never showed). Urgent always
             reads "Call back now", at least as strong as a routine call that's due. */}
         {badge.label === "Confirm time" && call?.fields.requestedStart
-          ? <Meta icon={<CalendarClock />}><span className="font-medium text-foreground/90">Asked for {askedWhen(call.fields.requestedStart, nowMs, tz)}</span></Meta>
-          : <Meta icon={<Clock />}><span className={cn(badge.tone === "danger" && "font-semibold text-red-700")}>{due === "Due now" || badge.tone === "danger" ? "Call back now" : due.startsWith("Due today ") ? `Call back today by ${due.slice("Due today ".length)}` : due.replace(/^Due/, "Call back by")}</span></Meta>}
+          ? <Meta icon={<CalendarClock />} keep><span className="font-medium text-foreground/90">Asked for {askedWhen(call.fields.requestedStart, nowMs, tz)}</span></Meta>
+          : <Meta icon={<Clock />} keep><span className={cn(badge.tone === "danger" && "font-semibold text-red-700")}>{due === "Due now" || badge.tone === "danger" ? "Call back now" : due.startsWith("Due today ") ? `Call back today by ${due.slice("Due today ".length)}` : due.replace(/^Due/, "Call back by")}</span></Meta>}
         {calls > 1 && <Meta icon={<PhoneIncoming />}>{calls} calls</Meta>}
         {/* Otto found the address outside the service area (walk 12: only the call page said so). */}
         {call?.outsideArea && <Meta icon={<MapPinOff />}><span className="font-semibold text-amber-800">Outside your area</span></Meta>}
@@ -337,18 +340,22 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
       </div>
     )
   }
+  // A time to confirm: Text sits beside Call, on a draft asking whether that time still works (walk 13: "sometimes
+  // calling doesn't work"). Same row, so the card stays the same height; Call drops the name to make room.
+  const text = !preview && call && badge.label === "Confirm time" && confirmingTime(call, task) ? textHref(call, dashboard?.shop.businessName ?? null, tz, true) : null
   return (
     <article className="grid min-w-0 gap-3 px-4 py-4">
       <CallLink callId={task.callId} className="grid grid-cols-1 gap-1.5">{body}</CallLink>
       {/* Call, Done and Later side by side; on a small phone (320px) Call takes its own row so no label is cut.
-          The demo has no Done or Later: Call and Details share the row. */}
-      <div className={cn("grid gap-2 [&>*]:px-2", preview ? "grid-cols-2 @[20rem]:grid-cols-[minmax(0,1.5fr)_minmax(0,2fr)]" : "grid-cols-2 *:first:col-span-2 @[20rem]:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)] @[20rem]:*:first:col-span-1")}>
+          The demo has no Done or Later: Call and Details share the row. With Text: four equal buttons, two by two at 320px. */}
+      <div className={cn("grid gap-2 [&>*]:px-2", preview ? "grid-cols-2 @[20rem]:grid-cols-[minmax(0,1.5fr)_minmax(0,2fr)]" : text ? "grid-cols-2 gap-1.5 @[21rem]:grid-cols-4" : "grid-cols-2 *:first:col-span-2 @[20rem]:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)] @[20rem]:*:first:col-span-1")}>
         {call?.phone && call.outcome !== "ignored_spam"
           ? preview
             // The demo's numbers are made up: never dial one.
             ? <Button size="tap" className="w-full" onClick={() => toast(`In your account, this calls ${call.fields.callerName?.split(" ")[0] ?? "the caller"} from your phone.`)}><Phone /><span className="truncate">{callLabel(call)}</span></Button>
-            : <Button size="tap" className="w-full" asChild><a href={`tel:${call.phone}`}><Phone /><span className="truncate">{callLabel(call)}</span></a></Button>
+            : <Button size="tap" className="w-full" asChild><a href={`tel:${call.phone}`} aria-label={text ? callLabel(call) : undefined}><Phone /><span className="truncate">{text ? "Call" : callLabel(call)}</span></a></Button>
           : <Button size="tap" className="w-full" asChild><CallLink callId={task.callId}>Open</CallLink></Button>}
+        {text && <Button size="tap" variant="outline" className="w-full border-primary text-primary" asChild><a href={text} aria-label={`Text ${call?.fields.callerName?.trim().split(/\s+/)[0] ?? "the caller"}`}><MessageSquare /><span className="truncate">Text</span></a></Button>}
         {preview ? (
           <Button size="tap" variant="outline" className="w-full" asChild><CallLink callId={task.callId}>Details</CallLink></Button>
         ) : (
@@ -663,9 +670,9 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
       ) : <CallHeader call={call} tone={badge.tone} label={badge.label} />}
       <SafetyNote call={call} />
       {spam && <SpamNote />}
-      {!spam && call.fields.requestedStart && call.outcome !== "booked" && task && task.status !== "completed" && task.status !== "cancelled" && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart, tz)} />}
+      {!spam && confirmingTime(call, task) && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart!, tz)} />}
       {/* Reach out, the call's details, then Done and Later: the same order as the call's own page (walk 12). */}
-      <ActionBar call={call} reachNote={<CallBackNote call={call} />} />
+      <ActionBar call={call} reachNote={<CallBackNote call={call} />} confirming={confirmingTime(call, task)} />
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
       {!spam && <StatusBar actions={tiles(task, undefined, moves, call)} />}
