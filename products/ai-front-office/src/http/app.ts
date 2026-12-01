@@ -45,7 +45,8 @@ import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assis
 import { DataDeletionService } from "../application/data-deletion.js";
 import { claimDailyAllowance } from "../application/daily-allowance.js";
 import { TeamService } from "../application/team-service.js";
-import { formatEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
+import { EMAIL_LOGO_PATH } from "../domain/email-layout.js";
 import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import type { Environment } from "../config/environment.js";
@@ -926,6 +927,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.end(asset);
       return;
     }
+    if (method === "GET" && url.pathname === EMAIL_LOGO_PATH) {
+      // The logo in every email (src/domain/email-layout.ts). Inboxes and image proxies keep it a year; a new logo
+      // gets a new file name, never new bytes under this one.
+      const asset = await readFile(resolve(process.cwd(), "public" + EMAIL_LOGO_PATH));
+      response.statusCode = 200;
+      response.setHeader("content-type", "image/png");
+      response.setHeader("cache-control", "public, max-age=31536000, immutable");
+      response.end(asset);
+      return;
+    }
     if (method === "GET" && url.pathname === "/assets/analytics.js") {
       if (!dependencies.env.POSTHOG_KEY) throw new HttpError(404, "Not found");
       const asset = await readFile(resolve(process.cwd(), "public/assets/analytics.js"));
@@ -1277,7 +1288,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         const link = `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/reset?token=${encodeURIComponent(token)}`;
         await dependencies.store.enqueueNotification({
           id: randomUUID(), tenantId: resetAccount.tenantId, callId: null, channel: "email", destinationRef: `email:${resetAccount.email}`,
-          body: formatEmailBody("Reset your Call Otto password", `Use this link within 30 minutes to choose a new password:\n\n${link}\n\nIf you didn't ask for this, ignore this email. Your password has not changed.`),
+          body: formatBrandedEmailBody("password_reset", "Reset your Call Otto password", `Use this link within 30 minutes to choose a new password:\n\n${link}\n\nIf you didn't ask for this, ignore this email. Your password has not changed.`, { baseUrl: dependencies.env.PUBLIC_BASE_URL }),
           priority: "high", state: "pending", attempts: 0, nextAttemptAt: now.toISOString(),
           idempotencyKey: `password-reset:${tokenHash}`, providerReceipt: null, lastError: null, createdAt: now.toISOString(), sentAt: null,
         });
@@ -1942,14 +1953,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         // The app says "we got it" only once this email is really in the outbox for this request.
         const queuedForTeam = await dependencies.store.enqueueNotification({
           id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${dependencies.env.SUPPORT_EMAIL}`,
-          body: formatEmailBody(`Forwarding help: ${config.businessName}`, [
+          body: formatBrandedEmailBody("forwarding_help", `Forwarding help: ${config.businessName}`, [
             `${config.businessName} wants help setting up call forwarding.`,
             `Call them back: ${ownerPhone ?? state.businessNumber ?? "no number on file"}`,
             `Business number: ${state.businessNumber ?? "not entered"}`,
             `Carrier: ${state.carrier?.name ?? "unknown"} (${state.carrier?.family ?? "unknown"}, ${state.carrier?.lineType ?? "unknown line type"})`,
             `Forward to (Call Otto number): ${lineNumber ?? "line not turned on yet"}`,
             `Account: ${account.email}`,
-          ].join("\n")),
+          ].join("\n"), { baseUrl: dependencies.env.PUBLIC_BASE_URL, shop: config.businessName }),
           priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
           idempotencyKey: `forwarding-help:${account.tenantId}:${now.slice(0, 13)}`,
           providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
@@ -3523,7 +3534,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const now = dependencies.clock.now().toISOString();
     // The same steps the computer shows, for every carrier and choice: the page with this shop's code. Never phone
     // Settings steps in the email; the iPhone switch stays behind "Code didn't work?" on that page.
-    const body = formatEmailBody("Your Call Otto forwarding code", `Open this on the phone your customers call. It shows your code and how to dial it:\n\n${link}\n\nThe link works for 24 hours.`);
+    const shop = (await dependencies.store.getConfig(tenantId).catch(() => null))?.businessName ?? null;
+    const body = formatBrandedEmailBody("forwarding_code", "Your Call Otto forwarding code", `Open this on the phone your customers call. It shows your code and how to dial it:\n\n${link}\n\nThe link works for 24 hours.`, { baseUrl: dependencies.env.PUBLIC_BASE_URL, shop });
     const queued = await dependencies.store.enqueueNotification({
       id: randomUUID(), tenantId: tenantId, callId: null, channel: "email", destinationRef: `email:${email}`,
       body,

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import { formatEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody } from "../adapters/resend.js";
 import type { Environment } from "../config/environment.js";
 import type { OwnerAccount } from "../domain/models.js";
 import type { Clock, Store } from "../ports.js";
@@ -153,7 +153,7 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
       const now = context.clock.now().toISOString();
       emailed = await store.enqueueNotification({
         id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${email.data}`,
-        body: formatEmailBody(inviteEmailSubject(shop), inviteEmailText(shop, account.displayName, link)),
+        body: formatBrandedEmailBody("team_invite", inviteEmailSubject(shop), inviteEmailText(shop, account.displayName, link), { baseUrl: context.env.PUBLIC_BASE_URL, shop: emailSafeName(shop) }),
         priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
         idempotencyKey: inviteEmailKey(account.tenantId, token), providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
       });
@@ -190,7 +190,7 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
     const link = `${context.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app/confirm-email?token=${encodeURIComponent(token)}`;
     await store.enqueueNotification({
       id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${account.email}`,
-      body: formatEmailBody("Confirm your Call Otto email", `Tap this link within 30 minutes to confirm your email:\n\n${link}\n\nIf you didn't ask for this, ignore this email.`),
+      body: formatBrandedEmailBody("confirm_email", "Confirm your Call Otto email", `Tap this link within 30 minutes to confirm your email:\n\n${link}\n\nIf you didn't ask for this, ignore this email.`, { baseUrl: context.env.PUBLIC_BASE_URL }),
       priority: "high", state: "pending", attempts: 0, nextAttemptAt: now.toISOString(),
       idempotencyKey: `email-confirm:${tokenHash}`, providerReceipt: null, lastError: null, createdAt: now.toISOString(), sentAt: null,
     });

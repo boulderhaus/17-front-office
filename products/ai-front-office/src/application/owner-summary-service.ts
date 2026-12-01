@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BusinessConfig, CallRecord, CallbackTask, OutboxNotification } from "../domain/models.js";
 import type { Clock, Store } from "../ports.js";
-import { formatEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody } from "../adapters/resend.js";
 import { isCompStatus, isPaidStatus } from "../domain/billing.js";
 import { dailyRecapSms } from "../domain/owner-sms.js";
 import { withOwnerBookings } from "../domain/task-outcome.js";
@@ -70,9 +70,11 @@ export class OwnerSummaryService {
 
     // On by default since 11-30, so like the recap it goes only to live, paying shops (never an unpaid signup).
     if (paying && this.options.emailAvailable !== false && config.ownerWeeklyEmailEnabled && local.weekday === "Sun" && local.hour >= config.ownerWeeklyEmailHour) {
-      const body = formatEmailBody(
+      const body = formatBrandedEmailBody(
+        "weekly_summary",
         `${config.businessName}: your week ahead`,
         weeklyEmailBody(config, openTasks, upcoming, this.dashboardUrl(), now),
+        { baseUrl: this.publicBaseUrl, shop: config.businessName },
       );
       if (await this.store.enqueueNotification(notification({
         tenantId,
@@ -128,7 +130,7 @@ function weeklyEmailBody(config: BusinessConfig, tasks: CallbackTask[], appointm
   const format = (value: string): string => new Intl.DateTimeFormat("en-US", {
     timeZone: config.timezone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
   }).format(new Date(value));
-  const appointmentLines = appointments.slice(0, 12).map((call) => `- ${format(call.fields.requestedStart!)} — ${call.fields.callerName ?? "Caller"}: ${call.fields.problemDescription || "Service appointment"}`);
+  const appointmentLines = appointments.slice(0, 12).map((call) => `- ${format(call.fields.requestedStart!)}, ${call.fields.callerName?.trim() || "A caller"}: ${call.fields.problemDescription || "Service appointment"}`);
   return [
     `Here’s what ${config.businessName} has coming up for the next seven days.`,
     "",
