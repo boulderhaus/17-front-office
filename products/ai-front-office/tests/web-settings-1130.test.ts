@@ -75,7 +75,8 @@ describe("Days off as a month calendar (walk 11-30)", () => {
     const card = sections.slice(sections.indexOf("function DaysOffCard"), sections.indexOf("/* ---------------------------------------------------------------- Plan and billing */"));
     expect(card).toContain('role="grid"');
     expect(card).toContain("aria-pressed={off}");
-    expect(card).toContain("Several days in a row");
+    // Walk 12: one tap, one day. No "Several days in a row" mode.
+    expect(card).not.toContain("Several days in a row");
     expect(card).toContain('ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7');
     expect(card).not.toContain("First day off");
     expect(card).not.toContain("Last day off");

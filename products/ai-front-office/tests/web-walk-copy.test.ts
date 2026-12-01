@@ -33,7 +33,11 @@ describe("owner app words that must match what the screen shows (walk 11-26 re-w
 
   it("points to Alerts for emergency calls only in words that work without a saved mobile (SET-01)", () => {
     const sections = source("pages/settings-sections.tsx");
-    expect(sections).toContain('settings.integrations.ownerPhoneConfigured ? "Turn on emergency calls in Alerts." : "Add your mobile in Alerts first."');
+    // Walk 12: the switch is next to the emergency choices now; without a mobile it waits, and says where to add one.
+    const card = sections.slice(sections.indexOf("function EmergencyCallSwitch()"), sections.indexOf("function RingFirstField("));
+    expect(card).toContain("disabled={urgentBusy || (!mobile && !urgent.on)}");
+    expect(card).toContain('{!mobile && <Link to="/app/settings/alerts"');
+    expect(card).toContain("Add your mobile in Alerts first");
   });
 
   it("never claims unticked emergencies are always flagged (SET-07)", () => {

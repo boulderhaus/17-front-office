@@ -326,14 +326,19 @@ function Invite({ data, onInvited }: { data: TeamData; onInvited: () => void }) 
             <h3 className="text-[15px] font-semibold">Waiting to join</h3>
             <ul className="divide-y rounded-lg border">
               {data.invites!.map((invite) => (
-                <li key={invite.email} className="grid gap-1 px-4 py-2.5 sm:flex sm:min-h-14 sm:items-center sm:justify-between sm:gap-3">
-                  <span className="grid min-w-0">
-                    <span className="ph-no-capture truncate text-[15px]">{invite.email}</span>
-                    <span className="text-sm text-muted-foreground">{invite.emailedAt ? "Emailed" : "Link only"} · until {new Intl.DateTimeFormat("en-US", { timeZone: data.timezone, month: "short", day: "numeric" }).format(new Date(invite.expiresAt))}</span>
+                // Walk 12: full width on a phone. The email on the left, when it expires on the right, then Resend and
+                // Cancel as full-size buttons on their own row. A computer has room for one line.
+                <li key={invite.email} className="grid gap-3 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4">
+                  <span className="flex min-w-0 items-start justify-between gap-3">
+                    <span className="grid min-w-0">
+                      <span className="ph-no-capture truncate text-[15px] font-medium">{invite.email}</span>
+                      <span className="text-sm text-muted-foreground">{invite.emailedAt ? "Emailed" : "Link only"}</span>
+                    </span>
+                    <span className="shrink-0 text-sm text-muted-foreground">Expires {new Intl.DateTimeFormat("en-US", { timeZone: data.timezone, month: "short", day: "numeric" }).format(new Date(invite.expiresAt))}</span>
                   </span>
-                  <span className="-ml-3 flex shrink-0 items-center gap-1 sm:ml-0">
-                    <Button type="button" variant="ghost" className="h-11 px-3 text-[15px] font-semibold" disabled={rowBusy !== null || busy} aria-label={`Resend the invite to ${invite.email}`} onClick={() => void sendInvite(invite.email, true)}>{rowBusy === invite.email ? <Loader2 className="animate-spin" /> : null}Resend</Button>
-                    <Button type="button" variant="ghost" className="h-11 px-3 text-[15px] font-semibold text-red-700 hover:bg-red-50 hover:text-red-800" disabled={rowBusy !== null || busy} aria-label={`Cancel the invite to ${invite.email}`} onClick={() => void cancelInvite(invite.email)}>Cancel</Button>
+                  <span className="grid grid-cols-2 gap-2 sm:flex">
+                    <Button type="button" variant="outline" size="tap" className="w-full sm:w-28" disabled={rowBusy !== null || busy} aria-label={`Resend the invite to ${invite.email}`} onClick={() => void sendInvite(invite.email, true)}>{rowBusy === invite.email ? <Loader2 className="animate-spin" /> : null}Resend</Button>
+                    <Button type="button" variant="outline" size="tap" className="w-full border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 sm:w-28" disabled={rowBusy !== null || busy} aria-label={`Cancel the invite to ${invite.email}`} onClick={() => void cancelInvite(invite.email)}>Cancel</Button>
                   </span>
                 </li>
               ))}

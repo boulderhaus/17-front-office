@@ -100,6 +100,12 @@ export function questionsLine(max: number, asksAddress: boolean, offersTimes: bo
  * The card as a call flow (walk 11-30: "make it visually look like a call flow coming through"): every step in the
  * order Otto takes it on a call, from pickup to your alert. The same switches and saves as the rows above; this only
  * puts them in call order. `transfer` shows only where live transfer is turned on for the account.
+ *
+ * Walk 12 (11-30: "make sure the flow makes sense intuitively to how calls actually happen"): the order is the
+ * server's call plan (src/domain/call-plan.ts buildCallPlan): the problem, name and number, address, service area,
+ * the shop's own questions, times, then prices and answers, then the wrap-up. Ending a sales call can happen at any
+ * point, so it is not a numbered step: it sits under the flow (ANYTIME_STEPS). Display only: the saved switches and
+ * what Otto does are unchanged.
  */
 export type FlowNode =
   | { kind: "fixed"; key: string; label: string; line: string }
@@ -113,7 +119,6 @@ export function callFlow(transfer: boolean): FlowNode[] {
   return [
     { kind: "fixed", key: "ring", label: "A call comes in", line: "Otto picks up in a few seconds." },
     { kind: "fixed", key: "greeting", label: "Greeting", line: "Otto says your greeting." },
-    row("stepScreenSalesCalls"),
     locked("safety"),
     locked("caller"),
     row("stepAskAddress"),
@@ -126,6 +131,9 @@ export function callFlow(transfer: boolean): FlowNode[] {
     { kind: "fixed", key: "end", label: "Wrap-up and your alert", line: "Otto tells the caller what happens next and ends the call. The call shows in Calls, and we alert you." },
   ]
 }
+
+/** Steps that can happen at any point in a call, shown under the flow rather than numbered on it. */
+export const ANYTIME_STEPS: StepRow[] = STEP_ROWS.filter((row) => row.field === "stepScreenSalesCalls")
 
 /** One question saved or changed at `index` (past the end: added). Empty text removes it. */
 export function withQuestion(saved: string[], index: number, text: string): string[] {

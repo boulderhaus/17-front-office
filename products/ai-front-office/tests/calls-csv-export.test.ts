@@ -37,7 +37,8 @@ describe("the calls spreadsheet after a real shop call", () => {
     await shop.init(CALL);
     shop.clock.advance(20 * 60);
     const { lines } = await exportCsv();
-    expect(lines[1]).toMatch(/"Call ended"$/);
+    // Walk 12: booked time and length come after the outcome.
+    expect(lines[1]).toMatch(/"Call ended","","[^"]*"$/);
     expect(lines[1]).toContain('"(555) 555-0110"');
   });
 
@@ -45,8 +46,8 @@ describe("the calls spreadsheet after a real shop call", () => {
     shop = await liveShop();
     await shop.init(CALL);
     const call = (await shop.store.getCallByProviderId(CALL))!;
-    expect(callsCsv([call], "America/New_York", shop.clock.now())).toMatch(/"On the call"\r\n$/);
-    expect(callsCsv([{ ...call, endedAt: shop.clock.iso() }], "America/New_York", shop.clock.now())).toMatch(/"Call ended"\r\n$/);
+    expect(callsCsv([call], "America/New_York", shop.clock.now())).toMatch(/"On the call","","[^"]*"\r\n$/);
+    expect(callsCsv([{ ...call, endedAt: shop.clock.iso() }], "America/New_York", shop.clock.now())).toMatch(/"Call ended","","[^"]*"\r\n$/);
     expect(callsCsvFileName(new Date("2026-11-26T23:00:00Z"))).toBe("call-otto-calls-2026-11-26.csv");
   });
 

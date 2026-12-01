@@ -10,11 +10,15 @@ export const OWNER_CALL_CONSENT_LABEL = "Call my mobile with an automated messag
 /** Shown in full beside the signup box and the Settings switch, so both record the same wording version. */
 export const OWNER_CALL_CONSENT_DETAIL = "By choosing this, you agree that Call Otto by Dutchworks LLC may call this number with automated, artificial-voice messages about emergency calls to your business. Not required to sign up. Press 9 during a call, or turn it off in Settings, to stop.";
 /**
- * Sign-up's one-line version of the same consent (who calls, automated voice, why, optional, how to stop). A grant
- * from sign-up records this version, so the proof always names the words the owner actually saw.
+ * Sign-up's one-line version of the same consent (who calls, automated, when, optional). Walk 12 (11-30): the old line
+ * was too long, so it is about half; the call itself still says how to stop ("To stop these calls, press 9", see
+ * OWNER_CALL_STOP_PROMPT). A grant from sign-up records this version, so the proof always names the words the owner
+ * actually saw. The earlier wording, for grants recorded under it:
+ * - owner-urgent-calls-signup-2026-11-26: "Call Otto may call my mobile with an automated voice message when a caller
+ *   has an emergency. Optional; press 9 to stop."
  */
-export const OWNER_CALL_CONSENT_SIGNUP_VERSION = "owner-urgent-calls-signup-2026-11-26";
-export const OWNER_CALL_CONSENT_SIGNUP_LABEL = "Call Otto may call my mobile with an automated voice message when a caller has an emergency. Optional; press 9 to stop.";
+export const OWNER_CALL_CONSENT_SIGNUP_VERSION = "owner-urgent-calls-signup-2026-11-30";
+export const OWNER_CALL_CONSENT_SIGNUP_LABEL = "Call Otto may call my mobile with an automated alert when a caller has an emergency. Optional.";
 /**
  * The Settings switch: one line that says what turning it on does, with the same consent terms (who calls, automated
  * message, this number, emergencies only, optional, how to stop). Recorded under its own wording version.
