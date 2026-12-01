@@ -315,6 +315,10 @@ describe("a ring-first miss that moved the code on is still today's result", () 
     const line = (retry: string | null) => ({ number: "+15555550123", mode: "overflow", confirmedAt: null, check: { status: "forwards_all", choice: "ring-first", code: "**004*15555550123**10#" }, business: { everyCallOn: false, update: null, plan: { on: "**61*15555550123**10#", retry } } });
     expect(staleCheck(line("instead"))).toBe(false);
     expect(staleCheck(line("help"))).toBe(false);
+    // **004 that went to voicemail on a T-Mobile-family line moved to **61: that voicemail result is still today's.
+    const voicemail = (retry: string | null) => ({ ...line(retry), check: { status: "voicemail", choice: "ring-first", code: "**004*15555550123**10#" } });
+    expect(staleCheck(voicemail("instead"))).toBe(false);
+    expect(staleCheck(voicemail(null))).toBe(true);
     // Without a next step, a result for another code is still stale.
     expect(staleCheck(line(null))).toBe(true);
     // Clear steps keep the same code: a result for another ring time is still stale.

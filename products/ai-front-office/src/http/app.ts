@@ -3460,7 +3460,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const carrier = stored && !stored.chosen ? { ...stored, family: carrierFamily(stored.name, stored.lineType) } : stored;
     return {
       businessNumber, carrier, confirmedAt, testedFor: parseTestedFor(testedForJson), ringFirstMisses: parseRingFirstMisses(missesValue),
-      check: check ? { startedAt: check.startedAt, method: check.method, answeredAt: check.answeredAt ?? null, endedAt: check.endedAt ?? null, hangupCause: check.hangupCause ?? null, screenedAt: check.screenedAt ?? null, amdResult: check.amdResult ?? null, code: check.code ?? null, choice: check.choice ?? null, autoFailed: check.autoFailed === true, forwardedAfterMs: typeof check.forwardedAfterMs === "number" ? check.forwardedAfterMs : null, atOnce: check.atOnce === true, rangFirst: check.rangFirst === true } : null,
+      check: check ? { startedAt: check.startedAt, method: check.method, answeredAt: check.answeredAt ?? null, endedAt: check.endedAt ?? null, hangupCause: check.hangupCause ?? null, hangupSource: check.hangupSource ?? null, screenedAt: check.screenedAt ?? null, amdResult: check.amdResult ?? null, code: check.code ?? null, choice: check.choice ?? null, autoFailed: check.autoFailed === true, forwardedAfterMs: typeof check.forwardedAfterMs === "number" ? check.forwardedAfterMs : null, atOnce: check.atOnce === true, rangFirst: check.rangFirst === true } : null,
       helpRequestedAt,
       helpCall: ((call) => call?.to && call.startedAt ? { to: call.to, startedAt: call.startedAt, answeredAt: call.answeredAt ?? null, endedAt: call.endedAt ?? null, outcome: call.outcome ?? null, booked: Boolean(call.bookedAt) } : null)(readSetupCall(setupCallJson)),
       founderEmail,
@@ -4179,8 +4179,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (type === "call.hangup") {
       const cause = typeof envelope.data.payload.hangup_cause === "string" ? envelope.data.payload.hangup_cause.slice(0, 40) : null;
+      const source = typeof envelope.data.payload.hangup_source === "string" ? envelope.data.payload.hangup_source.slice(0, 20) : null;
       if (!check.endedAt) {
-        const ended = { ...check, endedAt: at, hangupCause: cause };
+        const ended = { ...check, endedAt: at, hangupCause: cause, hangupSource: source };
         await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify(ended));
         await moveOffMissedCombinedCode(tenantId, ended);
       }

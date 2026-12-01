@@ -221,7 +221,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
   const testLabel = status === "idle" || (status === "passed" && Boolean(business.update)) ? "Test it" : "Test again"
   // Ring first by code, on an iPhone (or a computer, whose owner may carry one): the Live Voicemail line before the
   // test, unless the last result already said it.
-  const resultSaysIphoneLine = isIphone && (status === "phone_answers" || status === "you_answered" || status === "voicemail")
+  const resultSaysIphoneLine = isIphone && (status === "phone_answers" || (status === "you_answered" && !line.check.personHungUp) || status === "voicemail")
   const iphoneLineFirst = Boolean(plan?.on) && !plan?.forwardsAll && (isIphone || platform === "desktop") && !resultSaysIphoneLine
   const changeButton = (label: string, inline = false) => <button type="button" aria-label="Change your business number" className={cn(inline && "-my-2.5 align-middle", "inline-flex min-h-11 min-w-11 items-center font-semibold whitespace-nowrap text-brand-ink underline underline-offset-4 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-brand-ink focus-visible:outline-none")} onClick={() => setEditing(true)}>{label}</button>
   // In a title line: still a 44px target, without making the line taller.
@@ -363,7 +363,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                     </div>
                   ) : (
                     <>
-                      {!forwardsAll && <CheckResult status={status} plan={plan} viaSettings={onViaSettings} instead={retry === "instead"} />}
+                      {!forwardsAll && <CheckResult status={status} plan={plan} viaSettings={onViaSettings} instead={retry === "instead"} personHungUp={line.check.personHungUp === true} />}
                       {/* Ring first on an iPhone: the one line that lets the carrier see an unanswered call, before the test
                           (never with the code itself). Said once: a result that already gives it doesn't repeat it here. */}
                       {iphoneLineFirst && <p className="text-sm text-pretty">{IPHONE_RING_FIRST_LINE}</p>}
@@ -824,7 +824,7 @@ function extraDialLink(code: string): string {
  * phone itself says so, then the one setting that lets the carrier see a missed call. `instead`: the combined code
  * never took on this phone and the dial step above shows the other code.
  */
-function CheckResult({ status, plan, viaSettings = false, instead = false }: { status: Status; plan: ForwardingPlan; viaSettings?: boolean; instead?: boolean }) {
+function CheckResult({ status, plan, viaSettings = false, instead = false, personHungUp = false }: { status: Status; plan: ForwardingPlan; viaSettings?: boolean; instead?: boolean; personHungUp?: boolean }) {
   if (status === "idle" || status === "passed" || status === "calling" || status === "forwards_all") return null
   const phoneAnswered = status === "phone_answers" || status === "you_answered"
   if (plan.forwardsAll && phoneAnswered) {
@@ -838,7 +838,7 @@ function CheckResult({ status, plan, viaSettings = false, instead = false }: { s
     : plan.forwardsAll
     ? ["That test didn’t reach Otto.", viaSettings ? "Check Call Forwarding is on and Forward To is Otto’s number, then test again." : plan.on ? "Dial the code above, then test again." : "Check forwarding is on with your phone company, then test again."]
     : phoneAnswered
-      ? phoneAnsweredLines(isIphone ? "iphone" : isAndroid ? "android" : "other")
+      ? phoneAnsweredLines(isIphone ? "iphone" : isAndroid ? "android" : "other", personHungUp)
       : status === "voicemail"
         // Dial the code again first (or the other code above); on an iPhone, the Live Voicemail line too.
         ? ["Your voicemail answered the test.", instead ? "Dial the new code above, then test again." : redial(plan.family), ...(isIphone ? [IPHONE_RING_FIRST_LINE] : [])]

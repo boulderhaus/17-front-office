@@ -143,7 +143,9 @@ export type AnswerDevice = "iphone" | "android" | "other"
  * say what really happened, then the one fix (walk 11-30: never "Someone picked up the test", and never steer a
  * failed ring-first test to every call). Test again sits right under it.
  */
-export function phoneAnsweredLines(device: AnswerDevice): [string, string] {
+export function phoneAnsweredLines(device: AnswerDevice, personHungUp = false): [string, string] {
+  // A person picked up and hung up on it (a human voice, and the phone's side ended the call).
+  if (personHungUp) return ["You answered the test, so it never reached Otto.", "Test again and let it ring."]
   if (device === "iphone") return ["Your iPhone answered the test itself (Live Voicemail or call screening), so the call never reached Otto.", IPHONE_RING_FIRST_LINE]
   return ["Your phone or voicemail answered the test, so it never reached Otto.", "Turn off call screening, then test again."]
 }

@@ -565,8 +565,16 @@ describe("owner one-tap go-live", () => {
         const { send, dashboard } = await started();
         await send("call.answered", 4);
         await send("call.machine.premium.detection.ended", 6, { result: "human_residence" });
-        await send("call.hangup", 16, { hangup_cause: "normal_clearing" });
-        expect((await dashboard()).line.check.status).toBe("you_answered");
+        await send("call.hangup", 16, { hangup_cause: "normal_clearing", hangup_source: "callee" });
+        expect((await dashboard()).line.check).toMatchObject({ status: "you_answered", personHungUp: true });
+      });
+
+      it("a human-sounding pickup that stays on until we hang up (Live Voicemail, walk 11-30) is the phone answering itself", async () => {
+        const { send, dashboard } = await started();
+        await send("call.answered", 2);
+        await send("call.machine.premium.detection.ended", 4, { result: "human_residence" });
+        await send("call.hangup", 14, { hangup_cause: "normal_clearing", hangup_source: "caller" });
+        expect((await dashboard()).line.check).toMatchObject({ status: "you_answered", personHungUp: false });
       });
 
       it("Test again while the last test call is still up: hangs that one up first, and still hangs it up when its explanation ends", async () => {

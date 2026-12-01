@@ -32,9 +32,11 @@ export function staleCheck(line: LineInput): boolean {
   const { status, choice, code } = line.check
   if (!choice || status === "calling" || status === "passed" || status === "idle") return false
   const today = line.mode === "always" ? "every-call" : "ring-first"
-  // Ring first that never rang moved the code on (Try this code instead, or help): that result is still today's.
+  // Ring first that never rang moved the code on (Try this code instead, or help): that result is still today's. So
+  // is a combined code that went to voicemail and moved on to the other code (Try this code instead).
   const retry = line.business.plan?.retry
   if (status === "forwards_all" && choice === today && today === "ring-first" && (retry === "instead" || retry === "help")) return false
+  if (status === "voicemail" && choice === today && today === "ring-first" && retry === "instead") return false
   return choice !== today || (code ?? null) !== (line.business.plan?.on ?? null)
 }
 

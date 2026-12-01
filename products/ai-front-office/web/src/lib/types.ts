@@ -116,6 +116,8 @@ export interface ApiDashboard {
       method: "auto" | "manual" | null
       startedAt: string | null
       answeredAfterSec: number | null
+      /** A person picked up our test and hung up on it (someone answered), not the phone's own answering. */
+      personHungUp?: boolean
       callerId: string | null
       /** We tried to call the business phone and couldn't: the test waits for a call from another phone. */
       autoFailed?: boolean

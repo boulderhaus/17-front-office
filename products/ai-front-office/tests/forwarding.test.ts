@@ -590,6 +590,8 @@ describe("after a test the phone took itself (walk 11-30): what happened, then t
     expect(phoneAnsweredLines("iphone")).toEqual(["Your iPhone answered the test itself (Live Voicemail or call screening), so the call never reached Otto.", IPHONE_RING_FIRST_LINE]);
     expect(phoneAnsweredLines("android")).toEqual(["Your phone or voicemail answered the test, so it never reached Otto.", "Turn off call screening, then test again."]);
     expect(phoneAnsweredLines("other")).toEqual(phoneAnsweredLines("android"));
+    // A person picked up and hung up on it: they answered, so the fix is to let it ring.
+    for (const device of ["iphone", "android", "other"] as const) expect(phoneAnsweredLines(device, true)).toEqual(["You answered the test, so it never reached Otto.", "Test again and let it ring."]);
     for (const device of ["iphone", "android", "other"] as const) expect(phoneAnsweredLines(device).join(" ")).not.toMatch(/Someone picked up|every call/i);
   });
 
@@ -625,7 +627,7 @@ describe("after a test the phone took itself (walk 11-30): what happened, then t
     expect(card).not.toMatch(/Switch to Otto answers every call|EVERY_CALL_FIX_LINE|KeepRingFirst|IphoneSettings|Someone picked up/);
     const result = card.slice(card.indexOf("function CheckResult"), card.indexOf("function redial"));
     expect(result).toContain('const phoneAnswered = status === "phone_answers" || status === "you_answered"');
-    expect(result).toContain('? phoneAnsweredLines(isIphone ? "iphone" : isAndroid ? "android" : "other")');
+    expect(result).toContain('? phoneAnsweredLines(isIphone ? "iphone" : isAndroid ? "android" : "other", personHungUp)');
   });
 
   it("the card's step 2 is the code by default; the switch shows only after the quiet link, and every new code starts on the code", () => {
