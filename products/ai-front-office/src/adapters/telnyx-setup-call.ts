@@ -34,7 +34,7 @@ export interface SetupCallFacts {
   ringFirstCode?: string | null;
   /** How long "Ring my phone first" rings before Call Otto answers (GSM timer, Verizon ~30 s), or null. */
   ringFirstSeconds?: number | null;
-  /** Their last test call was picked up by the phone itself (screening, Live Voicemail, a person). */
+  /** Their last test call was picked up by the phone itself (Live Voicemail, call screening). */
   phoneAnswersTest?: boolean;
   /**
    * Their last passed test was for every call (or they left every call untested, or a ring-first test reached Otto
@@ -55,7 +55,7 @@ export interface SetupCallFacts {
   everyCallOffCode?: string | null;
   /** Ring first, and the latest timed test reached Otto with no ring: what the screen shows next (see ringFirstTry). */
   ringFirstRetry?: "clear" | "clear_again" | "instead" | "help" | null;
-  /** T-Mobile family ring first: optional decline and no-signal codes, one at a time, only after a ring-first pass. */
+  /** Ring first on the fallback code (**61): optional decline and no-signal codes, one at a time, only after a pass. */
   ringFirstExtras?: string[];
 }
 
@@ -138,12 +138,13 @@ export function setupSteps(facts: SetupCallFacts): string[] {
     if (facts.device !== "android") steps.push("To dial a code on iPhone: tap Copy code & open Phone on their screen (if the Phone app doesn't open, they open Phone, then Keypad), touch and hold above the numbers, tap Paste, then tap Call right away. Or type it in. iPhones block forwarding codes sent as links, so never offer to text them a link. If they see \"Call Forwarding Link Blocked\", tell them to close the Phone app and type the code.");
     if (facts.device !== "iphone") steps.push("On Android: they tap Tap to dial on their screen. The Phone app opens with the code filled in, and they tap Call. Android may ask them to confirm; that's expected.");
     if (facts.confirm) steps.push(`What they should see or hear after a code: ${facts.confirm}`);
-    steps.push(`A code can't be dialed during this call, so once they understand it, tell them to hang up, dial it, then come back to the Call Otto screen and tap Test it (or Test again). If it's on already, run start_forwarding_test yourself. With every call, their phone won't ring, and they'll see a green check in a few seconds. With ring first, their phone rings and they don't answer or decline it: they let it ring${facts.ringFirstSeconds ? ` (about ${facts.ringFirstSeconds} seconds)` : " until it stops"}, and they'll see a green check. The test times the ring, so a Decline makes it look like the phone never rang.`);
+    steps.push(`A code can't be dialed during this call, so once they understand it, tell them to hang up, dial it, then come back to the Call Otto screen and tap Test it (or Test again). If it's on already, run start_forwarding_test yourself. With every call, their phone won't ring, and they'll see a green check in a few seconds. With ring first, their phone rings and they let it ring${facts.ringFirstSeconds ? ` (about ${facts.ringFirstSeconds} seconds)` : " until it stops"}, and they'll see a green check. The test times the ring, so a Decline or Do Not Disturb makes it look like the phone never rang.`);
+    if (!facts.forwardsAll && facts.device !== "android") steps.push("Ring first on an iPhone: before the test, say this once. Turn off Live Voicemail first: Settings, then Apps, then Phone, then Live Voicemail. Set Screen Unknown Callers to Never. Otherwise the iPhone answers the call itself and it never reaches Otto.");
     if ((retry === "clear" || retry === "clear_again") && retryClear && ringFirstCode) steps.push(`Their last ring-first test reached Otto with no ring, so old forwarding is still on. First they dial ${say(retryClear)} and press Call, then the ring-first code again, ${say(ringFirstCode)}, then test again.`);
-    if (retry === "instead" && ringFirstCode) steps.push(`Their last two ring-first tests reached Otto with no ring, so this phone may not take that code. Their screen now says Try this code instead: ${say(ringFirstCode)}. They dial it, then test again.`);
-    if (retry === "help") steps.push(`Ring first codes didn't work on this phone after several tries. Don't give them another code. Offer Otto answers every call, or ${TEAM_FALLBACK}.`);
+    if (retry === "instead" && ringFirstCode) steps.push(`This phone didn't take the last ring-first code. Their screen now says Try this code instead: ${say(ringFirstCode)}. They dial it, then test again.`);
+    if (retry === "help") steps.push(`Ring first codes didn't work on this phone after several tries. Don't give them another code. ${TEAM_FALLBACK[0]!.toUpperCase()}${TEAM_FALLBACK.slice(1)}. Otto answers every call stays a choice on their screen if they ask.`);
     if (!facts.forwardsAll && facts.ringFirstExtras?.length) steps.push(`Only after a ring-first test has passed, and only if they ask about declined calls or no signal: it's optional. They dial ${facts.ringFirstExtras.map(say).join(", then ")}, one at a time, each followed by Call.`);
-    steps.push(`${facts.phoneAnswersTest ? "Their last test: their phone picked up our test call by itself. Start with this. " : ""}Only if a test says their phone picked up the call itself (their last test, or one you run on this call): carrier forwarding never got a chance, because the phone's own answering (Live Voicemail or call screening) took the call. Offer the fix with no phone settings first: switch to Otto answers every call (tap it on the screen${everyCallCode ? `, then dial the new code, ${say(everyCallCode)}` : ""}). Only if they want to keep ring first, they turn off the phone's own answering, then test again. On iPhone that's Live Voicemail in Settings, then Apps, then Phone, and Screen Unknown Callers set to Never. On Android, automatic call screening in the Phone app's settings.`);
+    steps.push(`${facts.phoneAnswersTest ? "Their last test: their phone answered our test call by itself. Start with this. " : ""}Only if a test says their phone answered the call itself (their last test, or one you run on this call): the phone's own answering (Live Voicemail or call screening) took the call, so it never reached Otto. Never call it someone picking up, and don't push every call as the fix. The fix: on iPhone, turn off Live Voicemail (Settings, then Apps, then Phone, then Live Voicemail) and set Screen Unknown Callers to Never. On Android, turn off call screening in the Phone app's settings. Then test again.`);
     if (switchFallback && everyCallCode) steps.push(`Only if a code fails after they've dialed it, typed by hand: this iPhone has a fallback for every call, its own Call Forwarding switch (on their screen it's behind Code didn't work?). Never bring it up first. They can change it while on this call: open Settings, then Apps, then Phone. Tap Call Forwarding and turn it on. Tap Forward To and enter Otto's number, ${digits}. Older iPhones: Settings, then Phone. Turning the same switch off turns every call off.`);
     if (facts.offCode) steps.push(`To turn forwarding off later, they dial ${say(facts.offCode)} on the business phone. With every call, they do that before they ever pause Call Otto, or calls to this number won't go through.`);
   } else if (facts.family === "office") {
@@ -207,7 +208,7 @@ export const SETUP_HELP_INSTRUCTIONS = [
   "",
   "Rules:",
   "- Only give the codes and settings written above. Never invent a code, a setting path, a price or a promise. Read numbers and codes one digit at a time.",
-  "- Never start with phone settings, and never ask for a settings change because they picked Ring my phone first: forwarding is the code (or the phone company's website) written above. Only two things bring phone settings up: a test says their phone picked up our test call by itself (offer Otto answers every call first, the phone's settings second), or a code they dialed failed (then the iPhone switch, only if it's written above).",
+  "- Never start with phone settings: forwarding is the code (or the phone company's website) written above. Only three things bring phone settings up: right before a ring-first test on an iPhone (the one Live Voicemail line in the steps), a test says their phone answered our test call by itself (its own answering off, then test again; never push every call as the fix), or a code they dialed failed (then the iPhone switch, only if it's written above).",
   "- {{mode_rule}}",
   "- Every tool answer says minutes_on_call. If it isn't working after about two minutes, or they ask for a person, " + TEAM_FALLBACK + ". Never give a person's name: say our team.",
   "- If something isn't covered here (billing, a carrier that refuses the code, an error message you don't recognize), " + TEAM_FALLBACK + ".",

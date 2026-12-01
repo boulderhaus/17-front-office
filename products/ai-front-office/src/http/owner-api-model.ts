@@ -1,7 +1,7 @@
 import type { CallPath } from "../domain/call-path.js";
 import { ownerTaskReason } from "../domain/task-reason.js";
 import { forwardingInstructions } from "../adapters/telnyx-provisioning.js";
-import { CARRIER_CHOICES, everyCallProven, forwardingChoice, forwardingPlan, mayForwardAll, NOT_FORWARDING_AFTER_MS, ringFirstSeconds, type CarrierInfo, type ForwardingChoice, type ForwardingMode, type ForwardingPlan, type TestedFor } from "../domain/forwarding.js";
+import { CARRIER_CHOICES, everyCallProven, forwardingChoice, forwardingPlan, mayForwardAll, NOT_FORWARDING_AFTER_MS, passSuperseded, ringFirstSeconds, type CarrierInfo, type ForwardingChoice, type ForwardingMode, type ForwardingPlan, type TestedFor } from "../domain/forwarding.js";
 import { hasPlanAccess, isUnpaidSignup } from "../domain/billing.js";
 import { describeHours } from "../domain/hours.js";
 import { formatDaysOff, localDate, upcomingDaysOff, type DayOff } from "../domain/days-off.js";
@@ -66,8 +66,13 @@ export interface ApiDashboard {
        * office line turns off "forward all calls" in the website first. Stays until a test passes for the new choice.
        */
       update: { clearFirst: string | null; leavingEveryCall: boolean } | null;
-      /** Forwarding works, and the last passed test was for every call. */
+      /** Forwarding works, and the last passed test was for every call (and no later test disproved it). */
       everyCallOn: boolean;
+      /**
+       * A later test found the last pass no longer holds (see passSuperseded): today's setup is untested, so no screen
+       * shows "Forwarding works" or "Answering every call" from that old pass.
+       */
+      superseded: boolean;
       /** Our own timed test proved every call on: leaving it for ring first clears it first (see everyCallProven). */
       everyCallProven: boolean;
       /** Forwarding works, and the last passed test was for today's choice and code, so its ring time is what they get. */
@@ -90,6 +95,11 @@ export interface ApiDashboard {
       startedAt: string | null;
       /** Seconds from dialing until something picked our test call up (a phone, a screener, a voicemail). */
       answeredAfterSec: number | null;
+      /**
+       * A person picked up our test (a human voice) and hung up on it: someone answered. A human-sounding pickup
+       * that stayed on the line until we hung up is the phone's own answering (Live Voicemail, walk 11-30).
+       */
+      personHungUp: boolean;
       /** The number our test call comes from, so the owner knows which call to let ring. */
       callerId: string | null;
       /** We tried to call the business phone and couldn't, so this test waits for a call from another phone. */
@@ -333,6 +343,8 @@ export interface ForwardingCheckRecord {
   answeredAt?: string | null;
   endedAt?: string | null;
   hangupCause?: string | null;
+  /** Who ended our test leg, as Telnyx reports it: "callee" is the business phone's side hanging up. */
+  hangupSource?: string | null;
   /** When Telnyx heard the phone's own screener (iOS Call Screening or Live Voicemail) answer. */
   screenedAt?: string | null;
   /** Premium AMD's verdict on whatever answered: human_residence, human_business, machine, silence, not_sure... */
@@ -360,7 +372,7 @@ export interface ForwardingState {
   businessNumber: string | null;
   carrier: CarrierInfo | null;
   confirmedAt: string | null;
-  check: { startedAt: string; method: "auto" | "manual"; answeredAt?: string | null; endedAt?: string | null; hangupCause?: string | null; screenedAt?: string | null; amdResult?: string | null; code?: string | null; choice?: ForwardingChoice | null; autoFailed?: boolean | null; forwardedAfterMs?: number | null; atOnce?: boolean | null; rangFirst?: boolean | null } | null;
+  check: { startedAt: string; method: "auto" | "manual"; answeredAt?: string | null; endedAt?: string | null; hangupCause?: string | null; hangupSource?: string | null; screenedAt?: string | null; amdResult?: string | null; code?: string | null; choice?: ForwardingChoice | null; autoFailed?: boolean | null; forwardedAfterMs?: number | null; atOnce?: boolean | null; rangFirst?: boolean | null } | null;
   helpRequestedAt: string | null;
   helpCall?: { to: string; startedAt: string; answeredAt: string | null; endedAt: string | null; outcome: "done" | "missed" | "voicemail" | "looped" | "failed" | null; booked: boolean } | null;
   /** What the owner was set up for when a test last passed (see TestedFor). */
@@ -427,6 +439,28 @@ export function forwardingCheckStatus(check: ForwardingState["check"], confirmed
   return "not_reached";
 }
 
+/**
+ * The last pass as it counts today: null once a later test disproved it (passSuperseded). The owner app, the phone
+ * page, the setup helper and "Call me now" all read this one record.
+ */
+export function currentTestedFor(state: Pick<ForwardingState, "testedFor" | "check" | "confirmedAt"> | undefined, now: string): TestedFor | null {
+  const testedFor = state?.testedFor ?? null;
+  const check = state?.check ?? null;
+  if (!testedFor || !check) return testedFor;
+  const status = forwardingCheckStatus(check, state?.confirmedAt ?? null, now);
+  return passSuperseded(testedFor, { startedAt: check.startedAt, choice: check.choice ?? null, status }) ? null : testedFor;
+}
+
+/**
+ * forwardingUpdate as it counts today: a change still waits on its code after a later test disproved the last pass,
+ * but there's nothing to clear first then (that test reached the phone, so every call isn't on).
+ */
+export function forwardingUpdateNow(plan: ForwardingPlan | null, mode: ForwardingMode, state: Pick<ForwardingState, "testedFor" | "check" | "confirmedAt"> | undefined, now: string): { clearFirst: string | null; leavingEveryCall: boolean } | null {
+  const update = forwardingUpdate(plan, mode, state?.testedFor ?? null);
+  if (!update || !update.leavingEveryCall || currentTestedFor(state, now)) return update;
+  return { clearFirst: null, leavingEveryCall: false };
+}
+
 function lineModel(lineNumber: string | null, config: Pick<BusinessConfig, "operationMode" | "answerAfterRings">, state: ForwardingState | undefined, now: string, ownerMobile: string | null, checkCallerId: string | null): Omit<ApiDashboard["line"], "helpTeam" | "helpEmail" | "helpBookUrl"> {
   const mode = config.operationMode;
   const check = state?.check ?? null;
@@ -434,8 +468,10 @@ function lineModel(lineNumber: string | null, config: Pick<BusinessConfig, "oper
   const status = forwardingCheckStatus(check, confirmedAt, now);
   const answeredAfterSec = check?.answeredAt ? Math.max(0, Math.round((Date.parse(check.answeredAt) - Date.parse(check.startedAt)) / 1_000)) : null;
   const plan = lineNumber && state?.carrier ? shopForwardingPlan(state.carrier, lineNumber, mode, config.answerAfterRings, state.ringFirstMisses) : null;
-  const testedFor = state?.testedFor ?? null;
-  const update = forwardingUpdate(plan, mode, testedFor);
+  // A later test that disproved the last pass leaves nothing proven: no green, no "every call", nothing to clear first.
+  const testedFor = currentTestedFor(state, now);
+  const superseded = Boolean(state?.testedFor) && !testedFor;
+  const update = forwardingUpdateNow(plan, mode, state, now);
   return {
     number: lineNumber,
     mode,
@@ -448,14 +484,16 @@ function lineModel(lineNumber: string | null, config: Pick<BusinessConfig, "oper
       suggested: state?.businessNumber ? null : ownerMobile,
       update,
       everyCallOn: Boolean(confirmedAt) && testedFor?.mode === "every-call",
+      superseded,
       everyCallProven: Boolean(confirmedAt) && everyCallProven(testedFor),
       codeApplied: Boolean(confirmedAt && plan && testedFor) && !update,
-      mayForwardAll: mayForwardAll({ mode, testedFor }),
+      // Kept on the raw record: Otto keeps off a number that may forward every call until a pass says otherwise.
+      mayForwardAll: mayForwardAll({ mode, testedFor: state?.testedFor ?? null }),
       ringFirstSeconds: state?.carrier ? ringFirstSeconds(state.carrier.family, config.answerAfterRings) : null,
-      lastTest: confirmedAt && plan && testedFor && !update && testedFor.at ? { mode: testedFor.mode, at: testedFor.at, rangSeconds: testedFor.mode === "ring-first" ? testedFor.rangSeconds ?? null : null, timed: testedFor.timed === true } : null,
+      lastTest: confirmedAt && plan && testedFor && !update && !superseded && testedFor.at ? { mode: testedFor.mode, at: testedFor.at, rangSeconds: testedFor.mode === "ring-first" ? testedFor.rangSeconds ?? null : null, timed: testedFor.timed === true } : null,
     },
     confirmedAt,
-    check: { status, method: check?.method ?? null, startedAt: check?.startedAt ?? null, answeredAfterSec, callerId: checkCallerId, autoFailed: check?.autoFailed === true, choice: check?.choice ?? null, code: check?.code ?? null, forwardedAfterSec: typeof check?.forwardedAfterMs === "number" ? Math.max(0, Math.round(check.forwardedAfterMs / 1_000)) : null },
+    check: { status, method: check?.method ?? null, startedAt: check?.startedAt ?? null, answeredAfterSec, personHungUp: status === "you_answered" && check?.hangupSource === "callee", callerId: checkCallerId, autoFailed: check?.autoFailed === true, choice: check?.choice ?? null, code: check?.code ?? null, forwardedAfterSec: typeof check?.forwardedAfterMs === "number" ? Math.max(0, Math.round(check.forwardedAfterMs / 1_000)) : null },
     helpRequestedAt: state?.helpRequestedAt ?? null,
     helpCall: state?.helpCall ?? null,
     founderEmail: state?.founderEmail ?? null,

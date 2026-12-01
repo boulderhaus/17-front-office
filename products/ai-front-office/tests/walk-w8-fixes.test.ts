@@ -11,7 +11,7 @@ import { FAIR_USE_LINE, planCatalog } from "../src/domain/plans.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { maskedPhone, ownerMobileShown } from "../src/http/owner-api-model.js";
 import { SERVICE_WORKER } from "../src/http/pwa.js";
-import { forwardStage, setupCardLine, setupCardSteps, testProven } from "../web/src/lib/dial-done.js";
+import { setupCardLine, setupCardSteps, testProven } from "../web/src/lib/dial-done.js";
 import { nextStepAdds, outcomeWords, visitWords } from "../web/src/lib/format.js";
 import { alertsProblem, SlowCheck } from "../web/src/lib/install.js";
 import { jobColumns } from "../web/src/lib/jobs.js";
@@ -172,8 +172,6 @@ describe("3, 4, 5. setup's forwarding step", () => {
     expect(testProven({ status: "passed", changing: false })).toBe(true);
     expect(testProven({ status: "passed", changing: true })).toBe(false);
     expect(testProven({ status: "idle", changing: false })).toBe(false);
-    // The header goes back to the dial step too.
-    expect(forwardStage({ dialDone: false, checking: false, passed: testProven({ status: "passed", changing: true }) })).toBe("dial");
     const card = web("components/app/forwarding-card.tsx");
     expect(card).toContain("const passed = testProven({ status, changing: Boolean(business.update) })");
     expect(card).toContain('<Step icon={PhoneCall} last done={passed} title="Test it">');
@@ -186,7 +184,8 @@ describe("3, 4, 5. setup's forwarding step", () => {
     expect(proven).not.toContain("inApp &&");
     const start = web("pages/start.tsx");
     expect(start).toContain('const proven = step === "forward" && setupProven(dashboard.line)');
-    expect(start).toContain('{done ? "All set" : "Forwarding works"}');
+    // Walk 11-30: a passed test reads "All set" with a full bar, the same words on the forwarding step and after it.
+    expect(start).toContain("All set</>");
     expect(start).toContain('complete ? "bg-emerald-600"');
   });
 
@@ -291,9 +290,10 @@ describe("8, 12, 13. pricing and plain words", () => {
     expect(pricing).toMatch(/<p class="unl-note">Busy season\? [^<]* a month\. Off anytime\.<\/p>/);
   });
 
-  it("counts four steps on the homepage, names the real cancel path, and offers Team to a five-person shop", () => {
-    expect(html.match(/4 steps to go live/g)).toHaveLength(3);
-    expect(html).not.toContain("3 steps to go live");
+  it("counts three steps on the homepage, names the real cancel path, and offers Team to a five-person shop", () => {
+    // Walk 11-30: "Why are we saying four steps to go live? Three steps to go live."
+    expect(html.match(/3 steps to go live/g)).toHaveLength(3);
+    expect(html).not.toContain("4 steps to go live");
     expect(html).toContain("Cancel in Settings, under Plan and billing.");
     expect(html).not.toContain("two taps");
     expect(html).toContain("<strong>Five-person shop?</strong> The Team plan fits");
@@ -420,15 +420,16 @@ describe("14. the link to emergency calls shows only where the switch can", () =
 });
 
 describe("re-walk of the walk fixes (11-30)", () => {
-  it("Finish setup never says \"4 of 4 done\": a changed answer choice opens forwarding and the test again", () => {
+  it("Finish setup never says \"3 of 3 done\": a changed answer choice opens Forward and test again", () => {
     const changed = setupCardSteps({ paid: true, confirmed: true, checkStatus: "passed", changing: true });
-    expect(changed.map((step) => step.done)).toEqual([true, true, false, false]);
-    expect(setupCardLine(changed)).toEqual({ count: "2 of 4", words: " done. Next: forward your calls." });
+    expect(changed.map((step) => step.done)).toEqual([true, true, false]);
+    expect(setupCardLine(changed)).toEqual({ count: "2 of 3", words: " done. Next: forward and test." });
     const proven = setupCardSteps({ paid: true, confirmed: true, checkStatus: "passed", changing: false });
     expect(setupCardLine(proven)).toEqual({ count: null, words: "Forwarding works. One tap left to finish." });
+    // A failed test after dialing: forwarding and its test are one step, still open.
     const dialed = setupCardSteps({ paid: true, confirmed: false, checkStatus: "failed", changing: false });
-    expect(setupCardLine(dialed)).toEqual({ count: "3 of 4", words: " done. Next: test it." });
-    expect(setupCardLine(setupCardSteps({ paid: false, confirmed: false, checkStatus: "idle", changing: false })).count).toBe("1 of 4");
+    expect(setupCardLine(dialed)).toEqual({ count: "2 of 3", words: " done. Next: forward and test." });
+    expect(setupCardLine(setupCardSteps({ paid: false, confirmed: false, checkStatus: "idle", changing: false })).count).toBe("1 of 3");
     const today = web("pages/today.tsx");
     expect(today).not.toContain("Just one tap left");
     expect(today).toContain("setupCardLine(setupCardSteps(");

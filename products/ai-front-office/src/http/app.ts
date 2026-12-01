@@ -69,13 +69,13 @@ import { SETUP_CALL_TIME_LIMIT_SECS, SETUP_CALLS_PER_DAY, SETUP_HELP_TOOL_NAMES,
 import { FOUNDER_GOOGLE_SCOPES, FounderCalendarReadError, FounderCalendars, FounderConnectError } from "../adapters/founder-calendar.js";
 import { FounderFollowup, type FounderBookingFacts } from "../application/founder-followup.js";
 import { founderBookingToken, founderCallIcs, founderConnectTokenValid, ownerFirstName, prettyPhone, readFounderBookingToken, slotFullLabel } from "../domain/founder-booking.js";
-import { renderFounderBooking, renderFounderCalendars } from "../admin/founder.js";
+import { renderFounderBooking, renderFounderCalendars, type FounderBookingView } from "../admin/founder.js";
 import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError, reviewAccountTokenValid } from "../application/review-account.js";
 import { renderReviewAccount } from "../admin/review-account.js";
 import { dialsBackToOtto } from "../application/forwarding-loop.js";
-import { carrierFamily, everyCallProven, forwardingChoice, forwardingOffInstruction, forwardingStopCode, forwardsBackToOtto, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
+import { carrierFamily, combinedCodeMissed, everyCallLikelyOn, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
 import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from "../domain/forwarding-steps.js";
-import { FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdate, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
+import { currentTestedFor, FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdateNow, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
 import {
   clearGrace,
   recordGraceVoicemail,
@@ -205,9 +205,9 @@ const SETUP_TEST_WORDS: Partial<Record<ReturnType<typeof forwardingCheckStatus>,
   passed: { status: "passed", detail: "Calls reach Call Otto.", say: "It worked. Calls to your business number reach Otto." },
   forwards_all: { status: "failed", detail: "Ring first is picked, but every call still goes to Otto with no ring: turn forwarding off first, then dial the ring-first code.", say: "Calls reach Otto, but your phone didn't ring first. Every call is still forwarded." },
   rings_first: { status: "failed", detail: "Every call is picked, but their phone rang first: the every-call setting isn't on yet.", say: "Your phone rang first, so every call isn't on yet." },
-  phone_answers: { status: "failed", detail: "Their phone picked up the test itself (Live Voicemail or call screening).", say: "Your phone picked up the test by itself, so forwarding never got a chance." },
+  phone_answers: { status: "failed", detail: "Their phone answered the test itself (Live Voicemail or call screening), so it never reached Otto.", say: "Your phone answered the test itself, so it never reached Otto." },
   voicemail: { status: "failed", detail: "The test went to their voicemail: forwarding isn't on.", say: "The test went to your voicemail, so forwarding isn't on yet." },
-  you_answered: { status: "failed", detail: "Someone answered the test call.", say: "Someone answered the test. Don't answer it next time." },
+  you_answered: { status: "failed", detail: "Their phone answered the test itself (Live Voicemail or call screening), so it never reached Otto.", say: "Your phone answered the test itself, so it never reached Otto." },
   declined: { status: "failed", detail: "The test was declined and didn't reach Otto.", say: "The test was declined and didn't reach Otto." },
   not_reached: { status: "failed", detail: "The test didn't reach Otto: forwarding isn't on yet.", say: "The test didn't reach Otto, so forwarding isn't on yet." },
 };
@@ -1910,7 +1910,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "POST" && url.pathname === "/api/app/line/help") {
       // "Call me now": Otto's setup helper calls the shop's saved owner mobile, and only that number.
       if (!owner) throw new HttpError(403, "Only the owner can ask for setup help");
-      const helpRequest = await readApiJson(request, session, 1_000) as { device?: unknown };
+      const helpRequest = await readApiJson(request, session, 1_000) as { device?: unknown; dialed?: unknown };
       // Taps (a slow connection, two devices) are cheap to refuse; the real cap is the durable 3 calls a day below.
       if (!limiter.allow(`forwarding-help:${account.tenantId}`, 10, 24 * 60 * 60_000)) throw new HttpError(429, "Too many tries. Please try again tomorrow.");
       const [config, state, ownerPhone, lineNumber] = await Promise.all([
@@ -1926,11 +1926,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // support email below tells us the request came in.
       const device = helpRequest.device === "iphone" || helpRequest.device === "android" ? helpRequest.device : "other";
       const callTo = ownerPhone && /^\+1[2-9]\d{9}$/.test(ownerPhone) ? ownerPhone : null;
-      // Never ring a mobile that forwards every call to Otto (Otto would call Otto): every call is picked on the
-      // business number they ring, or the last passed test was (or they left it untested) for every call.
+      // Never ring a mobile that sends every call to Otto (Otto would call Otto), going by the latest evidence, never
+      // the saved choice alone (walk 11-30: refused after the owner had dialed ##002# and the ring-first code and the
+      // last test rang their phone): see everyCallLikelyOn. What the app saw the owner dial since the last test comes
+      // with the tap. If our call comes back to the Otto line anyway, endLoopedSetupCall ends it as looped.
       // Our own numbers saved as the mobile (the shop's Otto line or the number we call from) are a loop too.
       const ownNumber = Boolean(callTo) && (callTo === lineNumber || callTo === dependencies.env.TELNYX_FROM_NUMBER);
-      const loops = ownNumber || (Boolean(callTo) && forwardsBackToOtto({ mode: config.operationMode, businessNumber: state.businessNumber, phone: callTo, testedFor: state.testedFor ?? null }));
+      const dialed = helpRequest.dialed === "away" || helpRequest.dialed === "every-call" ? helpRequest.dialed : null;
+      const latestCheck = state.check ? { startedAt: state.check.startedAt, choice: state.check.choice ?? null, status: forwardingCheckStatus(state.check, state.confirmedAt, now) } : null;
+      const loops = ownNumber || (Boolean(callTo) && callTo === state.businessNumber && everyCallLikelyOn({ mode: config.operationMode, testedFor: currentTestedFor(state, now), latest: latestCheck, dialed }));
       if (loops) log({ level: "info", event: "setup_call_skipped_forwards_to_otto", tenantId: account.tenantId });
       // One setup call per shop at a time, written only under this lock (here and by the call's webhooks).
       const calling = await dependencies.store.withLock(`setup-call:${account.tenantId}`, async (): Promise<string | "limit" | "looped" | null> => {
@@ -2313,12 +2317,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // the clear code first, then (Next) the shop's code. An office line does it in the phone company's website.
     // Always the code. On a GSM-family iPhone the Settings switch for every call (and to clear it) is the other way,
     // closed behind "Code didn't work?".
-    const update = forwardingUpdate(plan, config.operationMode, state.testedFor ?? null);
-    const forwardsAll = forwardingCheckStatus(state.check, state.confirmedAt, dependencies.clock.now().toISOString()) === "forwards_all";
-    const steps = forwardingSteps({ device: device === "other" ? "phone" : device, family: plan.family, everyCall: plan.forwardsAll, leavingProvenEveryCall: Boolean(update?.leavingEveryCall) && Boolean(state.confirmedAt) && everyCallProven(state.testedFor) });
-    // Ring first that never rang: the next step from ringFirstTry. "instead" and "help" clear nothing; "clear_again" is
-    // the all-forwarding code alone (no switch behind a link).
-    const next = ringFirstNext({ retry: plan.retry, neverRang: forwardsAll, everyCall: plan.forwardsAll });
+    const nowIso = dependencies.clock.now().toISOString();
+    const testedFor = currentTestedFor(state, nowIso);
+    const update = forwardingUpdateNow(plan, config.operationMode, state, nowIso);
+    const status = forwardingCheckStatus(state.check, state.confirmedAt, nowIso);
+    const forwardsAll = status === "forwards_all";
+    const steps = forwardingSteps({ device: device === "other" ? "phone" : device, family: plan.family, everyCall: plan.forwardsAll, leavingProvenEveryCall: Boolean(update?.leavingEveryCall) && Boolean(state.confirmedAt) && everyCallProven(testedFor) });
+    // Ring first that never rang (or whose combined code never took): the next step from ringFirstTry. "instead" and
+    // "help" clear nothing; "clear_again" is the all-forwarding code alone (no switch behind a link).
+    const next = ringFirstNext({ retry: plan.retry, neverRang: forwardsAll, everyCall: plan.forwardsAll, wentToVoicemail: status === "voicemail" });
     const retry = next.retry;
     // What clears it, the same code the computer shows (forwardingClear): leaving every call, the code that turns every
     // call off, before any ring-first test once a test proved it on and after a test found every call still forwarded.
@@ -3484,7 +3491,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const carrier = stored && !stored.chosen ? { ...stored, family: carrierFamily(stored.name, stored.lineType) } : stored;
     return {
       businessNumber, carrier, confirmedAt, testedFor: parseTestedFor(testedForJson), ringFirstMisses: parseRingFirstMisses(missesValue),
-      check: check ? { startedAt: check.startedAt, method: check.method, answeredAt: check.answeredAt ?? null, endedAt: check.endedAt ?? null, hangupCause: check.hangupCause ?? null, screenedAt: check.screenedAt ?? null, amdResult: check.amdResult ?? null, code: check.code ?? null, choice: check.choice ?? null, autoFailed: check.autoFailed === true, forwardedAfterMs: typeof check.forwardedAfterMs === "number" ? check.forwardedAfterMs : null, atOnce: check.atOnce === true, rangFirst: check.rangFirst === true } : null,
+      check: check ? { startedAt: check.startedAt, method: check.method, answeredAt: check.answeredAt ?? null, endedAt: check.endedAt ?? null, hangupCause: check.hangupCause ?? null, hangupSource: check.hangupSource ?? null, screenedAt: check.screenedAt ?? null, amdResult: check.amdResult ?? null, code: check.code ?? null, choice: check.choice ?? null, autoFailed: check.autoFailed === true, forwardedAfterMs: typeof check.forwardedAfterMs === "number" ? check.forwardedAfterMs : null, atOnce: check.atOnce === true, rangFirst: check.rangFirst === true } : null,
       helpRequestedAt,
       helpCall: ((call) => call?.to && call.startedAt ? { to: call.to, startedAt: call.startedAt, answeredAt: call.answeredAt ?? null, endedAt: call.endedAt ?? null, outcome: call.outcome ?? null, booked: Boolean(call.bookedAt) } : null)(readSetupCall(setupCallJson)),
       founderEmail,
@@ -3590,6 +3597,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const plan = carrier ? shopForwardingPlan(carrier, lineNumber, config.operationMode, config.answerAfterRings, state.ringFirstMisses) : null;
     const everyCall = carrier ? shopForwardingPlan(carrier, lineNumber, "always", null) : null;
     const ringFirst = carrier ? shopForwardingPlan(carrier, lineNumber, "overflow", config.answerAfterRings, state.ringFirstMisses) : null;
+    const nowIso = dependencies.clock.now().toISOString();
+    const testStatus = forwardingCheckStatus(state.check, state.confirmedAt, nowIso);
+    // The last pass as it counts today: a later test that rang the phone means every call isn't on.
+    const testedFor = currentTestedFor(state, nowIso);
     const facts: SetupCallFacts = {
       businessName: config.businessName,
       businessNumber: state.businessNumber,
@@ -3606,15 +3617,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ringFirstCode: ringFirst?.on ?? null,
       ringFirstSeconds: ringFirst?.ringSeconds ?? null,
       // Only while ring first is picked: after switching to every call, the screen asks for the new code instead.
-      phoneAnswersTest: !plan?.forwardsAll && forwardingCheckStatus(state.check, state.confirmedAt, dependencies.clock.now().toISOString()) === "phone_answers",
+      phoneAnswersTest: !plan?.forwardsAll && (testStatus === "phone_answers" || testStatus === "you_answered"),
       // Leaving every call (forward-all wins over the ring-first code). Proven on by our own timed test: the screen
       // clears it first, so the helper says so too. Unproven: the ring-first code alone, like the screen, and the
       // clear code only if a test then finds every call still forwarded.
-      everyCallOn: state.testedFor?.mode === "every-call",
-      everyCallProven: Boolean(state.confirmedAt) && everyCallProven(state.testedFor),
+      everyCallOn: testedFor?.mode === "every-call",
+      everyCallProven: Boolean(state.confirmedAt) && everyCallProven(testedFor),
       everyCallOffCode: plan?.everyCallOff ?? null,
-      // The same next step the screen shows after a ring-first test that never rang (ringFirstTry).
-      ringFirstRetry: !plan?.forwardsAll && forwardingCheckStatus(state.check, state.confirmedAt, dependencies.clock.now().toISOString()) === "forwards_all" ? plan?.retry ?? null : null,
+      // The same next step the screen shows after a ring-first test that never rang, or whose combined code never
+      // took (ringFirstTry, ringFirstNext).
+      ringFirstRetry: plan?.forwardsAll ? null : ringFirstNext({ retry: plan?.retry, neverRang: testStatus === "forwards_all", everyCall: false, wentToVoicemail: testStatus === "voicemail" }).retry,
       ringFirstExtras: ringFirst?.extras ?? [],
     };
     return { facts, state };
@@ -3940,36 +3952,44 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!parsed || !account || account.status === "suspended") return sendHtml(response, 404, renderFounderBooking({ state: "expired" }));
     const token = (form ? form.get("t") : url.searchParams.get("t"))!;
     const facts = await founderBookingFacts(account);
-    const booked = (slot: { start: string; end: string }, justBooked: boolean) => renderFounderBooking({ state: "booked", slot, timeZone: facts.timezone, callNumber: prettyPhone(facts.callNumber), justBooked });
+    // Signed in to Call Otto: the header links back into the app, never "Sign in" (walk 11-30). Setup not finished
+    // yet: back to setup.
+    const viewer = await signedInOwner(request);
+    const back = viewer ? ((await dependencies.store.getIntegrationSecret(viewer.tenantId, "onboarding", "completed_at")) ? "/app" : "/app/start") : null;
+    const view = (input: FounderBookingView) => renderFounderBooking({ ...input, back });
+    // A picked time is posted, then shown at its own address (POST, redirect, GET): Back and reload never ask to
+    // "Confirm Form Resubmission" (walk 11-30). The signed token stays the only key.
+    const here = (flag: "booked" | "taken") => `/book-setup?t=${encodeURIComponent(token)}&${flag}=1`;
+    const booked = (slot: { start: string; end: string }, justBooked: boolean) => view({ state: "booked", slot, timeZone: facts.timezone, callNumber: prettyPhone(facts.callNumber), justBooked });
     // An existing booking also gets its confirmation queued here, if a failure skipped it (queued once).
     const existing = await founder.bookedCall(account.tenantId, facts);
-    if (existing) return sendHtml(response, 200, booked(existing, false));
-    let taken = false;
+    if (existing) return form ? redirect(response, here("booked")) : sendHtml(response, 200, booked(existing, url.searchParams.get("booked") === "1"));
+    const taken = !form && url.searchParams.get("taken") === "1";
     if (form) {
       if (!limiter.allow(`${requestIp(request)}:book-setup`, 20, 10 * 60_000)) throw new HttpError(429, "Too many tries. Please wait a few minutes.");
       try {
         const result = await founder.book(account.tenantId, form.get("start") ?? "", facts);
-        if (result.status === "booked") return sendHtml(response, 200, booked(result.slot, true));
-        if (result.status === "no_calendar") return sendHtml(response, 200, renderFounderBooking({ state: "reply", reason: "no_calendar" }));
-        taken = true;
+        if (result.status === "booked") return redirect(response, here("booked"));
+        if (result.status === "no_calendar") return sendHtml(response, 200, view({ state: "reply", reason: "no_calendar" }));
+        return redirect(response, here("taken"));
       } catch (error) {
         log({ level: "error", event: "founder_booking_failed", tenantId: account.tenantId, error: safeError(error) });
-        return sendHtml(response, 503, renderFounderBooking({ state: "reply", reason: "unavailable" }));
+        return sendHtml(response, 503, view({ state: "reply", reason: "unavailable" }));
       }
     }
     if (!await founderCalendars.connected()) {
       log({ level: "warn", event: "founder_calendar_not_connected", tenantId: account.tenantId });
-      return sendHtml(response, 200, renderFounderBooking({ state: "reply", reason: "no_calendar" }));
+      return sendHtml(response, 200, view({ state: "reply", reason: "no_calendar" }));
     }
     let slots;
     try {
       slots = await founder.openSlots();
     } catch (error) {
       log({ level: "error", event: "founder_slots_failed", tenantId: account.tenantId, error: safeError(error) });
-      return sendHtml(response, 503, renderFounderBooking({ state: "reply", reason: "unavailable" }));
+      return sendHtml(response, 503, view({ state: "reply", reason: "unavailable" }));
     }
-    if (slots.length === 0) return sendHtml(response, 200, renderFounderBooking({ state: "reply", reason: "nothing_open" }));
-    return sendHtml(response, taken ? 409 : 200, renderFounderBooking({ state: "pick", token, businessName: facts.businessName, timeZone: facts.timezone, slots, taken }));
+    if (slots.length === 0) return sendHtml(response, 200, view({ state: "reply", reason: "nothing_open" }));
+    return sendHtml(response, 200, view({ state: "pick", token, businessName: facts.businessName, timeZone: facts.timezone, slots, taken }));
   }
 
   /**
@@ -4190,7 +4210,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (type === "call.hangup") {
       const cause = typeof envelope.data.payload.hangup_cause === "string" ? envelope.data.payload.hangup_cause.slice(0, 40) : null;
-      if (!check.endedAt) await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ ...check, endedAt: at, hangupCause: cause }));
+      const source = typeof envelope.data.payload.hangup_source === "string" ? envelope.data.payload.hangup_source.slice(0, 20) : null;
+      if (!check.endedAt) {
+        const ended = { ...check, endedAt: at, hangupCause: cause, hangupSource: source };
+        await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify(ended));
+        await moveOffMissedCombinedCode(tenantId, ended);
+      }
       log({ level: "info", event: "forwarding_check_ended", tenantId, answered: Boolean(check.answeredAt), cause });
     }
     return null;
@@ -4266,6 +4291,26 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     return "check";
   }
 
+  /**
+   * A ring-first test of **004 on a T-Mobile-family line that ended in voicemail: the network never took the combined
+   * code (it can fail silently there while the iPhone says Succeeded), so the next try is **61 instead (ringFirstTry).
+   */
+  async function moveOffMissedCombinedCode(tenantId: string, check: ForwardingCheckRecord): Promise<void> {
+    if (check.choice !== "ring-first" || check.method !== "auto") return;
+    const [carrierJson, confirmedAt, missesValue] = await Promise.all([
+      dependencies.store.getIntegrationSecret(tenantId, "forwarding", "carrier"),
+      dependencies.store.getIntegrationSecret(tenantId, "forwarding", "confirmed_at"),
+      dependencies.store.getIntegrationSecret(tenantId, "forwarding", "ring_first_misses"),
+    ]);
+    let name: string | null = null;
+    try { name = carrierJson ? (JSON.parse(carrierJson) as CarrierInfo).name ?? null : null; } catch { name = null; }
+    const status = forwardingCheckStatus({ ...check, method: "auto" }, confirmedAt, dependencies.clock.now().toISOString());
+    if (!combinedCodeMissed({ network: gsmNetwork(name), code: check.code ?? null, status })) return;
+    if (parseRingFirstMisses(missesValue) >= RING_FIRST_INSTEAD_MISSES) return;
+    await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "ring_first_misses", String(RING_FIRST_INSTEAD_MISSES));
+    log({ level: "info", event: "forwarding_check_combined_code_missed", tenantId });
+  }
+
   /** After a ring-first pass or a change of choice: the ring-first codes start over (see ringFirstMissesKept). */
   async function keepRingFirstMisses(tenantId: string): Promise<void> {
     const [missesValue, carrierJson] = await Promise.all([
@@ -4298,11 +4343,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!businessNumber) return;
     // Every call is on (picked, or what the last test found): their phone sends every call to Otto. Otherwise it was
     // missed or declined and forwarded like any missed call.
-    const [config, testedFor] = await Promise.all([
-      dependencies.store.getConfig(tenantId),
-      dependencies.store.getIntegrationSecret(tenantId, "forwarding", "tested_for"),
-    ]);
-    const outcome: SetupCallOutcome = config.operationMode === "always" || parseTestedFor(testedFor)?.mode === "every-call" ? "looped" : "missed";
+    const [config, state] = await Promise.all([dependencies.store.getConfig(tenantId), readForwarding(tenantId)]);
+    const nowIso = now.toISOString();
+    const latest = state.check ? { startedAt: state.check.startedAt, choice: state.check.choice ?? null, status: forwardingCheckStatus(state.check, state.confirmedAt, nowIso) } : null;
+    const outcome: SetupCallOutcome = everyCallLikelyOn({ mode: config.operationMode, testedFor: currentTestedFor(state, nowIso), latest }) ? "looped" : "missed";
     const ended = await dependencies.store.withLock(`setup-call:${tenantId}`, async () => {
       const call = readSetupCall(await dependencies.store.getIntegrationSecret(tenantId, "forwarding", "setup_call"));
       // Any phone we rang for the helper (the owner's mobile, often the business number itself) that forwards here.

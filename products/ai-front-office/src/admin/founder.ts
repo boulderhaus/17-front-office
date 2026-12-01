@@ -12,20 +12,32 @@ const BOOKING_STYLE = `<style>
 .booking .publicform>p.done{margin:0 0 10px;text-wrap:balance;font:900 24px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.02em}
 .booking .publicform>p{margin:0 0 8px;font:600 17px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif}.booking .publicform>p:last-child{margin:0}
 .nowrap{white-space:nowrap}
+.backtoapp{margin:18px 0 14px}.backtoapp .button{display:flex;align-items:center;justify-content:center;min-height:52px;padding:12px 18px;border:0;border-radius:12px;box-shadow:none;background:#0b2545;color:#fff;text-decoration:none;text-transform:none;letter-spacing:0;transition:none;font:650 17px/1.2 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+.backtoapp .button:hover{background:#16365e;transform:none;box-shadow:none}.backtoapp .button:focus-visible{outline:2px solid #0b2545;outline-offset:3px;transform:none;box-shadow:none}
 </style>`;
 
-function page(title: string, eyebrow: string, heading: string, body: string, lede = ""): string {
-  return authPage(title, { header: "login", eyebrow, heading, lede, style: BOOKING_STYLE, body: `<div class="booking">${body}</div>` });
+/**
+ * `back`: the visitor is signed in to Call Otto, so the header links back into the app (/app, or /app/start while setup
+ * isn't done) instead of "Sign in" (walk 11-30: "Sign in" on top while signed in, and no way back).
+ */
+function pageWith(title: string, eyebrow: string, heading: string, body: string, lede = "", back: string | null = null): string {
+  return authPage(title, { header: back ? { back } : "login", eyebrow, heading, lede, style: BOOKING_STYLE, body: `<div class="booking">${body}</div>` });
 }
 
-export type FounderBookingView =
+export type FounderBookingView = (
   | { state: "pick"; token: string; businessName: string; timeZone: string; slots: FounderSlot[]; taken?: boolean }
   | { state: "booked"; slot: FounderSlot; timeZone: string; callNumber: string | null; justBooked: boolean }
   | { state: "expired" }
-  | { state: "reply"; reason: "no_calendar" | "unavailable" | "nothing_open" };
+  | { state: "reply"; reason: "no_calendar" | "unavailable" | "nothing_open" }
+) & { back?: string | null };
+
+/** The way back into the app from a booking page: a button, so nobody is stranded on "You're set". */
+const backButton = (href: string): string => `<p class="backtoapp"><a class="button" href="${escapeHtml(href)}">Back to Call Otto</a></p>`;
 
 /** /book-setup: pick a 10-minute call with our team, shown in the owner's own time zone. */
 export function renderFounderBooking(view: FounderBookingView): string {
+  const back = view.back ?? null;
+  const page = (title: string, eyebrow: string, heading: string, body: string, lede = ""): string => pageWith(title, eyebrow, heading, body, lede, back);
   if (view.state === "expired") {
     return page("Link expired", "Setup call", "This link has expired.", `<p class="authnote">Reply to our team’s email and we’ll find a time with you.</p>`, `<p>Booking links work for 7 days.</p>`);
   }
@@ -39,7 +51,7 @@ export function renderFounderBooking(view: FounderBookingView): string {
     const when = slotFullLabel(view.slot.start, view.timeZone);
     const call = view.callNumber ? `Our team will call you at <span class="nowrap">${escapeHtml(view.callNumber)}</span>.` : "Our team will call you.";
     const sent = view.justBooked ? `<p>We emailed you a calendar invite.</p>` : "";
-    return page("You’re set", "Setup call", "You’re set.", `<div class="publicform"><p class="done">${escapeHtml(when)}</p><p>${call} It takes about 10 minutes.</p>${sent}</div><p class="authnote">Need a different time? Reply to our email.</p>`);
+    return page("You’re set", "Setup call", "You’re set.", `<div class="publicform"><p class="done">${escapeHtml(when)}</p><p>${call} It takes about 10 minutes.</p>${sent}</div>${backButton(back ?? "/app")}<p class="authnote">Need a different time? Reply to our email.</p>`);
   }
   const days = new Map<string, FounderSlot[]>();
   for (const slot of view.slots) {
