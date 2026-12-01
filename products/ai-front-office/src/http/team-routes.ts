@@ -4,6 +4,7 @@ import { z } from "zod";
 import { formatBrandedEmailBody } from "../adapters/resend.js";
 import type { Environment } from "../config/environment.js";
 import type { OwnerAccount } from "../domain/models.js";
+import { ownerFirstName } from "../domain/founder-booking.js";
 import type { Clock, Store } from "../ports.js";
 import { EmailNotProvedError, TeamService } from "../application/team-service.js";
 import { claimDailyAllowance, returnDailyAllowance } from "../application/daily-allowance.js";
@@ -55,16 +56,28 @@ export function emailSafeName(name: string, fallback = "a shop"): string {
   return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : fallback;
 }
 
-/** The invitation email's subject. */
-export function inviteEmailSubject(shop: string): string {
-  return `Join ${emailSafeName(shop)} on Call Otto`;
+/** Who sent the invitation, as the email names them: the owner's first name, or null. */
+function inviterFirstName(ownerName: string | null | undefined): string | null {
+  return ownerFirstName(emailSafeName(ownerName ?? "", ""));
 }
 
-/** The invitation email: plain and short, the shop's name and the accept link. */
+/**
+ * The invitation email's subject: who added them and to which shop, so the lock screen says it all.
+ * "Dana added you to Gulf Air on Call Otto"; with no owner name, "Join Gulf Air on Call Otto".
+ */
+export function inviteEmailSubject(shop: string, ownerName?: string | null): string {
+  const first = inviterFirstName(ownerName);
+  return first ? `${first} added you to ${emailSafeName(shop)} on Call Otto` : `Join ${emailSafeName(shop)} on Call Otto`;
+}
+
+/**
+ * The invitation email: who and what in one line, the one button ("Join the shop"), how long the link lasts. The
+ * preview line under the subject is INVITE_PREHEADER ("See the shop's calls and jobs. The link works for 2 days.").
+ */
 export function inviteEmailText(shop: string, ownerName: string, link: string): string {
-  const owner = emailSafeName(ownerName, "");
-  const who = owner && owner !== "Shop owner" ? `${owner} invited you` : "You're invited";
-  return `${who} to join ${emailSafeName(shop)} on Call Otto, to see the shop's calls and jobs.\n\nAccept the invite (it works once, for 2 days):\n${link}\n\nIf you weren't expecting this, ignore this email.`;
+  const first = inviterFirstName(ownerName);
+  const who = first ? `${first} added you` : "You're invited";
+  return `${who} to ${emailSafeName(shop)} on Call Otto, so you can see the shop's calls and jobs.\n\nJoin the shop: ${link}\n\nThe link works once, for 2 days. If you weren't expecting this, ignore this email.`;
 }
 
 /** The outbox key for one invitation's email: a hash of the token, never any of the token itself. */
@@ -153,7 +166,7 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
       const now = context.clock.now().toISOString();
       emailed = await store.enqueueNotification({
         id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${email.data}`,
-        body: formatBrandedEmailBody("team_invite", inviteEmailSubject(shop), inviteEmailText(shop, account.displayName, link), { baseUrl: context.env.PUBLIC_BASE_URL, shop: emailSafeName(shop) }),
+        body: formatBrandedEmailBody("team_invite", inviteEmailSubject(shop, account.displayName), inviteEmailText(shop, account.displayName, link), { baseUrl: context.env.PUBLIC_BASE_URL, shop: emailSafeName(shop) }),
         priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
         idempotencyKey: inviteEmailKey(account.tenantId, token), providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
       });

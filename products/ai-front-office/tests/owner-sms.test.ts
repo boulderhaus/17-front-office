@@ -28,6 +28,7 @@ const gasLeak: EmergencyDecision = { emergency: true, severity: "life_safety", s
 const noHeat: EmergencyDecision = { emergency: true, severity: "urgent", score: 0.9, evidence: ["loss of heat", "vulnerable occupant"], immediateInstruction: null };
 const LINK = "https://callotto.co/c/xK9pQ2mT1a";
 const APP = "https://callotto.co/app";
+const START = "https://callotto.co/app/start";
 /** Longer than any link a text carries (the short link, or /app or /admin when one can't be saved): the old 68-character admin page link. */
 const LONGEST_LINK = "https://callotto.co/admin/calls/0f8fad5b-d9cb-469f-a165-7a8b6c7d2e9f";
 /** Plain GSM-7 (no emoji, no curly quotes, no em dash): anything else turns the text into 70-character segments. */
@@ -232,8 +233,10 @@ describe("owner texts, exactly as they read", () => {
     expect(customerTextFailedSms({ fields: { ...fields, callerName: null } }, LINK)).toBe(["Otto: A caller didn't get our text", "", `Call them back: ${LINK}`].join("\n"));
     expect(customerTextFailedSms(call, null)).toBe("Otto: Maria didn't get our text\n\nCall them back from the Call Otto app");
 
-    expect(lineLiveSms("Suncoast Heating", APP)).toBe(["Otto: Your line is live - Suncoast Heating", "Customers keep calling your number", "", `Forward missed calls: ${APP}`].join("\n"));
-    expect(lineLiveSms("Call 941-555-0100 Plumbing", APP).split("\n")[0]).toBe("Otto: Your line is live - Call (number) Plumbing");
+    // What happened (the shop is set up, the line is ready), then the one step left with the link straight to it.
+    expect(lineLiveSms("Suncoast Heating", START)).toBe(["Otto: Suncoast Heating is set up. Your Otto line is ready.", `Finish forwarding so missed calls reach Otto: ${START}`].join("\n"));
+    expect(lineLiveSms("Call 941-555-0100 Plumbing", START).split("\n")[0]).toBe("Otto: Call (number)... is set up. Your Otto line is ready.");
+    expect(lineLiveSms("", START).split("\n")[0]).toBe("Otto: Your Otto line is ready.");
 
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "AC is out, please call me back.", transcribed: true, note: pausedVoicemailNote(forwardingStopCode("verizon")), link: LINK }))
       .toBe(["Otto: New voicemail - Maria", '"AC is out, please call me back"', "Plan paused: update billing, or dial *73 to stop forwarding", "", `Call back: ${LINK}`].join("\n"));
@@ -276,7 +279,8 @@ describe("owner texts, exactly as they read", () => {
     // With the short link a typical new call is one segment, and stays one with its STOP line when it is a little shorter.
     expectSendable(ownerCallSms({ call, wants: "Wants someone today", link: LINK }));
     expect(segments(withOwnerSmsCompliance(ownerCallSms({ call: { fields: { ...fields, problemDescription: "AC not cooling" }, emergency: null }, wants: "Wants someone today", link: LINK }), true))).toBe(1);
-    expect(segments(withOwnerSmsCompliance(lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", APP), true))).toBe(1);
+    expect(segments(withOwnerSmsCompliance(lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", START), true))).toBe(1);
+    expect(lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", START).split("\n")[0]).toBe("Otto: Toto's Tomatoes... is set up. Your Otto line is ready.");
     expect(gsm7("75¢ “quote” – Ñandú")).toBe('75 "quote" - Nandu');
     expect(callerFirstName("  josé  maría lópez ")).toBe("jose");
     expect(streetAndCity("")).toBeNull();

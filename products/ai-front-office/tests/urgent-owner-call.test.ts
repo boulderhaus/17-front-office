@@ -26,9 +26,10 @@ describe("urgent calls ring the owner", () => {
 
   it("says who, what and when in plain words", () => {
     const speech = urgentCallSpeech({ fields, emergency: { emergency: true, severity: "urgent", score: 0.9, evidence: ["no AC"], immediateInstruction: null } }, "Wants someone today");
-    expect(speech).toBe("Otto here: urgent call from Maria, no AC, wants someone today. Check your Call Otto app.");
+    // Who and how urgent, what's wrong, what they want, then the one thing to do.
+    expect(speech).toBe("Otto here: urgent call from Maria. No AC. Wants someone today. Call them back from your Call Otto app.");
     expect(urgentCallSpeech({ fields: { ...fields, callerName: null, problemDescription: "" }, emergency: { emergency: true, severity: "life_safety", score: 1, evidence: ["gas smell"], immediateInstruction: null } }, null))
-      .toBe("Otto here: urgent call from a caller, gas smell. Check your Call Otto app.");
+      .toBe("Otto here: emergency call from a caller. Gas smell. Call them back now from your Call Otto app.");
   });
 
   it("queues one call per urgent call to an owner-app shop with a mobile number, never for routine calls", async () => {
@@ -53,7 +54,7 @@ describe("urgent calls ring the owner", () => {
     const calls = [...store.notifications.values()].filter((item) => item.channel === "voice");
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ destinationRef: "owner-primary", priority: "high" });
-    expect(calls[0]!.body).toMatch(/^Otto here: urgent call from Maria, Gas smell in the kitchen/);
+    expect(calls[0]!.body).toMatch(/^Otto here: emergency call from Maria\. Gas smell in the kitchen\./);
   });
 
   it("dials the owner from our number, carries the words in client state, holds past three an hour and in test mode", async () => {

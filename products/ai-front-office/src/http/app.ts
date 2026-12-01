@@ -48,6 +48,7 @@ import { TeamService } from "../application/team-service.js";
 import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
 import { EMAIL_LOGO_PATH } from "../domain/email-layout.js";
 import { voicemailEmailContent } from "../domain/owner-email.js";
+import { billingPausedText, billingRestoredText, forwardingHelpEmail, readableCarrier } from "../domain/notices.js";
 import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import type { Environment } from "../config/environment.js";
@@ -73,7 +74,7 @@ import { renderFounderBooking, renderFounderCalendars } from "../admin/founder.j
 import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError, reviewAccountTokenValid } from "../application/review-account.js";
 import { renderReviewAccount } from "../admin/review-account.js";
 import { dialsBackToOtto } from "../application/forwarding-loop.js";
-import { carrierFamily, everyCallProven, forwardingChoice, forwardingOffInstruction, forwardingStopCode, forwardsBackToOtto, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
+import { carrierFamily, everyCallProven, forwardingChoice, forwardingStopCode, forwardsBackToOtto, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
 import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from "../domain/forwarding-steps.js";
 import { FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdate, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
 import {
@@ -83,7 +84,6 @@ import {
   GRACE_PROVIDER,
   GRACE_STARTED_KEY,
   graceStartedAt,
-  lowerFirst,
   queueOwnerMessage,
   releaseProvisionedLine as releaseLine,
   renderHangupTexml,
@@ -1954,14 +1954,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         // The app says "we got it" only once this email is really in the outbox for this request.
         const queuedForTeam = await dependencies.store.enqueueNotification({
           id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${dependencies.env.SUPPORT_EMAIL}`,
-          body: formatBrandedEmailBody("forwarding_help", `Forwarding help: ${config.businessName}`, [
-            `${config.businessName} wants help setting up call forwarding.`,
-            `Call them back: ${ownerPhone ?? state.businessNumber ?? "no number on file"}`,
-            `Business number: ${state.businessNumber ?? "not entered"}`,
-            `Carrier: ${state.carrier?.name ?? "unknown"} (${state.carrier?.family ?? "unknown"}, ${state.carrier?.lineType ?? "unknown line type"})`,
-            `Forward to (Call Otto number): ${lineNumber ?? "line not turned on yet"}`,
-            `Account: ${account.email}`,
-          ].join("\n"), { baseUrl: dependencies.env.PUBLIC_BASE_URL, shop: config.businessName }),
+          body: ((email) => formatEmailBody(email.subject, email.text, [], { html: email.html }))(forwardingHelpEmail({
+            baseUrl: dependencies.env.PUBLIC_BASE_URL, shop: config.businessName, ownerName: account.displayName, ownerEmail: account.email,
+            mobile: ownerPhone && /^\+[1-9]\d{7,14}$/.test(ownerPhone) ? ownerPhone : null, businessNumber: state.businessNumber, ottoNumber: lineNumber,
+            carrier: state.carrier, device, mode: config.operationMode, timeZone: config.timezone,
+            lastTest: state.check ? { result: forwardingCheckStatus(state.check, state.confirmedAt, now), at: state.check.startedAt } : null,
+            setupCall: calling === "looped" ? "looped" : calling ? "calling" : callTo ? "unavailable" : "no_mobile",
+          })),
           priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
           idempotencyKey: `forwarding-help:${account.tenantId}:${now.slice(0, 13)}`,
           providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
@@ -3862,7 +3861,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         `Business: ${facts.businessName}`,
         `Call them at: ${prettyPhone(facts.callNumber) ?? "no number on file"}`,
         `Business number: ${prettyPhone(facts.businessNumber) ?? "not entered"}`,
-        `Carrier: ${facts.carrier ?? "unknown"}`,
+        `Carrier: ${readableCarrier(facts.carrier) ?? "unknown"}`,
         `Forwarding code: ${facts.forwardingCode ?? "none yet"}`,
         `Call Otto number: ${prettyPhone(facts.ottoNumber) ?? "line not on yet"}`,
         `Account email: ${facts.email}`,
@@ -4373,14 +4372,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return current;
     });
     const now = dependencies.clock.now().toISOString();
-    const statusWords = status === "past_due" ? "past due" : status === "canceled" ? "cancelled" : status.replace("_", " ");
-    const offCode = forwardingOffInstruction((await readForwarding(tenantId)).carrier?.family ?? null);
+    const family = (await readForwarding(tenantId)).carrier?.family ?? null;
+    // What happened and what callers get now, then the one fix (a link straight to the plan) or how to stop forwarding.
+    const body = billingPausedText({ status, graceDays: grace ? GRACE_DAYS : null, family, baseUrl: dependencies.env.PUBLIC_BASE_URL });
     for (const destinationRef of config.ownerNotificationRefs) {
       await dependencies.store.enqueueNotification({
         id: randomUUID(), tenantId, callId: null, channel: "sms", destinationRef,
-        body: grace
-          ? `Call Otto is paused: your subscription is ${statusWords}. For the next ${GRACE_DAYS} days calls forwarded to your Call Otto line go to voicemail and we text you each message; after that the number stops working. Update billing in your dashboard, or ${lowerFirst(offCode)}`
-          : `Call Otto is paused: your subscription is ${statusWords}. Calls forwarded to your Call Otto line will not be answered. Update billing in your dashboard, or ${lowerFirst(offCode)}`,
+        body,
         priority: "high", state: "pending", attempts: 0, nextAttemptAt: now,
         idempotencyKey: `billing-lapse:${tenantId}:${eventId}:${destinationRef}`,
         providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
@@ -4418,7 +4416,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     for (const destinationRef of config.ownerNotificationRefs) {
       await dependencies.store.enqueueNotification({
         id: randomUUID(), tenantId, callId: null, channel: "sms", destinationRef,
-        body: "Call Otto is back on: your payment went through and calls forwarded to your Call Otto line are being answered again.",
+        body: billingRestoredText(),
         priority: "normal", state: "pending", attempts: 0, nextAttemptAt: now,
         idempotencyKey: `billing-restored:${tenantId}:${eventId}:${destinationRef}`,
         providerReceipt: null, lastError: null, createdAt: now, sentAt: null,
@@ -5158,12 +5156,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // No phone number goes in a text: the voicemail is kept as a call, and the text links to its call-back page
     // (the Call button and what they said). The email has no such limit: the whole message, when it came, and the
     // caller's number to tap.
-    const voicemailMessage = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<{ sms: string; emailText: string; emailHtml: string }> => {
+    const voicemailMessage = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<{ sms: string; emailSubject: string; emailText: string; emailHtml: string }> => {
       // The call keeps the whole message; the text carries the short piece.
       const call = await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: whole });
       const link = await ownerCallLink(dependencies.store, { publicBaseUrl: dependencies.env.PUBLIC_BASE_URL, tenantId, callId: call.id, now: dependencies.clock.now() });
       const email = voicemailEmailContent({ baseUrl: dependencies.env.PUBLIC_BASE_URL, shop: config.businessName, timeZone: config.timezone, call, transcript: whole, transcribed, note, link });
-      return { sms: voicemailSms({ callerName: call.fields.callerName, transcript, transcribed, note, link }), emailText: email.text, emailHtml: email.html };
+      return { sms: voicemailSms({ callerName: call.fields.callerName, transcript, transcribed, note, link }), emailSubject: email.subject, emailText: email.text, emailHtml: email.html };
     };
 
     if (recordingCallback) {
@@ -5173,7 +5171,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       await queueOwnerMessage(graceContext, {
         tenantId,
         ...await voicemailMessage(null, false),
-        emailSubject: `New voicemail for ${config.businessName}`,
         idempotencyBase: fallbackBase,
         sendAfter: new Date(dependencies.clock.now().getTime() + VOICEMAIL_FALLBACK_DELAY_MS),
       });
@@ -5187,7 +5184,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const result = await queueOwnerMessage(graceContext, {
       tenantId,
       ...await voicemailMessage(transcript || null, true, form.get("TranscriptionText")),
-      emailSubject: `New voicemail for ${config.businessName}`,
       idempotencyBase: `voicemail:${tenantId}:${callSid}`,
     });
     log({ level: "info", event: "voicemail_transcribed", tenantId, channel: result.channel, queued: result.queued });

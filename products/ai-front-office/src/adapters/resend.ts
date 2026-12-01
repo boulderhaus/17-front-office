@@ -82,8 +82,8 @@ export function formatEmailBody(subject: string, text: string, attachments: Emai
 }
 
 /** An owner or system email in the Call Otto layout: the same subject and text, plus the branded HTML part. */
-export function formatBrandedEmailBody(kind: EmailKind, subject: string, text: string, context: { baseUrl: string; shop?: string | null }): string {
-  return formatEmailBody(subject, text, [], { html: brandedEmailHtml({ kind, subject, text, baseUrl: context.baseUrl, shop: context.shop ?? null }) });
+export function formatBrandedEmailBody(kind: EmailKind, subject: string, text: string, context: { baseUrl: string; shop?: string | null; preheader?: string | null; heading?: string | null }): string {
+  return formatEmailBody(subject, text, [], { html: brandedEmailHtml({ kind, subject, text, baseUrl: context.baseUrl, shop: context.shop ?? null, preheader: context.preheader ?? null, heading: context.heading ?? null }) });
 }
 
 export interface EmailParts {

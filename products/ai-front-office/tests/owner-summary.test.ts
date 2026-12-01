@@ -49,7 +49,7 @@ describe("owner summaries", () => {
       "",
       "Open Otto: https://front-office.example/app",
     ].join("\n"));
-    expect(notifications.find((item) => item.channel === "email")?.body).toContain("your week ahead");
+    expect(notifications.find((item) => item.channel === "email")?.body).toContain("Subject: Your week ahead: ");
   });
 
   it("sends the included daily recap only to live, paying shops", async () => {
@@ -161,7 +161,8 @@ describe("owner summaries", () => {
     expect(sent.find((item) => item.channel === "sms")?.body).toContain("\n3 visits in the next 24 hrs\n");
     const email = sent.find((item) => item.channel === "email")!.body;
     // Next seven days: 1, 2, 3 and 6, each once, at the time the owner picked.
-    expect(email).toContain("4 booked appointments");
+    expect(email).toContain("Subject: Your week ahead: ");
+    expect(email).toContain("4 visits booked");
     for (const name of ["Caller 1", "Caller 2", "Caller 3", "Caller 6"]) expect(email.split(`${name}:`).length - 1).toBe(1);
     expect(email).not.toContain("Caller 4:");
     expect(email).not.toContain("Caller 5:");

@@ -272,11 +272,11 @@ describe("every other owner and system email", () => {
     { kind: "sign_in", subject: "Your Call Otto sign-in link", text: `Tap this link to sign in to Call Otto. It works once, for 15 minutes:\n\n${BASE}/login/link?token=abc\n\nIf you didn't ask for this, ignore this email.`, button: "Sign in", href: `${BASE}/login/link?token=abc`, reason: "someone asked to sign in to Call Otto with this email address" },
     { kind: "password_reset", subject: "Reset your Call Otto password", text: `Use this link within 30 minutes to choose a new password:\n\n${BASE}/reset?token=abc\n\nIf you didn't ask for this, ignore this email.`, button: "Choose a new password", href: `${BASE}/reset?token=abc`, reason: "reset the password" },
     { kind: "confirm_email", subject: "Confirm your Call Otto email", text: `Tap this link within 30 minutes to confirm your email:\n\n${BASE}/app/confirm-email?token=abc\n\nIf you didn't ask for this, ignore this email.`, button: "Confirm my email", href: `${BASE}/app/confirm-email?token=abc`, reason: "confirm this email address" },
-    { kind: "team_invite", subject: "Join Gulf Air & Heat on Call Otto", shop: "Gulf Air & Heat", text: `Dana invited you to join Gulf Air & Heat on Call Otto, to see the shop's calls and jobs.\n\nAccept the invite (it works once, for 2 days):\n${BASE}/join?shop=s&token=abc\n\nIf you weren't expecting this, ignore this email.`, button: "Accept the invite", href: `${BASE}/join?shop=s&amp;token=abc`, reason: "someone at Gulf Air &amp; Heat invited this email address" },
+    { kind: "team_invite", subject: "Dana added you to Gulf Air & Heat on Call Otto", shop: "Gulf Air & Heat", text: `Dana added you to Gulf Air & Heat on Call Otto, so you can see the shop's calls and jobs.\n\nJoin the shop: ${BASE}/join?shop=s&token=abc\n\nThe link works once, for 2 days. If you weren't expecting this, ignore this email.`, button: "Join the shop", href: `${BASE}/join?shop=s&amp;token=abc`, reason: "someone at Gulf Air &amp; Heat invited this email address" },
     { kind: "forwarding_code", subject: "Your Call Otto forwarding code", shop: "Gulf Air", text: `Open this on the phone your customers call. It shows your code and how to dial it:\n\n${BASE}/h/abc\n\nThe link works for 24 hours.`, button: "Open my forwarding code", href: `${BASE}/h/abc`, reason: "email the forwarding steps for Gulf Air" },
     { kind: "owner_notice", subject: "New voicemail for Gulf Air", shop: "Gulf Air", text: `Otto: New voicemail - Maria\n"AC is out"\n\nCall back: ${LINK}`, button: "Call back", href: LINK, reason: "you own Gulf Air on Call Otto" },
-    { kind: "usage_alert", subject: "Otto: you've answered 48 of your 60 calls", shop: "Gulf Air", text: `Otto: you've answered 48 of your 60 calls this month. Extra calls are $0.75 each. Change plans in Settings.\n\nSee your calls or change plans: ${SETTINGS}`, button: "See your plan", href: SETTINGS, reason: "you own Gulf Air on Call Otto" },
-    { kind: "weekly_summary", subject: "Gulf Air: your week ahead", shop: "Gulf Air", text: `Here’s what Gulf Air has coming up for the next seven days.\n\n1 open follow-up\n1 booked appointment\n\nAppointments\n- Tue, Dec 1, 9:00 AM, Maria: No heat\n\nOpen Call Otto: ${BASE}/app\n\nPrepared Nov 29, 2026.`, button: "Open Call Otto", href: `${BASE}/app`, reason: "you own Gulf Air on Call Otto" },
+    { kind: "usage_alert", subject: "You've used 48 of your 60 calls this month", shop: "Gulf Air", text: `You've used 48 of your 60 calls this month. Extra calls are $0.75 each.\n\nSee your plan: ${SETTINGS}/plan`, button: "See your plan", href: `${SETTINGS}/plan`, reason: "you own Gulf Air on Call Otto" },
+    { kind: "weekly_summary", subject: "Your week ahead: 1 call to return, 1 visit", shop: "Gulf Air", text: `Here's what Gulf Air has coming up in the next 7 days.\n\n1 call to return\n1 visit booked\n\nVisits\n- Tue, Dec 1, 9:00 AM, Maria: No heat\n\nSee your week: ${BASE}/app\n\nPrepared Nov 29, 2026.`, button: "See your week", href: `${BASE}/app`, reason: "you own Gulf Air on Call Otto" },
   ];
   for (const item of cases) {
     it(`${item.kind}: the same words, the first link as the button, and its own footer reason`, () => {
@@ -295,13 +295,15 @@ describe("every other owner and system email", () => {
     });
   }
 
-  it("the line-live email's first link is the button, the second a plain link", () => {
+  it("the line-live email has one action: Finish forwarding, straight to the forwarding step", () => {
     const email = lineLiveNotifications({ tenantId: "t", businessName: "Gulf Air", inboundNumber: "+19415550123", baseUrl: BASE, email: "owner@example.test", pushOn: false, smsRefs: [], now: "2026-11-30T12:00:00.000Z" })
       .find((item) => item.channel === "email")!;
     const parsed = parseEmailBody(email.body);
-    expect(parsed.text).toContain("(941) 555-0123 now answers for Gulf Air");
-    expect(parsed.html).toMatch(/<a href="https:\/\/callotto\.co\/app\/start\?step=forward"[^>]*>Set up call forwarding<\/a>/);
-    expect(parsed.html).toMatch(/<a href="https:\/\/callotto\.co\/app"[^>]*>See your calls<\/a>/);
+    expect(parsed.subject).toBe("Your Otto line for Gulf Air is ready");
+    expect(parsed.text).toContain("Otto now answers calls to (941) 555-0123 for Gulf Air.");
+    expect(parsed.html).toMatch(/<a href="https:\/\/callotto\.co\/app\/start"[^>]*>Finish forwarding<\/a>/);
+    expect(parsed.html).toMatch(/<div style="display:none;[^"]*">One step left: forward your missed calls to \(941\) 555-0123 so Otto can answer them\./);
+    expect(parsed.html!.match(/<a href="https:\/\/callotto\.co\/app/g)).toHaveLength(1);
     expectCleanHtml(parsed.html!);
   });
 
