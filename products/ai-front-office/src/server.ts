@@ -56,7 +56,7 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
         const fromNumber = async () => (await runtime.store.getCallByProviderId(callControlId).catch(() => null))?.fromNumber ?? "unknown";
         return {
           saveIntake: async ({ fields, extraAnswerSlots }) => {
-            await recovery.saveIntake({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), fields, ...(extraAnswerSlots ? { extraAnswerSlots } : {}) });
+            await recovery.saveIntake({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), fields, heard: true, ...(extraAnswerSlots ? { extraAnswerSlots } : {}) });
           },
           triage: async (words) => {
             const result = await recovery.triageCall({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), problemDescription: words });

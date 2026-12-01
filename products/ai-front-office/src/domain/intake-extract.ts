@@ -101,6 +101,10 @@ export function extractName(text: string): string | null {
   // Leading fillers go, also when nothing follows them ("Yeah." is no name).
   const lead = /^(?:(?:yeah|yes|yep|sure|okay|ok|um+|uh+|so|well|hi|hey|oh|right)(?:\s+|$))+/i;
   said = said.replace(lead, "");
+  // An explicit introduction after an acknowledgement counts too: "I will. My name is Sam Carter." (walk 12 lab call:
+  // the gas caller agreed to leave, then gave the name; the step reopened and Otto was nudged to ask it again).
+  const intro = said.match(/(?:^|\s)(?:my name is|my name's|the name is|the name's|this is|call me)\s+(.+)$/i);
+  if (intro && intro.index! > 0) said = intro[1]!;
   said = said.replace(/^(?:my name is|my name's|the name is|the name's|name is|name's|this is|it is|it's|its|i am|i'm|im|call me)\s+/i, "");
   said = said.replace(/\s+(?:speaking|here|thanks|thank you|please)$/i, "").trim();
   if (!said || /\d/.test(said)) return null;

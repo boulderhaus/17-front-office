@@ -16,7 +16,7 @@ import { slotTouchesDayOff } from "../domain/days-off.js";
 import { triageEmergency } from "../domain/triage.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "../domain/call-transcript.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
-import { buildCallPlan, nextStepFromFacts, type PlanStep } from "../domain/call-plan.js";
+import { buildCallPlan, EMERGENCY_GOODBYE_LINE, nextStepFromFacts, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
@@ -169,6 +169,29 @@ export function firstMissingAsk(config: Pick<BusinessConfig, "callSteps" | "cust
   return buildCallPlan(config, "normal", questions).find((step) => step.kind === "ask" && byStep[step.id] !== undefined && missing.includes(byStep[step.id]!)) ?? null;
 }
 
+/**
+ * Walk 12 lab call (Dec 1): the caller said "one zero zero Main Street" and the voice's backend saved "1100 Main
+ * Street". The server's own capture of the caller's words (call-conductor, intake-extract spokenHouseNumber) is the
+ * truth for the house number: a later backend save of the same street with another number keeps the heard one.
+ * Module-level, so the conductor's CallService and the tool route's share it (one process); live calls only.
+ */
+const HEARD_ADDRESS = new Map<string, string>();
+const HEARD_ADDRESS_MAX = 500;
+
+/** "100 Main Street, Lakeview Springs" and "1100 Main St Lakeview Springs": same street, other house number. */
+export function sameStreetOtherNumber(heard: string, incoming: string): boolean {
+  const split = (address: string) => {
+    const match = address.trim().match(/^(\d+[a-z]?)\s+(.+)$/i);
+    if (!match) return null;
+    const rest = match[2]!.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\bstreet\b/g, "st").replace(/\bavenue\b/g, "ave")
+      .replace(/\broad\b/g, "rd").replace(/\bdrive\b/g, "dr").replace(/\blane\b/g, "ln").replace(/\bboulevard\b/g, "blvd").replace(/\s+/g, " ").trim();
+    return { number: match[1]!.toLowerCase(), rest };
+  };
+  const a = split(heard);
+  const b = split(incoming);
+  return Boolean(a && b && a.rest === b.rest && a.number !== b.number);
+}
+
 export class CallService {
   readonly #booking: BookingCoordinator;
   readonly #usageAlerts: UsageAlertService;
@@ -245,6 +268,8 @@ export class CallService {
     extraAnswerSlots?: ReadonlyArray<string | null | undefined> | undefined;
     recordingDisclosureDeclined?: boolean;
     signal?: AbortSignal | undefined;
+    /** Saved by the server from the caller's own words (call-conductor), not by the voice's backend. */
+    heard?: boolean;
   }): Promise<{ status: "saved"; missing: string[]; wrap_up: boolean; emergency?: true; instruction?: string; next_step?: string; next_question?: string }> {
     input.signal?.throwIfAborted();
     await this.ensureCall(input.tenantId, input.providerCallId, input.fromNumber, this.clock.now().toISOString());
@@ -357,6 +382,15 @@ export class CallService {
     const config = await this.store.getConfig(input.tenantId);
     const incoming = completePartialFields(input.fields);
     incoming.callbackNumber = normalizeCustomerNumber(incoming.callbackNumber);
+    if (incoming.address?.trim()) {
+      const heard = HEARD_ADDRESS.get(input.providerCallId);
+      if (input.heard) {
+        if (HEARD_ADDRESS.size >= HEARD_ADDRESS_MAX) HEARD_ADDRESS.delete(HEARD_ADDRESS.keys().next().value!);
+        HEARD_ADDRESS.set(input.providerCallId, incoming.address);
+      } else if (heard && sameStreetOtherNumber(heard, incoming.address)) {
+        incoming.address = heard;
+      }
+    }
     // The shop's own questions: answers by position, paired with the list this call started with (never the list
     // as the owner has since edited it).
     const asked = askedQuestions(existing.fields, config);
@@ -437,9 +471,14 @@ export class CallService {
   async planNextQuestion(call: CallRecord, config: BusinessConfig, toolEvents?: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">>): Promise<string | undefined> {
     const events = toolEvents ?? await this.store.listToolEvents(call.id).catch(() => []);
     const booked = Boolean(await this.store.getBookingForCall(call.id).catch(() => null));
-    return nextQuestionLine(nextStepFromFacts(config, askedQuestions(call.fields, config), {
-      fields: call.fields, toolEvents: events, emergency: call.emergency?.emergency === true, lifeSafety: call.emergency?.severity === "life_safety", booked,
-    }));
+    const emergency = call.emergency?.emergency === true;
+    const step = nextStepFromFacts(config, askedQuestions(call.fields, config), {
+      fields: call.fields, toolEvents: events, emergency, lifeSafety: call.emergency?.severity === "life_safety", booked,
+    });
+    // Walk 12 lab call (Dec 1): an emergency with its name, number and place taken got no next step from triage_call,
+    // and the voice went back to its normal script ("Do you have pets?"). Name the goodbye instead.
+    if (!step && emergency) return `Everything for the emergency is taken. Say next, word for word: "${EMERGENCY_GOODBYE_LINE}"`;
+    return nextQuestionLine(step);
   }
 
   /**
