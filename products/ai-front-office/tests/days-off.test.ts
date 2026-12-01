@@ -35,7 +35,10 @@ describe("days off: the stored list", () => {
     for (const bad of ["2026-02-30", "tomorrow", "2026-01-20..2026-01-19", "2026-01-20..2026-01-21..2026-01-22", "2026-01-20..2026-06-01", "2029-01-01"]) {
       expect(() => parseDaysOff(bad, today), bad).toThrow();
     }
-    const many = Array.from({ length: MAX_DAYS_OFF + 1 }, (_, index) => `2026-03-${String(index + 1).padStart(2, "0")}`).join("\n");
+    // Separate single days (every other day), one entry each: one more than the cap is refused.
+    const day = (index: number) => new Date(Date.UTC(2026, 2, 1 + index * 2)).toISOString().slice(0, 10);
+    expect(MAX_DAYS_OFF).toBeGreaterThanOrEqual(100);
+    const many = Array.from({ length: MAX_DAYS_OFF + 1 }, (_, index) => day(index)).join("\n");
     expect(() => parseDaysOff(many, today)).toThrow(`up to ${MAX_DAYS_OFF}`);
   });
 

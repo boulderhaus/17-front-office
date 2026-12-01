@@ -51,6 +51,11 @@ export interface Store {
   listTenantIds(): Promise<string[]>;
   getConfig(tenantId: string): Promise<BusinessConfig>;
   saveConfig(config: BusinessConfig): Promise<void>;
+  /**
+   * When the shop's settings were last written, by anyone (Settings, the forwarding card, billing), as an opaque
+   * string that changes on every save. Settings drafts and saves compare it to see that the server moved on.
+   */
+  getConfigRevision(tenantId: string): Promise<string | null>;
   /** Encrypted per-shop secrets. Tenant PLATFORM_TENANT_ID holds platform-wide ones and needs no shop record. */
   getIntegrationSecret(tenantId: string, provider: string, key: string): Promise<string | null>;
   saveIntegrationSecret(tenantId: string, provider: string, key: string, value: string): Promise<void>;

@@ -55,10 +55,12 @@ describe("Days off as a month calendar (walk 11-30)", () => {
     expect(ranges).toHaveLength(2);
     expect(ranges[0]).toEqual({ start: "2026-12-01", end: "2027-03-02" });
     expect(() => parseDaysOff(joinDaysOff(ranges), today)).not.toThrow();
-    const scattered = rangesFromDays(Array.from({ length: 31 }, (_, index) => daysBetween("2026-12-01", "2027-03-01")[index * 2]!));
-    expect(scattered).toHaveLength(31);
-    expect(daysOffProblem(scattered)).toContain("more than 30");
-    expect(daysOffProblem(scattered.slice(0, 30))).toBeNull();
+    // One tap is one day (walk 12): a long list of separate days fits, up to the server's cap.
+    const scattered = rangesFromDays(Array.from({ length: MAX_DAYS_OFF + 1 }, (_, index) => daysBetween("2026-12-01", "2027-08-01")[index * 2]!));
+    expect(scattered).toHaveLength(MAX_DAYS_OFF + 1);
+    expect(daysOffProblem(scattered)).toContain(`more than ${MAX_DAYS_OFF}`);
+    expect(daysOffProblem(scattered.slice(0, MAX_DAYS_OFF))).toBeNull();
+    expect(() => parseDaysOff(joinDaysOff(scattered.slice(0, MAX_DAYS_OFF)), today)).not.toThrow();
   });
 
   it("lays out a month Sunday first, and moves between months", () => {

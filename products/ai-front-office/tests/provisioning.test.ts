@@ -1028,7 +1028,8 @@ describe("owner one-tap go-live", () => {
         const settings = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json() as { csrf: string; values: Record<string, string | boolean> };
         // New shops ring 10 seconds first.
         expect(settings.values.answerAfterRings).toBe("2");
-        const put = (answerAfterRings: string) => fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie, "content-type": "application/json", "x-csrf-token": settings.csrf }, body: JSON.stringify({ ...settings.values, answerAfterRings }) });
+        // The app sends only what changed, saying what it was (a ring time is changed only when the save names it).
+        const put = (answerAfterRings: string) => fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie, "content-type": "application/json", "x-csrf-token": settings.csrf }, body: JSON.stringify({ answerAfterRings, changedFrom: { answerAfterRings: settings.values.answerAfterRings } }) });
         expect((await put("2.25")).status).toBe(400);
         // A test started before the change records the code on screen then, never the one today's settings call for.
         later(made, 60);

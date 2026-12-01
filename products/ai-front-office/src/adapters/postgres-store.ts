@@ -96,6 +96,12 @@ export class PostgresStore implements Store {
     );
   }
 
+  async getConfigRevision(tenantId: string): Promise<string | null> {
+    // Every save sets updated_at (saveConfig); its text keeps the microseconds a JavaScript date would drop.
+    const result = await this.#pool.query("SELECT updated_at::text AS revision FROM business_configs WHERE tenant_id = $1", [tenantId]);
+    return result.rows[0]?.revision ? String(result.rows[0].revision) : null;
+  }
+
   async getIntegrationSecret(tenantId: string, provider: string, key: string): Promise<string | null> {
     const result = tenantId === PLATFORM_TENANT_ID
       ? await this.#pool.query("SELECT value_ciphertext FROM platform_secrets WHERE provider=$1 AND secret_key=$2", [provider, key])

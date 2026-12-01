@@ -52,8 +52,11 @@ export interface CardOnFile {
    */
   notSetToPay?: true;
 }
-/** One past bill. pdfUrl is Stripe's own invoice PDF. */
-export interface BillLine { id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; pdfUrl: string | null }
+/**
+ * One past bill. viewUrl is Stripe's hosted invoice page (opens in any browser, with its own Download button);
+ * pdfUrl is Stripe's invoice PDF, which downloads (walk 12: opened in a new tab on an iPhone it left a blank page).
+ */
+export interface BillLine { id: string; at: string; amountCents: number; status: "paid" | "failed" | "due"; viewUrl: string | null; pdfUrl: string | null }
 
 /** A saved payment method's id and when it was saved (Stripe's created, in seconds). */
 export interface SavedCard { id: string; created: number }
@@ -410,8 +413,8 @@ export class StripeBillingClient {
       if (Math.max(due, paid) <= 0) return [];
       const attempts = typeof invoice.attempt_count === "number" ? invoice.attempt_count : 0;
       const state: BillLine["status"] = status === "paid" ? "paid" : status === "uncollectible" || attempts > 0 ? "failed" : "due";
-      const pdf = typeof invoice.invoice_pdf === "string" && invoice.invoice_pdf.startsWith("https://") ? invoice.invoice_pdf : null;
-      return [{ id: invoice.id, at: new Date(created * 1_000).toISOString(), amountCents: status === "paid" ? paid : due, status: state, pdfUrl: pdf }];
+      const link = (value: unknown): string | null => (typeof value === "string" && value.startsWith("https://") ? value : null);
+      return [{ id: invoice.id, at: new Date(created * 1_000).toISOString(), amountCents: status === "paid" ? paid : due, status: state, viewUrl: link(invoice.hosted_invoice_url), pdfUrl: link(invoice.invoice_pdf) }];
     }).sort((left, right) => right.at.localeCompare(left.at));
     return { card: card ?? null, invoices: bills, cardReadErrors: card ? [] : cardReadErrors };
   }

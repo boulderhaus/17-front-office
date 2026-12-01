@@ -455,7 +455,7 @@ function ForwardingRow({ dashboard }: { dashboard: ApiDashboard }) {
 /** Until the new-owner flow is finished, Calls points back to the one next step. */
 function SetupCard({ dashboard }: { dashboard: ApiDashboard }) {
   if (dashboard.onboarding.completed) return null
-  // The same four steps as setup's counter (lib/dial-done SETUP_STEPS). A test that ran means the code was dialed.
+  // The same three steps as setup's counter (lib/dial-done SETUP_STEPS: Your shop, Your card, Forward and test). A test that ran means the code was dialed.
   const line = setupCardLine(setupCardSteps({ paid: dashboard.paid, confirmed: Boolean(dashboard.line.confirmedAt), checkStatus: dashboard.line.check.status, changing: Boolean(dashboard.line.business.update) }))
   return (
     <section className="grid gap-3 rounded-xl border-2 border-brand-ink bg-card p-4 md:flex md:items-center md:justify-between">

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { continueOwnerAlertCall, ownerAlertState, urgentOwnerCallsConfigured } from "../adapters/telnyx-owner-call.js";
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
@@ -38,7 +38,7 @@ import { MAX_USAGE_ALERT_PERCENT, MIN_USAGE_ALERT_PERCENT, currentBillingPeriod,
 
 export { currentBillingPeriod };
 import { localDate, parseDaysOff } from "../domain/days-off.js";
-import { apiCall, apiDashboard, apiSettings, apiTask, CALL_STEP_FIELDS, maskedPhone, ownerMobileShown, settingsForm, textsOn, type ApiCallDetail, type ApiPlan, type ApiRecordingState } from "./owner-api-model.js";
+import { apiCall, apiDashboard, apiSettings, apiTask, CALL_STEP_FIELDS, maskedPhone, mergedSettingsForm, ownerMobileShown, sentAlerts, settingsUpdate, textsOn, type ApiCallDetail, type ApiPlan, type ApiRecordingState, type SettingsUpdate } from "./owner-api-model.js";
 import { approvedAnswer } from "../domain/approved-answer.js";
 import { isExplicitHumanRequest } from "../domain/human-request.js";
 import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assistant-config.js";
@@ -1764,6 +1764,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       log({ level: "info", event: "owner_google_disconnected", tenantId: account.tenantId });
       return sendJson(response, 200, { googleConnected: false });
     }
+    // The bell: the alerts we sent about recent calls (texts, pushes, emails, urgent calls), from the same outbox
+    // the call page lists. Read when the bell needs it, never with the dashboard.
+    if (method === "GET" && url.pathname === "/api/app/alerts") {
+      const calls = (await dependencies.store.listCalls(account.tenantId, 40)).filter((call) => call.tenantId === account.tenantId && call.billingDisposition !== "spam_excluded");
+      const notifications = (await Promise.all(calls.map((call) => dependencies.store.listNotifications(call.id)))).flat();
+      return sendJson(response, 200, { alerts: sentAlerts(calls, notifications) });
+    }
     if (method === "POST" && url.pathname === "/api/app/alerts/urgent-calls") {
       if (!owner) throw new HttpError(403, "Only the owner can change emergency calls");
       const body = await readApiJson(request, session, 1_000) as { on?: unknown };
@@ -2147,18 +2154,22 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!owner) throw new HttpError(403, "Only the owner can change shop settings");
       if (method === "PUT") {
         const body = await readApiJson(request, session, 64_000);
-        let form: URLSearchParams;
-        try { form = settingsForm(body); } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Invalid settings"); }
-        await saveOwnerSettings(account, form, requestIp(request));
+        let update: SettingsUpdate;
+        try { update = settingsUpdate(body); } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Invalid settings"); }
+        // A partial update: only what the owner changed, on top of what is saved now (never a stale page's whole form).
+        await saveOwnerSettings(account, (current) => mergedSettingsForm(apiSettings(current, dependencies.clock.now()), update), requestIp(request));
       } else if (method !== "GET") throw new HttpError(405, "Method not allowed");
-      const [config, googleConnected, ownerPhone, subscription] = await Promise.all([
+      const [config, googleConnected, ownerPhone, subscription, revision] = await Promise.all([
         dependencies.store.getConfig(account.tenantId),
         isGoogleConnected(dependencies.env, dependencies.store, account.tenantId),
         dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary"),
         dependencies.store.getSubscription(account.tenantId),
+        dependencies.store.getConfigRevision(account.tenantId),
       ]);
       return sendJson(response, 200, {
         csrf: session.csrf,
+        // Changes on every save, from anywhere: a draft kept for a reload is used only while it still matches.
+        version: revision ?? createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 24),
         urgentCalls: await urgentCallsState(account.tenantId),
         texts: await textsState(account.tenantId, owner),
         values: apiSettings(config, dependencies.clock.now()),
@@ -2399,13 +2410,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   /** One path for the settings form and the JSON API, so validation and side effects stay identical. */
   /** Billing lock first (same order as Stripe events and the grace sweep): an unpause can reconnect a grace-period line. */
-  async function saveOwnerSettings(account: OwnerAccount, form: URLSearchParams, ip: string | null): Promise<void> {
+  /** form: the whole form (the HTML page), or built from what is saved now, under the lock (the app's partial save). */
+  async function saveOwnerSettings(account: OwnerAccount, form: URLSearchParams | ((current: BusinessConfig) => URLSearchParams), ip: string | null): Promise<void> {
     await dependencies.store.withLock(`billing:${account.tenantId}`, () => saveOwnerSettingsLocked(account, form, ip));
   }
 
-  async function saveOwnerSettingsLocked(account: OwnerAccount, form: URLSearchParams, ip: string | null): Promise<void> {
+  async function saveOwnerSettingsLocked(account: OwnerAccount, input: URLSearchParams | ((current: BusinessConfig) => URLSearchParams), ip: string | null): Promise<void> {
     await dependencies.store.withLock(`config:${account.tenantId}`, async () => {
     const current = await dependencies.store.getConfig(account.tenantId);
+    let form: URLSearchParams;
+    try { form = typeof input === "function" ? input(current) : input; } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Invalid settings"); }
     const updated = configFromForm(current, form, "owner", dependencies.clock.now());
     if (!dependencies.env.DIRECT_BOOKING_BETA) updated.bookingMode = "confirm";
     if (!dependencies.env.WARM_TRANSFER_BETA) updated.warmTransferEnabled = false;

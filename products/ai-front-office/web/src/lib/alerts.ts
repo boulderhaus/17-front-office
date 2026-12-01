@@ -1,10 +1,20 @@
 /**
  * The bell's list: what happened on calls that the owner would want to know, newest first. Built from the
- * dashboard the app already loads (calls and their follow-ups), so it needs no request of its own.
+ * dashboard the app already loads (calls and their follow-ups), plus the alerts we sent the owner (texts, pushes,
+ * emails, urgent calls: the same record the call page lists under "Alerts we sent you"), so a call we told the owner
+ * about is never missing from the bell (walk 12: "No alerts yet" while the call page showed a delivered text).
  * Self-contained types (no imports), so the rules are tested without a browser.
  */
 
-export type AlertKind = "urgent" | "callback" | "booked" | "short"
+export type AlertKind = "urgent" | "callback" | "booked" | "short" | "call" | "reminder"
+
+/** One alert we sent about a call (GET /api/app/alerts), with enough of the call to name it. */
+export interface SentAlert {
+  callId: string
+  kind: "call" | "urgent" | "reminder"
+  at: string
+  call: { phone?: string | null; outcome: string; fields: { callerName: string | null; problemDescription: string } }
+}
 
 export interface AlertItem { kind: AlertKind; callId: string; at: string; title: string; detail: string }
 
@@ -30,7 +40,7 @@ const later = (...values: Array<string | null | undefined>) => values.filter((va
  * started, so something that turned urgent after the bell was opened still gets the dot and sorts as new.
  * The list stops at `limit`, but an open urgent call or call back is never pushed off by newer bookings.
  */
-export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: AlertTask[]; nowMs: number; who?: (call: C) => string }, limit = 20): AlertItem[] {
+export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: AlertTask[]; nowMs: number; who?: (call: C) => string; sent?: SentAlert[]; whoSent?: (call: SentAlert["call"]) => string }, limit = 20): AlertItem[] {
   const tasks = new Map(input.tasks.map((task) => [task.callId, task]))
   const items: AlertItem[] = []
   for (const call of input.calls) {
@@ -55,11 +65,32 @@ export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: Ale
       items.push({ kind: "callback", callId: call.id, at: taskAt, title: `${who} is waiting`, detail: problem || "Wants a call back" })
     }
   }
+  // Alerts we sent: a call already in the list keeps its row (with the alert's time, when newer); any other call we
+  // told the owner about gets one row of its own.
+  const listed = new Map(items.map((item) => [item.callId, item]))
+  // Rows that only say what we sent: history, never open work, so they never stand in for a caller's open call back.
+  const history = new Set<AlertItem>()
+  const spam = new Set(input.calls.filter((call) => call.outcome === "ignored_spam").map((call) => call.id))
+  for (const alert of [...(input.sent ?? [])].sort((left, right) => right.at.localeCompare(left.at))) {
+    if (spam.has(alert.callId) || alert.call.outcome === "ignored_spam") continue
+    const known = listed.get(alert.callId)
+    if (known) { if (alert.at > known.at) known.at = alert.at; continue }
+    const who = input.whoSent?.(alert.call) ?? (alert.call.fields.callerName?.trim() || "Unknown caller")
+    const problem = alert.call.fields.problemDescription?.trim()
+    const item: AlertItem = alert.kind === "urgent" ? { kind: "urgent", callId: alert.callId, at: alert.at, title: `Urgent: ${who}`, detail: problem || "Urgent call" }
+      : alert.kind === "reminder" ? { kind: "reminder", callId: alert.callId, at: alert.at, title: `Reminder: call ${who} back`, detail: problem || "You said you’d call back" }
+        : alert.call.outcome === "booked" ? { kind: "booked", callId: alert.callId, at: alert.at, title: `New booking: ${who}`, detail: problem || "Booked on the call" }
+          : { kind: "call", callId: alert.callId, at: alert.at, title: `New call: ${who}`, detail: problem || "See the call" }
+    items.push(item)
+    listed.set(alert.callId, item)
+    history.add(item)
+  }
   const newest = (list: AlertItem[]) => list.sort((left, right) => right.at.localeCompare(left.at))
   // One "waiting" alert per caller (walk 11-26): the urgent one if any, else the newest. Others stay on their calls.
   const phoneOf = new Map(input.calls.map((call) => [call.id, call.phone ?? null]))
   const seen = new Set<string>()
-  const waiting = items.filter((item) => item.kind === "urgent" || item.kind === "callback")
+  const open = (item: AlertItem) => (item.kind === "urgent" || item.kind === "callback") && !history.has(item)
+  const waiting = items.filter(open)
     .sort((left, right) => Number(right.kind === "urgent") - Number(left.kind === "urgent") || right.at.localeCompare(left.at))
     .filter((item) => {
       const phone = phoneOf.get(item.callId)
@@ -68,7 +99,7 @@ export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: Ale
       seen.add(phone)
       return true
     })
-  const rest = newest(items.filter((item) => item.kind !== "urgent" && item.kind !== "callback")).slice(0, Math.max(0, limit - waiting.length))
+  const rest = newest(items.filter((item) => !open(item))).slice(0, Math.max(0, limit - waiting.length))
   return newest([...waiting, ...rest])
 }
 

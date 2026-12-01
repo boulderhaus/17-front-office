@@ -137,9 +137,18 @@ function TickGrid({ legend, options, picked, onChange, children }: { legend: str
 /**
  * Boxes plus "Other" over one stored comma list. The Other text is kept as typed while the owner types (the stored
  * list drops a trailing comma), and reset whenever the stored list changes from outside (save, discard).
+ * Ticks and Other back as they were saved give back the saved list itself (walk 12: ticking a box and unticking it
+ * rewrote every ticked box's words, so the Save bar stayed up with nothing changed on screen).
  */
-function usePicks(value: string, split: (value: string) => Picks, join: (picks: Picks) => string, onChange: (value: string) => void) {
+function usePicks(value: string, saved: string, split: (value: string) => Picks, join: (picks: Picks) => string, onChange: (value: string) => void) {
   const parsed = split(value)
+  const words = (text: string) => [...new Set(text.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean))].sort().join("\n")
+  const emit = (next: string) => {
+    const now = split(next)
+    const before = split(saved)
+    const same = [...now.picked].sort().join("\n") === [...before.picked].sort().join("\n") && words(now.other) === words(before.other)
+    onChange(same ? saved : next)
+  }
   const [otherText, setOtherText] = useState(parsed.other)
   const [otherOpen, setOtherOpen] = useState(parsed.other !== "")
   useEffect(() => {
@@ -152,9 +161,9 @@ function usePicks(value: string, split: (value: string) => Picks, join: (picks: 
     picked: parsed.picked,
     otherText,
     otherOpen,
-    setPicked: (picked: string[]) => onChange(join({ ...parsed, picked, other: otherText })),
-    setOther: (text: string) => { setOtherText(text); onChange(join({ ...parsed, other: text })) },
-    setOtherOpen: (open: boolean) => { setOtherOpen(open); if (!open) { setOtherText(""); onChange(join({ ...parsed, other: "" })) } },
+    setPicked: (picked: string[]) => emit(join({ ...parsed, picked, other: otherText })),
+    setOther: (text: string) => { setOtherText(text); emit(join({ ...parsed, other: text })) },
+    setOtherOpen: (open: boolean) => { setOtherOpen(open); if (!open) { setOtherText(""); emit(join({ ...parsed, other: "" })) } },
   }
 }
 
@@ -233,7 +242,7 @@ function NamesAndWordsField() {
 function ServicesPicker() {
   const { text, set, settings } = useSettings()
   const trades = settings.catalog?.trades ?? []
-  const picks = usePicks(text("serviceCategories"), (value) => splitServices(value, trades), (value) => joinServices(value, trades), (value) => set("serviceCategories", value))
+  const picks = usePicks(text("serviceCategories"), String(settings.values.serviceCategories ?? ""), (value) => splitServices(value, trades), (value) => joinServices(value, trades), (value) => set("serviceCategories", value))
   const problem = picks.otherOpen ? otherServicesProblem(picks.otherText) : null
   const nothing = picks.picked.length === 0 && !picks.otherText.trim()
   return (
@@ -556,7 +565,7 @@ function EmergenciesSection() {
   const catalog = settings.catalog
   const choices = catalog?.emergencies ?? []
   const alwaysOn = catalog?.alwaysOnWords ?? []
-  const picks = usePicks(text("emergencyKeywords"), (value) => splitEmergencies(value, choices, alwaysOn), (value) => joinEmergencies(value, choices), (value) => set("emergencyKeywords", value))
+  const picks = usePicks(text("emergencyKeywords"), String(settings.values.emergencyKeywords ?? ""), (value) => splitEmergencies(value, choices, alwaysOn), (value) => joinEmergencies(value, choices), (value) => set("emergencyKeywords", value))
   const trades = splitServices(text("serviceCategories"), catalog?.trades ?? []).picked
   const shown = emergencyChoicesFor(choices, trades, picks.picked)
   const level = urgencyChoice(Number(text("emergencyThreshold")))
@@ -1348,9 +1357,14 @@ function BillsCard({ details, tz }: { details: BillingDetails | null; tz: string
                   <span className="tabular w-16 shrink-0 text-[15px]">{new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(bill.at))}</span>
                   <span className="tabular min-w-0 flex-1 text-[15px] font-semibold">{cents(bill.amountCents)}</span>
                   <span className={cn("shrink-0 rounded-md border px-2 py-0.5 text-sm font-medium", BILL_STATUS[bill.status].className)}>{BILL_STATUS[bill.status].label}</span>
-                  {bill.pdfUrl
-                    ? <Button variant="ghost" size="tap" className="shrink-0 px-3" asChild><a href={bill.pdfUrl} target="_blank" rel="noopener noreferrer" aria-label={`PDF of the ${cents(bill.amountCents)} bill`}>PDF<ExternalLink /></a></Button>
-                    : <span className="w-[4.5rem] shrink-0" aria-hidden />}
+                  {/* Stripe's own invoice page, in a new tab: it opens on any phone and has its own Download button. Walk 12:
+                      the PDF link in a new tab left an iPhone on a blank page with a download bar. Only a bill without
+                      that page links the PDF, in this tab, so the phone's download sheet shows over the app. */}
+                  {bill.viewUrl
+                    ? <Button variant="ghost" size="tap" className="shrink-0 px-3" asChild><a href={bill.viewUrl} target="_blank" rel="noopener noreferrer" aria-label={`View the ${cents(bill.amountCents)} bill`}>View<ExternalLink /></a></Button>
+                    : bill.pdfUrl
+                      ? <Button variant="ghost" size="tap" className="shrink-0 px-3" asChild><a href={bill.pdfUrl} aria-label={`PDF of the ${cents(bill.amountCents)} bill`}>PDF<Download /></a></Button>
+                      : <span className="w-[4.5rem] shrink-0" aria-hidden />}
                 </li>
               ))}
             </ul>

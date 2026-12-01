@@ -115,7 +115,7 @@ describe("2. How calls are answered: one save model, and unsaved edits survive a
   it("saves one field at a time, in order, so two switches flipped together both stick", () => {
     const area = web("pages/settings.tsx");
     expect(area).toContain("const result = fieldSaves.current.then(run, run)");
-    expect(area).toContain("const base = latestSaved.current ?? saved");
+    expect(area).toContain("const from = (latestSaved.current ?? saved)[name]");
   });
 
   it("keeps every hook on the Team invite card above its early return", () => {
@@ -127,14 +127,14 @@ describe("2. How calls are answered: one save model, and unsaved edits survive a
   it("keeps only what changed, and brings it back after a reload unless the saved value moved since", () => {
     const saved = { greeting: "Hi", serviceState: "active", recordingNotice: false };
     expect(draftOf(saved, saved)).toBeNull();
-    const draft = draftOf({ ...saved, greeting: "Hello there", recordingNotice: true }, saved)!;
-    expect(draft).toEqual({ changes: { greeting: "Hello there", recordingNotice: true }, from: { greeting: "Hi", recordingNotice: false } });
-    expect(applyDraft(saved, draft)).toEqual({ ...saved, greeting: "Hello there", recordingNotice: true });
-    // Saved from another phone in the meantime: that newer value wins over the old draft.
-    expect(applyDraft({ ...saved, greeting: "Howdy" }, draft)).toEqual({ ...saved, greeting: "Howdy", recordingNotice: true });
+    const draft = draftOf({ ...saved, greeting: "Hello there", recordingNotice: true }, saved, "v1")!;
+    expect(draft).toEqual({ changes: { greeting: "Hello there", recordingNotice: true }, from: { greeting: "Hi", recordingNotice: false }, version: "v1" });
+    expect(applyDraft(saved, draft, "v1")).toEqual({ ...saved, greeting: "Hello there", recordingNotice: true });
+    // Saved from another phone in the meantime (a new version): the newer settings win over the whole old draft.
+    expect(applyDraft({ ...saved, greeting: "Howdy" }, draft, "v2")).toEqual({ ...saved, greeting: "Howdy" });
     // A field the server no longer has, or a value of the wrong kind, is dropped.
-    expect(applyDraft({ serviceState: "active" }, draft)).toEqual({ serviceState: "active" });
-    expect(applyDraft(saved, { changes: { recordingNotice: "yes" }, from: { recordingNotice: false } })).toEqual(saved);
+    expect(applyDraft({ serviceState: "active" }, draft, "v1")).toEqual({ serviceState: "active" });
+    expect(applyDraft(saved, { changes: { recordingNotice: "yes" }, from: { recordingNotice: false }, version: "v1" }, "v1")).toEqual(saved);
     const storage = memory();
     writeDraft(storage, draft, "shop_a");
     expect(readDraft(storage, "shop_a")).toEqual(draft);
@@ -150,8 +150,8 @@ describe("2. How calls are answered: one save model, and unsaved edits survive a
 
   it("the settings area restores the draft on first load and still asks before leaving", () => {
     const area = web("pages/settings.tsx");
-    expect(area).toContain("applyDraft(settings.data.values, readDraft(sessionStore(), settings.data.shopId))");
-    expect(area).toContain("writeDraft(sessionStore(), draftOf(values, settings.data.values), settings.data.shopId)");
+    expect(area).toContain("applyDraft(fresh, readDraft(sessionStore(), settings.data.shopId), settings.data.version)");
+    expect(area).toContain("writeDraft(sessionStore(), draftOf(values, settings.data.values, settings.data.version), settings.data.shopId)");
     expect(area).toContain('window.addEventListener("beforeunload", hold)');
     expect(area).toContain("useBlocker(({ nextLocation }) => dirty && leavesSettings(nextLocation))");
   });

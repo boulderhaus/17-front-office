@@ -8,8 +8,11 @@ export interface DayOff {
   end: string;
 }
 
-/** Most entries a shop keeps at once, and the longest single stretch. */
-export const MAX_DAYS_OFF = 30;
+/**
+ * Most entries a shop keeps at once, and the longest single stretch. Each tap is one day (walk 12), so days off that
+ * aren't next to each other are separate entries: room for a long list of single days.
+ */
+export const MAX_DAYS_OFF = 100;
 export const MAX_DAYS_OFF_SPAN = 92;
 /** How far ahead a day off may be set. */
 const MAX_AHEAD_DAYS = 2 * 366;

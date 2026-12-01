@@ -1,16 +1,40 @@
-import { useMemo, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { Link, useNavigate } from "react-router-dom"
-import { Bell, CalendarCheck, PhoneMissed, PhoneIncoming, Settings2, TriangleAlert, type LucideIcon } from "lucide-react"
+import { AlarmClock, Bell, CalendarCheck, Phone, PhoneMissed, PhoneIncoming, Settings2, TriangleAlert, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { buildAlerts, unseenAlerts, type AlertKind } from "@/lib/alerts"
+import { api } from "@/lib/api"
+import { buildAlerts, unseenAlerts, type AlertKind, type SentAlert } from "@/lib/alerts"
 import { callerLabel, compactDate } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import { JUMP } from "@/lib/nav"
 import { cn } from "@/lib/utils"
 
-const ICON: Record<AlertKind, LucideIcon> = { urgent: TriangleAlert, callback: PhoneIncoming, booked: CalendarCheck, short: PhoneMissed }
-const TINT: Record<AlertKind, string> = { urgent: "bg-red-50 text-red-700", callback: "bg-secondary text-brand-ink", booked: "bg-emerald-50 text-emerald-800", short: "bg-amber-50 text-amber-800" }
+const ICON: Record<AlertKind, LucideIcon> = { urgent: TriangleAlert, callback: PhoneIncoming, booked: CalendarCheck, short: PhoneMissed, call: Phone, reminder: AlarmClock }
+const TINT: Record<AlertKind, string> = { urgent: "bg-red-50 text-red-700", callback: "bg-secondary text-brand-ink", booked: "bg-emerald-50 text-emerald-800", short: "bg-amber-50 text-amber-800", call: "bg-secondary text-brand-ink", reminder: "bg-secondary text-brand-ink" }
+
+/**
+ * The alerts we sent (GET /api/app/alerts), read again whenever a call or follow-up changes and each time the bell
+ * opens. Both bells on the page (the phone bar's and the sidebar's) share one request per change.
+ */
+let sentRequest: { stamp: string; promise: Promise<SentAlert[]> } | null = null
+function readSent(stamp: string): Promise<SentAlert[]> {
+  if (sentRequest?.stamp !== stamp) {
+    sentRequest = { stamp, promise: api<{ alerts: SentAlert[] }>("/api/app/alerts").then((value) => value.alerts, () => []) }
+  }
+  return sentRequest.promise
+}
+function useSentAlerts(stamp: string | null): [SentAlert[], () => void] {
+  const [sent, setSent] = useState<SentAlert[]>([])
+  const [opened, setOpened] = useState(0)
+  useEffect(() => {
+    if (stamp === null) return
+    let alive = true
+    void readSent(`${stamp}:${opened}`).then((value) => { if (alive) setSent(value) })
+    return () => { alive = false }
+  }, [stamp, opened])
+  return [sent, useCallback(() => setOpened(Date.now()), [])]
+}
 /**
  * When the bell was last opened, per shop (two shops on one browser keep their own dots), shared by every bell on
  * the page (the phone bar's and the sidebar's), so reading it in one clears the other.
@@ -39,14 +63,18 @@ function subscribe(listener: () => void) {
  * Alert settings is one small link at the foot.
  */
 export function AlertsBell({ className }: { className?: string }) {
-  const { dashboard, base } = useMode()
+  const { dashboard, base, preview } = useMode()
   const navigate = useNavigate()
   const shop = dashboard?.analytics?.tenantId ?? dashboard?.shop.businessName ?? "shop"
   const seen = useSyncExternalStore(subscribe, () => readSeen(shop), () => null)
-  const alerts = useMemo(() => (dashboard ? buildAlerts({ calls: dashboard.calls, tasks: dashboard.tasks, nowMs: Date.parse(dashboard.now), who: callerLabel }) : []), [dashboard])
+  // A new call, or a follow-up that changed, is a new reason to read the alerts again. The demo has none to read.
+  const stamp = !dashboard || preview ? null : [dashboard.calls[0]?.id ?? "", dashboard.calls.length, ...dashboard.tasks.map((task) => task.updatedAt ?? task.dueAt).sort().slice(-1)].join("|")
+  const [sent, refreshSent] = useSentAlerts(stamp)
+  const alerts = useMemo(() => (dashboard ? buildAlerts({ calls: dashboard.calls, tasks: dashboard.tasks, nowMs: Date.parse(dashboard.now), who: callerLabel, sent, whoSent: (call) => callerLabel({ phone: call.phone ?? null, fields: call.fields }) }) : []), [dashboard, sent])
   const fresh = unseenAlerts(alerts, seen)
   const tz = dashboard?.shop.timezone ?? "America/New_York"
   const onOpenChange = (open: boolean) => {
+    if (open) refreshSent()
     if (!open || !alerts[0]) return
     if (!seen || alerts[0].at > seen) writeSeen(shop, alerts[0].at)
   }
