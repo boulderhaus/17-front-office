@@ -99,6 +99,14 @@ describe("D19. the emergency email says the problem once", () => {
     expect(content.html).toContain("Otto told the caller: Leave the house");
     expect(content.html).toContain("Call now");
   });
+  it("keeps the problem in the plain text when the text had to cut the summary", () => {
+    const long = { ...gas, summary: `${"Smells gas near the furnace in the basement and the pilot is out. ".repeat(3)}A child feels dizzy.` };
+    const sms = ownerCallSms({ call: { fields: long, emergency }, link: LINK });
+    expect(sms).not.toContain("A child feels dizzy");
+    const content = email({ fields: long, emergency, outcome: "handoff_queued" }, sms);
+    expect(content.html).toContain("A child feels dizzy");
+    expect(content.text).toContain(`Problem: ${gas.problemDescription}`);
+  });
 });
 
 describe("P19. a cut never leaves a joining word hanging", () => {
