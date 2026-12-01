@@ -325,10 +325,10 @@ describe("owner one-tap go-live", () => {
     const notices = () => [...store.notifications.values()].filter((item) => item.idempotencyKey.startsWith(`line-live:${account.tenantId}:`));
     const email = notices().find((item) => item.channel === "email")!;
     expect(email.destinationRef).toBe("email:owner@synthetic.example");
-    expect(email.body).toContain("Subject: Your Call Otto line is live");
-    expect(email.body).toContain("(941) 555-0123 now answers for Gulf Air");
+    expect(email.body).toContain("Subject: Your Otto line for Gulf Air is ready");
+    expect(email.body).toContain("Otto now answers calls to (941) 555-0123 for Gulf Air.");
     const sms = notices().find((item) => item.channel === "sms")!.body;
-    expect(sms).toMatch(/^Otto: Your line is live - Gulf Air\nCustomers keep calling your number\n\nForward missed calls: https?:\/\/\S+\/app$/);
+    expect(sms).toMatch(/^Otto: Gulf Air is set up\. Your Otto line is ready\.\nForward missed calls to Otto: https?:\/\/\S+\/app\/start\?step=forward$/);
     expect(sms).not.toMatch(/\d{3}[\s.-]\d{4}|\(\d{3}\)/);
     await handler.runActivationJobs();
     expect(notices()).toHaveLength(2);
@@ -867,8 +867,11 @@ describe("owner one-tap go-live", () => {
       expect((await api("/api/app/line/help")).status).toBe(200);
       expect((await dashboard()).line.helpRequestedAt).toBeTruthy();
       const email = [...store.notifications.values()].find((item) => item.destinationRef === "email:help@front-office.example");
-      expect(email?.body).toContain("+19415550177");
-      expect(email?.body).toContain("+19415550123");
+      // Who needs what in the subject, every number readable (never +1...), and the owner's number to call.
+      expect(email?.body).toContain("Subject: Help needed: Gulf Air can't forward calls");
+      expect(email?.body).toContain("Business number: (941) 555-0177");
+      expect(email?.body).toContain("Forwards to: (941) 555-0123 (Otto line)");
+      expect(email?.body).not.toMatch(/\+1\d{10}/);
       expect(email?.tenantId).toBe(account.tenantId);
     });
 

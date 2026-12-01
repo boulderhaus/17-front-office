@@ -15,6 +15,7 @@ import type { CallRecord, OutboxNotification, SubscriptionRecord } from "../src/
 import { callerFirstName, customerTextFailedSms, dailyRecapSms, lineLiveSms, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms, pausedVoicemailNote, voicemailSms, withoutPhoneNumbers } from "../src/domain/owner-sms.js";
 import { taskChoice, withOwnerBookings } from "../src/domain/task-outcome.js";
 import { createRequestHandler } from "../src/http/app.js";
+import { billingPausedText, billingRestoredText, graceReminderText } from "../src/domain/notices.js";
 import { emailSafeName, inviteEmailKey, inviteEmailSubject, inviteEmailText, TEAM_INVITES_PER_DAY } from "../src/http/team-routes.js";
 import { sameDayInMonth } from "../web/src/lib/days-off.js";
 import { startSignup } from "./signup-steps.js";
@@ -110,8 +111,6 @@ describe("finding 2: no text we send carries a phone number", () => {
   it("inventory: every text template, filled with 555 data, has no phone number in it", () => {
     const fields = { ...EMPTY, callerName: "Maria Gonzalez", callbackNumber: "+19415550123", problemDescription: "AC not cooling, call 941-555-0123", address: "Suite 300 2100 Main St, Sarasota, FL 34236" };
     const call = { fields, emergency: null } satisfies Pick<CallRecord, "fields" | "emergency">;
-    const off = forwardingOffInstruction(null);
-    const lower = `${off.charAt(0).toLowerCase()}${off.slice(1)}`;
     const templates: Record<string, string> = {
       newCall: ownerCallSms({ call, wants: "Wants someone today", link: LINK }),
       newCallBooked: ownerCallSms({ call, booked: "tomorrow 10am", link: LINK }),
@@ -123,11 +122,11 @@ describe("finding 2: no text we send carries a phone number", () => {
       voicemailNoWords: voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK }),
       voicemailFallback: voicemailSms({ callerName: null, transcript: null, transcribed: false, link: LINK }),
       optIn: OWNER_SMS_OPT_IN_CONFIRMATION,
-      // Written inline where they are queued (src/http/app.ts, src/application/grace-line.ts, call-service.ts).
-      billingLapseGrace: `Call Otto is paused: your subscription is past due. For the next 30 days calls forwarded to your Call Otto line go to voicemail and we text you each message; after that the number stops working. Update billing in your dashboard, or ${lower}`,
-      billingLapse: `Call Otto is paused: your subscription is past due. Calls forwarded to your Call Otto line will not be answered. Update billing in your dashboard, or ${lower}`,
-      billingRestored: "Call Otto is back on: your payment went through and calls forwarded to your Call Otto line are being answered again.",
-      graceReminder: `Otto: in 7 days your Call Otto number for Suncoast Heating stops working and forwarded calls will hit a dead line. Update billing in your dashboard to keep it, or ${lower}`,
+      // Billing and the lapsed-line reminder (src/domain/notices.ts); the customer texts are written inline in call-service.ts.
+      billingLapseGrace: billingPausedText({ status: "past_due", graceDays: 30, family: null, baseUrl: "https://callotto.example" }),
+      billingLapse: billingPausedText({ status: "past_due", graceDays: null, family: "verizon", baseUrl: "https://callotto.example" }),
+      billingRestored: billingRestoredText(),
+      graceReminder: graceReminderText({ daysLeft: 7, family: "gsm", baseUrl: "https://callotto.example" }),
       customerConfirmation: "Suncoast Heating: Your service visit is confirmed for Tue, Dec 1, 10:00 AM EST. Reply to this message or call the business if anything changes. Reply STOP to opt out.",
       customerDisconnected: "Suncoast Heating: We may have been disconnected. Your request was saved and the owner will follow up. Reply STOP to opt out.",
     };
@@ -270,7 +269,9 @@ describe("finding 6: invitations, and everything else that emails, calls or spen
     // Ordinary shop names are untouched.
     for (const name of ["Gulf Air & Heat", "A.J. Plumbing", "St. Pete Air Co.", "Bob's HVAC, Inc.", "Joe's A/C Repair", "Fix-It 24/7 LLC"]) expect(emailSafeName(name)).toBe(name);
     const text = inviteEmailText("Gulf Air evil.example/claim", "Sam at evil.example", "https://callotto.example/join?shop=s&token=t");
-    expect(text).toContain("Sam at invited you to join Gulf Air on Call Otto");
+    // The owner's first name only, and never their link.
+    expect(text).toContain("Sam added you to Gulf Air on Call Otto");
+    expect(inviteEmailSubject("Gulf Air evil.example/claim", "Sam at evil.example")).toBe("Sam added you to Gulf Air on Call Otto");
     expect(text).not.toContain("evil");
   });
 

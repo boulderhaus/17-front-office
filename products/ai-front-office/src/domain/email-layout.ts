@@ -90,11 +90,30 @@ export interface EmailFooter {
   aiNote?: boolean | string;
 }
 
+/** The preview line as inboxes show it: one line, at most 140 characters, cut at a word. */
+export function emailPreheader(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (line.length <= 140) return line;
+  const cut = line.slice(0, 137);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 90 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, "")}...`;
+}
+
+/**
+ * What follows the preview line so no inbox pulls the logo's alt text and the shop's name in after it: figure spaces
+ * and joiners (Gmail, Outlook, Yahoo), then soft hyphens, which iOS Mail 16.4 and later keeps as filler where it
+ * drops the others, then a no-break space.
+ */
+export const PREHEADER_FILLER = `${"&#8199;&#847; ".repeat(40)}${"&shy; ".repeat(180)}&nbsp;`;
+
 export interface EmailLayoutInput {
   baseUrl: string;
   /** The subject, for the HTML title. */
   title: string;
-  /** The preview line inbox lists show under the subject. */
+  /**
+   * The preview line inbox lists and lock screens show under the subject: the one line the reader needs (what happened,
+   * what to do). Hidden in the email itself. Required: without it the preview reads "Call Otto" and the shop's name.
+   */
   preheader: string;
   /** Small line above the heading (the shop's name). */
   eyebrow?: string | null;
@@ -135,10 +154,11 @@ export function renderEmailHtml(input: EmailLayoutInput): string {
     + `<p style="margin:0 0 4px;font-weight:600;color:${EMAIL_COLORS.ink}">${escapeHtml(EMAIL_COMPANY_LINE)}</p>`
     + `<p style="margin:0">${footerLink("/", siteHost(base))} &middot; ${footerLink("/privacy", "Privacy")} &middot; ${footerLink("/terms", "Terms")}</p>`
     + `</td></tr>`;
-  const preheader = escapeHtml(input.preheader.replace(/\s+/g, " ").trim().slice(0, 140));
+  // Never an empty preview: one would show the logo's alt text and the shop's name. The heading stands in.
+  const preheader = escapeHtml(emailPreheader(input.preheader) || emailPreheader(input.heading));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light"><meta name="format-detection" content="telephone=no,address=no,email=no,date=no"><title>${escapeHtml(input.title)}</title></head>`
     + `<body style="margin:0;padding:0;background:${EMAIL_COLORS.paper};-webkit-text-size-adjust:100%">`
-    + `<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all;font-size:1px;line-height:1px;color:${EMAIL_COLORS.paper}">${preheader}${"&#8199;&#847;".repeat(40)}</div>`
+    + `<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all;font-size:1px;line-height:1px;color:${EMAIL_COLORS.paper}">${preheader}${PREHEADER_FILLER}</div>`
     + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${EMAIL_COLORS.paper}" style="background:${EMAIL_COLORS.paper}"><tr><td align="center" style="padding:24px 12px 32px">`
     + `<!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td><![endif]-->`
     + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;margin:0 auto">`

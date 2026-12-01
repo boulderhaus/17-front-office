@@ -122,9 +122,11 @@ describe("billing grace line", () => {
       expect(await h.store.getTenantIdByInboundNumber(LINE)).toBe(h.tenantId);
       const lapse = h.outbox("billing-lapse:");
       expect(lapse).toHaveLength(1);
-      expect(lapse[0]!.body).toContain("go to voicemail");
-      expect(lapse[0]!.body).toContain("30 days");
-      expect(lapse[0]!.body).toContain("or to stop forwarding");
+      // What happened first ("Otto:" leads), what callers get now, then the one fix (a link to the plan) or stopping forwarding.
+      expect(lapse[0]!.body.split("\n")[0]).toBe("Otto: Your payment didn't go through, so Otto is paused");
+      expect(lapse[0]!.body).toContain("For 30 days callers get your voicemail and we text you each message.");
+      expect(lapse[0]!.body).toContain("Update your card: https://");
+      expect(lapse[0]!.body).toMatch(/Or (dial \S+ to stop forwarding|turn off call forwarding on your business phone)\.$/);
       // A repeat lapse event keeps the original grace start and sends nothing new.
       h.advance(60_000);
       await h.setStatus("canceled");
@@ -239,7 +241,8 @@ describe("billing grace line", () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]!.channel).toBe("email");
       const email = parseEmailBody(sent[0]!.body);
-      expect(email.subject).toBe("New voicemail for Synthetic Heating");
+      // The subject says who left it (the shop's name is in the email's eyebrow).
+      expect(email.subject).toBe("New voicemail from (555) 555-0123");
       // The whole message (a text gets only 88 characters and no number), escaped.
       expect(email.html).toContain("Hi, this is &lt;Pat&gt;. Our furnace stopped overnight and the house is cold. Call me at 555 555 0123. Please call back.");
       expect(email.html).not.toContain("<Pat>");
@@ -285,8 +288,10 @@ describe("billing grace line", () => {
       await h.sweep.runOnce();
       const reminders = h.outbox("grace-reminder:");
       expect(reminders).toHaveLength(1);
-      expect(reminders[0]!.body).toContain("Otto: in 7 days your Call Otto number for Synthetic Heating stops working");
-      expect(reminders[0]!.body).toContain("to stop forwarding");
+      expect(reminders[0]!.body.split("\n")[0]).toBe("Otto: Your Otto line stops working in 7 days");
+      expect(reminders[0]!.body).toContain("After that, calls forwarded to it hit a dead line.");
+      expect(reminders[0]!.body).toContain("/app/settings/plan");
+      expect(reminders[0]!.body).toMatch(/to stop forwarding|turn off call forwarding/);
       expect(h.telnyx.released).toEqual([]);
 
       h.advance(6 * DAY);
@@ -441,7 +446,7 @@ describe("billing grace line", () => {
       await h.setStatus("past_due");
       expect(h.telnyx.connectionId).toBeNull();
       expect(await h.store.getIntegrationSecret(h.tenantId, "billing", "grace_started_at")).toBeNull();
-      expect(h.outbox("billing-lapse:")[0]!.body).toContain("will not be answered");
+      expect(h.outbox("billing-lapse:")[0]!.body).toContain("Calls forwarded to your Otto line won't be answered.");
       h.advance(31 * DAY);
       expect(await h.sweep.runOnce()).toEqual({ reminded: 0, released: 0 });
     } finally { await h.close(); }

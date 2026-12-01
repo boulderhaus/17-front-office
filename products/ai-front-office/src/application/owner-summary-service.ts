@@ -70,11 +70,12 @@ export class OwnerSummaryService {
 
     // On by default since 11-30, so like the recap it goes only to live, paying shops (never an unpaid signup).
     if (paying && this.options.emailAvailable !== false && config.ownerWeeklyEmailEnabled && local.weekday === "Sun" && local.hour >= config.ownerWeeklyEmailHour) {
+      const counts = weeklyCounts(openTasks.length, upcoming.length);
       const body = formatBrandedEmailBody(
         "weekly_summary",
-        `${config.businessName}: your week ahead`,
+        `Your week ahead: ${counts.short}`,
         weeklyEmailBody(config, openTasks, upcoming, this.dashboardUrl(), now),
-        { baseUrl: this.publicBaseUrl, shop: config.businessName },
+        { baseUrl: this.publicBaseUrl, shop: config.businessName, preheader: counts.sentence },
       );
       if (await this.store.enqueueNotification(notification({
         tenantId,
@@ -126,19 +127,34 @@ function upcomingBookedCalls(calls: CallRecord[], now: Date, days: number): Call
   }).sort((left, right) => (left.fields.requestedStart ?? "").localeCompare(right.fields.requestedStart ?? ""));
 }
 
+/**
+ * The Sunday email's counts: "3 calls to return, 2 visits" for the subject, and a sentence for the preview line.
+ * Nothing to do reads "all caught up".
+ */
+export function weeklyCounts(callsToReturn: number, visits: number): { short: string; sentence: string } {
+  const calls = `${callsToReturn} call${callsToReturn === 1 ? "" : "s"} to return`;
+  const booked = `${visits} visit${visits === 1 ? "" : "s"}`;
+  if (callsToReturn === 0 && visits === 0) return { short: "all caught up", sentence: "No calls to return and no visits booked for the next 7 days." };
+  const parts = [callsToReturn ? calls : null, visits ? booked : null].filter(Boolean);
+  return {
+    short: parts.join(", "),
+    sentence: `${callsToReturn ? calls : "No calls to return"} and ${visits ? `${booked} booked` : "no visits booked"} in the next 7 days.`,
+  };
+}
+
 function weeklyEmailBody(config: BusinessConfig, tasks: CallbackTask[], appointments: CallRecord[], dashboardUrl: string, now: Date): string {
   const format = (value: string): string => new Intl.DateTimeFormat("en-US", {
     timeZone: config.timezone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
   }).format(new Date(value));
-  const appointmentLines = appointments.slice(0, 12).map((call) => `- ${format(call.fields.requestedStart!)}, ${call.fields.callerName?.trim() || "A caller"}: ${call.fields.problemDescription || "Service appointment"}`);
+  const appointmentLines = appointments.slice(0, 12).map((call) => `- ${format(call.fields.requestedStart!)}, ${call.fields.callerName?.trim() || "A caller"}: ${call.fields.problemDescription || "Service visit"}`);
   return [
-    `Here’s what ${config.businessName} has coming up for the next seven days.`,
+    `Here's what ${config.businessName} has coming up in the next 7 days.`,
     "",
-    `${tasks.length} open follow-up${tasks.length === 1 ? "" : "s"}`,
-    `${appointments.length} booked appointment${appointments.length === 1 ? "" : "s"}`,
-    ...(appointmentLines.length ? ["", "Appointments", ...appointmentLines] : []),
+    `${tasks.length} call${tasks.length === 1 ? "" : "s"} to return`,
+    `${appointments.length} visit${appointments.length === 1 ? "" : "s"} booked`,
+    ...(appointmentLines.length ? ["", "Visits", ...appointmentLines] : []),
     "",
-    `Open Call Otto: ${dashboardUrl}`,
+    `See your week: ${dashboardUrl}`,
     "",
     `Prepared ${new Intl.DateTimeFormat("en-US", { timeZone: config.timezone, dateStyle: "medium" }).format(now)}.`,
   ].join("\n");

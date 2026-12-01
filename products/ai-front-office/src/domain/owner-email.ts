@@ -300,7 +300,7 @@ export const VOICEMAIL_TRANSCRIPT_NOTE = "Voicemails are transcribed automatical
  * The owner's email about a voicemail: who left it and when, everything they said (the text has room for only a short
  * piece, and no phone number; an email has neither limit), the plan-paused line, See the call, and their number to tap.
  */
-export function voicemailEmailContent(input: VoicemailEmailInput): { text: string; html: string } {
+export function voicemailEmailContent(input: VoicemailEmailInput): { subject: string; text: string; html: string } {
   const { call } = input;
   const first = callerFirstName(call.fields.callerName);
   const fullName = first ? oneLine(call.fields.callerName ?? "").slice(0, 80) : null;
@@ -326,7 +326,7 @@ export function voicemailEmailContent(input: VoicemailEmailInput): { text: strin
   const aiNote = words ? VOICEMAIL_TRANSCRIPT_NOTE : "";
   const html = renderEmailHtml({
     baseUrl: input.baseUrl,
-    title: `New voicemail for ${shop}`,
+    title: heading,
     preheader: sentences([sentence, words ? said : null]),
     eyebrow: shop,
     badge: { label: "Voicemail", tone: "info" },
@@ -346,7 +346,8 @@ export function voicemailEmailContent(input: VoicemailEmailInput): { text: strin
     "",
     ...textFooter(input.baseUrl, reason),
   ].join("\n");
-  return { text, html };
+  // The subject says who, like the heading: the shop's name is in the eyebrow.
+  return { subject: heading, text, html };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -358,6 +359,8 @@ export type EmailKind =
 
 interface KindCopy {
   heading?: (shop: string | null) => string;
+  /** The preview line under the subject, when the email's own words don't pass one (see BrandedEmailInput). */
+  preheader?: (shop: string | null) => string;
   /** The main button's label; the link's own label ("Call back: ...") when there is none. */
   button?: string;
   /** A link that carries a one-time token gets "Button not working? Paste this link" under the button. */
@@ -372,17 +375,20 @@ interface KindCopy {
 const ownerReason = (shop: string | null) => shop ? `You're getting this because you own ${shop} on Call Otto.` : "You're getting this because you have a Call Otto account.";
 
 const KINDS: Record<EmailKind, KindCopy> = {
-  sign_in: { heading: () => "Sign in to Call Otto", button: "Sign in", fallback: true, reason: () => "You're getting this because someone asked to sign in to Call Otto with this email address." },
-  password_reset: { heading: () => "Reset your password", button: "Choose a new password", fallback: true, reason: () => "You're getting this because someone asked to reset the password for the Call Otto account with this email address." },
-  confirm_email: { heading: () => "Confirm your email", button: "Confirm my email", fallback: true, reason: () => "You're getting this because someone asked to confirm this email address for a Call Otto account." },
-  team_invite: { heading: (shop) => shop ? `Join ${shop} on Call Otto` : "Join your team on Call Otto", button: "Accept the invite", fallback: true, reason: (shop) => `You're getting this because someone at ${shop ?? "a shop"} invited this email address to their team on Call Otto.` },
-  line_live: { heading: () => "Your line is live", button: "Set up call forwarding", reason: ownerReason, badge: { label: "Live", tone: "brand" } },
-  forwarding_code: { heading: () => "Your forwarding code", button: "Open my forwarding code", fallback: true, reason: (shop) => `You're getting this because you asked Call Otto to email the forwarding steps${shop ? ` for ${shop}` : ""}.` },
+  sign_in: { heading: () => "Sign in to Call Otto", preheader: () => "Tap Sign in. The link works once, for 15 minutes.", button: "Sign in", fallback: true, reason: () => "You're getting this because someone asked to sign in to Call Otto with this email address." },
+  password_reset: { heading: () => "Reset your password", preheader: () => "Choose a new password. The link works for 30 minutes.", button: "Choose a new password", fallback: true, reason: () => "You're getting this because someone asked to reset the password for the Call Otto account with this email address." },
+  confirm_email: { heading: () => "Confirm your email", preheader: () => "Tap Confirm to finish. The link works for 30 minutes.", button: "Confirm my email", fallback: true, reason: () => "You're getting this because someone asked to confirm this email address for a Call Otto account." },
+  team_invite: { heading: (shop) => shop ? `Join ${shop} on Call Otto` : "Join your team on Call Otto", preheader: () => INVITE_PREHEADER, button: "Join the shop", fallback: true, reason: (shop) => `You're getting this because someone at ${shop ?? "a shop"} invited this email address to their team on Call Otto.` },
+  line_live: { heading: () => "Your Otto line is ready", preheader: () => "One step left: forward your missed calls so Otto can answer them.", button: "Finish forwarding", reason: ownerReason, badge: { label: "Live", tone: "brand" } },
+  forwarding_code: { heading: () => "Your forwarding code", preheader: () => "Open it on the phone your customers call. The link works for 24 hours.", button: "Open my forwarding code", fallback: true, reason: (shop) => `You're getting this because you asked Call Otto to email the forwarding steps${shop ? ` for ${shop}` : ""}.` },
   forwarding_help: { reason: () => "You're getting this because a shop asked for help setting up call forwarding in Call Otto." },
   owner_notice: { reason: ownerReason },
-  usage_alert: { heading: () => "Your calls this month", button: "See your plan", labelIsButton: true, reason: ownerReason, settings: { label: "Change usage alerts in Settings", path: "/app/settings" } },
-  weekly_summary: { heading: () => "Your week ahead", button: "Open Call Otto", reason: ownerReason, settings: { label: "Turn off the weekly email in Settings", path: "/app/settings" } },
+  usage_alert: { heading: () => "Your calls this month", button: "See your plan", labelIsButton: true, reason: ownerReason, settings: { label: "Change usage alerts in Settings", path: "/app/settings/alerts" } },
+  weekly_summary: { heading: () => "Your week ahead", button: "Open Call Otto", reason: ownerReason, settings: { label: "Turn off the Sunday email in Settings", path: "/app/settings/alerts" } },
 };
+
+/** The invite's preview line: what the teammate gets and how long the link lasts. */
+export const INVITE_PREHEADER = "See the shop's calls and jobs. The link works for 2 days.";
 
 export interface BrandedEmailInput {
   kind: EmailKind;
@@ -391,6 +397,13 @@ export interface BrandedEmailInput {
   baseUrl: string;
   /** The shop the email is about, for the footer's reason (and the eyebrow). */
   shop?: string | null;
+  /**
+   * The preview line under the subject (the one line the reader needs). Else the kind's own, else the text's first
+   * paragraph. Never the logo's alt text or the shop's name: see renderEmailHtml.
+   */
+  preheader?: string | null;
+  /** The big heading, when it should say more than the kind's own ("Ana added you to Gulf Air"). */
+  heading?: string | null;
 }
 
 /**
@@ -463,10 +476,10 @@ export function brandedEmailHtml(input: BrandedEmailInput): string {
   return renderEmailHtml({
     baseUrl: input.baseUrl,
     title: input.subject,
-    preheader: preheader || input.subject,
+    preheader: input.preheader?.trim() || copy.preheader?.(shop) || preheader || input.subject,
     eyebrow: shop && input.kind !== "sign_in" && input.kind !== "password_reset" && input.kind !== "confirm_email" ? shop : null,
     badge: copy.badge ?? null,
-    heading: copy.heading?.(shop) ?? withoutPrefix(input.subject),
+    heading: input.heading?.trim() || copy.heading?.(shop) || withoutPrefix(input.subject),
     blocks,
     footer: { reason: copy.reason(shop), settings: copy.settings && settingsHref ? { label: copy.settings.label, href: settingsHref } : null },
   });

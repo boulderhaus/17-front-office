@@ -214,7 +214,7 @@ describe("Stripe webhook state is read from the Stripe API", () => {
       expect((await h.store.getSubscription(h.tenantId))?.status).toBe("past_due");
       const lapse = [...h.store.notifications.values()].filter((item) => item.idempotencyKey.startsWith("billing-lapse:"));
       expect(lapse).toHaveLength(1);
-      expect(lapse[0]!.body).toContain("past due");
+      expect(lapse[0]!.body).toContain("Your payment didn't go through");
       h.api.status = "active";
       await h.subscriptionEvent("customer.subscription.updated");
       expect(await h.store.getConfig(h.tenantId)).toMatchObject({ paused: false, pausedForBilling: false });

@@ -6,6 +6,7 @@ import { TelnyxVoiceRoutingClient } from "../adapters/telnyx.js";
 import type { Environment } from "../config/environment.js";
 import { forwardingOffInstruction, type CarrierInfo } from "../domain/forwarding.js";
 import type { CallRecord, OutboxNotification } from "../domain/models.js";
+import { graceReminderEmail, graceReminderText } from "../domain/notices.js";
 import type { Clock, Store } from "../ports.js";
 import { redactError } from "./retry.js";
 import { readVoiceLabLine } from "./voice-lab.js";
@@ -48,10 +49,15 @@ export async function clearGrace(store: Store, tenantId: string): Promise<void> 
 }
 
 export async function offInstruction(store: Store, tenantId: string): Promise<string> {
+  return forwardingOffInstruction(await carrierFamilyOf(store, tenantId));
+}
+
+/** The shop's carrier family as saved (the forwarding code to stop forwarding depends on it), or null. */
+export async function carrierFamilyOf(store: Store, tenantId: string): Promise<CarrierInfo["family"] | null> {
   const carrierJson = await store.getIntegrationSecret(tenantId, "forwarding", "carrier");
   let carrier: CarrierInfo | null = null;
   try { carrier = carrierJson ? JSON.parse(carrierJson) as CarrierInfo : null; } catch { carrier = null; }
-  return forwardingOffInstruction(carrier?.family ?? null);
+  return carrier?.family ?? null;
 }
 
 export function lowerFirst(text: string): string {
@@ -105,6 +111,8 @@ export async function queueOwnerMessage(context: GraceContext, input: {
   emailText?: string;
   /** The email's own HTML part (the voicemail email), else the email text in the Call Otto layout. */
   emailHtml?: string;
+  /** The preview line under the subject, for an email in the Call Otto layout (no emailHtml). */
+  emailPreheader?: string;
   idempotencyBase: string;
   priority?: OutboxNotification["priority"];
   sendAfter?: Date;
@@ -140,7 +148,7 @@ export async function queueOwnerMessage(context: GraceContext, input: {
     const text = input.emailText ?? input.sms;
     const body = input.emailHtml
       ? formatEmailBody(input.emailSubject, text, [], { html: input.emailHtml })
-      : formatBrandedEmailBody("owner_notice", input.emailSubject, text, { baseUrl: env.PUBLIC_BASE_URL, shop: config.businessName });
+      : formatBrandedEmailBody("owner_notice", input.emailSubject, text, { baseUrl: env.PUBLIC_BASE_URL, shop: config.businessName, preheader: input.emailPreheader ?? null });
     const queued = await store.enqueueNotification(base("email", `email:${account.email}`, body, key));
     return { channel: "email", queued: queued ? 1 : 0, idempotencyKeys: [key] };
   }
@@ -322,15 +330,17 @@ export class GraceLineService {
     }
     if (elapsed >= GRACE_REMINDER_DAY * DAY_MS) {
       const config = await store.getConfig(tenantId);
-      const off = await offInstruction(store, tenantId);
+      const family = await carrierFamilyOf(store, tenantId);
       const daysLeft = Math.max(1, Math.ceil((GRACE_DAYS * DAY_MS - elapsed) / DAY_MS));
-      const sms = `Otto: in ${daysLeft} days your Call Otto number for ${config.businessName} stops working and forwarded calls will hit a dead line. Update billing in your dashboard to keep it, or ${lowerFirst(off)}`;
+      const baseUrl = this.context.env.PUBLIC_BASE_URL;
+      const email = graceReminderEmail({ daysLeft, shop: config.businessName, family, baseUrl });
       const result = await queueOwnerMessage(this.context, {
         tenantId,
-        sms,
-        emailSubject: `Your Call Otto number stops working in ${daysLeft} days`,
-        // The email's button opens Settings, where billing is.
-        emailText: `${sms}\n\nUpdate billing: ${this.context.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app/settings`,
+        sms: graceReminderText({ daysLeft, family, baseUrl }),
+        emailSubject: email.subject,
+        // The email's button opens the plan, where the card is.
+        emailText: email.text,
+        emailPreheader: email.preheader,
         idempotencyBase: `grace-reminder:${tenantId}:${startedAt}`,
       });
       if (result.queued > 0) {

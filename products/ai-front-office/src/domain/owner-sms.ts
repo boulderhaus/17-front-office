@@ -265,18 +265,18 @@ export function ownerCallUpdateSms(input: { call: Pick<CallRecord, "fields">; ne
 }
 
 /**
- * The "your line is live" text. Owners keep their own business number on their cards and trucks and forward missed
- * calls to Otto's line. No phone number in the text (see withoutPhoneNumbers): the link opens the app, which shows
- * the line and how to forward to it. One segment with the STOP line on callotto.co, whatever the shop's name.
+ * The "your line is live" text: the shop is set up, its Otto line is ready, and the one step left, with the link
+ * straight to it (/app/start?step=forward, the forwarding step). Owners keep their own business number on their cards
+ * and trucks and forward missed calls to Otto's line. No phone number in the text (see withoutPhoneNumbers): the page
+ * shows the line and the code to dial. One segment with the STOP line on callotto.co, whatever the shop's name (cut
+ * to 20 characters).
  *
- *   Otto: Your line is live - Suncoast Heating
- *   Customers keep calling your number
- *
- *   Forward missed calls: https://.../app
+ *   Otto: Suncoast Heating is set up. Your Otto line is ready.
+ *   Forward missed calls to Otto: https://.../app/start?step=forward
  */
 export function lineLiveSms(businessName: string, link: string): string {
-  const shop = clip(withoutPhoneNumbers(gsm7(businessName)), 30);
-  return ownerText(`Your line is live${shop ? ` - ${shop}` : ""}`, ["Customers keep calling your number"], "Forward missed calls", link);
+  const shop = clip(withoutPhoneNumbers(gsm7(businessName)), 20).replace(/ &\.\.\.$/, "...");
+  return `${OWNER_SMS_PREFIX}${shop ? `${shop} is set up. ` : ""}Your Otto line is ready.\nForward missed calls to Otto: ${link}`;
 }
 
 /**

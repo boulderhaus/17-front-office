@@ -40,13 +40,13 @@ export class UsageAlertService {
 
     let queued = 0;
     for (const percent of due) {
-      const text = usageAlertText(config, usage, percent);
+      const text = usageAlertText(config, usage, percent, this.publicBaseUrl);
       const stamp = now.toISOString();
       const notification: OutboxNotification = {
         id: randomUUID(), tenantId, callId: null,
         channel: smsRef ? "sms" : "email",
         destinationRef: smsRef ?? `email:${email}`,
-        body: smsRef ? text.sms : formatBrandedEmailBody("usage_alert", text.subject, `${text.sms}\n\nSee your calls or change plans: ${this.publicBaseUrl.replace(/\/$/, "")}/app/settings`, { baseUrl: this.publicBaseUrl, shop: config.businessName }),
+        body: smsRef ? text.sms : formatBrandedEmailBody("usage_alert", text.subject, text.emailText, { baseUrl: this.publicBaseUrl, shop: config.businessName, preheader: text.preheader }),
         priority: "normal", state: "pending", attempts: 0, nextAttemptAt: stamp,
         idempotencyKey: `usage-alert:${tenantId}:${periodStart}:${percent}`,
         providerReceipt: null, lastError: null, createdAt: stamp, sentAt: null,
@@ -58,22 +58,33 @@ export class UsageAlertService {
 }
 
 /**
- * Plain words for a busy owner: the real numbers, the price of an extra call, and what to do.
- * "Otto: you've answered 45 of your 60 calls this month. Extra calls are $0.75 each. Change plans in Settings."
- * Dollars, never "¢": ¢ is outside GSM-7 and would double the SMS segments.
+ * Plain words for a busy owner: where the month stands first, the price of an extra call, then the one link, straight
+ * to the plan. Dollars, never "¢": ¢ is outside GSM-7 and would double the SMS segments. One segment with the STOP line.
+ *
+ *   Otto: You've used 45 of your 60 calls this month
+ *   Extra calls are $0.75 each.
+ *
+ *   See your plan: https://callotto.co/app/settings/plan
  */
-export function usageAlertText(config: Pick<BusinessConfig, "includedCalls" | "overageCentsPerCall" | "unlimitedCalls">, usage: Pick<UsageSummary, "billableCalls">, percent: number): { subject: string; sms: string } {
+export function usageAlertText(config: Pick<BusinessConfig, "includedCalls" | "overageCentsPerCall" | "unlimitedCalls">, usage: Pick<UsageSummary, "billableCalls">, percent: number, baseUrl = "https://callotto.co"): { subject: string; sms: string; preheader: string; emailText: string } {
   const included = callAllowance(config);
   const rate = `$${(config.overageCentsPerCall / 100).toFixed(2)}`;
-  // With Unlimited, the limit that matters is fair use (3× the plan's calls); past it, calls are billed again.
-  const sms = config.unlimitedCalls
-    ? `Otto: you've answered ${usage.billableCalls} of your ${included} fair-use calls this month. Past that, calls are ${rate} each. Change plans in Settings.`
-    : `Otto: you've answered ${usage.billableCalls} of your ${included} calls this month. Extra calls are ${rate} each. Change plans in Settings.`;
+  // With Unlimited, the limit that matters is fair use (3x the plan's calls); past it, calls are billed again.
   const kind = config.unlimitedCalls ? "fair-use calls" : "calls";
+  const all = percent >= 100 || usage.billableCalls >= included;
+  const headline = all ? `You've used all ${included} of your ${kind} this month` : `You've used ${usage.billableCalls} of your ${included} ${kind} this month`;
+  const price = config.unlimitedCalls ? `Past that, calls are ${rate} each.` : `Extra calls are ${rate} each.`;
+  const plan = `${trimSlash(baseUrl)}/app/settings/plan`;
   return {
-    subject: percent >= 100 ? `Otto: you've answered all ${included} of your ${kind} this month` : `Otto: you've answered ${usage.billableCalls} of your ${included} ${kind}`,
-    sms,
+    subject: headline,
+    sms: `Otto: ${headline}\n${price}\n\nSee your plan: ${plan}`,
+    preheader: `${price} Change plans anytime.`,
+    emailText: `${headline}. ${price}\n\nSee your plan: ${plan}`,
   };
+}
+
+function trimSlash(url: string): string {
+  return url.endsWith("/") ? trimSlash(url.slice(0, -1)) : url;
 }
 
 /** Calls a period can use before anything extra is billed: the plan's calls, or fair use with Unlimited. */
