@@ -978,7 +978,9 @@ export class CallService {
       const existing = await this.store.getCallByProviderId(input.providerCallId);
       if (existing && (existing.tenantId !== input.tenantId || existing.billingDisposition === "spam_excluded" || existing.endedAt)) return null;
       const config = await this.store.getConfig(input.tenantId);
-      const fields = mergeCollectedFields(existing?.fields ?? EMPTY_FIELDS, input.fields);
+      const saved = existing?.fields ?? EMPTY_FIELDS;
+      // As finalizeClaimed merges them: the transcript's opening words never replace a problem saved during the call.
+      const fields = mergeCollectedFields(saved, { ...input.fields, problemDescription: input.problemFromTranscript && saved.problemDescription.trim() ? "" : input.fields.problemDescription });
       const transcript = input.transcript?.trim() ? input.transcript : existing?.transcript ?? null;
       const emergency = mergeEmergencyDecision(existing?.emergency ?? null,
         triageEmergency([fields.problemDescription, callerSpeech(transcript)].filter(Boolean).join("\n"), config, input.llmEmergencyScore, input.llmEmergencyReason));
