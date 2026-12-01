@@ -56,7 +56,7 @@ export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: Ale
     if (call.outcome === "booked") {
       items.push({ kind: "booked", callId: call.id, at: ended, title: `New booking: ${who}`, detail: problem || "Booked on the call" })
     } else if (open && (task.priority === "high" || call.emergency?.emergency)) {
-      items.push({ kind: "urgent", callId: call.id, at: taskAt, title: `Urgent: ${who}`, detail: problem || "Call back now" })
+      items.push({ kind: "urgent", callId: call.id, at: taskAt, title: `${(call.emergency as { severity?: string } | null | undefined)?.severity === "life_safety" ? "Emergency" : "Urgent"}: ${who}`, detail: problem || "Call back now" })
     } else if (short) {
       items.push({ kind: "short", callId: call.id, at: ended, title: `Hung up early: ${who}`, detail: "Ended before Otto got the details" })
     } else if (call.outcome === "failed") {

@@ -26,3 +26,11 @@ describe("walk 12 round 2: what the verification walk found", () => {
     expect(JSON.stringify(columns)).toContain('"label":"Emergency"');
   });
 });
+
+describe("walk 12 round 2: minor leftovers", () => {
+  it("the signup limit page offers Sign in, not only the home page", async () => {
+    const { readFileSync } = await import("node:fs");
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain('title: "Too many tries", message: "Wait an hour and try again. Already have an account? Sign in.", back: { href: "/login", label: "Sign in" }');
+  });
+});
