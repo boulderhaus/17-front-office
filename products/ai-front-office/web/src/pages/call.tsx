@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom"
 import { Play } from "lucide-react"
 import { toast } from "sonner"
@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, Transcript } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, StatusBar, Transcript } from "@/components/app/call-parts"
 import { CallPathCard, useLiveCallPath } from "@/components/app/call-path"
 import { useTaskTiles } from "./today"
 import { outcomeLabel, withOwnerBookings } from "@/lib/outcome"
@@ -16,7 +16,38 @@ import { urgency } from "@/lib/derive"
 import { compactDate, nextStepAdds, notificationWords, outcomeWords } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
+import { recordingState } from "@/lib/recording"
 import type { ApiCallDetail } from "@/lib/types"
+
+/**
+ * The call's recording. The player shows only for a recording that plays; none, or one the server can't fetch, says
+ * "No recording for this call" in plain grey (walk 12: the player showed "Error"). A 1-byte request asks first.
+ */
+function Recording({ url }: { url: string | null }) {
+  const [state, setState] = useState<"checking" | "ready" | "none">(url ? "checking" : "none")
+  useEffect(() => {
+    if (!url) return setState("none")
+    setState("checking")
+    const controller = new AbortController()
+    fetch(url, { headers: { range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store", signal: controller.signal })
+      .then((response) => {
+        void response.body?.cancel().catch(() => undefined)
+        setState(recordingState(response.status))
+      })
+      // The check itself failed (offline, aborted): let the player try; its own error still lands on "none".
+      .catch(() => { if (!controller.signal.aborted) setState("ready") })
+    return () => controller.abort()
+  }, [url])
+  return (
+    <section className="ph-no-capture grid gap-2">
+      <h3 className="flex items-center gap-2 text-[15px] font-semibold"><Play className="size-4" />Recording</h3>
+      {state === "none" ? <p className="text-[15px] text-muted-foreground">No recording for this call</p>
+        : state === "checking" ? <Skeleton className="h-[54px] w-full rounded-full" />
+        // preload=metadata fetches the recording header as the page opens, so Play starts at once.
+        : <audio controls preload="metadata" src={url!} className="w-full" onError={() => setState("none")} />}
+    </section>
+  )
+}
 
 function minutes(seconds: number | null): string {
   if (!seconds) return "Unknown"
@@ -60,7 +91,7 @@ export function CallPage() {
   const badge = call.emergency?.severity === "life_safety" ? { tone: "danger" as const, label: "Emergency" }
     : call.emergency?.emergency ? { tone: "danger" as const, label: "Urgent" }
     : spam ? { tone: "neutral" as const, label: "Likely spam" }
-    : urgency(task ?? undefined, call)
+    : urgency(task ?? undefined, call, dashboard ? Date.parse(dashboard.now) : undefined)
   // A job the owner marked Booked shows the time they set (Change time moves it), never an older booking's time.
   const ownerBooked = task?.status === "completed" && task.ownerOutcome === "booked"
   const when = ownerBooked ? call.fields.requestedStart : booking?.requestedStart ?? call.fields.requestedStart
@@ -101,21 +132,17 @@ export function CallPage() {
       <SafetyNote call={call} />
       {spam && <SpamNote />}
       {!spam && call.fields.requestedStart && call.outcome !== "booked" && task && task.status !== "completed" && task.status !== "cancelled" && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart, tz)} />}
-      <ActionBar call={call} extra={spam ? [] : tiles(task, () => detail.reload(), undefined, call)} reachNote={<CallBackNote call={call} />} />
+      {/* Reach out first (Call, Text, Map). Done and Later come after the call's details (walk 12): read it, then file it. */}
+      <ActionBar call={call} reachNote={<CallBackNote call={call} />} />
       {detail.data.path && <CallPathCard path={detail.data.path} stale={pathStale} onRefresh={() => { setPathStale(false); void detail.reload() }} />}
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
-      {detail.data.recordingUrl && (
-        <section className="ph-no-capture grid gap-2">
-          <h3 className="flex items-center gap-2 text-[15px] font-semibold"><Play className="size-4" />Recording</h3>
-          {/* preload=metadata fetches the recording header as the page opens, so Play starts at once. */}
-          <audio controls preload="metadata" src={detail.data.recordingUrl} className="w-full" />
-        </section>
-      )}
+      {call.outcome !== "in_progress" && <Recording url={detail.data.recordingUrl} />}
       <section className="grid gap-3 rounded-xl border bg-card p-4">
         <h3 className="text-[17px] font-semibold">Call transcript</h3>
         <Transcript call={call} />
       </section>
+      {!spam && <StatusBar actions={tiles(task, () => detail.reload(), undefined, call)} className="rounded-xl border bg-card p-4" />}
       {detail.data.alerts.length > 0 && (
         <section className="grid gap-2">
           <h3 className="text-[15px] font-semibold">Alerts we sent you</h3>

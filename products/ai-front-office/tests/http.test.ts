@@ -560,6 +560,8 @@ describe("HTTP boundary", () => {
     expect(completedCall?.endedAt).toBe(clock.now().toISOString());
     expect(completedCall?.transcript).toContain("Caller: Routine maintenance");
     expect(completedCall?.outcome).toBe("pending_confirmation");
+    // No recording at Telnyx, no link: a link saved anyway showed the owner a broken player (walk 12).
+    expect(completedCall?.recordingUrl).toBeNull();
 
     await store.saveNotification({
       id: "8a8a3d6a-fb2e-4c37-b5a3-95117a9f9026", tenantId: "demo", callId: completedCall!.id,
@@ -1114,8 +1116,8 @@ describe("HTTP boundary", () => {
     expect(landingHtml).toContain("Five-person shop?");
     expect(landingText).toContain("One job a month can cover Otto.");
     expect(landingHtml).toContain("$100 after job expenses");
-    expect(landingHtml).toContain("4 steps to go live");
-    expect(landingHtml).not.toContain("3 steps to go live");
+    expect(landingHtml).toContain("3 steps to go live");
+    expect(landingHtml).not.toContain("4 steps to go live");
     expect(landingHtml).not.toContain("3 taps");
     // Three plans in plain words, priced by answered calls, with the guarantee and shared calls. Pro is no longer sold.
     for (const item of ["Solo", "Team", "Fleet", "60 answered calls a month", "About 2 a day", "250 answered calls a month", "About 8 a day", "500 answered calls a month", "About 17 a day", "$49.99", "$149.99", "$349.99", "Lead guarantee", "each extra call is&nbsp;75¢"]) expect(landingHtml).toContain(item);
@@ -1162,10 +1164,10 @@ describe("HTTP boundary", () => {
     // Screen 2, once they're in: shop and mobile (plus the two optional, unchecked consent boxes). No trade.
     expect([...signupPage.matchAll(/<input name="(\w+)"/g)].map((match) => match[1]).filter((name) => !["ownerSmsConsent", "ownerCallConsent", "faxNumber"].includes(name!))).toEqual(["businessName", "phone"]);
     expect(signupPage).not.toContain('name="trade"');
-    // Four steps now: Your shop, Your card, Forward your calls, Test it (the test is its own step, walk 11-30). No hours step.
-    expect(signupPage).toContain("Step 1 of 4 · Your shop");
-    expect(signupPage).toContain("<li>Forward your calls</li><li>Test it</li></ol>");
-    expect(signupPage).not.toMatch(/<li>Hours<\/li>|of 5/);
+    // Three steps (walk 11-30: "Three steps to go live"): Your shop, Your card, Forward and test. No hours step.
+    expect(signupPage).toContain("Step 1 of 3 · Your shop");
+    expect(signupPage).toContain("<li>Your card</li><li>Forward and test</li></ol>");
+    expect(signupPage).not.toMatch(/<li>Hours<\/li>|of [45]/);
     expect(signupPage).not.toContain("Coastal Highway");
     const privacy = await fetch(`${baseUrl}/privacy`);
     expect(privacy.status).toBe(200);

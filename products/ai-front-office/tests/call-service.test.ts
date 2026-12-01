@@ -181,7 +181,7 @@ describe("call outcomes", () => {
     expect(result.transferAvailable).toBe(false);
     await new OutboxWorker(store, sender, clock).runOnce();
     // A shop with no owner app gets the short call-back link too: never a call id in a text.
-    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT - Angry wants you\n"I need a person now"\n\nCall back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
+    expect(sender.sent[0]?.body).toMatch(/^Otto: URGENT - Angry wants you\n\n"I need a person now"\n\nCall back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
   });
 
   it("delivers a later urgent alert before an earlier routine alert", async () => {

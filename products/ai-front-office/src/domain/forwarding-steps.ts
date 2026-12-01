@@ -67,10 +67,12 @@ export interface RingFirstNext {
 
 /**
  * The screen's next step after a ring-first test, shared by the owner app and the phone page. Only while ring first
- * is picked and the latest test found the phone never rang; otherwise the plan's retry is ignored.
+ * is picked and the latest test found the phone never rang, or (`wentToVoicemail`) the combined code never took on a
+ * T-Mobile-family line and the next try is the other code; otherwise the plan's retry is ignored.
  */
-export function ringFirstNext(input: { retry: RingFirstRetry | null | undefined; neverRang: boolean; everyCall: boolean }): RingFirstNext {
-  const retry = input.neverRang && !input.everyCall ? input.retry ?? null : null;
+export function ringFirstNext(input: { retry: RingFirstRetry | null | undefined; neverRang: boolean; everyCall: boolean; wentToVoicemail?: boolean }): RingFirstNext {
+  const failed = input.neverRang || (input.wentToVoicemail === true && input.retry === "instead");
+  const retry = failed && !input.everyCall ? input.retry ?? null : null;
   return { retry, mayClear: retry !== "instead" && retry !== "help", clearByCode: retry === "clear_again", noCodes: retry === "help" };
 }
 

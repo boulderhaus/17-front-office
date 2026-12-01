@@ -159,43 +159,57 @@ export interface OwnerCallTextInput {
 }
 
 /**
- * The owner's text about a call. Line 1 says what happened and who, line 2 the problem, line 3 the place, line 4 what
- * they want or when (each only when known), a blank line, then one link with a short label. The caller's first
- * name only ("a caller" when there is none, never "Unknown caller"), GSM-7 only, never a phone number (see
- * withoutPhoneNumbers). The link is the call-back page: no sign-in, a big Call button, the transcript one tap away.
+ * The owner's text about a call. Line 1 says what happened and who, then a blank line, then the call's summary (see
+ * domain/call-summary.ts: one or two short sentences of what the caller wanted, written when the call ends) or, with
+ * none, the problem as Otto saved it, then the place, then what they want or when (each only when known), a blank
+ * line, and one link with a short label. The caller's first name only ("a caller" when there is none, never
+ * "Unknown caller"), GSM-7 only, never a phone number (see withoutPhoneNumbers). The link is the call-back page: no
+ * sign-in, a big Call button, the transcript one tap away.
  *
- *   Otto: New call - Maria            Otto: URGENT - Claire wants you       Otto: EMERGENCY - gas leak at Dana's
- *   No hot water since this morning   "May I please speak to Brock?"        Smells gas in the kitchen
- *   41 Palm Ave, Sarasota                                                    8 Bay St, Venice
- *   Wants someone today               Call back: https://.../c/xK9pQ2mT1a
- *                                                                          Call now: https://.../c/xK9pQ2mT1a
+ *   Otto: New call - Maria                    Otto: URGENT - Claire wants you
+ *
+ *   Kitchen sink is backing up. Wants         "May I please speak to Brock?"
+ *   someone tomorrow morning.
+ *   41 Palm Ave, Sarasota                     Call back: https://.../c/xK9pQ2mT1a
+ *   Wants tomorrow 9am
+ *
  *   Call back: https://.../c/xK9pQ2mT1a
  *
- *   Otto: Booked - Maria, Tue 10am    Otto: Missed call - no details left
- *   No hot water since this morning
- *   41 Palm Ave, Sarasota             See the call: https://.../c/xK9pQ2mT1a
+ *   Otto: EMERGENCY - gas leak at Dana's      Otto: Booked - Maria, Tue 10am
  *
- *   Details: https://.../c/xK9pQ2mT1a
+ *   Smells gas at home and wants help fast.   No hot water since this morning
+ *   Address is outside your area.             41 Palm Ave, Sarasota
+ *   8 Bay St, Venice
+ *                                             Details: https://.../c/xK9pQ2mT1a
+ *   Call now: https://.../c/xK9pQ2mT1a
  *
- * Any other emergency reads "URGENT - no heat at Maria's", with "Call back". The STOP line is added at send time,
- * only on the first owner text a number ever gets (see withOwnerSmsCompliance). Two segments at most with it.
+ *   Otto: Missed call - no details left
+ *
+ *   See the call: https://.../c/xK9pQ2mT1a
+ *
+ * Any other emergency reads "URGENT - no heat at Maria's", with "Call back". The urgent alert sent during a call has
+ * no summary yet: it shows the problem, or the caller's own words asking for the owner. The STOP line is added at
+ * send time, only on the first owner text a number ever gets (see withOwnerSmsCompliance). Two segments at most with
+ * it: the summary is cut to fit (after a whole sentence where it can).
  */
 export function ownerCallSms(input: OwnerCallTextInput): string {
   const kind = ownerAlertKind(input.call);
   const name = callerFirstName(input.call.fields.callerName);
   const { problem, place } = callDetails(input.call);
+  const summary = summaryLine(input.call.fields.summary);
   const wants = input.wants ? clean(input.wants, 30) || null : null;
   if ((kind === "emergency" || kind === "urgent") && input.call.emergency) {
     const what = alertPhrase(input.call.emergency.evidence, kind);
     const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}${name ? ` at ${name}'s` : ""}`;
-    return ownerText(head, [problem && sameWords(problem) === sameWords(what) ? null : problem, place, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
+    const lead = summary ?? (problem && sameWords(problem) === sameWords(what) ? null : problem);
+    return ownerCallText(head, lead, Boolean(summary), [place, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
   }
   if (kind === "owner") {
-    return ownerText(`URGENT - ${name ?? "a caller"} wants you`, [askLine(input.call.fields.problemDescription, input.callerQuote), place, wants], "Call back", input.link);
+    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), Boolean(summary), [place, wants], "Call back", input.link);
   }
-  if (input.booked) return ownerText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, [problem, place], "Details", input.link);
-  if (!problem && !place && !wants) return ownerText(name ? `Missed call - ${name} left no details` : "Missed call - no details left", [], "See the call", input.link);
-  return ownerText(name ? `New call - ${name}` : "New call", [problem, place, wants], "Call back", input.link);
+  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, Boolean(summary), [place], "Details", input.link);
+  if (!summary && !problem && !place && !wants) return ownerCallText(name ? `Missed call - ${name} left no details` : "Missed call - no details left", null, false, [], "See the call", input.link);
+  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, Boolean(summary), [place, wants], "Call back", input.link);
 }
 
 /** What the end of a call learned that the owner's urgent alert during it didn't say. */
@@ -229,11 +243,14 @@ export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emerge
 }
 
 /**
- * The follow-up when the call that raised an urgent alert ends and captured something new (see ownerCallNews):
+ * The follow-up when the call that raised an urgent alert ends and captured something new (see ownerCallNews). With
+ * the call's summary, it leads with that; without one, the headline says what's new:
  *
- *   Otto: Claire's call ended - wants a quote for a water heater
+ *   Otto: Claire's call ended                 Otto: Claire's call ended - wants a quote for a water heater
+ *
+ *   Wants a quote for a new water heater.     41 Palm Ave, Sarasota
  *   41 Palm Ave, Sarasota
- *
+ *                                             See the call: https://.../c/xK9pQ2mT1a
  *   See the call: https://.../c/xK9pQ2mT1a
  *
  * With no name it reads "Urgent call ended" (or "Emergency call ended"), after the alert it follows.
@@ -241,8 +258,10 @@ export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emerge
 export function ownerCallUpdateSms(input: { call: Pick<CallRecord, "fields">; news: OwnerCallNews; toldKind: OwnerAlertKind; link: string }): string {
   const name = callerFirstName(input.call.fields.callerName);
   const who = name ? `${name}'s call` : `${input.toldKind === "emergency" ? "Emergency" : "Urgent"} call`;
+  const summary = summaryLine(input.call.fields.summary);
+  if (summary) return ownerCallText(`${who} ended`, summary, true, [input.news.place, input.news.when], "See the call", input.link);
   const head = input.news.problem ? `${who} ended - ${lowerFirst(input.news.problem)}` : `${who} ended`;
-  return ownerText(head, [input.news.place, input.news.when], "See the call", input.link);
+  return ownerCallText(head, null, false, [input.news.place, input.news.when], "See the call", input.link);
 }
 
 /**
@@ -273,6 +292,18 @@ export function dailyRecapSms(input: { callsToReturn: number; urgent: number; vi
   const calls = input.callsToReturn === 0 ? "Nothing to call back" : `${input.callsToReturn} to call back${input.urgent ? ` (${input.urgent} urgent)` : ""}`;
   const visits = input.visitsBooked === 0 ? "No visits in the next 24 hrs" : `${input.visitsBooked} visit${input.visitsBooked === 1 ? "" : "s"} in the next 24 hrs`;
   return ownerText(`Your ${localHour(input.now, input.timeZone) < 12 ? "morning" : "daily"} recap`, [calls, visits], "Open Otto", input.link);
+}
+
+/**
+ * A call the owner put off ("Later", "In 1 hour") is due: one line, then the call-back page. The caller's first name
+ * ("your caller" without one) and a few words of the problem, never a phone number.
+ *
+ *   Otto: Reminder: call back Maria about no hot water since this morning. https://.../c/xK9pQ2mT1a
+ */
+export function snoozeReminderSms(call: Pick<CallRecord, "fields">, link: string): string {
+  const name = callerFirstName(call.fields.callerName) ?? "your caller";
+  const problem = clean(call.fields.problemDescription.replace(/\s+/g, " ").trim(), 48).replace(/[.!?,;:\s]+$/, "").replace(/\s+(?:and|or|but|so|the|a|an|of|to|in|on|at|for|with|is|it's)$/i, "");
+  return `${OWNER_SMS_PREFIX}Reminder: call back ${name}${problem ? ` about ${lowerFirst(problem)}` : ""}. ${link}`;
 }
 
 /**
@@ -317,6 +348,51 @@ export function pausedVoicemailNote(stopForwardingCode: string | null): string {
 /** "Otto: " and the headline, the detail lines that are known, a blank line, and the one labelled link. */
 function ownerText(headline: string, details: ReadonlyArray<string | null>, label: string, link: string): string {
   return `${OWNER_SMS_PREFIX}${[headline, ...details.filter((line): line is string => Boolean(line)), "", `${label}: ${link}`].join("\n")}`;
+}
+
+/**
+ * A call text: "Otto: " and the headline, a blank line, the lead (the summary or the problem) and the other detail
+ * lines that are known, a blank line, and the one labelled link. A summary is cut to what the text has room for.
+ */
+function ownerCallText(headline: string, lead: string | null, summary: boolean, details: ReadonlyArray<string | null>, label: string, link: string): string {
+  const known = details.filter((line): line is string => Boolean(line));
+  const text = (lines: readonly string[]) => `${OWNER_SMS_PREFIX}${[headline, ...(lines.length ? ["", ...lines] : []), "", `${label}: ${link}`].join("\n")}`;
+  if (!lead) return text(known);
+  if (!summary) return text([lead, ...known]);
+  // Two GSM-7 segments, with room for the STOP line the first text to a number carries.
+  const room = 2 * 153 - `\n${OWNER_SMS_STOP_LINE}`.length - text(known).length - (known.length ? 1 : 2);
+  return text([fitSentences(lead, Math.max(40, room)), ...known]);
+}
+
+/** The call's summary as a text shows it: GSM-7, one line, no phone number; null when there is none. */
+function summaryLine(summary: string | null | undefined): string | null {
+  const line = withoutPhoneNumbers(gsm7(summary ?? "")).replace(/\s*\(number\)/g, "").replace(/\s+([.,!?])/g, "$1").trim();
+  return line.replace(/[^A-Za-z]/g, "").length >= 6 ? line : null;
+}
+
+/** At most `max` characters: whole sentences where one fits, else cut at a word with "...". */
+export function fitSentences(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let kept = "";
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    const next = kept ? `${kept} ${sentence}` : sentence;
+    if (next.length > max) break;
+    kept = next;
+  }
+  return kept || clip(text, max);
+}
+
+/**
+ * An owner call text in its parts: the headline, the detail lines, and what follows the last blank line (the
+ * labelled link). Reads a text from before the blank line after the headline too ("Otto: New call - Maria\nAC out\n\n
+ * Call back: ...").
+ */
+export function ownerTextParts(body: string): { headline: string; details: string[]; tail: string[] } {
+  const lines = (body.startsWith(OWNER_SMS_PREFIX) ? body.slice(OWNER_SMS_PREFIX.length) : body).split("\n");
+  const rest = lines.slice(1);
+  const blank = rest.lastIndexOf("");
+  const details = (blank === -1 ? rest : rest.slice(0, blank)).map((line) => line.trim()).filter(Boolean);
+  return { headline: lines[0] ?? "", details, tail: blank === -1 ? [] : rest.slice(blank + 1) };
 }
 
 /** The problem and the place as a text shows them: GSM-7, no phone number, short. */

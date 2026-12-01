@@ -55,7 +55,7 @@ const MAIL_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"
  * shop name sets it.
  */
 /** Signup is the one form page search engines should list. */
-const SIGNUP_HEAD = seoHead({ path: "/signup", title: "Get started · Call Otto", description: "Set up Call Otto for your shop in 4 steps: your shop, your card, forward your calls, then a test call." });
+const SIGNUP_HEAD = seoHead({ path: "/signup", title: "Get started · Call Otto", description: "Set up Call Otto for your shop in 3 steps: your shop, your card, then forward your calls and test them." });
 
 export function renderOwnerSignup(error = "", values: Record<string, string> = {}, options: { supportEmail?: string | null; chargeNote?: string | null; plans?: SignupPlan[]; providers?: SignInProviders; verified?: VerifiedSignupEmail | null; fieldErrors?: SignupFieldErrors; emailLink?: boolean } = {}): string {
   const value = (name: string): string => escapeHtml(values[name] ?? "");
@@ -74,7 +74,7 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
     : plans.map((plan) => showKey(`.publicform${pickedBy(plan)}`, plan.id)).join("");
   const style = `<style>
 .onboard-steps{display:grid;gap:8px;margin:0 0 20px;font:800 13px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif}
-.onboard-steps ol{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;list-style:none;margin:0;padding:0}
+.onboard-steps ol{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;list-style:none;margin:0;padding:0}
 .onboard-steps li{height:6px;background:rgba(7,89,168,.18);font-size:0}.onboard-steps li.on{background:var(--blue)}
 .optin{margin:2px 0 22px}
 .publicform .optin label.check{margin:0;font:700 15px/1.35 ui-sans-serif,system-ui,-apple-system,sans-serif;align-items:flex-start}
@@ -153,7 +153,8 @@ ${planCss}
   }
 
   // Screen 2, the shop: they're in. Shop name and mobile, the text opt-in, the plan, then the card.
-  const steps = `<div class="onboard-steps"><span>Step 1 of 4 · Your shop</span><ol aria-hidden="true"><li class="on">Your shop</li><li>Your card</li><li>Forward your calls</li><li>Test it</li></ol></div>`;
+  // Three steps to go live (walk 11-30): forwarding and its test call are one step, as on the setup screens.
+  const steps = `<div class="onboard-steps"><span>Step 1 of 3 · Your shop</span><ol aria-hidden="true"><li class="on">Your shop</li><li>Your card</li><li>Forward and test</li></ol></div>`;
   const buttonWords = options.chargeNote ? "Continue to card" : "Continue";
   const verifiedBy = { google: " Verified with Google.", microsoft: " Verified with Microsoft.", email: " Verified by your email link.", password: "" }[verified.provider];
   const signedIn = `<p class="signedin">Signing up as <b>${escapeHtml(verified.email)}</b>.${verifiedBy} <a href="/signup?fresh=1">Use a different email</a></p>`;
@@ -259,8 +260,12 @@ const SIGN_IN_STYLE = `<style>
 .publicform .small{margin:10px 0 0;text-align:center;font:700 15px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}
 </style>`;
 
-function authHeader(link: "signup" | "login"): string {
-  return `${AUTH_APP_STYLE}<header class="publicnav"><a class="brand smallbrand" href="/"><b class="mark" aria-hidden="true">CO</b><span>Call <em>Otto</em></span></a><nav>${link === "signup" ? `<a href="/signup">Get started</a>` : `<a href="/login">Sign in</a>`}</nav></header>`;
+/** The top-right link: Get started, Sign in, or (already signed in, walk 11-30) the way back into the app. */
+export type AuthHeaderLink = "signup" | "login" | { back: string };
+
+function authHeader(link: AuthHeaderLink): string {
+  const nav = typeof link === "object" ? `<a href="${escapeHtml(link.back)}">Back to Call Otto</a>` : link === "signup" ? `<a href="/signup">Get started</a>` : `<a href="/login">Sign in</a>`;
+  return `${AUTH_APP_STYLE}<header class="publicnav"><a class="brand smallbrand" href="/"><b class="mark" aria-hidden="true">CO</b><span>Call <em>Otto</em></span></a><nav>${nav}</nav></header>`;
 }
 
 /**
@@ -306,7 +311,7 @@ body:has(.authpage) .publicnav nav a{display:inline-flex;align-items:center;min-
 </style>`;
 
 /** The narrow page every sign-in, sign-up, password and booking screen shares: header, eyebrow, h1, then the card. */
-export function authPage(title: string, input: { header: "signup" | "login"; eyebrow: string; heading: string; lede?: string; style?: string; body: string }): string {
+export function authPage(title: string, input: { header: AuthHeaderLink; eyebrow: string; heading: string; lede?: string; style?: string; body: string }): string {
   return publicLayout(title, `${input.style ?? ""}${authHeader(input.header)}<main class="publicmain formpage authpage"><section class="formintro"><p class="eyebrow">${escapeHtml(input.eyebrow)}</p><h1>${escapeHtml(input.heading)}</h1>${input.lede ?? ""}</section>${input.body}</main>`);
 }
 

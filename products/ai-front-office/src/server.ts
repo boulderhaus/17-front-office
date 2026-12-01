@@ -6,6 +6,7 @@ import { DataDeletionService } from "./application/data-deletion.js";
 import { runRetentionCycle } from "./application/retention.js";
 import { GraceLineService } from "./application/grace-line.js";
 import { OwnerSummaryService } from "./application/owner-summary-service.js";
+import { SnoozeReminders } from "./application/snooze-reminders.js";
 import { CallLengthGuard } from "./application/call-length.js";
 import { CallRecovery } from "./application/call-recovery.js";
 import { LineHealthCheck } from "./application/line-health.js";
@@ -18,6 +19,7 @@ import { systemClock } from "./ports.js";
 import { createRuntime } from "./runtime.js";
 import { urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
 import { attachConversationEvents } from "./adapters/telnyx-conversation-events.js";
+import { telnyxCallSummarizer } from "./adapters/telnyx-call-summary.js";
 import { conductorQuestions } from "./application/call-conductor.js";
 import { isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
 
@@ -61,6 +63,10 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
             return { emergency: result.emergency, severity: result.severity };
           },
           checkServiceArea: async (address) => recovery.checkServiceArea({ tenantId, providerCallId: callControlId, address }),
+          raiseSafetyAlert: async (problem) => {
+            await recovery.raiseSafetyAlert({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), problem });
+            return true;
+          },
           callerId: async () => {
             const number = await fromNumber();
             return /^\+1[2-9]\d{2}[2-9]\d{6}$/.test(number) ? number : null;
@@ -80,6 +86,10 @@ const worker = new OutboxWorker(runtime.store, runtime.sender, systemClock, { pu
 const recovery = new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, {
   ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), urgentCallAvailable: urgentOwnerCallsConfigured(env),
   speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(env), tenantId),
+  // A recovered call's owner text leads with its summary too (see the webhook path in http/app.ts).
+  summarizeCall: env.TELNYX_API_KEY && !env.DEMO_MODE && !env.PROVIDER_TEST_MODE
+    ? telnyxCallSummarizer({ apiKey: env.TELNYX_API_KEY, store: runtime.store, models: [env.CALL_SUMMARY_MODEL, env.TELNYX_S2S_BACKEND_MODEL], defaultTenantId: env.DEFAULT_TENANT_ID, defaultAssistantId: env.TELNYX_ASSISTANT_ID, log: logger })
+    : null,
 });
 // A call whose end-of-call callback never arrives is finished from Telnyx's own conversation history, so its
 // transcript, summary, usage count and callback task are kept. Claimed per call in the shared ledger and
@@ -107,6 +117,8 @@ const deletion = new DataDeletionService(
   runtime.store,
   env.TELNYX_API_KEY ? new TelnyxRecordingClient(env.TELNYX_API_KEY) : null,
 );
+// "Later" on a call: when its time comes it is back in "Needs reply", with one reminder text.
+const snoozeReminders = new SnoozeReminders(runtime.store, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL });
 const summaries = new OwnerSummaryService(runtime.store, systemClock, env.PUBLIC_BASE_URL, { emailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) });
 const graceLine = new GraceLineService({ store: runtime.store, env, clock: systemClock, log: logger });
 // Period-end overage: extra answered calls in a closed billing period, billed once as a Stripe invoice.
@@ -161,6 +173,14 @@ const runWorker = async (): Promise<void> => {
       nextSummaryAt = Date.now() + 60_000;
       const queued = await summaries.runOnce();
       if (queued.smsQueued + queued.emailQueued > 0) logger({ level: "info", event: "owner_summaries_queued", ...queued });
+      // Every minute too: a snoozed call comes back within a minute of its time. Locked per task, keyed in the outbox.
+      try {
+        const reminders = await snoozeReminders.runOnce();
+        if (reminders.reopened > 0) logger({ level: "info", event: "snooze_reminders", ...reminders });
+      } catch (error) {
+        logger({ level: "error", event: "snooze_reminders_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
+        telemetry.captureException(error, { route: "job:snooze_reminders" });
+      }
     }
     if (Date.now() >= nextGraceAt) {
       // Billing grace line: day-23 reminder and day-30 release. Locked and idempotent, so every replica may run it.

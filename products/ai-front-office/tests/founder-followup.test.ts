@@ -604,16 +604,50 @@ describe("booking a call with Brock", () => {
 
     // Brock's other calendar filled the slot after the page loaded.
     made.busy.b = [{ start: offered[0]!, end: new Date(Date.parse(offered[0]!) + 30 * 60_000).toISOString() }];
+    // Posted, then shown at its own address (walk 11-30: no "Confirm Form Resubmission" on Back).
     const taken = await post(firstLink, offered[0]!);
-    expect(taken.status).toBe(409);
+    expect(taken.redirected).toBe(true);
+    expect(taken.status).toBe(200);
     expect(await taken.text()).toContain("That time just got taken. Pick another.");
     made.busy.b = [];
 
     // Two shops race for the same time: the first books it; the second is told to pick again, even before Google shows it busy.
     const [one, two] = await Promise.all([post(firstLink, offered[1]!), post(secondLink, offered[1]!)]);
-    const statuses = [one.status, two.status].sort();
-    expect(statuses).toEqual([200, 409]);
+    const pages = (await Promise.all([one.text(), two.text()])).map((page) => page.includes("<h1>You’re set.</h1>") ? "booked" : page.includes("That time just got taken.") ? "taken" : "other").sort();
+    expect(pages).toEqual(["booked", "taken"]);
     expect(made.recorded.filter((call) => call.method === "POST" && call.url.includes("/calendars/primary/events"))).toHaveLength(1);
+  });
+
+  it("walk 11-30: a booked time is shown at its own address (no Confirm Form Resubmission), signed in it links back to the app, never Sign in", async () => {
+    const made = await app({ setupCalls: false, founders: BROCK });
+    const { account, api, cookie } = await made.owner();
+    await api("/api/app/line/help", { device: "iphone" });
+    const link = new URL(await bookingLink(made, account.tenantId));
+    // Signed out (the emailed link on another device): Sign in on top, as before.
+    expect(await (await fetch(link)).text()).toContain('<a href="/login">Sign in</a>');
+    // Signed in, setup not finished: the header goes back to setup, never "Sign in".
+    const picking = await (await fetch(link, { headers: { cookie } })).text();
+    expect(picking).not.toContain('<a href="/login">Sign in</a>');
+    expect(picking).toContain('<a href="/app/start">Back to Call Otto</a>');
+    const offered = starts(picking);
+    // POST, then a 303 to a plain GET of the booked view: Back and reload never resubmit the form.
+    const posted = await fetch(`${made.baseUrl}/book-setup`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: link.searchParams.get("t")!, start: offered[0]! }) });
+    expect(posted.status).toBe(303);
+    const location = new URL(posted.headers.get("location")!, made.baseUrl);
+    expect(location.pathname).toBe("/book-setup");
+    expect(location.searchParams.get("t")).toBe(link.searchParams.get("t"));
+    expect(location.searchParams.get("booked")).toBe("1");
+    const booked = await (await fetch(location, { headers: { cookie } })).text();
+    expect(booked).toContain("<h1>You’re set.</h1>");
+    expect(booked).toContain("We emailed you a calendar invite.");
+    expect(booked).toContain('<p class="backtoapp"><a class="button" href="/app/start">Back to Call Otto</a></p>');
+    expect(booked).not.toContain('<a href="/login">Sign in</a>');
+    // Setup finished: back to the app itself. A tampered token still shows the expired page, signed in or not.
+    await made.store.saveIntegrationSecret(account.tenantId, "onboarding", "completed_at", "2026-11-30T12:00:00.000Z");
+    expect(await (await fetch(location, { headers: { cookie } })).text()).toContain('<a href="/app">Back to Call Otto</a>');
+    expect((await fetch(`${made.baseUrl}/book-setup?t=tampered&booked=1`, { headers: { cookie } })).status).toBe(404);
+    // Signed out, the booked page still has a way into the app.
+    expect(await (await fetch(location)).text()).toContain('<p class="backtoapp"><a class="button" href="/app">Back to Call Otto</a></p>');
   });
 
   it("a double tap books once: another time or the same one shows the booked call, never a second event", async () => {
@@ -657,7 +691,7 @@ describe("booking a call with Brock", () => {
     expect(offered.some((start) => start.startsWith("2026-11-30"))).toBe(true);
     // Thanksgiving 10:00 AM Eastern: on the grid, inside the windows, within five business days, and still refused.
     const crafted = await fetch(`${made.baseUrl}/book-setup`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: link.searchParams.get("t")!, start: "2026-11-26T15:00:00.000Z" }) });
-    expect(crafted.status).toBe(409);
+    expect(crafted.redirected).toBe(true);
     expect(await crafted.text()).toContain("Pick another.");
     expect(made.recorded.filter((call) => call.method === "POST" && call.url.includes("/calendars/primary/events"))).toHaveLength(0);
     expect(await made.store.getIntegrationSecret(account.tenantId, "founder", "booking")).toBeNull();
@@ -847,7 +881,8 @@ describe("founder review fixes", () => {
     expect(await booked.text()).toContain("<h1>You’re set.</h1>");
     expect(made.logs.some((entry) => entry.event === "founder_confirmation_failed" && entry.level === "error")).toBe(true);
     const confirmations = () => made.founderEmails(account.tenantId).filter((item) => item.idempotencyKey.endsWith(":confirmation"));
-    expect(confirmations()).toHaveLength(0);
+    // The booked page is its own address now (POST, redirect, GET): opening it queues the missed confirmation, once.
+    expect(confirmations()).toHaveLength(1);
     for (let open = 0; open < 2; open += 1) expect(await (await fetch(link)).text()).toContain("<h1>You’re set.</h1>");
     expect(confirmations()).toHaveLength(1);
   });
@@ -889,8 +924,8 @@ describe("founder review fixes", () => {
     await made.store.saveIntegrationSecret(PLATFORM_TENANT_ID, FOUNDER_GOOGLE_PROVIDER, "booked", JSON.stringify([...stored, { start: held, end: new Date(Date.parse(held) + 10 * 60_000).toISOString(), tenantId: second.account.tenantId }]));
     const third = await made.owner("third@synthetic.example", "Cove Electric");
     await third.api("/api/app/line/help", { device: "iphone" });
-    expect((await post(linkFor(third.account.tenantId), held)).status).toBe(409);
-    expect((await post(linkFor(second.account.tenantId), held)).status).toBe(200);
+    expect(await (await post(linkFor(third.account.tenantId), held)).text()).toContain("That time just got taken.");
+    expect(await (await post(linkFor(second.account.tenantId), held)).text()).toContain("<h1>You’re set.</h1>");
   });
 });
 

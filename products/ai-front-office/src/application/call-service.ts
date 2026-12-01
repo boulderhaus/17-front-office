@@ -20,7 +20,7 @@ import { buildCallPlan, nextStepFromFacts, type PlanStep } from "../domain/call-
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
-import { redactError, withRetry } from "./retry.js";
+import { redactError, withRetry, withTimeout } from "./retry.js";
 import { UsageAlertService } from "./usage-alerts.js";
 import { OWNER_ALERT_RANK, ownerAlertKind, ownerCallNews, ownerCallSms, ownerCallUpdateSms, shortWhen, type OwnerAlertKind } from "../domain/owner-sms.js";
 import { ownerCallLink } from "./call-links.js";
@@ -28,6 +28,7 @@ import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { listPushSubscriptions } from "../adapters/web-push.js";
 import { emailAlertWords } from "../adapters/resend.js";
+import { callSummaryFacts, callSummaryMessages, cleanCallSummary, hasSomethingToSummarize, type CallSummarizer } from "../domain/call-summary.js";
 
 /** Sticky quality flag: a spam mark was refused or undone, so this call always counts and reaches the owner. */
 const SPAM_REFUSED = "spam_refused";
@@ -123,6 +124,18 @@ const EMPTY_FIELDS: CollectedCallFields = {
   confidence: 0,
 };
 
+/** The voice gave the safety instruction: what the owner's alert says (alertPhrase reads "gas, smoke or fire"). */
+export const VOICE_SAFETY_DECISION: EmergencyDecision = {
+  emergency: true,
+  severity: "life_safety",
+  score: 1,
+  evidence: ["possible gas, smoke or fire"],
+  immediateInstruction: "Leave the building and call 911 or the gas utility from outside. Do not attempt a repair.",
+};
+
+/** check_availability after the address was found outside the area (or with no area set): no times, the owner confirms. */
+export const OUTSIDE_AREA_TIMES_MESSAGE = "The address is not confirmed inside the service area. Do not offer or take a time: say the owner will confirm the area and call them back.";
+
 /** save_intake's answer when the server's own triage finds an emergency (the owner alert is already queued). */
 export const INTAKE_EMERGENCY_INSTRUCTION = "This is an emergency and the owner has been alerted. Stop booking. Tell the caller the owner will call back as soon as possible; never promise a time.";
 
@@ -163,6 +176,8 @@ export class CallService {
   readonly #pushAvailable: boolean;
   readonly #urgentCallAvailable: boolean;
   readonly #speechToSpeech: (tenantId: string) => boolean;
+  readonly #summarize: CallSummarizer | null;
+  readonly #summaryTimeoutMs: number;
 
   constructor(
     private readonly store: Store,
@@ -177,9 +192,15 @@ export class CallService {
      * plan (a callback number counts only once the caller confirmed one; every answer names the plan's next question).
      * The standard voice's tool answers stay exactly as they were.
      */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean } = {},
+    /**
+     * summarizeCall: writes the call's short summary when it ends (domain/call-summary.ts), given summaryTimeoutMs
+     * (4 s) to answer. Without one, or when it fails or is late, the owner's text and email show the saved problem.
+     */
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number } = {},
   ) {
     this.#speechToSpeech = options.speechToSpeech ?? (() => false);
+    this.#summarize = options.summarizeCall ?? null;
+    this.#summaryTimeoutMs = options.summaryTimeoutMs ?? 4_000;
     this.#ownerEmailAvailable = options.ownerEmailAvailable === true;
     this.#pushAvailable = options.pushAvailable === true;
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
@@ -459,6 +480,8 @@ export class CallService {
     const call = await this.ensureCall(input.tenantId, input.providerCallId, "unknown", this.clock.now().toISOString());
     if (!callSteps(config).offerTimes) return { slots: [], status: "pending", message: TIMES_OFF_MESSAGE, spokenSummary: null, timezone: config.timezone };
     if (call.emergency?.emergency) return { slots: [], status: "pending", message: "Emergency escalation is active. Do not offer appointments; the owner has been alerted.", spokenSummary: null, timezone: config.timezone };
+    // Checked and not covered: no times (walk 12: "outside our service area", then three times offered).
+    if (await this.outsideCheckedArea(call, config)) return { slots: [], status: "pending", message: OUTSIDE_AREA_TIMES_MESSAGE, spokenSummary: null, timezone: config.timezone };
     // The model has no clock: its window starts at the time the call began, which is in the past a minute into the
     // call. A window that began earlier today and is still open starts now instead of being refused (a real call
     // burned its two availability checks on a start two minutes old, then could not offer a time at all).
@@ -507,6 +530,15 @@ export class CallService {
     }
   }
 
+  /** The shop checks its area and the latest check of this call's address said it is outside, or no area is set. */
+  private async outsideCheckedArea(call: CallRecord, config: BusinessConfig): Promise<boolean> {
+    const steps = callSteps(config);
+    if (!steps.askAddress || !steps.checkServiceArea) return false;
+    const checks = (await this.store.listToolEvents(call.id).catch(() => [])).filter((event) => event.tool === "coverage.check" && event.result === "success");
+    const status = checks.at(-1)?.metadata?.status;
+    return status === "outside" || status === "unconfigured";
+  }
+
   async checkServiceArea(input: {
     tenantId: string;
     providerCallId: string;
@@ -539,7 +571,7 @@ export class CallService {
       : result.status === "unconfigured"
         ? "The owner has not configured a service area. Do not promise service or book; queue owner confirmation."
         : result.status === "incomplete"
-          ? "The address is incomplete. Ask for the city or ZIP code, then check the service area again."
+          ? "The address is incomplete. Ask the caller what city it is in, then check the service area again."
           : "The address is not inside the owner-configured service area. Do not promise service or book; queue owner confirmation.";
     return { status: result.status, message, ...(nextQuestion ? { next_question: nextQuestion } : {}) };
   }
@@ -588,6 +620,28 @@ export class CallService {
         ?? (decision.emergency ? "Stop booking and transfer or queue the owner now." : "Continue the normal intake flow."),
       ...(nextQuestion ? { next_question: nextQuestion } : {}),
     };
+  }
+
+  /**
+   * The voice gave the safety instruction (leave the building, call 911 or the gas utility) on words the triage did not
+   * catch: the call becomes life-safety and the owner gets the emergency alert, as if triage had found it. Idempotent:
+   * the alert goes once per call (see queueHumanHandoffClaimed). `problem` fills an empty problem only.
+   */
+  async raiseSafetyAlert(input: { tenantId: string; providerCallId: string; fromNumber: string; problem?: string | null }): Promise<{ emergency: true; severity: "life_safety" }> {
+    const started = this.clock.now();
+    const existing = await this.store.getCallByProviderId(input.providerCallId).catch(() => null);
+    const problem = input.problem?.trim() && !existing?.fields.problemDescription.trim() ? input.problem.trim() : undefined;
+    await this.queueHumanHandoff({
+      tenantId: input.tenantId,
+      providerCallId: input.providerCallId,
+      fromNumber: input.fromNumber,
+      ...(problem ? { problemDescription: problem } : {}),
+      urgent: VOICE_SAFETY_DECISION,
+      reason: "emergency",
+    });
+    const call = await this.store.getCallByProviderId(input.providerCallId).catch(() => null);
+    if (call?.tenantId === input.tenantId) await this.checkpoint(call, "call.triage", started, { severity: "life_safety", emergency: true, source: "voice_safety" });
+    return { emergency: true, severity: "life_safety" };
   }
 
   async bookConfirmedSlot(input: {
@@ -866,7 +920,9 @@ export class CallService {
       if (!duplicate) throw new Error("Duplicate final webhook refers to a deleted or unknown call");
       return duplicate;
     }
-    const call = await this.store.withLock(`call:${input.providerCallId}`, () => this.finalizeClaimed(input));
+    // The summary is written before the call's lock is taken: a slow model never holds up anything else on the call.
+    const summary = await this.callSummary(input);
+    const call = await this.store.withLock(`call:${input.providerCallId}`, () => this.finalizeClaimed(input, null, true, summary));
     // Usage only changes when a call finalizes, so this is where the minutes alert is checked.
     // A missed check (crash between the two) is caught by the next finalized call.
     await this.#usageAlerts.check(call.tenantId);
@@ -883,12 +939,14 @@ export class CallService {
    * Returns null when there was nothing to do.
    */
   async finalizeFromProviderHistory(input: CallSummaryInput, options: { mode: "recover" | "repair" }): Promise<CallRecord | null> {
+    // A recovered call alerts the owner, so it gets a summary; a repair alerts no one and writes none.
+    const summary = options.mode === "recover" ? await this.callSummary(input) : null;
     const call = await this.store.withLock(`call:${input.providerCallId}`, async () => {
       const current = await this.store.getCallByProviderId(input.providerCallId);
       if (!current || current.tenantId !== input.tenantId) return null;
       const needsIt = options.mode === "recover" ? current.endedAt === null : current.qualityFlags.includes(BLIND_CLOSURE_FLAG);
       // A backfill repairs days-old records: it never alerts anyone, not even about an emergency it uncovers.
-      return needsIt ? this.finalizeClaimed(input, PROVIDER_HISTORY_FLAG, options.mode === "recover") : null;
+      return needsIt ? this.finalizeClaimed(input, PROVIDER_HISTORY_FLAG, options.mode === "recover", summary) : null;
     });
     // A repair tells the owner nothing new; the next finalized call checks usage.
     if (call && options.mode === "recover") await this.#usageAlerts.check(call.tenantId);
@@ -908,7 +966,43 @@ export class CallService {
     });
   }
 
-  private async finalizeClaimed(input: CallSummaryInput, provenance: string | null = null, alertNewEmergency = true): Promise<CallRecord> {
+  /**
+   * The call's summary for the owner's text and email (domain/call-summary.ts), from the call as it ends: null when
+   * there is no summarizer, the call says nothing to sum up, it is spam, or the model fails or takes too long.
+   */
+  private async callSummary(input: CallSummaryInput): Promise<string | null> {
+    const summarize = this.#summarize;
+    if (!summarize) return null;
+    const controller = new AbortController();
+    try {
+      const existing = await this.store.getCallByProviderId(input.providerCallId);
+      if (existing && (existing.tenantId !== input.tenantId || existing.endedAt)) return null;
+      const config = await this.store.getConfig(input.tenantId);
+      const saved = existing?.fields ?? EMPTY_FIELDS;
+      // As finalizeClaimed merges them: the transcript's opening words never replace a problem saved during the call.
+      const fields = mergeCollectedFields(saved, { ...input.fields, problemDescription: input.problemFromTranscript && saved.problemDescription.trim() ? "" : input.fields.problemDescription });
+      const transcript = input.transcript?.trim() ? input.transcript : existing?.transcript ?? null;
+      const emergency = mergeEmergencyDecision(existing?.emergency ?? null,
+        triageEmergency([fields.problemDescription, callerSpeech(transcript)].filter(Boolean).join("\n"), config, input.llmEmergencyScore, input.llmEmergencyReason));
+      // Spam exactly as finalizeClaimed decides it: no owner alert goes out, so no summary is written.
+      const spamExcluded = !emergency.emergency && !fields.humanRequested && !existing?.qualityFlags.includes(SPAM_REFUSED)
+        && (existing?.billingDisposition === "spam_excluded" || (input.isSpam === true && callSteps(config).screenSalesCalls));
+      if (spamExcluded) return null;
+      const facts = callSummaryFacts({ config, fields, transcript, emergency, wants: this.wantsLine(fields.requestedStart, config.timezone) });
+      if (!hasSomethingToSummarize(facts)) return null;
+      const timer = setTimeout(() => controller.abort(), this.#summaryTimeoutMs);
+      try {
+        return cleanCallSummary(await withTimeout(summarize({ tenantId: input.tenantId, messages: callSummaryMessages(facts), signal: controller.signal }), this.#summaryTimeoutMs));
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      controller.abort();
+      return null;
+    }
+  }
+
+  private async finalizeClaimed(input: CallSummaryInput, provenance: string | null = null, alertNewEmergency = true, summary: string | null = null): Promise<CallRecord> {
     if (await this.store.isProviderCallDeleted(input.providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
     const existing = await this.store.getCallByProviderId(input.providerCallId);
     if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
@@ -938,9 +1032,13 @@ export class CallService {
       : [];
     const fields = mergeCollectedFields(call.fields, {
       ...input.fields,
+      // The caller's opening words from the transcript fill an empty problem only: a problem saved during the call (the
+      // server's capture, a save_intake) is never replaced by them.
+      problemDescription: input.problemFromTranscript && call.fields.problemDescription.trim() ? "" : input.fields.problemDescription,
       callbackNumber: normalizeCustomerNumber(input.fields.callbackNumber),
       ...(slotAnswers.length > 0 || input.fields.extraAnswers ? { extraAnswers: mergeExtraAnswers(slotAnswers, input.fields.extraAnswers) } : {}),
     });
+    if (summary) fields.summary = summary;
     // Triage what the caller said, never the assistant's own screening questions.
     const rawSafetyText = [fields.problemDescription, callerSpeech(input.transcript ?? call.transcript)].filter(Boolean).join("\n");
     const emergency = mergeEmergencyDecision(
@@ -1158,8 +1256,12 @@ export class CallService {
     if (!call.fields.serviceCategory?.trim()) flags.push("service_category_missing");
     // Also while Otto gives no prices and so can't read the fee: the caller never said yes to it, so the owner asks.
     if (steps.offerTimes && feeGate(config) !== "none" && !call.fields.diagnosticFeeAccepted) flags.push("diagnostic_fee_not_accepted");
-    if (steps.offerTimes && (booking?.status !== "confirmed" || !booking.writeVerifiedAt)) flags.push("system_write_not_verified");
-    if (steps.offerTimes && config.customerSmsEnabled && !confirmationQueued) flags.push("customer_confirmation_not_queued");
+    // Out of the area (or no area set): the owner confirms coverage first, so no time was taken.
+    if (steps.askAddress && steps.checkServiceArea && call.fields.address?.trim() && !isInServiceArea(call.fields.address, config)) flags.push("outside_service_area");
+    // Only once a time was taken: a calendar write that was not read back, or a time waiting on the owner. A call with
+    // no time taken (the caller didn't pick one, or was out of the area) never wrote anything (walk 12 flagged one).
+    if (steps.offerTimes && booking && (booking.status !== "confirmed" || !booking.writeVerifiedAt)) flags.push("system_write_not_verified");
+    if (steps.offerTimes && booking?.status === "confirmed" && config.customerSmsEnabled && !confirmationQueued) flags.push("customer_confirmation_not_queued");
     return [...new Set(flags)];
   }
 
@@ -1454,6 +1556,8 @@ function mergeCollectedFields(existing: CollectedCallFields, incoming: Collected
     ...(existing.extraAnswers?.length || incoming.extraAnswers?.length ? { extraAnswers: mergeExtraAnswers(existing.extraAnswers, incoming.extraAnswers) } : {}),
     // The questions the call started with never change once kept.
     ...(existing.askedQuestions ? { askedQuestions: existing.askedQuestions } : {}),
+    // Written once, as the call ends (CallService.callSummary); a later pass keeps it.
+    ...(existing.summary ? { summary: existing.summary } : {}),
   };
 }
 

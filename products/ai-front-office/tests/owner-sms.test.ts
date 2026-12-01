@@ -55,6 +55,7 @@ describe("owner texts, exactly as they read", () => {
     const text = ownerCallSms({ call, wants: "Wants someone today", link: LINK });
     expect(text).toBe([
       "Otto: New call - Maria",
+      "",
       "No hot water since this morning",
       "41 Palm Ave, Sarasota",
       "Wants someone today",
@@ -64,39 +65,39 @@ describe("owner texts, exactly as they read", () => {
     expect(segments(text)).toBe(1);
     // No name: just "New call", never "Unknown caller" and never the number. Unknown lines are left out.
     expect(ownerCallSms({ call: { fields: { ...fields, callerName: null, address: null }, emergency: null }, link: LINK }))
-      .toBe(["Otto: New call", "No hot water since this morning", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: New call", "", "No hot water since this morning", "", `Call back: ${LINK}`].join("\n"));
     expect(ownerCallSms({ call: { fields: { ...fields, callerName: "941-555-0123", callbackNumber: null }, emergency: null }, link: LINK }))
-      .toBe(["Otto: New call", "No hot water since this morning", "41 Palm Ave, Sarasota", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: New call", "", "No hot water since this morning", "41 Palm Ave, Sarasota", "", `Call back: ${LINK}`].join("\n"));
   });
 
   it("the caller asked for the owner: URGENT, who, and what they said", () => {
     const asked = { ...fields, callerName: "Claire", problemDescription: "", address: null, humanRequested: true };
     expect(ownerCallSms({ call: { fields: asked, emergency: null }, callerQuote: "May I please speak to Brock?", link: LINK }))
-      .toBe(["Otto: URGENT - Claire wants you", '"May I please speak to Brock?"', "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - Claire wants you", "", '"May I please speak to Brock?"', "", `Call back: ${LINK}`].join("\n"));
     // The problem the model wrote starts with the caller's words: line 2 is what it says past them.
     expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "May I please speak to Brock? Claire from Acme Water" }, emergency: null }, callerQuote: "May I please speak to Brock?", link: LINK }))
-      .toBe(["Otto: URGENT - Claire wants you", "Claire from Acme Water", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - Claire wants you", "", "Claire from Acme Water", "", `Call back: ${LINK}`].join("\n"));
     expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Hi, it's Claire. Can I talk to the owner? No hot water" }, emergency: null }, link: LINK }))
-      .toBe(["Otto: URGENT - Claire wants you", "No hot water", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - Claire wants you", "", "No hot water", "", `Call back: ${LINK}`].join("\n"));
     // A real problem beats the ask; the place and the time follow it.
     expect(ownerCallSms({ call: { fields: { ...fields, humanRequested: true }, emergency: null }, callerQuote: "Can I talk to the owner?", wants: "Wants someone today", link: LINK }))
-      .toBe(["Otto: URGENT - Maria wants you", "No hot water since this morning", "41 Palm Ave, Sarasota", "Wants someone today", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - Maria wants you", "", "No hot water since this morning", "41 Palm Ave, Sarasota", "Wants someone today", "", `Call back: ${LINK}`].join("\n"));
     // Nothing known: still says who and links the call.
     expect(ownerCallSms({ call: { fields: { ...asked, callerName: null }, emergency: null }, link: LINK }))
       .toBe(["Otto: URGENT - a caller wants you", "", `Call back: ${LINK}`].join("\n"));
     // A problem that is itself the ask is shown as the caller's words.
     expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "I want to talk to the owner" }, emergency: null }, link: LINK }))
-      .toBe(["Otto: URGENT - Claire wants you", '"I want to talk to the owner"', "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - Claire wants you", "", '"I want to talk to the owner"', "", `Call back: ${LINK}`].join("\n"));
   });
 
   it("emergency: EMERGENCY, what and where, then Call now; other emergencies read URGENT", () => {
     const dana = { ...fields, callerName: "Dana", problemDescription: "Smells gas in the kitchen", address: "8 Bay St, Venice, FL 34285" };
     expect(ownerCallSms({ call: { fields: dana, emergency: gasLeak }, link: LINK }))
-      .toBe(["Otto: EMERGENCY - gas leak at Dana's", "Smells gas in the kitchen", "8 Bay St, Venice", "", `Call now: ${LINK}`].join("\n"));
+      .toBe(["Otto: EMERGENCY - gas leak at Dana's", "", "Smells gas in the kitchen", "8 Bay St, Venice", "", `Call now: ${LINK}`].join("\n"));
     expect(ownerCallSms({ call: { fields: { ...dana, callerName: null }, emergency: { ...gasLeak, evidence: ["possible carbon monoxide exposure"] } }, link: LINK }))
-      .toBe(["Otto: EMERGENCY - carbon monoxide", "Smells gas in the kitchen", "8 Bay St, Venice", "", `Call now: ${LINK}`].join("\n"));
+      .toBe(["Otto: EMERGENCY - carbon monoxide", "", "Smells gas in the kitchen", "8 Bay St, Venice", "", `Call now: ${LINK}`].join("\n"));
     expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Furnace out, baby at home" }, emergency: noHeat }, wants: "Wants someone today", link: LINK }))
-      .toBe(["Otto: URGENT - no heat at Maria's", "Furnace out, baby at home", "41 Palm Ave, Sarasota", "Wants someone today", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - no heat at Maria's", "", "Furnace out, baby at home", "41 Palm Ave, Sarasota", "Wants someone today", "", `Call back: ${LINK}`].join("\n"));
     // The owner's own emergency words, and no evidence at all.
     expect(ownerCallSms({ call: { fields, emergency: { ...noHeat, evidence: ["configured keyword: no hot water"] } }, link: LINK }).split("\n")[0]).toBe("Otto: URGENT - no hot water at Maria's");
     expect(ownerCallSms({ call: { fields, emergency: { ...gasLeak, evidence: [] } }, link: LINK }).split("\n")[0]).toBe("Otto: EMERGENCY - safety risk at Maria's");
@@ -107,12 +108,12 @@ describe("owner texts, exactly as they read", () => {
   it("line 2 never repeats the headline, and an ask for the owner told about the caller is dropped like the caller's own (review)", () => {
     // (a) The problem in the headline's words, give or take "possible", "reported" and a full stop.
     expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "No heat." }, emergency: noHeat }, link: LINK }))
-      .toBe(["Otto: URGENT - no heat at Maria's", "41 Palm Ave, Sarasota", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: URGENT - no heat at Maria's", "", "41 Palm Ave, Sarasota", "", `Call back: ${LINK}`].join("\n"));
     expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Possible gas leak" }, emergency: gasLeak }, link: LINK }))
-      .toBe(["Otto: EMERGENCY - gas leak at Maria's", "41 Palm Ave, Sarasota", "", `Call now: ${LINK}`].join("\n"));
-    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Reported gas leak!" }, emergency: gasLeak }, link: LINK }).split("\n")[1]).toBe("41 Palm Ave, Sarasota");
+      .toBe(["Otto: EMERGENCY - gas leak at Maria's", "", "41 Palm Ave, Sarasota", "", `Call now: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Reported gas leak!" }, emergency: gasLeak }, link: LINK }).split("\n")[2]).toBe("41 Palm Ave, Sarasota");
     // A problem that says more stays.
-    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Possible gas leak in the garage" }, emergency: gasLeak }, link: LINK }).split("\n")[1]).toBe("Possible gas leak in the garage");
+    expect(ownerCallSms({ call: { fields: { ...fields, problemDescription: "Possible gas leak in the garage" }, emergency: gasLeak }, link: LINK }).split("\n")[2]).toBe("Possible gas leak in the garage");
     // And the end of the call doesn't send the headline back as news.
     const gas = { ...fields, problemDescription: "Possible gas leak", address: null };
     expect(ownerCallNews({ call: { fields: gas, emergency: gasLeak }, told: ownerCallSms({ call: { fields: gas, emergency: gasLeak }, link: LINK }) })).toBeNull();
@@ -122,12 +123,12 @@ describe("owner texts, exactly as they read", () => {
     // (b) "Caller wants to speak with the owner": the ask goes, what it's about stays.
     const asked = { ...fields, callerName: "Claire", address: null, humanRequested: true };
     expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Caller wants to speak with the owner about a quote" }, emergency: null }, link: LINK }))
-      .toBe(["Otto: URGENT - Claire wants you", "About a quote", "", `Call back: ${LINK}`].join("\n"));
-    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Customer would like to talk to Brock regarding the bill" }, emergency: null }, link: LINK }).split("\n")[1]).toBe("Regarding the bill");
+      .toBe(["Otto: URGENT - Claire wants you", "", "About a quote", "", `Call back: ${LINK}`].join("\n"));
+    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Customer would like to talk to Brock regarding the bill" }, emergency: null }, link: LINK }).split("\n")[2]).toBe("Regarding the bill");
     // Only the ask: nothing under the headline, and never quoted as if the caller said it.
     expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Caller wants to talk to someone." }, emergency: null }, link: LINK }))
       .toBe(["Otto: URGENT - Claire wants you", "", `Call back: ${LINK}`].join("\n"));
-    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Caller asked to speak with Brock" }, emergency: null }, callerQuote: "Is Brock there?", link: LINK }).split("\n")[1]).toBe('"Is Brock there?"');
+    expect(ownerCallSms({ call: { fields: { ...asked, problemDescription: "Caller asked to speak with Brock" }, emergency: null }, callerQuote: "Is Brock there?", link: LINK }).split("\n")[2]).toBe('"Is Brock there?"');
     // The end of the call: only what's new, never the ask told back.
     const told = ownerCallSms({ call: { fields: { ...asked, problemDescription: "" }, emergency: null }, callerQuote: "May I please speak to Brock?", link: LINK });
     const update = (problemDescription: string) => {
@@ -144,11 +145,11 @@ describe("owner texts, exactly as they read", () => {
 
   it("an ask told about the caller keeps the rest of what was said with it (Codex review)", () => {
     const asked = { ...fields, callerName: "Claire", address: null, humanRequested: true };
-    const line2 = (problemDescription: string, callerQuote?: string) => ownerCallSms({ call: { fields: { ...asked, problemDescription }, emergency: null }, ...(callerQuote ? { callerQuote } : {}), link: LINK }).split("\n")[1];
+    const line2 = (problemDescription: string, callerQuote?: string) => ownerCallSms({ call: { fields: { ...asked, problemDescription }, emergency: null }, ...(callerQuote ? { callerQuote } : {}), link: LINK }).split("\n")[2];
     expect(line2("Caller wants to talk to the owner and has no hot water")).toBe("Has no hot water");
     expect(line2("Caller wants to speak with the owner to schedule a repair")).toBe("To schedule a repair");
     expect(line2("No hot water and caller wants to talk to the owner")).toBe("No hot water");
-    expect(line2("Caller wants to talk to the owner please")).toBe("");
+    expect(line2("Caller wants to talk to the owner please")).toBe(`Call back: ${LINK}`);
     // The caller's own words are still quoted when nothing else is known.
     expect(line2("I want to talk to Brock")).toBe('"I want to talk to Brock"');
     // Not wanting the owner is not an ask (second Codex review).
@@ -174,7 +175,7 @@ describe("owner texts, exactly as they read", () => {
 
   it("booked by Otto: Booked, who and when, then Details", () => {
     expect(ownerCallSms({ call, booked: "Tue 10am", wants: "Wants Tue 10am", link: LINK }))
-      .toBe(["Otto: Booked - Maria, Tue 10am", "No hot water since this morning", "41 Palm Ave, Sarasota", "", `Details: ${LINK}`].join("\n"));
+      .toBe(["Otto: Booked - Maria, Tue 10am", "", "No hot water since this morning", "41 Palm Ave, Sarasota", "", `Details: ${LINK}`].join("\n"));
   });
 
   it("nothing usable: Missed call, then See the call", () => {
@@ -190,13 +191,13 @@ describe("owner texts, exactly as they read", () => {
     const news = ownerCallNews({ call: { fields: ended, emergency: null }, told })!;
     expect(news).toEqual({ problem: "Wants a quote for a water heater", place: "12 Gulf Dr, Venice", when: null });
     expect(ownerCallUpdateSms({ call: { fields: ended }, news, toldKind: "owner", link: LINK }))
-      .toBe(["Otto: Claire's call ended - wants a quote for a water heater", "12 Gulf Dr, Venice", "", `See the call: ${LINK}`].join("\n"));
+      .toBe(["Otto: Claire's call ended - wants a quote for a water heater", "", "12 Gulf Dr, Venice", "", `See the call: ${LINK}`].join("\n"));
     // Only the place is new, and there's no name: it says which alert it follows.
     const dana = { ...fields, callerName: null, problemDescription: "Smells gas in the kitchen", address: null };
     const emergencyTold = ownerCallSms({ call: { fields: dana, emergency: gasLeak }, link: LINK });
     const placeOnly = ownerCallNews({ call: { fields: { ...dana, address: "8 Bay St, Venice, FL" }, emergency: gasLeak }, told: emergencyTold })!;
     expect(ownerCallUpdateSms({ call: { fields: dana }, news: placeOnly, toldKind: "emergency", link: LINK }))
-      .toBe(["Otto: Emergency call ended", "8 Bay St, Venice", "", `See the call: ${LINK}`].join("\n"));
+      .toBe(["Otto: Emergency call ended", "", "8 Bay St, Venice", "", `See the call: ${LINK}`].join("\n"));
     // Nothing new (the same problem, the ask again, the quote again): no second text.
     expect(ownerCallNews({ call: { fields: dana, emergency: gasLeak }, told: emergencyTold })).toBeNull();
     expect(ownerCallNews({ call: { fields: asked, emergency: null }, told })).toBeNull();
@@ -207,12 +208,12 @@ describe("owner texts, exactly as they read", () => {
     expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "May I please speak to Brock? I need a quote for a water heater" }, emergency: null }, told })?.problem).toBe("I need a quote for a water heater");
     // What the ask is about stays (second review).
     const about = { ...asked, problemDescription: "Can I talk to the owner about a leaking water heater?" };
-    expect(ownerCallSms({ call: { fields: about, emergency: null }, link: LINK }).split("\n")[1]).toBe("About a leaking water heater");
+    expect(ownerCallSms({ call: { fields: about, emergency: null }, link: LINK }).split("\n")[2]).toBe("About a leaking water heater");
     const aboutNews = ownerCallNews({ call: { fields: about, emergency: null }, told })!;
     expect(ownerCallUpdateSms({ call: { fields: about }, news: aboutNews, toldKind: "owner", link: LINK }).split("\n")[0]).toBe("Otto: Claire's call ended - about a leaking water heater");
     // A problem the alert already showed, past the ask, is not news.
     const toldProblem = ownerCallSms({ call: { fields: { ...asked, problemDescription: "Can I talk to the owner? AC out. Water leaking" }, emergency: null }, link: LINK });
-    expect(toldProblem.split("\n")[1]).toBe("AC out, Water leaking");
+    expect(toldProblem.split("\n")[2]).toBe("AC out, Water leaking");
     expect(ownerCallNews({ call: { fields: { ...asked, problemDescription: "Can I talk to the owner? AC out. Water leaking" }, emergency: null }, told: toldProblem })).toBeNull();
     expect(ownerCallNews({ call: { fields: { ...dana, problemDescription: "Smells gas in the kitchen. Can I talk to the owner" }, emergency: gasLeak }, told: ownerCallSms({ call: { fields: { ...dana, problemDescription: "Smells gas in the kitchen. Can I talk to the owner" }, emergency: gasLeak }, link: LINK }) })).toBeNull();
     // A time is news too.
@@ -289,7 +290,7 @@ describe("owner texts, exactly as they read", () => {
   it("drops a phone number the caller said from the problem and the address", () => {
     const said = { ...fields, problemDescription: "Leak, call me at 929-555-0123", address: "Apt 2, call (929) 555-0188 at gate, Sarasota" };
     const text = ownerCallSms({ call: { fields: said, emergency: null }, link: LINK });
-    expect(text.split("\n").slice(0, 3)).toEqual(["Otto: New call - Maria", "Leak, call me at (number)", "Apt 2, call (number) at gate"]);
+    expect(text.split("\n").slice(0, 4)).toEqual(["Otto: New call - Maria", "", "Leak, call me at (number)", "Apt 2, call (number) at gate"]);
     expectSendable(text);
   });
 
@@ -300,7 +301,7 @@ describe("owner texts, exactly as they read", () => {
       expect(withoutPhoneNumbers(shape), shape).toBe("(number)");
     }
     const text = ownerCallSms({ call: { fields: { ...fields, problemDescription: "Leak, call me at 555 01 23 please" }, emergency: null }, link: LINK });
-    expect(text.split("\n")[1]).toBe("Leak, call me at (number) please");
+    expect(text.split("\n")[2]).toBe("Leak, call me at (number) please");
     expectSendable(text);
     // At send time: the one scrub every text passes (TelnyxSmsAdapter), whoever wrote the text.
     const sent: string[] = [];
@@ -341,7 +342,7 @@ describe("owner texts, exactly as they read", () => {
     const email = ownerCallEmail(text, "https://callotto.co/app/settings", [{ question: "Gate code", answer: "Ask at the desk" }]);
     expect(email.split("\n")).toEqual([
       "Subject: Otto: URGENT - Maria wants you", "",
-      "URGENT - Maria wants you", "No hot water since this morning", "41 Palm Ave, Sarasota", "Wants someone today", "Gate code: Ask at the desk", "",
+      "URGENT - Maria wants you", "", "No hot water since this morning", "41 Palm Ave, Sarasota", "Wants someone today", "Gate code: Ask at the desk", "",
       `Call back: ${LINK}`, "", "Change your call alerts in Settings: https://callotto.co/app/settings",
     ]);
   });
@@ -367,7 +368,8 @@ async function ownerShop(options: { ownerEmailAvailable?: boolean } = {}) {
   return { store, tenantId, service, clock, texts, finish, advance: (ms: number) => { now = new Date(now.getTime() + ms); } };
 }
 const SHORT = String.raw`https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}`;
-const lines = (...parts: string[]) => new RegExp(`^${parts.join("\\n")}$`);
+/** A call text's lines as a pattern: the blank line after the headline is added here (a missed call's text has only that one). */
+const lines = (...parts: string[]) => new RegExp(`^${(parts[1] === "" ? parts : [parts[0], "", ...parts.slice(1)]).join("\\n")}$`);
 
 describe("one call, one text", () => {
   const asked = { callerName: "Claire", problemDescription: "", address: null, humanRequested: true };
@@ -425,7 +427,7 @@ describe("one call, one text", () => {
     const call = (await shop.store.getCallByProviderId("both"))!;
     const sent = shop.texts(call.id);
     expect(sent).toHaveLength(2);
-    expect(sent[0]).toMatch(/^Otto: URGENT - Claire wants you\n"Can I talk to the owner\?"\n\n/);
+    expect(sent[0]).toMatch(/^Otto: URGENT - Claire wants you\n\n"Can I talk to the owner\?"\n\n/);
     expect(sent[1]).toMatch(lines("Otto: EMERGENCY - gas leak at Claire's", "Now I smell gas by the water heater", "", `Call now: ${SHORT}`));
     expect([...shop.store.notifications.values()].filter((item) => item.callId === call.id && item.channel === "sms").every((item) => item.priority === "high")).toBe(true);
     await shop.finish("both", { callerName: "Claire", problemDescription: "Now I smell gas by the water heater", address: null, humanRequested: true }, "Now I smell gas by the water heater");
@@ -698,7 +700,7 @@ describe("owner lead email", () => {
     expect(emails[0]!.destinationRef).toBe("email:owner@example.test");
     const [subject, , ...rest] = emails[0]!.body.split("\n");
     expect(subject).toBe("Subject: Otto: New call - Maria");
-    expect(rest.slice(0, 3)).toEqual(["New call - Maria", "No hot water since this morning", "41 Palm Ave, Sarasota"]);
+    expect(rest.slice(0, 4)).toEqual(["New call - Maria", "", "No hot water since this morning", "41 Palm Ave, Sarasota"]);
     expect(emails[0]!.body).toMatch(new RegExp(`\\nCall back: ${SHORT}\\n`));
     expect(emails[0]!.body).toContain("https://front-office.example/app/settings");
     // A replayed end-of-call webhook never sends a second email.

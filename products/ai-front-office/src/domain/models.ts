@@ -47,6 +47,11 @@ export interface CollectedCallFields {
    * one. Absent on a call from before the snapshot existed, or for a shop with no questions then.
    */
   askedQuestions?: string[];
+  /**
+   * One or two short sentences about what the caller wanted, written by a text model when the call ended
+   * (domain/call-summary.ts). Absent when none was written (no model, a failure, too slow, or a call from before it).
+   */
+  summary?: string;
 }
 
 export interface EmergencyDecision {
@@ -352,6 +357,8 @@ export interface CallSummaryInput {
   isSpam?: boolean;
   /** save_intake's extra_answer_1..3 as the provider's history shows them, by position; paired with the shop's questions at finalize. */
   extraAnswerSlots?: Array<string | null>;
+  /** fields.problemDescription is the caller's opening words from the transcript, not a save: it never replaces a saved problem. */
+  problemFromTranscript?: boolean;
 }
 
 export interface AvailabilitySlot {

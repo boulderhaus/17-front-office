@@ -4,7 +4,7 @@ import { setupSteps, type SetupCallFacts } from "../src/adapters/telnyx-setup-ca
 import { renderDialHandoff } from "../src/admin/error-page.js";
 import { ringFirstNext } from "../src/domain/forwarding-steps.js";
 import { staleCheck } from "../web/src/lib/line-status.js";
-import { carrierFamily, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, ringFirstTry, type GsmNetwork } from "../src/domain/forwarding.js";
+import { carrierFamily, combinedCodeMissed, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, ringFirstTry, type GsmNetwork } from "../src/domain/forwarding.js";
 
 const OTTO = "+13125550100";
 
@@ -40,15 +40,9 @@ describe("which GSM network a carrier name is on", () => {
 });
 
 describe("the ring-first sequence", () => {
-  it("T-Mobile family: **61, clear ##004#, clear ##002#, then help and nothing more", () => {
-    expect(ringFirstTry("tmobile", 0)).toEqual({ code: "no_answer", clear: "##004#", retry: null });
-    expect(ringFirstTry("tmobile", 1)).toEqual({ code: "no_answer", clear: "##004#", retry: "clear" });
-    expect(ringFirstTry("tmobile", 2)).toEqual({ code: "no_answer", clear: "##002#", retry: "clear_again" });
-    expect(ringFirstTry("tmobile", 3)).toEqual({ code: "no_answer", clear: "##002#", retry: "help" });
-    expect(ringFirstTry("tmobile", 7)).toEqual({ code: "no_answer", clear: "##002#", retry: "help" });
-  });
-
-  it.each(["att", "gsm"] as GsmNetwork[])("%s: **004, clear ##002#, then Try this code instead (**61), then help", (network) => {
+  // Walk 11-30 (T-Mobile iPhone, Do Not Disturb on): **61 alone sent a silenced call to voicemail. Ring first is now
+  // one code for no answer, busy and no signal on every GSM network, T-Mobile included.
+  it.each(["tmobile", "att", "gsm"] as GsmNetwork[])("%s: **004, clear ##002#, then Try this code instead (**61), then help", (network) => {
     expect(ringFirstTry(network, 0)).toEqual({ code: "combined", clear: "##002#", retry: null });
     expect(ringFirstTry(network, 1)).toEqual({ code: "combined", clear: "##002#", retry: "clear" });
     expect(ringFirstTry(network, 2)).toEqual({ code: "no_answer", clear: "##002#", retry: "instead" });
@@ -73,9 +67,10 @@ describe("the ring-first sequence", () => {
     }
   });
 
-  it("a pass starts over, except an AT&T-family line keeps the code that worked", () => {
-    expect(ringFirstMissesKept("tmobile", 2)).toBe(0);
-    expect(ringFirstMissesKept("tmobile", 3)).toBe(0);
+  it("a pass starts over, except a line that only worked with **61 keeps it (T-Mobile too)", () => {
+    expect(ringFirstMissesKept("tmobile", 1)).toBe(0);
+    expect(ringFirstMissesKept("tmobile", 2)).toBe(2);
+    expect(ringFirstMissesKept("tmobile", 3)).toBe(2);
     expect(ringFirstMissesKept("att", 1)).toBe(0);
     expect(ringFirstMissesKept("att", 2)).toBe(2);
     expect(ringFirstMissesKept("gsm", 3)).toBe(2);
@@ -92,21 +87,29 @@ describe("the ring-first sequence", () => {
 });
 
 describe("the forwarding plan per network", () => {
-  it("T-Mobile family ring first: one no-answer code, its own clear code, and the two optional extras", () => {
+  it("T-Mobile family ring first: one code for no answer, busy (Do Not Disturb, Decline) and no signal, same ring time", () => {
     const plan = forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName: "Aerial Communications" });
-    expect(plan).toMatchObject({ on: "**61*13125550100**10#", off: "##004#", network: "tmobile", retry: null, ringSeconds: 10, forwardsAll: false });
-    expect(plan.extras).toEqual(["**67*13125550100#", "**62*13125550100#"]);
-    expect(plan.dialLink).toBe("tel:%2A%2A61%2A13125550100%2A%2A10%23");
-    expect(plan.offDialLink).toBe("tel:%23%23004%23");
-    expect(plan.what).toBe("Your phone rings 10 seconds first. Calls you miss go to Call Otto.");
-    expect(forwardingPlan("gsm", OTTO, "overflow", 4, { carrierName: "T-Mobile USA" }).on).toBe("**61*13125550100**25#");
+    expect(plan).toMatchObject({ on: "**004*13125550100**10#", off: "##002#", network: "tmobile", retry: null, ringSeconds: 10, forwardsAll: false });
+    expect(plan.extras).toEqual([]);
+    expect(plan.dialLink).toBe("tel:%2A%2A004%2A13125550100%2A%2A10%23");
+    expect(plan.offDialLink).toBe("tel:%23%23002%23");
+    expect(plan.what).toBe("Your phone rings 10 seconds first. Calls you miss or decline go to Call Otto.");
+    expect(forwardingPlan("gsm", OTTO, "overflow", 4, { carrierName: "T-Mobile USA" }).on).toBe("**004*13125550100**25#");
   });
 
-  it("T-Mobile family after misses: ##004#, then ##002#, then help; the code stays **61", () => {
+  it("T-Mobile family after misses: clear ##002#, then **61 instead (with the optional extras after a pass), then help", () => {
     const at = (misses: number) => forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName: "T-Mobile USA", misses });
-    expect(at(1)).toMatchObject({ on: "**61*13125550100**10#", off: "##004#", retry: "clear" });
-    expect(at(2)).toMatchObject({ on: "**61*13125550100**10#", off: "##002#", retry: "clear_again" });
+    expect(at(1)).toMatchObject({ on: "**004*13125550100**10#", off: "##002#", retry: "clear" });
+    expect(at(2)).toMatchObject({ on: "**61*13125550100**10#", off: "##002#", retry: "instead", extras: ["**67*13125550100#", "**62*13125550100#"] });
     expect(at(3)).toMatchObject({ on: "**61*13125550100**10#", off: "##002#", retry: "help" });
+  });
+
+  it("**004 that went to voicemail on a T-Mobile-family line never took: the next try is **61 (never on AT&T or for **61)", () => {
+    expect(combinedCodeMissed({ network: "tmobile", code: "**004*13125550100**10#", status: "voicemail" })).toBe(true);
+    expect(combinedCodeMissed({ network: "att", code: "**004*13125550100**10#", status: "voicemail" })).toBe(false);
+    expect(combinedCodeMissed({ network: "tmobile", code: "**61*13125550100**10#", status: "voicemail" })).toBe(false);
+    expect(combinedCodeMissed({ network: "tmobile", code: "**004*13125550100**10#", status: "phone_answers" })).toBe(false);
+    expect(combinedCodeMissed({ network: "tmobile", code: null, status: "voicemail" })).toBe(false);
   });
 
   it("every call is unchanged on every network: **21, clear ##002#, no retry, no extras", () => {
@@ -121,7 +124,7 @@ describe("the forwarding plan per network", () => {
       expect(forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName })).toMatchObject({ on: "**004*13125550100**10#", off: "##002#", retry: null, extras: [] });
       expect(forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName, misses: 1 })).toMatchObject({ on: "**004*13125550100**10#", retry: "clear" });
       const instead = forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName, misses: 2 });
-      expect(instead).toMatchObject({ on: "**61*13125550100**10#", off: "##002#", retry: "instead", extras: [] });
+      expect(instead).toMatchObject({ on: "**61*13125550100**10#", off: "##002#", retry: "instead", extras: ["**67*13125550100#", "**62*13125550100#"] });
       expect(instead.what).toBe("Your phone rings 10 seconds first. Calls you miss go to Call Otto.");
       expect(forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName, misses: 3 })).toMatchObject({ retry: "help" });
     }
@@ -197,10 +200,17 @@ describe("the phone page follows the same steps", () => {
 describe("the setup helper says the same steps", () => {
   const facts: SetupCallFacts = { businessName: "Test Shop", businessNumber: "+19415550100", carrierName: "T-Mobile USA", family: "gsm", code: "**61*13125550100**10#", offCode: "##004#", confirm: null, ottoNumber: OTTO, device: "iphone", forwardsAll: false, ringFirstCode: "**61*13125550100**10#", everyCallCode: "**21*13125550100#", ringFirstSeconds: 10 };
 
-  it("never asks for a Decline during a timed test", () => {
+  it("never asks for a Decline during a timed test; they let it ring", () => {
     const text = setupSteps(facts).join("\n");
     expect(text).not.toContain("tap Decline");
-    expect(text).toContain("they don't answer or decline it");
+    expect(text).toContain("they let it ring (about 10 seconds)");
+  });
+
+  it("on an iPhone with ring first, says the Live Voicemail line before the test, like the screen", () => {
+    const text = setupSteps(facts).join("\n");
+    expect(text).toContain("Turn off Live Voicemail first: Settings, then Apps, then Phone, then Live Voicemail. Set Screen Unknown Callers to Never.");
+    expect(setupSteps({ ...facts, device: "android" }).join("\n")).not.toContain("Live Voicemail first");
+    expect(setupSteps({ ...facts, forwardsAll: true, code: "**21*13125550100#" }).join("\n")).not.toContain("Live Voicemail first");
   });
 
   it("clear, instead and help follow the screen", () => {
@@ -267,6 +277,12 @@ describe("the screen's next step after a ring-first test (owner app and phone pa
     expect(ringFirstNext({ retry: null, neverRang: true, everyCall: false })).toEqual({ retry: null, mayClear: true, clearByCode: false, noCodes: false });
   });
 
+  it("a combined code that went to voicemail shows Try this code instead, and only that step", () => {
+    expect(ringFirstNext({ retry: "instead", neverRang: false, everyCall: false, wentToVoicemail: true })).toEqual({ retry: "instead", mayClear: false, clearByCode: false, noCodes: false });
+    expect(ringFirstNext({ retry: "clear", neverRang: false, everyCall: false, wentToVoicemail: true }).retry).toBeNull();
+    expect(ringFirstNext({ retry: "instead", neverRang: false, everyCall: true, wentToVoicemail: true }).retry).toBeNull();
+  });
+
   it("clear and clear again clear; clear again by code; instead and help clear nothing; help has no codes", () => {
     expect(ringFirstNext({ retry: "clear", neverRang: true, everyCall: false })).toEqual({ retry: "clear", mayClear: true, clearByCode: false, noCodes: false });
     expect(ringFirstNext({ retry: "clear_again", neverRang: true, everyCall: false })).toEqual({ retry: "clear_again", mayClear: true, clearByCode: true, noCodes: false });
@@ -276,11 +292,13 @@ describe("the screen's next step after a ring-first test (owner app and phone pa
 
   it("the card uses this decision and shows the help that exists, never another code", () => {
     const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
-    expect(card).toContain("ringFirstNext({ retry: plan?.retry, neverRang: forwardsAll, everyCall: Boolean(plan?.forwardsAll) })");
+    expect(card).toContain('ringFirstNext({ retry: plan?.retry, neverRang: forwardsAll, everyCall: Boolean(plan?.forwardsAll), wentToVoicemail: status === "voicemail" })');
     const help = card.slice(card.indexOf("function NoMoreCodes"), card.indexOf("function ExtraCodes"));
     expect(help).toContain("Call me now");
     expect(help).toContain("Book a time with our team");
     expect(help).not.toContain("DialCode");
+    // Walk 11-30: a failed ring first is never steered to every call; it stays a normal choice at the top.
+    expect(help).not.toContain("every call");
     expect(card).toContain('"Try this code instead on "');
     const extras = card.slice(card.indexOf("function ExtraCodes"), card.indexOf("function extraDialLink"));
     expect(extras).toContain("Also send calls to Otto when you decline or have no signal");
@@ -297,6 +315,10 @@ describe("a ring-first miss that moved the code on is still today's result", () 
     const line = (retry: string | null) => ({ number: "+15555550123", mode: "overflow", confirmedAt: null, check: { status: "forwards_all", choice: "ring-first", code: "**004*15555550123**10#" }, business: { everyCallOn: false, update: null, plan: { on: "**61*15555550123**10#", retry } } });
     expect(staleCheck(line("instead"))).toBe(false);
     expect(staleCheck(line("help"))).toBe(false);
+    // **004 that went to voicemail on a T-Mobile-family line moved to **61: that voicemail result is still today's.
+    const voicemail = (retry: string | null) => ({ ...line(retry), check: { status: "voicemail", choice: "ring-first", code: "**004*15555550123**10#" } });
+    expect(staleCheck(voicemail("instead"))).toBe(false);
+    expect(staleCheck(voicemail(null))).toBe(true);
     // Without a next step, a result for another code is still stale.
     expect(staleCheck(line(null))).toBe(true);
     // Clear steps keep the same code: a result for another ring time is still stale.

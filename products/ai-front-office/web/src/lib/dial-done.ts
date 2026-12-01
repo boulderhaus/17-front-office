@@ -1,8 +1,8 @@
 /**
  * "I dialed it": the page can't see the iPhone's gray carrier box, but it can see the owner copy (or open) a code,
- * leave for the Phone app and come back. Then the dial step shows done (checked, grayed, "Dial it again") until a
- * test finishes after it, and the next step is the test. Kept for the browser session. Pure, no imports, so the
- * server tests check it too.
+ * leave for the Phone app and come back. Then the dial step shows done (a green check, the same as every done step,
+ * with "Dial it again") until a test finishes after it, and the next thing is the test. Kept for the browser
+ * session. Pure, no imports, so the server tests check it too.
  */
 export interface DialedMark {
   /** Which code was dialed on which business number (dialKey). */
@@ -50,13 +50,10 @@ export function writeDialedMark(storage: Pick<Storage, "setItem" | "removeItem">
 }
 
 /**
- * Setup's top counter: Your shop · Your card · Forward your calls · Test it. Forwarding is step 3 until the code is
- * dialed (or a test is running or passed); then the test is step 4.
+ * Setup's top counter: Your shop · Your card · Forward and test (walk 11-30: "Three steps to go live", not four).
+ * Dialing the code and the test call are one step, so the counter never moves while the owner scrolls between them.
  */
-export const SETUP_STEPS = ["Your shop", "Your card", "Forward your calls", "Test it"] as const
-export function forwardStage(input: { dialDone: boolean; checking: boolean; passed: boolean }): "dial" | "test" {
-  return input.dialDone || input.checking || input.passed ? "test" : "dial"
-}
+export const SETUP_STEPS = ["Your shop", "Your card", "Forward and test"] as const
 
 /**
  * A passed test counts as proof only for today's choice. After the owner changes how calls are answered there is a
@@ -68,20 +65,20 @@ export function testProven(input: { status: string; changing: boolean }): boolea
 }
 
 /**
- * The Calls page's "Finish setup" card: which of the four steps are done. A changed answer choice has a new code to
- * dial, so forwarding and the test are open again (walk 11-30: "Finish setup. 4 of 4 done" after a change).
+ * The Calls page's "Finish setup" card: which of the three steps are done. Forward and test is done only once a test
+ * proved today's choice; a changed answer choice has a new code to dial, so it is open again (walk 11-30: "Finish
+ * setup. 4 of 4 done" after a change).
  */
 export function setupCardSteps(input: { paid: boolean; confirmed: boolean; checkStatus: string; changing: boolean }): Array<{ done: boolean; label: string }> {
   const proven = input.confirmed && !input.changing
   return [
     { done: true, label: SETUP_STEPS[0] },
     { done: input.paid, label: SETUP_STEPS[1] },
-    { done: !input.changing && (input.confirmed || input.checkStatus !== "idle"), label: SETUP_STEPS[2] },
-    { done: proven, label: SETUP_STEPS[3] },
+    { done: proven, label: SETUP_STEPS[2] },
   ]
 }
 
-/** The card's one line. With every step done it never counts "4 of 4 done" under "Finish setup": it names the last tap. */
+/** The card's one line. With every step done it never counts "3 of 3 done" under "Finish setup": it names the last tap. */
 export function setupCardLine(steps: Array<{ done: boolean; label: string }>): { count: string | null; words: string } {
   const next = steps.find((step) => !step.done)
   if (!next) return { count: null, words: "Forwarding works. One tap left to finish." }

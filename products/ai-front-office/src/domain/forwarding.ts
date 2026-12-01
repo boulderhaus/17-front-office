@@ -56,13 +56,13 @@ export interface ForwardingPlan {
    */
   retry?: RingFirstRetry | null;
   /**
-   * T-Mobile family ring first: optional codes that also send declined calls and no-signal calls to Otto, dialed one
-   * at a time and only after a timed test proved ring first. Empty elsewhere.
+   * Ring first on **61 (the fallback, no answer only): optional codes that also send declined calls and no-signal
+   * calls to Otto, dialed one at a time and only after a timed test proved ring first. Empty elsewhere.
    */
   extras?: string[];
 }
 
-/** Which GSM network a carrier is on: T-Mobile's documents per-leg codes, AT&T's the combined **004 form. */
+/** Which GSM network a carrier is on. Both take **004; only a T-Mobile-family line falls back to **61 after voicemail. */
 export type GsmNetwork = "tmobile" | "att" | "gsm";
 /**
  * After a ring-first test where the phone never rang: "clear" the old forwarding (then the code again), "clear_again"
@@ -204,6 +204,55 @@ export function mayForwardAll(input: { mode: ForwardingMode; testedFor?: TestedF
   return input.mode === "always" || input.testedFor?.mode === "every-call";
 }
 
+/** A finished forwarding test, as the evidence below reads it: when it started, what it was for, what it found. */
+export interface LatestTest {
+  startedAt: string;
+  choice: ForwardingChoice | null;
+  /** The check status ("passed", "forwards_all", "phone_answers", ...); "idle" and "calling" are no result. */
+  status: string;
+}
+
+/** A test that finished with a result (not running, not cleared). */
+function finished(test: LatestTest | null | undefined): test is LatestTest {
+  return Boolean(test) && test!.status !== "idle" && test!.status !== "calling";
+}
+
+/**
+ * A later test found the last passed test no longer holds (walk 11-30: "Forwarding works / Tested 8:40 PM: Otto
+ * answers every call" stayed green after ring-first tests rang the phone). Every call is disproved by any later
+ * result but "forwards_all" (the phone never rang); ring first by any later result but "rings_first". The one source
+ * for the card, the menu's line status and setup.
+ */
+export function passSuperseded(testedFor: TestedFor | null | undefined, latest: LatestTest | null | undefined): boolean {
+  if (!testedFor || !finished(latest) || latest.status === "passed") return false;
+  if (testedFor.at && latest.startedAt <= testedFor.at) return false;
+  return testedFor.mode === "every-call" ? latest.status !== "forwards_all" : latest.status !== "rings_first";
+}
+
+/** What the owner app says the owner dialed on this visit since the last test: a clear or ring-first code, or every call. */
+export type DialedHint = "away" | "every-call" | null;
+
+/**
+ * "Call me now" refuses only when the latest evidence says every call to the business number goes to Otto (our call
+ * would only reach Otto): a passed every-call test that is still the latest, a ring-first test that reached Otto
+ * with no ring, or every call picked, each with no clear or ring-first code dialed since. A saved choice alone never
+ * outweighs a later test that rang the phone (walk 11-30: "Your phone already sends every call to Otto" while the
+ * owner had dialed ##002# and the ring-first code, and the last test rang their phone). If our call does come back to
+ * the Otto line anyway, the loop check on the inbound side ends it.
+ */
+export function everyCallLikelyOn(input: { mode: ForwardingMode; testedFor?: TestedFor | null; latest?: LatestTest | null; dialed?: DialedHint }): boolean {
+  if (input.dialed === "away") return false;
+  if (input.dialed === "every-call") return true;
+  const today = forwardingChoice(input.mode);
+  const latest = input.latest;
+  // The newest finished test after the last pass. A ring-first test from before the owner picked every call says
+  // nothing about the every-call code they may have dialed since.
+  if (finished(latest) && latest.status !== "passed" && (!input.testedFor?.at || latest.startedAt > input.testedFor.at) && (today === "ring-first" || latest.choice !== "ring-first")) {
+    return latest.status === "forwards_all";
+  }
+  return input.testedFor?.mode === "every-call" || input.mode === "always";
+}
+
 /** True when ringing `phone` could land back on this shop's Call Otto line (see mayForwardAll). */
 export function forwardsBackToOtto(input: { mode: ForwardingMode; businessNumber: string | null; phone: string | null; testedFor?: TestedFor | null }): boolean {
   if (!input.businessNumber || input.phone !== input.businessNumber) return false;
@@ -240,36 +289,44 @@ export interface RingFirstTry {
 }
 
 /**
- * The ring-first sequence. Never loops: each miss moves one step on, and the last step is help, not another code.
- * - T-Mobile family: **61 (T-Mobile documents it; the combined **004 fails silently on some of its lines while the
- *   iPhone still says Succeeded). Missed: clear with ##004# (T-Mobile's clear code), then **61. Missed again: clear
- *   with ##002#, then **61. Missed again: help.
- * - AT&T family and unknown GSM: **004. Missed: clear with ##002#, then **004. Missed again: "Try this code instead",
- *   **61. Missed again: help.
- * `clear` is ring first's own off code. The clear step the owner sees is forwardingClear (forwarding-steps.ts): while
- * every call is on record, which a miss itself records, it shows the every-call off code (##002#) instead of ##004#,
- * since ##004# only resets the missed-call rules and leaves forward-all on.
+ * The ring-first sequence, the same on every GSM network (walk 11-30: on a T-Mobile iPhone with Do Not Disturb on,
+ * **61 alone sent a silenced call to voicemail, never to Otto). Never loops: each miss moves one step on, and the
+ * last step is help, not another code.
+ * - First: **004, one code for no answer (after the ring time), busy (Decline, Do Not Disturb, a silenced unknown
+ *   caller once Live Voicemail is off) and no signal. It is the 3GPP "all conditional" registration both T-Mobile and
+ *   AT&T networks take.
+ * - Missed (our test reached Otto with no ring): clear with ##002#, then **004 again.
+ * - Missed again, or on a T-Mobile-family line where **004 never took (our test went to voicemail: it can fail
+ *   silently there while the iPhone still says Succeeded): "Try this code instead", **61 (no answer only, the one
+ *   code every T-Mobile line takes). After a pass, **67 and **62 add busy and no signal one at a time (extras).
+ * - Missed again: help.
+ * `clear` is ring first's own off code: ##002# clears every rule, forward-all included, so nothing is left on.
  */
-export function ringFirstTry(network: GsmNetwork, misses: number): RingFirstTry {
+export function ringFirstTry(_network: GsmNetwork, misses: number): RingFirstTry {
   const count = Number.isFinite(misses) && misses > 0 ? Math.floor(misses) : 0;
-  if (network === "tmobile") {
-    if (count === 0) return { code: "no_answer", clear: "##004#", retry: null };
-    if (count === 1) return { code: "no_answer", clear: "##004#", retry: "clear" };
-    if (count === 2) return { code: "no_answer", clear: "##002#", retry: "clear_again" };
-    return { code: "no_answer", clear: "##002#", retry: "help" };
-  }
   if (count === 0) return { code: "combined", clear: "##002#", retry: null };
   if (count === 1) return { code: "combined", clear: "##002#", retry: "clear" };
   if (count === 2) return { code: "no_answer", clear: "##002#", retry: "instead" };
   return { code: "no_answer", clear: "##002#", retry: "help" };
 }
 
+/** Misses that move a line straight to "Try this code instead" (**61), see ringFirstTry. */
+export const RING_FIRST_INSTEAD_MISSES = 2;
+
 /**
- * Misses kept once a ring-first test passes (or the owner changes how calls work): back to the start, except that an AT&T-family line that only worked
- * with **61 keeps it (its next miss goes to help, not back to the code that already failed).
+ * Misses kept once a ring-first test passes (or the owner changes how calls work): back to the start, except that a
+ * line that only worked with **61 keeps it (its next miss goes to help, not back to the code that already failed).
  */
-export function ringFirstMissesKept(network: GsmNetwork, misses: number): number {
-  return network !== "tmobile" && Number.isFinite(misses) && misses >= 2 ? 2 : 0;
+export function ringFirstMissesKept(_network: GsmNetwork, misses: number): number {
+  return Number.isFinite(misses) && misses >= RING_FIRST_INSTEAD_MISSES ? RING_FIRST_INSTEAD_MISSES : 0;
+}
+
+/**
+ * A ring-first test of the combined code on a T-Mobile-family line went to voicemail: the network never took **004
+ * (the forward would have fired at the ring time, long before voicemail). The next try is **61 instead.
+ */
+export function combinedCodeMissed(input: { network: GsmNetwork; code: string | null | undefined; status: string }): boolean {
+  return input.network === "tmobile" && typeof input.code === "string" && input.code.startsWith("**004*") && input.status === "voicemail";
 }
 
 /** Misses saved, read back: a whole number, 0 when unset or unreadable. */
@@ -311,8 +368,9 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
     };
   }
   if (family === "gsm") {
-    // **004 covers no answer (after T seconds), busy (tapping Decline) and no signal (attics, basements) in one code;
-    // **61 is no answer only. Which one, and which clear code, comes from ringFirstTry. Every call clears with ##002#.
+    // **004 covers no answer (after T seconds), busy (Decline, Do Not Disturb, a silenced caller) and no signal
+    // (attics, basements) in one code; **61 is no answer only. Which one comes from ringFirstTry. Everything clears
+    // with ##002#.
     const seconds = ringFirstSeconds("gsm", answerAfterRings)!;
     const network = gsmNetwork(options.carrierName);
     const step = ringFirstTry(network, options.misses ?? 0);
@@ -327,7 +385,8 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
       confirm: "You’ll see “Setting Registration Succeeded.”",
       network,
       retry: always ? null : step.retry,
-      extras: !always && network === "tmobile" ? [`**67*1${digits}#`, `**62*1${digits}#`] : [],
+      // Only after the fallback to **61 (no answer only): busy and no signal, one code at a time, after a pass.
+      extras: !always && step.code === "no_answer" ? [`**67*1${digits}#`, `**62*1${digits}#`] : [],
     };
   }
   if (family === "office") {

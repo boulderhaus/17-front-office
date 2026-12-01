@@ -1,4 +1,5 @@
-import { useState, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
+import { useLocation } from "react-router-dom"
 import { Ban, CalendarCheck, Check, Clock, Loader2, ShieldX } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -21,6 +22,8 @@ export interface OutcomeRequest {
   requestedStart: string | null
   /** "Change time" on a job already marked Booked: only the Booked time picker, starting on the saved time. */
   changeTime?: boolean
+  /** What happens after Call back later (lib/waiting laterThen): it comes back to Needs reply, and whether we text. */
+  laterNote?: string
   /** Saves the choice; resolves true once saved (the dialog then closes). */
   run: (action: "complete" | "snooze", minutes: number | undefined, options: TaskOptions) => Promise<boolean>
 }
@@ -44,6 +47,9 @@ const ICONS: Record<OwnerOutcome, typeof Check> = { booked: CalendarCheck, callb
 
 export function OutcomeDialogHost() {
   const request = useSyncExternalStore((listener) => { listeners.add(listener); return () => listeners.delete(listener) }, () => current, () => null)
+  // Back or Forward (an iPhone swipe) leaves the call: the question goes with it, never left over the next page.
+  const { key } = useLocation()
+  useEffect(() => { if (current) close() }, [key])
   return (
     <Dialog open={Boolean(request)} onOpenChange={(open) => { if (!open) close() }}>
       {/* Keyed per request: a new call starts with nothing picked. */}
@@ -146,6 +152,7 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
               )}
               {expanded && choice.id === "callback_later" && (
                 <div className="grid gap-3 border-t px-3.5 pt-3 pb-3.5">
+                  {request.laterNote && <p className="text-sm text-muted-foreground text-pretty">{request.laterNote}</p>}
                   <div className="grid grid-cols-3 gap-2">
                     {LATER.map(([label, minutes]) => (
                       <Button key={label} type="button" size="tap" variant="outline" className="bg-card px-2" disabled={Boolean(busy)} onClick={() => void save(`later-${minutes}`, "snooze", minutes, {})}>{spinner(`later-${minutes}`)}{label}</Button>
