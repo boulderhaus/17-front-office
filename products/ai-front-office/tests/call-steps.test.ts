@@ -488,7 +488,7 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
     expect(alerts.length).toBeGreaterThan(0);
     expect(alerts[0]!.priority).toBe("high");
     // The alert went out during the call, before the address: the end of the call adds it.
-    expect(alerts[0]!.body).toMatch(/^Otto: Sam's call ended\n42 Oak Ave, Springfield\n\nSee the call: /);
+    expect(alerts[0]!.body).toMatch(/^Otto: Sam's call ended\n\n42 Oak Ave, Springfield\n\nSee the call: /);
   });
 
   it("checkServiceArea off: an address outside the saved cities still books", async () => {
@@ -794,9 +794,9 @@ describe("call steps: answers to the shop's own questions", () => {
     const email = parseEmailBody(sent.find((item) => item.channel === "email")!.body);
     expect(email.subject).toBe("Otto: New call - Dana");
     const lines = email.text.split("\n");
-    expect(lines.slice(0, 5)).toEqual(["New call - Dana", "Water heater is leaking", "100 Main St, Springfield", "Do you own or rent the home? We own it", "How did you hear about us? A neighbor"]);
-    expect(lines[5]).toBe("");
-    expect(lines[6]).toMatch(/^Call back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
+    expect(lines.slice(0, 6)).toEqual(["New call - Dana", "", "Water heater is leaking", "100 Main St, Springfield", "Do you own or rent the home? We own it", "How did you hear about us? A neighbor"]);
+    expect(lines[6]).toBe("");
+    expect(lines[7]).toMatch(/^Call back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
     for (const text of sent.filter((item) => item.channel === "sms")) expect(text.body).not.toContain("own or rent");
     // A label with no question mark gets a colon; a call with no answers is the same email as before.
     expect(parseEmailBody(ownerCallEmail("Otto: New call - Dana\nNo heat\n\nCall back: https://front-office.example/c/x", "https://front-office.example/app/settings", [{ question: "Gate code", answer: "1234" }])).text.split("\n")[2]).toBe("Gate code: 1234");

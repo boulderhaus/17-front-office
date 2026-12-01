@@ -73,7 +73,7 @@ describe("the new-call email", () => {
     expectCleanHtml(html);
     // The plain part: the owner text's lines first, exactly as before, then the same facts as plain lines.
     const lines = email.text.split("\n");
-    expect(lines.slice(0, 6)).toEqual(["New call - Maria", "No hot water since this morning", "41 Palm Ave, Sarasota", "Do you own or rent the home? We own it", "", `Call back: ${LINK}`]);
+    expect(lines.slice(0, 7)).toEqual(["New call - Maria", "", "No hot water since this morning", "41 Palm Ave, Sarasota", "Do you own or rent the home? We own it", "", `Call back: ${LINK}`]);
     for (const line of ["Caller: Maria Gonzalez", "Callback number: (941) 555-0142", "Address: 41 Palm Ave, Sarasota, FL 34236", "Access notes: Side gate", "Wants: Tue, Dec 1, 10:00 AM", "Called: Mon, Nov 30, 2:09 PM",
       "Otto is an AI assistant. Check the details with your customer before you go out.", `Change your call alerts in Settings: ${SETTINGS}`, "Questions? Email hello@callotto.co", "Call Otto by Dutchworks LLC: https://callotto.co"]) {
       expect(lines, line).toContain(line);
@@ -401,7 +401,7 @@ describe("the call service queues the branded email from the call itself", () =>
     const sent = await store.listNotifications(ended.id);
     const email = parseEmailBody(sent.find((item) => item.channel === "email")!.body);
     const text = sent.find((item) => item.channel === "sms")!.body;
-    expect(text).toMatch(/^Otto: New call - Maria\nNo hot water since this morning\n41 Palm Ave, Sarasota\n\nCall back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
+    expect(text).toMatch(/^Otto: New call - Maria\n\nNo hot water since this morning\n41 Palm Ave, Sarasota\n\nCall back: https:\/\/front-office\.example\/c\/[0-9A-Za-z]{10}$/);
     expect(text).not.toContain("555");
     const link = text.split("Call back: ")[1]!;
     expect(email.html).toContain(`href="${link}"`);

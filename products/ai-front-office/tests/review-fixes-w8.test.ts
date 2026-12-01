@@ -68,7 +68,7 @@ describe("finding 2: no text we send carries a phone number", () => {
     expect(callerFirstName("Maria 941-555-0123")).toBe("Maria");
     expect(callerFirstName("Maria Gonzalez")).toBe("Maria");
     const fields = { ...EMPTY, callerName: "941-555-0123", problemDescription: "AC out" };
-    expect(ownerCallSms({ call: { fields, emergency: null }, link: LINK })).toBe(`Otto: New call\nAC out\n\nCall back: ${LINK}`);
+    expect(ownerCallSms({ call: { fields, emergency: null }, link: LINK })).toBe(`Otto: New call\n\nAC out\n\nCall back: ${LINK}`);
     expect(customerTextFailedSms({ fields }, LINK)).toBe(`Otto: A caller didn't get our text\n\nCall them back: ${LINK}`);
   });
 
@@ -136,8 +136,8 @@ describe("finding 2: no text we send carries a phone number", () => {
       // And the send-time scrub changes none of them.
       expect(withoutPhoneNumbers(text, { keepLinks: ["https://callotto.example"] }), name).toBe(text);
     }
-    expect(templates.newCall).toBe(`Otto: New call - Maria\nAC not cooling, call (number)\nSuite 300 2100 Main St, Sarasota\nWants someone today\n\nCall back: ${LINK}`);
-    expect(templates.urgentHandoff).toBe(`Otto: URGENT - Maria wants you\nAC not cooling, call (number)\nSuite 300 2100 Main St, Sarasota\n\nCall back: ${LINK}`);
+    expect(templates.newCall).toBe(`Otto: New call - Maria\n\nAC not cooling, call (number)\nSuite 300 2100 Main St, Sarasota\nWants someone today\n\nCall back: ${LINK}`);
+    expect(templates.urgentHandoff).toBe(`Otto: URGENT - Maria wants you\n\nAC not cooling, call (number)\nSuite 300 2100 Main St, Sarasota\n\nCall back: ${LINK}`);
   });
 });
 

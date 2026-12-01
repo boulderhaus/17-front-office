@@ -20,7 +20,7 @@ import { buildCallPlan, nextStepFromFacts, type PlanStep } from "../domain/call-
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
-import { redactError, withRetry } from "./retry.js";
+import { redactError, withRetry, withTimeout } from "./retry.js";
 import { UsageAlertService } from "./usage-alerts.js";
 import { OWNER_ALERT_RANK, ownerAlertKind, ownerCallNews, ownerCallSms, ownerCallUpdateSms, shortWhen, type OwnerAlertKind } from "../domain/owner-sms.js";
 import { ownerCallLink } from "./call-links.js";
@@ -28,6 +28,7 @@ import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { listPushSubscriptions } from "../adapters/web-push.js";
 import { emailAlertWords } from "../adapters/resend.js";
+import { callSummaryFacts, callSummaryMessages, cleanCallSummary, hasSomethingToSummarize, type CallSummarizer } from "../domain/call-summary.js";
 
 /** Sticky quality flag: a spam mark was refused or undone, so this call always counts and reaches the owner. */
 const SPAM_REFUSED = "spam_refused";
@@ -175,6 +176,8 @@ export class CallService {
   readonly #pushAvailable: boolean;
   readonly #urgentCallAvailable: boolean;
   readonly #speechToSpeech: (tenantId: string) => boolean;
+  readonly #summarize: CallSummarizer | null;
+  readonly #summaryTimeoutMs: number;
 
   constructor(
     private readonly store: Store,
@@ -189,9 +192,15 @@ export class CallService {
      * plan (a callback number counts only once the caller confirmed one; every answer names the plan's next question).
      * The standard voice's tool answers stay exactly as they were.
      */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean } = {},
+    /**
+     * summarizeCall: writes the call's short summary when it ends (domain/call-summary.ts), given summaryTimeoutMs
+     * (4 s) to answer. Without one, or when it fails or is late, the owner's text and email show the saved problem.
+     */
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number } = {},
   ) {
     this.#speechToSpeech = options.speechToSpeech ?? (() => false);
+    this.#summarize = options.summarizeCall ?? null;
+    this.#summaryTimeoutMs = options.summaryTimeoutMs ?? 4_000;
     this.#ownerEmailAvailable = options.ownerEmailAvailable === true;
     this.#pushAvailable = options.pushAvailable === true;
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
@@ -911,7 +920,9 @@ export class CallService {
       if (!duplicate) throw new Error("Duplicate final webhook refers to a deleted or unknown call");
       return duplicate;
     }
-    const call = await this.store.withLock(`call:${input.providerCallId}`, () => this.finalizeClaimed(input));
+    // The summary is written before the call's lock is taken: a slow model never holds up anything else on the call.
+    const summary = await this.callSummary(input);
+    const call = await this.store.withLock(`call:${input.providerCallId}`, () => this.finalizeClaimed(input, null, true, summary));
     // Usage only changes when a call finalizes, so this is where the minutes alert is checked.
     // A missed check (crash between the two) is caught by the next finalized call.
     await this.#usageAlerts.check(call.tenantId);
@@ -928,12 +939,14 @@ export class CallService {
    * Returns null when there was nothing to do.
    */
   async finalizeFromProviderHistory(input: CallSummaryInput, options: { mode: "recover" | "repair" }): Promise<CallRecord | null> {
+    // A recovered call alerts the owner, so it gets a summary; a repair alerts no one and writes none.
+    const summary = options.mode === "recover" ? await this.callSummary(input) : null;
     const call = await this.store.withLock(`call:${input.providerCallId}`, async () => {
       const current = await this.store.getCallByProviderId(input.providerCallId);
       if (!current || current.tenantId !== input.tenantId) return null;
       const needsIt = options.mode === "recover" ? current.endedAt === null : current.qualityFlags.includes(BLIND_CLOSURE_FLAG);
       // A backfill repairs days-old records: it never alerts anyone, not even about an emergency it uncovers.
-      return needsIt ? this.finalizeClaimed(input, PROVIDER_HISTORY_FLAG, options.mode === "recover") : null;
+      return needsIt ? this.finalizeClaimed(input, PROVIDER_HISTORY_FLAG, options.mode === "recover", summary) : null;
     });
     // A repair tells the owner nothing new; the next finalized call checks usage.
     if (call && options.mode === "recover") await this.#usageAlerts.check(call.tenantId);
@@ -953,7 +966,38 @@ export class CallService {
     });
   }
 
-  private async finalizeClaimed(input: CallSummaryInput, provenance: string | null = null, alertNewEmergency = true): Promise<CallRecord> {
+  /**
+   * The call's summary for the owner's text and email (domain/call-summary.ts), from the call as it ends: null when
+   * there is no summarizer, the call says nothing to sum up, it is spam, or the model fails or takes too long.
+   */
+  private async callSummary(input: CallSummaryInput): Promise<string | null> {
+    const summarize = this.#summarize;
+    if (!summarize) return null;
+    const controller = new AbortController();
+    try {
+      const existing = await this.store.getCallByProviderId(input.providerCallId);
+      if (existing && (existing.tenantId !== input.tenantId || existing.billingDisposition === "spam_excluded" || existing.endedAt)) return null;
+      const config = await this.store.getConfig(input.tenantId);
+      const fields = mergeCollectedFields(existing?.fields ?? EMPTY_FIELDS, input.fields);
+      const transcript = input.transcript?.trim() ? input.transcript : existing?.transcript ?? null;
+      const emergency = mergeEmergencyDecision(existing?.emergency ?? null,
+        triageEmergency([fields.problemDescription, callerSpeech(transcript)].filter(Boolean).join("\n"), config, input.llmEmergencyScore, input.llmEmergencyReason));
+      if (input.isSpam && !emergency.emergency && !fields.humanRequested) return null;
+      const facts = callSummaryFacts({ config, fields, transcript, emergency, wants: this.wantsLine(fields.requestedStart, config.timezone) });
+      if (!hasSomethingToSummarize(facts)) return null;
+      const timer = setTimeout(() => controller.abort(), this.#summaryTimeoutMs);
+      try {
+        return cleanCallSummary(await withTimeout(summarize({ tenantId: input.tenantId, messages: callSummaryMessages(facts), signal: controller.signal }), this.#summaryTimeoutMs));
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      controller.abort();
+      return null;
+    }
+  }
+
+  private async finalizeClaimed(input: CallSummaryInput, provenance: string | null = null, alertNewEmergency = true, summary: string | null = null): Promise<CallRecord> {
     if (await this.store.isProviderCallDeleted(input.providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
     const existing = await this.store.getCallByProviderId(input.providerCallId);
     if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
@@ -989,6 +1033,7 @@ export class CallService {
       callbackNumber: normalizeCustomerNumber(input.fields.callbackNumber),
       ...(slotAnswers.length > 0 || input.fields.extraAnswers ? { extraAnswers: mergeExtraAnswers(slotAnswers, input.fields.extraAnswers) } : {}),
     });
+    if (summary) fields.summary = summary;
     // Triage what the caller said, never the assistant's own screening questions.
     const rawSafetyText = [fields.problemDescription, callerSpeech(input.transcript ?? call.transcript)].filter(Boolean).join("\n");
     const emergency = mergeEmergencyDecision(
@@ -1506,6 +1551,8 @@ function mergeCollectedFields(existing: CollectedCallFields, incoming: Collected
     ...(existing.extraAnswers?.length || incoming.extraAnswers?.length ? { extraAnswers: mergeExtraAnswers(existing.extraAnswers, incoming.extraAnswers) } : {}),
     // The questions the call started with never change once kept.
     ...(existing.askedQuestions ? { askedQuestions: existing.askedQuestions } : {}),
+    // Written once, as the call ends (CallService.callSummary); a later pass keeps it.
+    ...(existing.summary ? { summary: existing.summary } : {}),
   };
 }
 

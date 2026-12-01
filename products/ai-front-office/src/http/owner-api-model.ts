@@ -30,6 +30,8 @@ export interface ApiCall {
     requestedStart: string | null;
     /** The caller's answers to the shop's own questions ("Ask every caller"); empty when there are none. */
     extraAnswers: Array<{ question: string; answer: string }>;
+    /** What the caller wanted in a sentence or two, written when the call ended; null when none was written. */
+    summary: string | null;
   };
   emergency: { emergency: boolean; severity: "routine" | "urgent" | "life_safety"; immediateInstruction: string | null } | null;
   transcript: string | null;
@@ -216,6 +218,7 @@ export function apiCall(call: CallRecord): ApiCall {
       accessNotes: call.fields.accessNotes,
       requestedStart: call.fields.requestedStart,
       extraAnswers: (call.fields.extraAnswers ?? []).map(({ question, answer }) => ({ question, answer })),
+      summary: call.fields.summary ?? null,
     },
     emergency: call.emergency ? { emergency: call.emergency.emergency, severity: call.emergency.severity, immediateInstruction: call.emergency.immediateInstruction } : null,
     transcript: call.transcript,
