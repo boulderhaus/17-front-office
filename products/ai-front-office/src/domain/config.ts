@@ -139,6 +139,11 @@ export function evaluateServiceArea(address: string | null, config: BusinessConf
   const localityStart = firstIsStreet ? 1 : 0;
   const postalCodes = rawComponents.slice(localityStart).flatMap((component) => [...component.matchAll(/\b(\d{5})(?:-\d{4})?\b/g)].map((match) => match[1]!));
   const localityText = addressComponents.slice(localityStart).join(" ").split(" ");
+  // Walk 12 round 2: Otto asks "What city is that in?", so a local caller often gives just the city
+  // ("41 Palm Ave, Sarasota"). With no state and no ZIP in the address, a "Sarasota FL" term matches on its city.
+  const localityWords = localityText.filter((word) => word && !/^\d{5}(?:-\d{4})?$/.test(word));
+  const namesState = [1, 2, 3].some((size) => localityWords.length >= size && stateCode(localityWords.slice(-size).join(" ")) !== null);
+  const cityOnly = !namesState && postalCodes.length === 0;
   for (const term of terms) {
     const normalizedTerm = normalizeCoverageText(term);
     // A whole-state term ("FL") covers any address that names that state ("Sarasota, FL 34236", "Tampa Florida").
@@ -160,8 +165,23 @@ export function evaluateServiceArea(address: string | null, config: BusinessConf
       const locality = addressComponents.slice(index).join(" ");
       if (locality === normalizedTerm || locality.startsWith(`${normalizedTerm} `)) return { status: "covered", matchedTerm: term };
     }
+    const city = cityOnly ? cityOfTerm(normalizedTerm) : null;
+    if (city) {
+      for (let index = localityStart; index < addressComponents.length; index += 1) {
+        if (addressComponents.slice(index).join(" ") === city) return { status: "covered", matchedTerm: term };
+      }
+    }
   }
   return { status: "outside", matchedTerm: null };
+}
+
+/** "sarasota fl" -> "sarasota", "new york ny" -> "new york"; null when the term ends in no state. */
+function cityOfTerm(normalizedTerm: string): string | null {
+  const words = normalizedTerm.split(" ");
+  for (const size of [2, 1]) {
+    if (words.length > size && stateCode(words.slice(-size).join(" ")) !== null) return words.slice(0, -size).join(" ");
+  }
+  return null;
 }
 
 function normalizeCoverageText(value: string): string {

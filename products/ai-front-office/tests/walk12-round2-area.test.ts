@@ -1,0 +1,20 @@
+import { describe, expect, it } from "vitest";
+import { createDemoConfig, evaluateServiceArea } from "../src/domain/config.js";
+
+describe("walk 12 round 2: a local caller who gives just the city", () => {
+  const config = { ...createDemoConfig("t"), serviceAreaTerms: ["Sarasota FL", "34236"] };
+  it("counts '41 Palm Ave, Sarasota' as in a 'Sarasota FL' area", () => {
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota", config)).toMatchObject({ status: "covered", matchedTerm: "Sarasota FL" });
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota, FL", config).status).toBe("covered");
+  });
+  it("never widens past what the caller said", () => {
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota, GA", config).status).toBe("outside");
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota 30301", config).status).toBe("outside");
+    expect(evaluateServiceArea("41 Palm Ave, Sarasota Springs", config).status).toBe("outside");
+    expect(evaluateServiceArea("41 Palm Ave, Tampa", config).status).toBe("outside");
+    const springfield = { ...createDemoConfig("t"), serviceAreaTerms: ["Springfield IL"] };
+    expect(evaluateServiceArea("100 Main St, Springfield", springfield).status).toBe("covered");
+    expect(evaluateServiceArea("1200 Main St, Springfield, MO 65802", springfield).status).toBe("outside");
+    expect(evaluateServiceArea("1200 Main St, Springfield, Missouri", springfield).status).toBe("outside");
+  });
+});
