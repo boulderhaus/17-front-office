@@ -290,7 +290,7 @@ describe("8, 12, 13. pricing and plain words", () => {
     expect(pricing.match(/<span class="unl">[^<]*75¢[^<]*<\/span>/g)).toHaveLength(1);
     // Walk 12 (P12): the note's two lines share one spot (stacked, one shown at a time), so its height never changes;
     // the second says what flipping the switch changed, for a phone where the cards are off-screen above it.
-    expect(pricing).toMatch(/<p class="unl-note"><span class="std">Busy season\? [^<]* a month\. Off anytime\.<\/span><span class="unl">Added to the prices above: [^<]* a month\.<\/span><\/p>/);
+    expect(pricing).toMatch(/<p class="unl-note"><span class="std">Busy season\? [^<]* a month\. Off anytime\.<\/span><span class="unl">New totals: [^<]* a month\.<\/span><\/p>/);
     expect(html).toContain(".unl-note>span,.extras p>span{grid-area:1/1;display:block}");
     expect(html).toContain(".unl-note>span.unl,.extras p>span.unl{visibility:hidden}");
   });

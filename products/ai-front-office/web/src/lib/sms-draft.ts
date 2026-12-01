@@ -25,9 +25,11 @@ function aboutProblem(raw: string | null, name?: string): string | null {
  * `bookedFor` ("Dec 1, 2:00 PM"): the visit is already set, so the draft confirms it instead of asking for a time
  * (walk 11-30: a booked call's Text asked "When's a good time for us to come by?").
  */
-export function smsDraft(input: { callerName: string | null; problem: string | null; shop: string | null; bookedFor?: string | null }): string {
+export function smsDraft(input: { callerName: string | null; problem: string | null; shop: string | null; bookedFor?: string | null; emergency?: boolean }): string {
   const first = input.callerName?.trim().split(/\s+/)[0]
   const shop = input.shop?.trim()
+  // Walk 12 round 2: an emergency draft asked "When's a good time for us to come by?" on a gas call.
+  if (input.emergency) return `${first ? `Hi ${first}` : "Hi"}${shop ? `, this is ${shop}.` : "."} Got your urgent call. Are you safe? I'm calling you now.`
   if (input.bookedFor) return `${first ? `Hi ${first}` : "Hi"}${shop ? `, this is ${shop}.` : "."} Confirming your visit on ${input.bookedFor}. See you then.`
   const problem = aboutProblem(input.problem, first)
   const hello = first ? `Hi ${first}` : "Hi"
