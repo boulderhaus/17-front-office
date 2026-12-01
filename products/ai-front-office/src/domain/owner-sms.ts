@@ -264,19 +264,27 @@ export function ownerCallUpdateSms(input: { call: Pick<CallRecord, "fields">; ne
   return ownerCallText(head, null, false, [input.news.place, input.news.when], "See the call", input.link);
 }
 
+/** The longest shop name the line-live text names: longer ones are left out, never cut mid-name (walk 12). */
+export const LINE_LIVE_NAME_MAX = 30;
+
 /**
- * The "your line is live" text: the shop is set up, its Otto line is ready, and the one step left, with the link
- * straight to it (/app/start?step=forward, the forwarding step). Owners keep their own business number on their cards
- * and trucks and forward missed calls to Otto's line. No phone number in the text (see withoutPhoneNumbers): the page
- * shows the line and the code to dial. One segment with the STOP line on callotto.co, whatever the shop's name (cut
- * to 20 characters).
+ * The "your line is live" text, laid out like every owner text: "Otto: " and the headline, a blank line, a short
+ * summary, a blank line, and the one step left with the link straight to it (/app/start?step=forward, the forwarding
+ * step). "Finish forwarding", never "forward missed calls": the owner may pick every call (walk 12). No phone number
+ * in the text (see withoutPhoneNumbers): the page shows the line and the code to dial. A shop name too long for one
+ * segment (with the STOP line, on callotto.co) is left out, never cut with "..." (walk 12: "Suncoast Heating... is
+ * set up").
  *
- *   Otto: Suncoast Heating is set up. Your Otto line is ready.
- *   Forward missed calls to Otto: https://.../app/start?step=forward
+ *   Otto: Your Otto line is ready
+ *
+ *   Suncoast Heating is set up.
+ *
+ *   Finish forwarding: https://.../app/start?step=forward
  */
 export function lineLiveSms(businessName: string, link: string): string {
-  const shop = clip(withoutPhoneNumbers(gsm7(businessName)), 20).replace(/ &\.\.\.$/, "...");
-  return `${OWNER_SMS_PREFIX}${shop ? `${shop} is set up. ` : ""}Your Otto line is ready.\nForward missed calls to Otto: ${link}`;
+  const shop = withoutPhoneNumbers(gsm7(businessName)).replace(/\s+/g, " ").trim();
+  const named = shop && shop.length <= LINE_LIVE_NAME_MAX ? `${shop} is set up.` : "Your shop is set up.";
+  return `${OWNER_SMS_PREFIX}${["Your Otto line is ready", "", named, "", `Finish forwarding: ${link}`].join("\n")}`;
 }
 
 /**

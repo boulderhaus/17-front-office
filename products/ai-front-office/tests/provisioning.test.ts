@@ -328,7 +328,7 @@ describe("owner one-tap go-live", () => {
     expect(email.body).toContain("Subject: Your Otto line for Gulf Air is ready");
     expect(email.body).toContain("Otto now answers calls to (941) 555-0123 for Gulf Air.");
     const sms = notices().find((item) => item.channel === "sms")!.body;
-    expect(sms).toMatch(/^Otto: Gulf Air is set up\. Your Otto line is ready\.\nForward missed calls to Otto: https?:\/\/\S+\/app\/start\?step=forward$/);
+    expect(sms).toMatch(/^Otto: Your Otto line is ready\n\nGulf Air is set up\.\n\nFinish forwarding: https?:\/\/\S+\/app\/start\?step=forward$/);
     expect(sms).not.toMatch(/\d{3}[\s.-]\d{4}|\(\d{3}\)/);
     await handler.runActivationJobs();
     expect(notices()).toHaveLength(2);
@@ -1108,15 +1108,33 @@ describe("owner one-tap go-live", () => {
         expect(helpDials(made).map((call) => (call.body as { to: string }).to)).toEqual(["+19415550199"]);
       });
 
-      it("leaving every call before any test: turn forwarding off first, and Otto stays off the number until a ring-first test passes", async () => {
+      it("walk 12: Otto answers every call tapped and then Ring my phone first, nothing dialed, records nothing, and Call me now still calls", async () => {
+        const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection", TELNYX_TEMPLATE_ASSISTANT_ID: "template-assistant" }, carriers: { "+19415550199": { name: "AT&T Mobility", type: "mobile" } } });
+        const { api, store, account } = made;
+        await api("/api/app/line/business-number", { number: "9415550199" });
+        // The default every call, then the other choice, then back and forth: taps comparing the two, no code dialed.
+        expect((await api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+        expect((await api("/api/app/line/mode", { mode: "always" })).status).toBe(200);
+        expect((await api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+        expect(await testedFor(made)).toBeNull();
+        // No "Not tested yet for Ring my phone first" on a shop that never ran a test: no change waiting on a code.
+        expect((await line(made)).business).toMatchObject({ update: null, mayForwardAll: false, superseded: false });
+        expect(await dialsBackToOtto(store, account.tenantId, "+19415550199")).toBe(false);
+        // Call me now calls the mobile (here the business number), never "still sends every call to Otto".
+        expect((await api("/api/app/line/help", { device: "iphone" })).status).toBe(200);
+        expect(helpDials(made).map((call) => (call.body as { to: string }).to)).toEqual(["+19415550199"]);
+        expect(((await line(made)) as unknown as { helpCall: { outcome: string | null } | null }).helpCall).toMatchObject({ outcome: null });
+      });
+
+      it("leaving every call after dialing its code: Otto stays off the number until a ring-first test passes", async () => {
         const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection", TELNYX_TEMPLATE_ASSISTANT_ID: "template-assistant" }, carriers: { "+19415550199": { name: "AT&T Mobility", type: "mobile" } } });
         const { api, store, account, baseUrl, cookie } = made;
         await api("/api/app/line/business-number", { number: "9415550199" });
         const urgent = async () => ((await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json()) as { urgentCalls: { held: boolean } }).urgentCalls;
         // Every call is picked (the default): urgent calls to the business number are held, and Settings says so.
         expect(await urgent()).toMatchObject({ held: true });
-        // They may have dialed **21 already. Ring my phone first, untested: the off code first, and still guarded.
-        expect((await api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+        // The app saw **21 dialed (copied, then back from the Phone app). Ring my phone first, untested: still guarded.
+        expect((await api("/api/app/line/mode", { mode: "overflow", dialed: "every-call" })).status).toBe(200);
         expect(await testedFor(made)).toMatchObject({ mode: "every-call", code: "**21*19415550123#" });
         expect(await line(made)).toMatchObject({ confirmedAt: null, business: { plan: { on: "**004*19415550123**10#" }, update: { clearFirst: "##002#", leavingEveryCall: true }, everyCallOn: false, everyCallProven: false, mayForwardAll: true } });
         expect(await dialsBackToOtto(store, account.tenantId, "+19415550199")).toBe(true);
@@ -1148,9 +1166,10 @@ describe("owner one-tap go-live", () => {
           const start = telnyx.calls.filter((call) => call.url.endsWith("/actions/ai_assistant_start")).at(-1)!;
           return (start.body as { assistant: { dynamic_variables: Record<string, string> } }).assistant.dynamic_variables.setup_steps!;
         };
-        // New shop on every call (the default), nothing tested. They tap Ring my phone first: the screen shows the
-        // ring-first code alone (no clear step), so the helper never adds a second code and a second gray box.
-        expect((await api("/api/app/line/mode", { mode: "overflow" })).status).toBe(200);
+        // New shop on every call (the default), nothing tested, **21 dialed on this visit. They tap Ring my phone first:
+        // the screen shows the ring-first code alone (no clear step), so the helper never adds a second code and a
+        // second gray box.
+        expect((await api("/api/app/line/mode", { mode: "overflow", dialed: "every-call" })).status).toBe(200);
         expect(await testedFor(made)).toMatchObject({ mode: "every-call", code: "**21*19415550123#" });
         expect((await line(made)).business).toMatchObject({ everyCallProven: false, update: { clearFirst: "##002#", leavingEveryCall: true } });
         const unproven = await helperSteps("evt-help-unproven");

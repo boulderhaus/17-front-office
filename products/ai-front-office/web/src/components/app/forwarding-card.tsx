@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
 import { afterDialLine, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, forwardingClear, forwardingSteps, IPHONE_RING_FIRST_LINE, phoneAnsweredLines, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, sameLineLine, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, testCallingLine, VERIZON_RING_LINE } from "@/lib/dial"
 import { formatPhone } from "@/lib/format"
-import { checkStatus, choiceName, untestedChoice } from "@/lib/line-status"
+import { checkStatus, untestedChoice, untestedLine } from "@/lib/line-status"
 import { dialKey, dialStepDone, readDialedMark, testProven, writeDialedMark, type DialedMark } from "@/lib/dial-done"
 import { useMode } from "@/lib/mode"
 import type { ApiDashboard, CarrierFamily, ForwardingPlan } from "@/lib/types"
@@ -97,15 +97,6 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
 
   const saved: Choice = line.mode === "always" ? "always" : "ring"
   const choice: Choice = picking ?? saved
-  // Picking a choice saves the tenant's mode; the server brings back "ring first" as it was (after hours stays).
-  const setMode = async (next: Choice) => {
-    setPicked(true)
-    if (next === saved) return true
-    setPicking(next)
-    const ok = await post("mode", "/api/app/line/mode", { mode: next === "always" ? "always" : "overflow" })
-    setPicking(null)
-    return ok
-  }
 
   const plan = business.plan
   // A finished test for another choice or code is not shown (and isn't a failure).
@@ -180,6 +171,19 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
       window.removeEventListener("pageshow", back)
     }
   }, [dialed, markKey, checkAt])
+  // Picking a choice saves the tenant's mode; the server brings back "ring first" as it was (after hours stays).
+  // Leaving every call after its code was dialed on this visit (copied, then back from the Phone app) says so: the
+  // phone may forward every call, so Otto keeps off the number until a ring-first test passes. A tap on the choice
+  // alone never counts as dialed (walk 12: it made Call me now refuse with "still sends every call to Otto").
+  const setMode = async (next: Choice) => {
+    setPicked(true)
+    if (next === saved) return true
+    setPicking(next)
+    const dialedEveryCall = saved === "always" && dialDone
+    const ok = await post("mode", "/api/app/line/mode", { mode: next === "always" ? "always" : "overflow", ...(dialedEveryCall ? { dialed: "every-call" } : {}) })
+    setPicking(null)
+    return ok
+  }
   // "Dial it again": the code (and its Copy button) shows again; coming back after it marks the step done again.
   const dialAgain = () => {
     saveMark(null)
@@ -248,7 +252,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
             {line.number && <p className="text-sm text-muted-foreground">Customers keep calling your number. You never need to save or share this one.</p>}
           </div>
           {current && <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-emerald-800"><Check className="size-3.5" />Forwarding works</span>}
-          {untested && <span className="inline-flex items-center rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-foreground" role="status">Not tested yet for {choiceName(line.mode)}</span>}
+          {untested && <span className="inline-flex items-center rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-foreground" role="status">{untestedLine(line)}</span>}
         </header>
 
         {asking ? (
@@ -268,6 +272,10 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
             <Input id="business-number" name="number" type="tel" inputMode="tel" autoComplete="tel" placeholder="e.g. (941) 555-0123" aria-describedby="business-number-hint" defaultValue={business.number ? formatPhone(business.number) : ""} className="h-12 text-lg" required autoFocus={Boolean(business.suggested)} />
             <p id="business-number-hint" className="-mt-1 text-sm text-muted-foreground">You keep it.</p>
             <Button size="tap" variant="brand" className={fullButton} disabled={busy === "save"}>{busy === "save" ? <><Loader2 className="motion-safe:animate-spin" />Looking up your phone company…</> : "Next"}</Button>
+            {/* Change tapped by mistake: back to the saved number and its code (walk 12: Next was the only way on). */}
+            {(business.number || business.suggested) && (
+              <Button type="button" variant="link" className={linkButton} disabled={busy === "save"} onClick={() => { setError(null); setEditing(false) }}>{business.number ? `Keep ${formatPhone(business.number)}` : "Back"}</Button>
+            )}
           </form>
         ) : (
           <>
@@ -293,10 +301,11 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
                 </Step>
 
-                {/* A green check once the owner copied (or opened) the code, the same done mark as every other step
-                    (walk 11-30: a gray check read as "not done"). The test below says whether it worked. The number and
+                {/* A green check once the owner copied (or opened) the code and came back from the Phone app, the same
+                    done mark as every other step (walk 11-30: a gray check read as "not done"). Never on the copy
+                    itself, before they've dialed (walk 12). The test below says whether it worked. The number and
                     Change stay on one line together, so Change never sits alone under the dot. */}
-                <Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone || (dialed && !clearing)} title={<>{noCodes ? "Let’s set up " : clearing ? "Clear the old forwarding on " : retry === "instead" ? "Try this code instead on " : viaSettings ? "Forward calls on " : plan.on ? "Dial this on " : "Set it up for "}<span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>}>
+                <Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone} title={<>{noCodes ? "Let’s set up " : clearing ? "Clear the old forwarding on " : retry === "instead" ? "Try this code instead on " : viaSettings ? "Forward calls on " : plan.on ? "Dial this on " : "Set it up for "}<span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>}>
                   {dialDone ? (
                     <Button type="button" variant="link" className={linkButton} onClick={dialAgain}>Dial it again</Button>
                   ) : <>
@@ -447,7 +456,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
             )}
             {looped && (
               <div className="grid gap-2.5 rounded-lg bg-brand-paper p-3.5" role="status">
-                <p className="flex items-start gap-2 text-[15px]"><PhoneCall aria-hidden className="mt-0.5 size-4.5 shrink-0" /><span>{choice === "always" ? LOOPED_LINE : LOOPED_RING_LINE}</span></p>
+                <p className="flex items-start gap-2 text-[15px]"><PhoneCall aria-hidden className="mt-0.5 size-4.5 shrink-0" /><span>{choice === "always" ? loopedLine(Boolean(bookLink)) : loopedRingLine(Boolean(bookLink))}</span></p>
                 {choice === "always" ? (
                   <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} disabled={busy === "mode"} onClick={() => void setMode("ring")}>
                     {busy === "mode" ? <Loader2 className="motion-safe:animate-spin" /> : <PhoneIncoming />}Ring my phone first
@@ -457,7 +466,10 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                     {busy === "help" ? <Loader2 className="size-4 motion-safe:animate-spin" /> : <PhoneCall className="size-4" />}{busy === "help" ? "Calling…" : "Call me again"}
                   </Button>
                 )}
-                {bookLink && <a className={cn(linkButton, "inline-flex items-center gap-2 font-normal")} href={bookLink}><CalendarClock aria-hidden className="size-4" />Book a time with our team</a>}
+                {bookLink
+                  ? <a className={cn(linkButton, "inline-flex items-center gap-2 font-normal")} href={bookLink}><CalendarClock aria-hidden className="size-4" />Book a time with our team</a>
+                  // Booking isn't open (no team calendar yet): our team's email, never a page that says so (walk 12).
+                  : line.helpEmail ? <a className={cn(linkButton, "inline-flex items-center gap-2 font-normal")} href={`mailto:${line.helpEmail}`}><Mail aria-hidden className="size-4" />Email our team</a> : null}
               </div>
             )}
             {/* The quiet way out: a time with our team, whenever the call didn't ring or didn't get there. */}
@@ -513,17 +525,24 @@ function endedLine(call: SupportCall): { text: string; ok: boolean } {
   if (call.booked) return { text: "You’re booked with our team. Check your email.", ok: true }
   switch (call.outcome) {
     case "voicemail": return { text: "Our call went to voicemail.", ok: false }
-    case "looped": return { text: LOOPED_LINE, ok: false }
+    case "looped": return { text: loopedLine(true), ok: false }
     case "missed": return { text: "We couldn’t reach you.", ok: false }
     case "failed": return { text: "That call didn’t connect.", ok: false }
     default: return { text: "Call ended.", ok: true }
   }
 }
 
-/** Every call is on, going by the latest test, so our setup call would only reach Otto (walk 11-30). */
-const LOOPED_LINE = "Otto answers every call on your mobile, so our call would reach Otto, not you. Pick Ring my phone first while we talk, or book a time."
+/**
+ * Every call is on, going by the latest test, so our setup call would only reach Otto (walk 11-30). The way out:
+ * a time with our team, or (booking not open) our team's email.
+ */
+function loopedLine(book: boolean): string {
+  return `Otto answers every call on your mobile, so our call would reach Otto, not you. Pick Ring my phone first while we talk, or ${book ? "book a time" : "email our team"}.`
+}
 /** The same, once Ring my phone first is already picked: the code above turns every call off. */
-const LOOPED_RING_LINE = "Your mobile still sends every call to Otto, so our call would reach Otto, not you. Dial the code above, then tap Call me again, or book a time."
+function loopedRingLine(book: boolean): string {
+  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Dial the code above, then tap Call me again, or ${book ? "book a time" : "email our team"}.`
+}
 
 /** "•••• 0199": only the last four on screen. */
 function maskPhone(phone: string): string {

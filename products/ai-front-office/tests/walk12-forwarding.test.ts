@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderFounderBooking } from "../src/admin/founder.js";
 import { everyCallLikelyOn, passSuperseded, type TestedFor } from "../src/domain/forwarding.js";
-import { choiceName, forwardingOn, lineStatus, untestedChoice, type LineInput } from "../web/src/lib/line-status.js";
+import { choiceName, forwardingOn, lastTestWasFor, lineStatus, untestedChoice, untestedLine, type LineInput } from "../web/src/lib/line-status.js";
 
 const source = (path: string): string => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -85,11 +85,14 @@ describe("Call me now refuses only when the latest evidence says every call is o
     expect(app).toContain("callTo === state.businessNumber && everyCallLikelyOn({ mode: config.operationMode, testedFor: currentTestedFor(state, now), latest: latestCheck, dialed })");
     const card = source("web/src/components/app/forwarding-card.tsx");
     expect(card).toContain('const dialedHint = cleared ? "away" : dialDone || dialed ? (plan?.forwardsAll || viaSettings ? "every-call" : "away") : null');
-    expect(card).toContain('Otto answers every call on your mobile, so our call would reach Otto, not you. Pick Ring my phone first while we talk, or book a time.');
-    // Both ways out: Ring my phone first (while every call is picked) and a time with our team.
+    expect(card).toContain('`Otto answers every call on your mobile, so our call would reach Otto, not you. Pick Ring my phone first while we talk, or ${book ? "book a time" : "email our team"}.`');
+    // Both ways out: Ring my phone first (while every call is picked) and a time with our team, or (booking not open,
+    // walk 12) our team's email.
     const looped = card.slice(card.indexOf("{looped && ("), card.indexOf("{/* The quiet way out"));
     expect(looped).toContain('onClick={() => void setMode("ring")}');
     expect(looped).toContain("Book a time with our team");
+    expect(looped).toContain("href={`mailto:${line.helpEmail}`}");
+    expect(looped).toContain("Email our team");
   });
 });
 
@@ -103,12 +106,19 @@ describe("one source for the forwarding state: card, menu foot and setup (walk 1
   });
   const viewer = (input: LineInput) => lineStatus({ preview: false, viewer: { status: "active" }, shop: { paused: false, pausedForBilling: false }, line: input });
 
-  it("a disproved every-call pass is never 'Answering every call' or forwarding on: not tested yet for today's choice", () => {
+  it("a disproved every-call pass is never 'Answering every call' or forwarding on: test again, naming the last test's choice", () => {
     const disproved = line({});
     expect(forwardingOn(disproved)).toBe(false);
     expect(untestedChoice(disproved)).toBe(true);
-    expect(viewer(disproved)).toMatchObject({ tone: "pending", label: "Not tested yet", detail: "Test Otto answers every call.", to: "/app/start?step=forward" });
-    expect(viewer(line({ mode: "overflow", check: { status: "not_reached", choice: "every-call", code: "**21*19415550123#" }, business: { plan: { on: "**004*19415550123**10#" } } })).detail).toBe("Test Ring my phone first.");
+    // Walk 12: every call passed, then a ring-first test replaced it. Never "every call was never tested".
+    expect(viewer(disproved)).toMatchObject({ tone: "pending", label: "Test again", detail: "Your last test was for Ring my phone first.", to: "/app/start?step=forward" });
+    expect(lastTestWasFor(disproved)).toBe("Ring my phone first");
+    expect(untestedLine(disproved)).toBe("Test again: your last test was for Ring my phone first");
+    expect(viewer(line({ mode: "overflow", check: { status: "not_reached", choice: "every-call", code: "**21*19415550123#" }, business: { plan: { on: "**004*19415550123**10#" } } })).detail).toBe("Your last test was for Otto answers every call.");
+    // A changed choice with no test of its own (nothing disproved): not tested yet for today's choice.
+    const changed = line({ check: { status: "idle" }, business: { superseded: false, update: { clearFirst: null, leavingEveryCall: false } } });
+    expect(lastTestWasFor(changed)).toBeNull();
+    expect(untestedLine(changed)).toBe("Not tested yet for Otto answers every call");
     // A failed test for today's choice is its own result: not getting calls yet.
     expect(viewer(line({ mode: "overflow", business: { plan: { on: "**004*19415550123**10#" } } })).label).toBe("Not getting calls yet");
     // Without that, a pass for today's choice still reads as working.
@@ -121,7 +131,7 @@ describe("one source for the forwarding state: card, menu foot and setup (walk 1
     expect(choiceName("after_hours")).toBe("Ring my phone first");
     const card = source("web/src/components/app/forwarding-card.tsx");
     expect(card).toContain("const current = confirmed && !business.update && !business.superseded");
-    expect(card).toContain("Not tested yet for {choiceName(line.mode)}");
+    expect(card).toContain("{untestedLine(line)}</span>");
     // The model sets it from the same rule the server's other readers use.
     const model = source("src/http/owner-api-model.ts");
     expect(model).toContain("const testedFor = currentTestedFor(state, now);");
@@ -144,5 +154,72 @@ describe("the setup-call booking pages know who is signed in (walk 11-30)", () =
     const page = renderFounderBooking(booked);
     expect(page).toContain('<nav><a href="/login">Sign in</a></nav>');
     expect(page).toContain('<p class="backtoapp"><a class="button" href="/app">Back to Call Otto</a></p>');
+  });
+});
+
+describe("walk 12, round 2: forwarding, setup and booking", () => {
+  it("D0: the card says it dialed every call only after coming back from the Phone app with that code, never for a tap", () => {
+    const card = source("web/src/components/app/forwarding-card.tsx");
+    expect(card).toContain('const dialedEveryCall = saved === "always" && dialDone');
+    expect(card).toContain('...(dialedEveryCall ? { dialed: "every-call" } : {})');
+    const app = source("src/http/app.ts");
+    expect(app).toContain('const dialedEveryCall = body.dialed === "every-call";');
+    expect(app).toContain("if (leavingEveryCall && evidence.dialedEveryCall) {");
+  });
+
+  it("P13: Copy code alone never checks off the dial step; P15: Change has a way back to the saved number", () => {
+    const card = source("web/src/components/app/forwarding-card.tsx");
+    expect(card).toContain("<Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone} title=");
+    expect(card).toContain("{business.number ? `Keep ${formatPhone(business.number)}` : \"Back\"}");
+  });
+
+  it("P16, P17, D14: the forwarding row and notes say what's next, once, in the same words as the menu", () => {
+    const sections = source("web/src/pages/settings-sections.tsx");
+    expect(sections).toContain('"Works. See, test or turn it off."');
+    expect(sections).toContain('"Not on yet. Set it up and test it."');
+    expect(sections).toContain("`${newCode}, then test it.`");
+    expect(sections).toContain("{newCode}. Until you do, calls still work the old way.");
+    // "After you save" only while there's an unsaved change; the saved change's box never shows next to it.
+    expect(sections).toContain('family === "gsm" && confirmed && edited ? "After you save, dial the new code once to apply it."');
+    expect(sections).toContain("{update && !routingEdited && (");
+    expect(sections).not.toContain("Finish your change to apply it.");
+    const settings = source("web/src/pages/settings.tsx");
+    expect(settings).toContain('return `${words} (${dashboard.line.business.plan?.on ? "dial the new code" : "not on yet"})`');
+  });
+
+  it("D16: Change how calls are answered has ‹ Settings on a computer too, and keeps How calls are answered lit", () => {
+    const start = source("web/src/pages/start.tsx");
+    expect(start).toContain('navPath={fromSettings ? "/app/settings/answering" : undefined} hideTitle');
+    expect(start).toContain("lg:inline-flex");
+    const shell = source("web/src/components/app/shell.tsx");
+    expect(shell).toContain("<NavPathContext.Provider value={navPath ?? null}>");
+    expect(shell).toContain("return shown ?? path");
+  });
+
+  it("D7: the card step links back to the shop name and mobile, and Settings links back to the card", () => {
+    const start = source("web/src/pages/start.tsx");
+    const card = start.slice(start.indexOf("function CardStep"), start.indexOf("function ActivationNote"));
+    expect(card).toContain('<Link to="/app/settings/business"');
+    expect(card).toContain(">Edit shop name</Link>");
+    expect(card).toContain('<Link to="/app/settings/alerts"');
+    expect(card).toContain(">Edit mobile</Link>");
+    expect(source("web/src/pages/settings.tsx")).toContain('{dashboard?.needsCard && <Link to="/app/start"');
+  });
+
+  it("P14: no booking link while booking isn't open; the looped panel offers our team's email instead", () => {
+    const app = source("src/http/app.ts");
+    expect(app).toContain("helpBookUrl: dependencies.env.SESSION_SIGNING_KEY && await founderCalendars.connected().catch(() => false) ?");
+  });
+
+  it("D21 and P0: a booked call reads as booked, and warns when our call would reach Otto", () => {
+    const slot = { start: "2026-12-04T15:30:00.000Z", end: "2026-12-04T15:40:00.000Z" };
+    const page = renderFounderBooking({ state: "booked", slot, timeZone: "America/New_York", callNumber: "(555) 555-0177", justBooked: false, reachesOtto: { href: "/app/start?step=forward" } });
+    expect(page).toContain("<h1>You’re booked.</h1>");
+    expect(page).not.toContain("You’re set");
+    expect(page).toContain("so our call would reach Otto.");
+    expect(page).toContain('<a href="/app/start?step=forward">Switch to Ring my phone first before your call</a>');
+    for (const text of [page, renderFounderBooking({ state: "pick", token: "t", businessName: "Sample Plumbing", timeZone: "America/New_York", slots: [slot], reachesOtto: { number: "(555) 555-0177" } })]) {
+      expect(text).not.toMatch(/ — /);
+    }
   });
 });

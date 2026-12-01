@@ -12,7 +12,7 @@ import { createDemoConfig } from "../src/domain/config.js";
 import { forwardingStopCode } from "../src/domain/forwarding.js";
 import type { CollectedCallFields, EmergencyDecision } from "../src/domain/models.js";
 import {
-  callbackLinkToken, callerFirstName, customerTextFailedSms, dailyRecapSms, gsm7, lineLiveSms, ownerCallNews, ownerCallSms, ownerCallUpdateSms,
+  callbackLinkToken, callerFirstName, customerTextFailedSms, dailyRecapSms, gsm7, LINE_LIVE_NAME_MAX, lineLiveSms, ownerCallNews, ownerCallSms, ownerCallUpdateSms,
   OWNER_SMS_STOP_LINE, pausedVoicemailNote, shortWhen, streetAndCity, voicemailSms, withoutPhoneNumbers, withOwnerSmsCompliance,
 } from "../src/domain/owner-sms.js";
 import { createRequestHandler } from "../src/http/app.js";
@@ -234,10 +234,16 @@ describe("owner texts, exactly as they read", () => {
     expect(customerTextFailedSms({ fields: { ...fields, callerName: null } }, LINK)).toBe(["Otto: A caller didn't get our text", "", `Call them back: ${LINK}`].join("\n"));
     expect(customerTextFailedSms(call, null)).toBe("Otto: Maria didn't get our text\n\nCall them back from the Call Otto app");
 
-    // What happened (the shop is set up, the line is ready), then the one step left with the link straight to it.
-    expect(lineLiveSms("Suncoast Heating", START)).toBe(["Otto: Suncoast Heating is set up. Your Otto line is ready.", `Forward missed calls to Otto: ${START}`].join("\n"));
-    expect(lineLiveSms("Call 941-555-0100 Plumbing", START).split("\n")[0]).toBe("Otto: Call (number)... is set up. Your Otto line is ready.");
-    expect(lineLiveSms("", START).split("\n")[0]).toBe("Otto: Your Otto line is ready.");
+    // Headline, a blank line, what happened, then the one step left with the link straight to it. "Finish forwarding",
+    // never "forward missed calls" (the owner may pick every call), and a name too long to fit is left out, never cut
+    // mid-sentence with "..." (walk 12: "Otto: Suncoast Heating... is set up.").
+    expect(lineLiveSms("Suncoast Heating", START)).toBe(["Otto: Your Otto line is ready", "", "Suncoast Heating is set up.", "", `Finish forwarding: ${START}`].join("\n"));
+    expect(lineLiveSms("Call 941-555-0100 Plumbing", START).split("\n")[2]).toBe("Call (number) Plumbing is set up.");
+    expect(lineLiveSms("", START).split("\n")[2]).toBe("Your shop is set up.");
+    const long = lineLiveSms("Suncoast Heating, Cooling & Plumbing", START);
+    expect(long.split("\n")[2]).toBe("Your shop is set up.");
+    expect(long).not.toContain("...");
+    expect(long).not.toMatch(/missed calls/);
 
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "AC is out, please call me back.", transcribed: true, note: pausedVoicemailNote(forwardingStopCode("verizon")), link: LINK }))
       .toBe(["Otto: New voicemail - Maria", '"AC is out, please call me back"', "Plan paused: update billing, or dial *73 to stop forwarding", "", `Call back: ${LINK}`].join("\n"));
@@ -281,7 +287,9 @@ describe("owner texts, exactly as they read", () => {
     expectSendable(ownerCallSms({ call, wants: "Wants someone today", link: LINK }));
     expect(segments(withOwnerSmsCompliance(ownerCallSms({ call: { fields: { ...fields, problemDescription: "AC not cooling" }, emergency: null }, wants: "Wants someone today", link: LINK }), true))).toBe(1);
     expect(segments(withOwnerSmsCompliance(lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", START), true))).toBe(1);
-    expect(lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", START).split("\n")[0]).toBe("Otto: Toto's Tomatoes... is set up. Your Otto line is ready.");
+    expect(lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", START).split("\n").slice(0, 3)).toEqual(["Otto: Your Otto line is ready", "", "Your shop is set up."]);
+    // The longest name that is still said fits one segment with the STOP line too.
+    expect(segments(withOwnerSmsCompliance(lineLiveSms("x".repeat(LINE_LIVE_NAME_MAX), START), true))).toBe(1);
     expect(gsm7("75¢ “quote” – Ñandú")).toBe('75 "quote" - Nandu');
     expect(callerFirstName("  josé  maría lópez ")).toBe("jose");
     expect(streetAndCity("")).toBeNull();
