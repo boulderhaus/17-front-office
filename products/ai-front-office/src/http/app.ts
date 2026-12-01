@@ -19,7 +19,7 @@ import { joinTeam, teamApi } from "./team-routes.js";
 import { CALL_PATH_SCRIPT, renderCallPath, renderOwnerCallRecord, renderOwnerSettings } from "../admin/owner-app.js";
 import { buildCallPath, type CallPath } from "../domain/call-path.js";
 import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
-import { addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
+import { ADDON_NAME, addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
 import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
 import { isCallLinkCode } from "../domain/call-links.js";
@@ -2120,7 +2120,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return sendJson(response, 200, await billingSummary(account));
     }
     if (method === "POST" && (url.pathname === "/api/app/billing/change" || url.pathname === "/api/app/billing/plan" || url.pathname === "/api/app/billing/unlimited")) {
-      if (!owner) throw new HttpError(403, url.pathname.endsWith("/unlimited") ? "Only the owner can change Unlimited calls" : "Only the owner can change the plan");
+      if (!owner) throw new HttpError(403, url.pathname.endsWith("/unlimited") ? `Only the owner can change ${ADDON_NAME}` : "Only the owner can change the plan");
       const body = await readApiJson(request, session, 2_000) as { plan?: unknown; unlimited?: unknown; on?: unknown; confirm?: unknown };
       const config = await dependencies.store.getConfig(account.tenantId);
       // /plan and /unlimited are the older one-field forms; /change names both. All three need the confirmed quote once paying.
@@ -3022,7 +3022,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    */
   async function quoteChange(account: OwnerAccount, plan: Plan, unlimitedAsked: boolean, prorationDate?: number): Promise<BillingQuote> {
     const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
-    if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? "Unlimited calls aren’t available on this plan yet." : `Unlimited calls aren’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
+    if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
     const unlimited = wantsUnlimited(plan, unlimitedAsked);
     const current = billedPlan(known, config);
     const base = { plan: plan.id, unlimited, monthlyCents: monthlyCents(plan, unlimited), renewsAt: subscription?.currentPeriodEnd ?? null };
@@ -3049,7 +3049,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function applyChange(account: OwnerAccount, plan: Plan, unlimitedAsked: boolean, confirm: ConfirmedQuote | null): Promise<void> {
     await dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
       const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
-      if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? "Unlimited calls aren’t available on this plan yet." : `Unlimited calls aren’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
+      if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
       const unlimited = wantsUnlimited(plan, unlimitedAsked);
       if (isOnPlan(config, plan, unlimited)) return;
       const live = liveSubscription(subscription);

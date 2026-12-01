@@ -234,9 +234,10 @@ describe("period-end overage respects Unlimited", () => {
     expect(await billedQuantity()).toBe("2");
   });
 
-  it("speaks fair use in the usage alert when Unlimited is on", () => {
+  it("counts to 3x the plan's calls in the usage alert when the add-on is on, in plain words (walk 12: no \"fair-use calls\")", () => {
     const text = usageAlertText({ includedCalls: 60, overageCentsPerCall: 75, unlimitedCalls: true }, { billableCalls: 140 }, 75);
-    expect(text.sms).toBe("Otto: You've used 140 of your 180 fair-use calls this month\nPast that, calls are $0.75 each.\n\nSee your plan: https://callotto.co/app/settings/plan");
+    expect(text.sms).toBe("Otto: You've used 140 of your 180 calls this month\nPast that, calls are $0.75 each.\n\nSee your plan: https://callotto.co/app/settings/plan");
+    expect(`${text.sms} ${text.emailText}`).not.toMatch(/fair.use|unlimited/i);
     expect(text.sms).toMatch(/^[A-Za-z0-9 !"#%&'()*+,\-./:;<=>?@$_\n]+$/);
   });
 });
@@ -423,12 +424,12 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
 describe("homepage pricing and terms", () => {
   const config = createDemoConfig();
 
-  it("shows Solo, Team and Fleet with an Unlimited toggle that is off, and the fair-use line right next to it", () => {
+  it("shows Solo, Team and Fleet with a Triple calls switch that is off, and the fair-use line right next to it", () => {
     const plans = planCatalog(demoEnvironment({}));
     const html = renderMarketing(config, [], { plans });
     expect(html).toMatch(/<input[^>]*id="unlimited-toggle"[^>]*>/);
     expect(html).not.toMatch(/<input[^>]*id="unlimited-toggle"[^>]*checked/);
-    expect(html).toMatch(/Unlimited calls<\/span><\/label><span class="fair">No extra-call charges up to 3× your plan’s calls\.<\/span>/);
+    expect(html).toMatch(/Triple calls<\/span><\/label><span class="fair">No extra-call charges up to 3× your plan’s calls\.<\/span>/);
     expect(html).not.toContain(">Pro<");
     for (const price of ["$49.99", "$149.99", "$349.99", "$99.99", "$224.99", "$474.99"]) expect(html).toContain(price);
     // Nothing is half off without the coupon.
@@ -460,9 +461,10 @@ describe("homepage pricing and terms", () => {
     expect(off).not.toContain("half off");
   });
 
-  it("puts the Unlimited add-on and its fair-use limit in the terms", () => {
+  it("puts the add-on (Triple calls) and its limit in the terms", () => {
     const terms = renderTerms(config, planCatalog(demoEnvironment({})));
-    expect(terms).toContain("Unlimited calls");
+    expect(terms).toContain("Triple calls");
+    expect(terms).not.toContain("Unlimited calls");
     expect(terms).toContain("3 times the plan’s included calls");
     expect(terms).toContain("75¢");
     expect(terms).not.toContain("Pro is");

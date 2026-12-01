@@ -68,5 +68,8 @@ export function perCall(cents: number): string {
 /** The lead guarantee, word for word (mirrors LEAD_GUARANTEE on the server). */
 export const LEAD_GUARANTEE = "If Call Otto doesn’t send you at least one real customer lead in your first 30 days, reply to your receipt (or tap Request refund) and we’ll refund your first month."
 
-/** Shown right next to every Unlimited toggle, word for word (src/domain/plans.ts FAIR_USE_LINE). */
+/** Shown right next to every add-on switch, word for word (src/domain/plans.ts FAIR_USE_LINE). */
 export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s calls."
+
+/** The add-on's name, word for word (src/domain/plans.ts ADDON_NAME): it triples the plan's calls, it isn't unlimited. */
+export const ADDON_NAME = "Triple calls"

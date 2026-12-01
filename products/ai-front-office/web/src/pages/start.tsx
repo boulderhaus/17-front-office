@@ -7,9 +7,9 @@ import { CallAlertsCard } from "@/components/app/call-alerts"
 import { ForwardingCard } from "@/components/app/forwarding-card"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { cents, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/components/app/plan-picker"
+import { cents, PlanChoice, PriceSummary, shortDay } from "@/components/app/plan-picker"
 import { api } from "@/lib/api"
-import { formatPhone, LEAD_GUARANTEE, money, perCall } from "@/lib/format"
+import { formatPhone, LEAD_GUARANTEE, money } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import { forwardingOn, provenTestLine, setupProven } from "@/lib/line-status"
 import { SETUP_STEPS } from "@/lib/dial-done"
@@ -164,7 +164,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
   const plans = dashboard.billing.plans
   // The plan picked at signup, or Solo: picking costs no extra tap.
   const [picked, setPicked] = useState<PlanId>(plans.some((plan) => plan.id === dashboard.billing.planId) ? dashboard.billing.planId : plans[0]?.id ?? "solo")
-  // Unlimited calls: off unless the owner picked it (pricing page or signup). Solo without it is the default.
+  // The add-on (Triple calls): off unless the owner picked it (pricing page or signup). Solo without it is the default.
   const [unlimited, setUnlimited] = useState(dashboard.billing.unlimited)
   if (confirming) {
     return <Card><CardContent className="flex items-center gap-3 text-[15px] font-medium"><Loader2 className="size-5 animate-spin" />Confirming your card…</CardContent></Card>
@@ -184,9 +184,8 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
         <CardContent className="grid gap-4 pt-2">
-          {plans.length > 0 && <PlanCards plans={plans} picked={picked} onPick={setPicked} today={{ unlimited }} />}
-          {plan && !withUnlimited && <p className="-mt-1 pl-1 text-[14px] text-muted-foreground">Extra calls {perCall(plan.overageCentsPerCall)} each.</p>}
-          {plan?.unlimited && <UnlimitedAddOn id="card-unlimited" plan={plan} checked={unlimited} onCheckedChange={setUnlimited} />}
+          {/* Walk 12: the plan was picked on the shop screen; it shows here as one line with Change, not picked twice. */}
+          {plans.length > 0 && <PlanChoice plans={plans} picked={picked} onPick={setPicked} unlimited={unlimited} onUnlimited={setUnlimited} />}
           <ul className="grid gap-1.5 text-[15px]">
             <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Keep your number</li>
             <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Cancel anytime in Settings</li>

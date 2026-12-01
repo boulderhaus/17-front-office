@@ -123,7 +123,8 @@ describe("Settings switches in plain words (walk 11-30)", () => {
     const sections = source("pages/settings-sections.tsx");
     for (const old of ["Get a yes to your service-call fee", "A text for every new lead", "Weekend appointments", 'label="Morning recap"']) expect(sections).not.toContain(old);
     expect(sections).toContain("label={FEE_SWITCH_LABEL}");
-    expect(sections).toContain('hint="Otto tells them your fee first. No yes, no booking."');
+    // Walk 12 (D23): the fee line says where Otto gets the fee (lib/call-steps feeHint, tested in walk12-x4).
+    expect(sections).toContain("hint={fee.hint}");
     expect(sections).toContain('label="Text me about each new call"');
     expect(sections).toContain('label="Morning summary text"');
     expect(sections).toContain('label="Book weekends too"');
