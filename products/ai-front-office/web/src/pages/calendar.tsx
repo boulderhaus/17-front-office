@@ -130,6 +130,8 @@ export function CalendarPage() {
     : view === "week" ? `${fmt(weekStart, { month: "short", day: "numeric" })} – ${fmt(addDays(weekStart, 6), fmt(weekStart, { month: "short" }) === fmt(addDays(weekStart, 6), { month: "short" }) ? { day: "numeric" } : { month: "short", day: "numeric" })}`
     : fmt(anchor, { month: "long", year: "numeric" })
   const close = () => { const search = new URLSearchParams(params); search.delete("call"); setParams(search, { replace: true }) }
+  // Beside an open visit's panel the week scrolls sideways; a swipe there scrolls it instead of changing weeks.
+  const sideways = view === "week" && Boolean(selected && room?.right)
   return (
     <div className="grid grid-cols-1 gap-6">
       <section ref={calendarBox} className="grid min-w-0 content-start gap-3">
@@ -164,7 +166,7 @@ export function CalendarPage() {
           onTouchEnd={(event) => {
             const start = touch.current; touch.current = null
             const point = event.changedTouches[0]
-            if (!start || !point) return
+            if (!start || !point || sideways) return
             const dx = point.clientX - start.x
             if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(point.clientY - start.y) * 1.5) step(dx < 0 ? 1 : -1)
           }}
@@ -172,7 +174,7 @@ export function CalendarPage() {
           {view === "month"
             ? <MonthGrid anchor={anchor} today={today} visits={visits} isOff={isOff} wide={wide} onDay={(day) => go({ view: "day", date: day })} selectedId={selected?.id ?? null} />
             : view === "week" && phone ? <WeekList days={Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} onDay={(day) => go({ view: "day", date: day })} />
-            : <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} nowMs={d.nowMs} detailed={view === "day" || wide} selectedId={selected?.id ?? null} sideways={view === "week" && Boolean(selected && room?.right)} onDay={(day) => go({ view: "day", date: day })} />}
+            : <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, index) => addDays(weekStart, index))} today={today} visits={visits} isOff={isOff} tz={d.tz} nowMs={d.nowMs} detailed={view === "day" || wide} selectedId={selected?.id ?? null} sideways={sideways} onDay={(day) => go({ view: "day", date: day })} />}
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">

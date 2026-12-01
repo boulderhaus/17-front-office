@@ -62,7 +62,10 @@ describe("Calendar: an open visit's panel leaves the controls and the visit in v
   it("keeps days readable beside the panel and moves the panel under the controls", () => {
     const calendar = web("pages/calendar.tsx");
     expect(calendar).toContain('minmax(${sideways && !single ? "7rem" : "0"}, 1fr)');
-    expect(calendar).toContain('sideways={view === "week" && Boolean(selected && room?.right)}');
+    expect(calendar).toContain('const sideways = view === "week" && Boolean(selected && room?.right)');
+    expect(calendar).toContain("sideways={sideways}");
+    // A swipe on the sideways week scrolls it; it doesn't change weeks (and close the panel).
+    expect(calendar).toContain("if (!start || !point || sideways) return");
     expect(calendar).toContain('style={room && selected && view !== "month" ? { marginRight: room.right } : undefined}');
     expect(calendar).toContain("style={room ? { top: room.top } : undefined}");
     expect(calendar).toContain("data-[side=right]:h-auto data-[side=right]:w-[400px] data-[side=right]:sm:max-w-[400px]");
