@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react"
+import { useLayoutEffect, useRef, type ReactNode } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 import { ChevronLeft, ChevronRight, Settings2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -8,7 +8,8 @@ import { derive } from "@/lib/derive"
 import { callerLabel, dateKey, timeOnly } from "@/lib/format"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { JUMP } from "@/lib/nav"
-import { layoutVisits, VISIT_MIN_SPAN } from "@/lib/calendar-layout"
+import { layoutVisits, openingMinutes, VISIT_MIN_SPAN } from "@/lib/calendar-layout"
+import { useFreshDashboard } from "@/lib/fresh"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -58,6 +59,7 @@ export function CalendarPage() {
   // A phone opens on one day (a week of columns is too cramped there); a computer opens on the week.
   const phone = useMediaQuery("(max-width: 767px)")
   const touch = useRef<{ x: number; y: number } | null>(null)
+  useFreshDashboard()
   if (!dashboard) return null
   const d = derive(dashboard)
   const today = dateKey(new Date(d.nowMs), d.tz)
@@ -139,7 +141,7 @@ export function CalendarPage() {
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">
           <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-emerald-500 text-[11px] font-bold text-white not-italic">✓</i>Booked</span>
-          <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-amber-400 text-[11px] font-bold text-amber-950 not-italic">?</i>Caller asked for this time. You call to confirm, then mark it Booked.</span>
+          <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-amber-400 text-[11px] font-bold text-amber-950 not-italic">?</i>Your caller asked for this time. You still need to call to confirm, then you can mark it booked.</span>
           {visits.some((visit) => visit.state === "done") && <span className="inline-flex items-center gap-2"><i aria-hidden className="grid size-4 place-items-center rounded-sm bg-stone-300 text-[11px] font-bold text-stone-700 not-italic">✓</i>Closed, no visit</span>}
         </div>
         {/* A jump into Settings: its "‹ Settings" goes to Settings, not back here. */}
@@ -166,13 +168,24 @@ const HOUR = 52
 /** Minutes a Day block needs for its third line, the problem: 68/60 x 52px - 3 = 56px for 8 + 15 + 16.25 + 16.25. */
 const THREE_LINES = 68
 
-/** Day and Week: a time grid like Google Calendar, today's column tinted, a line at the current time. */
+/**
+ * Day and Week: a time grid like Google Calendar, today's column tinted, a line at the current time. The whole day,
+ * midnight to midnight, scrolls inside its frame (walk 12: at night a 7 AM to 6 PM grid hid the line); it opens on
+ * the current time with an hour above it, or on another day's first visit.
+ */
 function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId, onDay }: { days: string[]; today: string; visits: Visit[]; isOff: (day: string) => boolean; tz: string; nowMs: number; detailed: boolean; selectedId: string | null; onDay: (day: string) => void }) {
   const shown = visits.filter((visit) => days.includes(visit.day))
-  const first = Math.min(7, ...shown.map((visit) => Math.floor(visit.minutes / 60)))
-  const last = Math.max(19, ...shown.map((visit) => Math.ceil(visit.minutes / 60) + 1))
+  const first = 0
+  const last = 24
   const hours = Array.from({ length: last - first }, (_, index) => first + index)
   const nowMinutes = minutesIn(new Date(nowMs).toISOString(), tz)
+  const scroller = useRef<HTMLDivElement>(null)
+  const opening = openingMinutes({ hasToday: days.includes(today), nowMinutes, visitMinutes: shown.map((visit) => visit.minutes) })
+  // On opening and on moving to other days, not on every reload (the owner may have scrolled).
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = (opening / 60) * HOUR
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days.join(","), today])
   const single = days.length === 1
   const cols = { gridTemplateColumns: `3rem repeat(${days.length}, minmax(0, 1fr))` }
   // A block shows 1.5 hours (1.2 in a phone's week), shorter when the next visit starts sooner; closer visits sit side by side.
@@ -202,21 +215,22 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
       </div>
       {single && isOff(days[0]!) && <p className="border-b bg-muted/60 px-4 py-3 text-[15px] text-muted-foreground"><strong className="font-semibold text-foreground">Day off.</strong> Otto books nothing {days[0] === today ? "today" : "this day"}.</p>}
       {single && !isOff(days[0]!) && !shown.length && <p className="border-b px-4 py-3 text-[15px] text-muted-foreground">Nothing booked or requested {days[0] === today ? "today" : "this day"}.</p>}
-      {/* pt-3: room for the first hour's label above its line. */}
+      {/* pt-3: room for the first hour's label above its line. The frame leaves the controls above it in view. */}
+      <div ref={scroller} data-testid="day-scroll" className="max-h-[max(22rem,calc(100dvh-18rem))] overflow-y-auto">
       <div className="relative grid pt-3" style={cols}>
         <div>{hours.map((hour) => <div key={hour} style={{ height: HOUR }} className="relative"><span className="tabular absolute -top-2.5 right-2 text-[12px] font-medium text-muted-foreground">{`${hour % 12 || 12}${hour < 12 ? "a" : "p"}`}</span></div>)}</div>
         {days.map((day) => (
           <div key={day} className={cn("relative border-l", day === today && "bg-brand-yellow/10", isOff(day) && "bg-muted/60")}>
             {hours.map((hour) => <div key={hour} style={{ height: HOUR }} className="border-t border-border/70" />)}
-            {day === today && nowMinutes >= first * 60 && nowMinutes <= last * 60 && (
-              <span aria-hidden className="absolute inset-x-0 z-10 h-0.5 bg-red-600" style={{ top: ((nowMinutes - first * 60) / 60) * HOUR }}><i className="absolute -top-1 -left-1 size-2.5 rounded-full bg-red-600" /></span>
+            {day === today && (
+              <span aria-hidden data-testid="now-line" className="absolute inset-x-0 z-30 h-0.5 bg-red-600" style={{ top: ((nowMinutes - first * 60) / 60) * HOUR }}><i className="absolute -top-1 -left-1 size-2.5 rounded-full bg-red-600" /></span>
             )}
             {/* auto-rows-max: each line keeps its height and a short block clips at its foot, instead of the lines squeezing into each other. */}
             {placed(day).filter(({ slot }) => detailed || slot.lanes === 1).map(({ visit, slot }) => (
               <CallLink key={visit.call.id} callId={visit.call.id} aria-current={selectedId === visit.call.id}
                 aria-label={`${callerLabel(visit.call)}, ${timeOnly(visit.call.fields.requestedStart!, tz)}, ${STATE_WORD[visit.state]}`}
                 className={cn("absolute z-20 grid auto-rows-max content-start overflow-hidden rounded-md border-l-[3px] px-1.5 py-1 text-left leading-tight", BLOCK[visit.state], selectedId === visit.call.id && "ring-2 ring-brand-ink")}
-                style={{ top: ((slot.start - first * 60) / 60) * HOUR + 1, height: ((slot.end - slot.start) / 60) * HOUR - 3, left: `calc(${(slot.lane / slot.lanes) * 100}% + 2px)`, width: `calc(${100 / slot.lanes}% - 4px)` }}>
+                style={{ top: ((slot.start - first * 60) / 60) * HOUR + 1, height: ((Math.min(slot.end, last * 60) - slot.start) / 60) * HOUR - 3, left: `calc(${(slot.lane / slot.lanes) * 100}% + 2px)`, width: `calc(${100 / slot.lanes}% - 4px)` }}>
                 <span className="tabular truncate text-[12px] font-semibold">{detailed && <span aria-hidden>{MARK[visit.state]} </span>}{detailed ? timeOnly(visit.call.fields.requestedStart!, tz) : shortTime(visit.minutes)}</span>
                 {detailed ? (
                   <>
@@ -233,7 +247,7 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
               return (
                 <button key={group[0]!.visit.call.id} type="button" onClick={() => onDay(day)} aria-label={`${group.length} visits from ${shortTime(start)}. Open ${fmt(day, { weekday: "long", month: "long", day: "numeric" })}`}
                   className={cn("absolute z-20 grid auto-rows-max content-start overflow-hidden rounded-md border-l-[3px] px-1.5 py-1 text-left leading-tight", BLOCK[state], group.some(({ visit }) => visit.call.id === selectedId) && "ring-2 ring-brand-ink")}
-                  style={{ top: ((start - first * 60) / 60) * HOUR + 1, height: ((end - start) / 60) * HOUR - 3, left: 2, width: "calc(100% - 4px)" }}>
+                  style={{ top: ((start - first * 60) / 60) * HOUR + 1, height: ((Math.min(end, last * 60) - start) / 60) * HOUR - 3, left: 2, width: "calc(100% - 4px)" }}>
                   <span className="tabular text-[12px] font-semibold">{shortTime(start)}</span>
                   <span className="truncate text-[11px]">{(group[0]!.visit.call.fields.callerName ?? "Caller").split(" ")[0]}</span>
                   <span className="text-[11px] font-semibold">+{group.length - 1}</span>
@@ -242,6 +256,7 @@ function TimeGrid({ days, today, visits, isOff, tz, nowMs, detailed, selectedId,
             })}
           </div>
         ))}
+      </div>
       </div>
     </div>
   )

@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { jobColumns } from "../web/src/lib/jobs.js";
+import { navEntries } from "../web/src/lib/nav.js";
 import { acConversation, callbackMessages, CALLER, liveShop, ownerAppNumbers, type LiveShop } from "./support/live-shop.js";
 
 /**
@@ -121,5 +124,47 @@ describe("the owner app's numbers after a shop call", () => {
     const address = page.path!.steps.find((step) => step.key === "address")!;
     expect(address.state).not.toBe("done");
     expect(address.note).toBe("Area checked, no address saved");
+  });
+
+  /**
+   * Walk 12: Calls said "You're all caught up" with a call in Waiting. Calls, the menu's count and Jobs count the same
+   * jobs, a call put off whose time has come is back in Needs reply, and an old caller's call is never left out of the
+   * list because 50 newer calls came in after it.
+   */
+  it("agrees on Calls, the menu and Jobs, with waiting and old calls", async () => {
+    shop = await liveShop();
+    const T = shop.tenantId;
+    const iso = (minutesAgo: number) => shop.clock.iso(-minutesAgo * 60);
+    const save = async (minutesAgo: number, index: number) => {
+      const id = randomUUID();
+      const phone = `+1555555${String(1000 + index).slice(-4)}`;
+      await shop.store.saveCall({ id, tenantId: T, providerCallId: `counts-${id}`, fromNumber: phone, fromNumberVerified: false, startedAt: iso(minutesAgo), endedAt: iso(minutesAgo - 1), durationSeconds: 60,
+        fields: { callerName: `Caller ${index}`, companyName: null, callbackNumber: phone, address: null, serviceCategory: null, serviceCategoryConfidence: 0, problemDescription: "Sample problem", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 },
+        emergency: null, outcome: "pending_confirmation", transcript: "Otto: Hello.", recordingUrl: null, consentState: "disclosed", billingDisposition: "billable", qualityFlags: [], createdAt: iso(minutesAgo), updatedAt: iso(minutesAgo) });
+      return id;
+    };
+    const task = async (callId: string, status: "open" | "snoozed", dueMinutes: number) => shop.store.saveCallbackTask({ id: randomUUID(), tenantId: T, callId, ownerRef: "owner-primary", reason: "Call back", priority: "normal", status,
+      dueAt: shop.clock.iso(dueMinutes * 60), completedAt: null, completionSource: null, ownerOutcome: status === "snoozed" ? "callback_later" : null, bookedFor: null, createdAt: iso(5000), updatedAt: iso(4000) });
+    // The oldest two calls wait on the owner; 55 newer calls came in after them.
+    const oldOpen = await save(6000, 1);
+    const oldWaiting = await save(5900, 2);
+    for (let index = 3; index < 58; index += 1) await save(5000 - index * 10, index);
+    await task(oldOpen, "open", -30);
+    await task(oldWaiting, "snoozed", 60);
+    // One put off until 30 minutes ago: its time has come.
+    const due = await save(100, 90);
+    await task(due, "snoozed", -30);
+
+    const dashboard = await shop.dashboard();
+    const numbers = await ownerAppNumbers(dashboard);
+    expect(numbers).toMatchObject({ toCallBack: 2, jobsNeedingReply: 2, waiting: 1, jobsWaiting: 1, allCaughtUp: false });
+    const specifier: string = "../web/src/lib/derive.ts";
+    const { derive } = await import(specifier) as { derive: (data: unknown) => { nowMs: number; actionable: Array<{ callId: string; priority: string; dueAt: string; completedAt: string | null; updatedAt: string }>; snoozed: Array<{ callId: string; priority: string; dueAt: string; completedAt: string | null; updatedAt: string }>; handled: Array<{ callId: string; priority: string; dueAt: string; completedAt: string | null; updatedAt: string }>; callsById: Map<string, { id: string; startedAt: string; outcome: string; fields: { requestedStart: string | null } }> } };
+    const d = derive(dashboard);
+    const columns = jobColumns({ callsById: d.callsById, actionable: d.actionable, snoozed: d.snoozed, handled: d.handled, nowMs: d.nowMs, date: (value) => value });
+    const badge = navEntries({ base: "/app", preview: false, member: false, attention: d.actionable.length })[0]!.badge;
+    expect([d.actionable.length, badge, columns[0]!.cards.length]).toEqual([2, 2, 2]);
+    expect(columns[1]!.cards.map((card) => card.call.id)).toEqual([oldWaiting]);
+    expect(d.actionable.map((item) => item.callId).sort()).toEqual([oldOpen, due].sort());
   });
 });

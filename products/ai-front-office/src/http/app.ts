@@ -1565,8 +1565,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       dependencies.store.getIntegrationSecret(account.tenantId, "forwarding", "help_team_at"),
       dependencies.store.getIntegrationSecret(account.tenantId, "forwarding", "help_requested_at"),
     ]);
+    // Every caller still waiting on the owner (Needs reply or Waiting) has their call in the list, however many newer
+    // calls came in, so Calls, the menu's count and Jobs count the same jobs (walk 12). Older ones go at the end.
+    const listed = new Set(calls.map((call) => call.id));
+    const waitingOn = tasks.filter((task) => (task.status === "open" || task.status === "snoozed") && !listed.has(task.callId)).slice(0, 50);
+    const older = (await Promise.all(waitingOn.map((task) => dependencies.store.getCall(task.callId))))
+      .filter((call): call is CallRecord => call !== null && call.tenantId === account.tenantId)
+      .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
     const model = apiDashboard({
-      account, config, calls, tasks, usage, googleConnected, subscription, csrf, lineNumber, ownerMobile,
+      account, config, calls: [...calls, ...older], tasks, usage, googleConnected, subscription, csrf, lineNumber, ownerMobile,
       smsConsent: Boolean(smsConsent), textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED, helpTeam: Boolean(helpTeamAt && helpAskedAt && helpTeamAt >= helpAskedAt),
       // "Didn't ring? Book a time": the same signed booking page our team's email links to.
       helpBookUrl: dependencies.env.SESSION_SIGNING_KEY ? `/book-setup?t=${encodeURIComponent(founderBookingToken(dependencies.env.SESSION_SIGNING_KEY, account.tenantId, dependencies.clock.now()))}` : null,

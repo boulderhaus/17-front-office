@@ -3,7 +3,7 @@ import { CalendarClock, ChevronDown, MapPin, MessageSquare, Phone, ShieldAlert, 
 import { toast } from "sonner"
 import { useMode } from "@/lib/mode"
 import { ToneBadge } from "./bits"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Tone } from "@/lib/derive"
 import { callerLabel, formatPhone, mapsUrl, visitWords } from "@/lib/format"
 import { smsDraft, smsHref } from "@/lib/sms-draft"
@@ -88,19 +88,22 @@ export interface Action {
   key: string; label: string; icon: ReactNode; href?: string; external?: boolean; onClick?: () => void; primary?: boolean; disabled?: boolean
   /**
    * Reach out (Call, Text) and look up (Map) share the top row, each in its own color; status (Done, Later, Change time, Reopen)
-   * sits below a divider, "After the call".
+   * sits below a divider, with one line on what they do (StatusBar).
    */
   group: "reach" | "look" | "status"
   /** A save is in flight for this call (with `disabled`). */
   busy?: boolean
-  /** A tile that opens a short menu (Later: 1 hour, 4 hours, tomorrow). */
-  menu?: Array<{ label: string; onSelect: () => void }>
+  /** A tile that opens a short menu (Later: 1 hour, 4 hours, tomorrow), each choice with the time it means (`detail`). */
+  menu?: Array<{ label: string; onSelect: () => void; detail?: string }>
+  /** One line at the top of the menu: what every choice does (Later: it moves to Waiting and comes back). */
+  menuNote?: string
 }
 
 /**
  * Every call action, by kind. Top row, equal widths: reach out (one filled Call Linda, a navy-outline Text) and look
- * up (Map, the same outline). `reachNote` (what Call does) sits right under that row. Status below a divider, "After the
- * call": a gray-outline Done (or Reopen) and a quiet Later. Call back, Text and Map never show for likely spam.
+ * up (Map, the same outline). `reachNote` (what Call does) sits right under that row. Status below a divider
+ * (StatusBar): a gray-outline Done (or Reopen) and a quiet Later. Call back, Text and Map never show for likely spam.
+ * The call's own page passes no status here and shows StatusBar after the call's details instead (walk 12).
  */
 export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extra?: Action[]; reachNote?: ReactNode }) {
   const { preview, dashboard } = useMode()
@@ -123,15 +126,7 @@ export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extr
   actions.push(...extra)
   if (!actions.length) return null
   const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"
-  // Status buttons: the tap size (48px) on a phone or tablet, 40px with a mouse on a wide screen.
-  const tile = (action: Action) => action.group === "status" ? cn(
-    "inline-flex items-center justify-center transition-colors [&_svg]:size-4",
-    action.menu
-      ? "h-12 gap-1.5 rounded-lg px-3 text-[15px] font-semibold text-muted-foreground hover:bg-muted hover:text-foreground lg:pointer-fine:h-11"
-      : "h-12 gap-2 rounded-lg border border-muted-foreground bg-card px-4 text-[15px] font-semibold hover:bg-muted lg:pointer-fine:h-11",
-    focus,
-    action.disabled && "pointer-events-none opacity-50",
-  ) : cn(
+  const tile = (action: Action) => cn(
     "flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[14px] font-semibold transition-colors [&_svg]:size-5",
     // Walk 11-26 re-walk: one row of equal widths, one filled action and the rest in one outline style.
     action.primary
@@ -140,14 +135,7 @@ export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extr
     focus,
     action.disabled && "pointer-events-none opacity-50",
   )
-  const render = (action: Action) => action.menu ? (
-    <DropdownMenu key={action.key}>
-      <DropdownMenuTrigger asChild><button type="button" className={tile(action)} disabled={action.disabled} aria-busy={action.busy || undefined}>{action.icon}{action.label}{action.group === "status" && <ChevronDown />}</button></DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44">
-        {action.menu.map((item) => <DropdownMenuItem key={item.label} className="min-h-11 text-[15px]" onSelect={item.onSelect}>{item.label}</DropdownMenuItem>)}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  ) : action.href
+  const render = (action: Action) => action.href
     ? <a key={action.key} href={action.href} className={tile(action)} {...(action.external ? { target: "_blank", rel: "noreferrer" } : {})}>{action.icon}<span className="truncate">{action.label}</span></a>
     : <button key={action.key} type="button" className={tile(action)} disabled={action.disabled} aria-busy={action.busy || undefined} onClick={action.onClick}>{action.icon}<span className="truncate">{action.label}</span></button>
   const top = actions.filter((action) => action.group !== "status").sort((left, right) => Number(Boolean(right.primary)) - Number(Boolean(left.primary)))
@@ -156,13 +144,53 @@ export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extr
     <div className="ph-no-capture grid gap-3">
       {top.length > 0 && <div className="grid auto-cols-fr grid-flow-col gap-2">{top.map(render)}</div>}
       {reachNote}
-      {status.length > 0 && (
-        <div className={cn("grid gap-2", top.length > 0 && "border-t pt-3")}>
-          <p className="text-xs font-medium text-muted-foreground">After the call</p>
-          <div className="flex gap-2">{status.map(render)}</div>
-        </div>
-      )}
+      {status.length > 0 && <StatusBar actions={status} className={cn(top.length > 0 && "border-t pt-3")} />}
     </div>
+  )
+}
+
+/**
+ * What the owner does with the call once it's dealt with: Done (or Change time, Reopen) and Later. One line says what
+ * they do (walk 12: "After the call" over them read like a heading for something else). Later's menu says the rest.
+ */
+export function StatusBar({ actions, className }: { actions: Action[]; className?: string }) {
+  if (!actions.length) return null
+  const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"
+  // Status buttons: the tap size (48px) on a phone or tablet, 40px with a mouse on a wide screen.
+  const tile = (action: Action) => cn(
+    "inline-flex items-center justify-center transition-colors [&_svg]:size-4",
+    action.menu
+      ? "h-12 gap-1.5 rounded-lg px-3 text-[15px] font-semibold text-muted-foreground hover:bg-muted hover:text-foreground lg:pointer-fine:h-11"
+      : "h-12 gap-2 rounded-lg border border-muted-foreground bg-card px-4 text-[15px] font-semibold hover:bg-muted lg:pointer-fine:h-11",
+    focus,
+    action.disabled && "pointer-events-none opacity-50",
+  )
+  const open = actions.some((action) => action.key === "done")
+  return (
+    <div className={cn("ph-no-capture grid gap-2", className)}>
+      <div className="flex gap-2">{actions.map((action) => action.menu ? (
+        <DropdownMenu key={action.key}>
+          <DropdownMenuTrigger asChild><button type="button" className={tile(action)} disabled={action.disabled} aria-busy={action.busy || undefined}>{action.icon}{action.label}<ChevronDown /></button></DropdownMenuTrigger>
+          <LaterMenu items={action.menu} note={action.menuNote} />
+        </DropdownMenu>
+      ) : <button key={action.key} type="button" className={tile(action)} disabled={action.disabled} aria-busy={action.busy || undefined} onClick={action.onClick}>{action.icon}<span className="truncate">{action.label}</span></button>)}</div>
+      {open && <p className="text-sm text-muted-foreground text-pretty">Done takes it off your list. Later brings it back at a time you pick.</p>}
+    </div>
+  )
+}
+
+/** Later's menu: what it does, once at the top, then each choice with the time it means. */
+export function LaterMenu({ items, note }: { items: NonNullable<Action["menu"]>; note?: string }) {
+  return (
+    <DropdownMenuContent align="end" className="w-72 max-w-[calc(100vw-2rem)]">
+      {note && <DropdownMenuLabel className="px-2 pt-2 pb-1.5 text-[13px] leading-snug font-normal text-muted-foreground text-pretty">{note}</DropdownMenuLabel>}
+      {items.map((item) => (
+        <DropdownMenuItem key={item.label} className="min-h-11 justify-between gap-3 text-[15px]" onSelect={item.onSelect}>
+          <span>{item.label}</span>
+          {item.detail && <span className="tabular text-sm text-muted-foreground">{item.detail}</span>}
+        </DropdownMenuItem>
+      ))}
+    </DropdownMenuContent>
   )
 }
 

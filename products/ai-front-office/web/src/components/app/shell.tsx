@@ -12,6 +12,7 @@ import { SETTINGS_PAGES, settingsPageHref } from "./settings-pages"
 import { coverageStatus, derive } from "@/lib/derive"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { backGoes, JUMP, navActive, navEntries, swipeCloses, type NavEntry, type NavId } from "@/lib/nav"
+import { releaseStuckPage } from "@/lib/overlay"
 import { opensAtTop } from "@/lib/scroll"
 import { revealDelta } from "@/lib/selection"
 import { cn } from "@/lib/utils"
@@ -280,7 +281,22 @@ function TopBar({ back }: { back?: BackLink }) {
   const swipe = useRef<{ x: number; y: number } | null>(null)
   const drawer = useRef<HTMLDivElement>(null)
   const navigated = useRef(false)
-  useEffect(() => setMenu(false), [location.pathname, location.search])
+  // Any move in history closes the drawer, a Back to the same address included (walk 12).
+  useEffect(() => setMenu(false), [location.key])
+  // A page Safari brings back from memory (Back, Forward, a swipe) comes back with the drawer shut and nothing left
+  // blocking taps, once any closing drawer or dialog has finished closing.
+  useEffect(() => {
+    let timer: number | undefined
+    const settle = () => { setMenu(false); window.clearTimeout(timer); timer = window.setTimeout(() => releaseStuckPage(document), 450) }
+    const onShow = (event: PageTransitionEvent) => { if (event.persisted) settle() }
+    window.addEventListener("pageshow", onShow)
+    window.addEventListener("popstate", settle)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener("pageshow", onShow)
+      window.removeEventListener("popstate", settle)
+    }
+  }, [])
   // Growing the window into the computer layout puts the menu on the left for good.
   useEffect(() => { if (wide) setMenu(false) }, [wide])
   const attention = dashboard ? derive(dashboard).actionable.length : 0
@@ -291,7 +307,8 @@ function TopBar({ back }: { back?: BackLink }) {
     <header className="pt-safe sticky top-0 z-20 border-b bg-background pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] lg:hidden">
       <div className="flex h-14 items-center gap-1 px-2">
         <Sheet open={menu} onOpenChange={setMenu}>
-          <SheetTrigger asChild>
+          {/* The button always opens the drawer (never a toggle that could start from a stale "open"): one tap, every time. */}
+          <SheetTrigger asChild onClick={(event) => { event.preventDefault(); releaseStuckPage(document); setMenu(true) }}>
             <Button variant="ghost" size="icon" className={cn("relative size-11 shrink-0", FOCUS_BUTTON)} aria-label={attention ? `Open menu, ${attention} to call back` : "Open menu"}>
               <Menu className="size-6" strokeWidth={1.75} />
               {attention > 0 && <span aria-hidden className="absolute top-2 right-2 size-2.5 rounded-full bg-red-600 ring-2 ring-background" />}
@@ -302,8 +319,9 @@ function TopBar({ back }: { back?: BackLink }) {
             side="left"
             showCloseButton={false}
             aria-describedby={undefined}
-            overlayClassName="bg-black/40 supports-backdrop-filter:backdrop-blur-none motion-reduce:animate-none!"
-            className="gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] text-sidebar-foreground data-[side=left]:w-[min(calc(18rem+env(safe-area-inset-left)),85vw)] data-[side=left]:border-sidebar-border motion-reduce:animate-none! motion-reduce:transition-none"
+            // A closing drawer (or one Safari brought back mid-close) never catches the next tap.
+            overlayClassName="bg-black/40 supports-backdrop-filter:backdrop-blur-none motion-reduce:animate-none! data-closed:pointer-events-none"
+            className="gap-0 data-closed:pointer-events-none bg-sidebar p-0 pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] text-sidebar-foreground data-[side=left]:w-[min(calc(18rem+env(safe-area-inset-left)),85vw)] data-[side=left]:border-sidebar-border motion-reduce:animate-none! motion-reduce:transition-none"
             onOpenAutoFocus={(event) => {
               // Start on the page you're on, without scrolling the menu back to its top.
               event.preventDefault()
