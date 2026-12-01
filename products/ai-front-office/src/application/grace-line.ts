@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { isPaidStatus } from "../domain/billing.js";
-import { formatEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
 import { TelnyxProvisioner } from "../adapters/telnyx-provisioning.js";
 import { TelnyxVoiceRoutingClient } from "../adapters/telnyx.js";
 import type { Environment } from "../config/environment.js";
@@ -103,6 +103,8 @@ export async function queueOwnerMessage(context: GraceContext, input: {
   sms: string;
   emailSubject: string;
   emailText?: string;
+  /** The email's own HTML part (the voicemail email), else the email text in the Call Otto layout. */
+  emailHtml?: string;
   idempotencyBase: string;
   priority?: OutboxNotification["priority"];
   sendAfter?: Date;
@@ -135,7 +137,11 @@ export async function queueOwnerMessage(context: GraceContext, input: {
   const account = await store.getOwnerAccountByTenant(input.tenantId);
   if (account && env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) {
     const key = `${input.idempotencyBase}:email`;
-    const queued = await store.enqueueNotification(base("email", `email:${account.email}`, formatEmailBody(input.emailSubject, input.emailText ?? input.sms), key));
+    const text = input.emailText ?? input.sms;
+    const body = input.emailHtml
+      ? formatEmailBody(input.emailSubject, text, [], { html: input.emailHtml })
+      : formatBrandedEmailBody("owner_notice", input.emailSubject, text, { baseUrl: env.PUBLIC_BASE_URL, shop: config.businessName });
+    const queued = await store.enqueueNotification(base("email", `email:${account.email}`, body, key));
     return { channel: "email", queued: queued ? 1 : 0, idempotencyKeys: [key] };
   }
   context.log({ level: "error", event: "owner_message_undeliverable", tenantId: input.tenantId, idempotencyBase: input.idempotencyBase });
@@ -318,10 +324,13 @@ export class GraceLineService {
       const config = await store.getConfig(tenantId);
       const off = await offInstruction(store, tenantId);
       const daysLeft = Math.max(1, Math.ceil((GRACE_DAYS * DAY_MS - elapsed) / DAY_MS));
+      const sms = `Otto: in ${daysLeft} days your Call Otto number for ${config.businessName} stops working and forwarded calls will hit a dead line. Update billing in your dashboard to keep it, or ${lowerFirst(off)}`;
       const result = await queueOwnerMessage(this.context, {
         tenantId,
-        sms: `Otto: in ${daysLeft} days your Call Otto number for ${config.businessName} stops working and forwarded calls will hit a dead line. Update billing in your dashboard to keep it, or ${lowerFirst(off)}`,
+        sms,
         emailSubject: `Your Call Otto number stops working in ${daysLeft} days`,
+        // The email's button opens Settings, where billing is.
+        emailText: `${sms}\n\nUpdate billing: ${this.context.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app/settings`,
         idempotencyBase: `grace-reminder:${tenantId}:${startedAt}`,
       });
       if (result.queued > 0) {

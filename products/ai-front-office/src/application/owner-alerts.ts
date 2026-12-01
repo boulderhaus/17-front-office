@@ -1,35 +1,41 @@
 import { randomUUID } from "node:crypto";
 import type { OutboxNotification } from "../domain/models.js";
-import { formatEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
+import { ownerCallAlertLines, ownerCallEmailContent, ownerCallEmailSubject, type OwnerEmailCall } from "../domain/owner-email.js";
 import { callerFirstName, lineLiveSms, OWNER_SMS_PREFIX } from "../domain/owner-sms.js";
 import type { CallRecord } from "../domain/models.js";
 import { pushBody, type PushMessage } from "../adapters/web-push.js";
 
 /**
- * The owner's new-call email: the same words as the owner text, so an owner without texts (texting not approved
- * yet, or never opted in) still hears about every lead. Subject is the text's first line:
- * "Otto: URGENT - no AC at Maria's" or "Otto: New call - Maria".
+ * The owner's new-call email as it read before it had HTML: the same words as the owner text, so an owner without
+ * texts (texting not approved yet, or never opted in) still hears about every lead. Subject is the text's first line:
+ * "Otto: URGENT - no AC at Maria's" or "Otto: New call - Maria". The email sent now says more (ownerCallEmailContent);
+ * this is what it carries as its "alert" words, which the end of the call compares against (emailAlertWords).
  */
 export function ownerCallEmail(smsBody: string, settingsUrl: string, extraAnswers: ReadonlyArray<{ question: string; answer: string }> = []): string {
-  const lines = smsBody.replace(new RegExp(`^${OWNER_SMS_PREFIX}`), "").split("\n");
   // The caller's answers to the shop's own questions ("Ask every caller") sit with the other details, before the
   // blank line and the link. Email only: the text stays short.
-  const blank = lines.indexOf("");
-  const answers = extraAnswers.map((item) => `${oneLine(item.question)}${/[?.!:]$/.test(oneLine(item.question)) ? "" : ":"} ${oneLine(item.answer)}`);
-  const body = blank === -1 ? [...lines, ...answers] : [...lines.slice(0, blank), ...answers, ...lines.slice(blank)];
-  return formatEmailBody(`${OWNER_SMS_PREFIX}${lines[0] ?? "New call"}`, `${body.join("\n")}\n\nChange your call alerts in Settings: ${settingsUrl}`);
+  return formatEmailBody(ownerCallEmailSubject(smsBody), `${ownerCallAlertLines(smsBody, extraAnswers).join("\n")}\n\nChange your call alerts in Settings: ${settingsUrl}`);
 }
 
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-/** One owner email for a call, unique per call and kind (keyBase), so a retry never sends it twice. */
-export function ownerCallEmailNotification(input: { tenantId: string; callId: string; email: string; smsBody: string; settingsUrl: string; high: boolean; keyBase: string; now: string; extraAnswers?: ReadonlyArray<{ question: string; answer: string }> | undefined }): OutboxNotification {
+/**
+ * One owner email for a call, unique per call and kind (keyBase), so a retry never sends it twice. The email is built
+ * from the call itself (who, their number, the problem, the place, the time, the shop's own questions, when it came
+ * in), with the owner text's first line as its subject.
+ */
+export function ownerCallEmailNotification(input: {
+  tenantId: string; callId: string; email: string; smsBody: string; settingsUrl: string; high: boolean; keyBase: string; now: string;
+  call: OwnerEmailCall;
+  shop: string; timeZone: string; baseUrl: string; link: string; update: boolean; when: string | null;
+}): OutboxNotification {
+  const content = ownerCallEmailContent({
+    baseUrl: input.baseUrl, shop: input.shop, timeZone: input.timeZone, call: input.call, smsBody: input.smsBody,
+    update: input.update, link: input.link, when: input.when, settingsUrl: input.settingsUrl,
+  });
   return {
     id: randomUUID(), tenantId: input.tenantId, callId: input.callId, channel: "email",
     destinationRef: `email:${input.email}`,
-    body: ownerCallEmail(input.smsBody, input.settingsUrl, input.extraAnswers ?? []),
+    body: formatEmailBody(content.subject, content.text, [], { html: content.html, alert: ownerCallEmail(input.smsBody, input.settingsUrl, input.call.fields.extraAnswers ?? []) }),
     priority: input.high ? "high" : "normal", state: "pending", attempts: 0, nextAttemptAt: input.now,
     idempotencyKey: `${input.keyBase}:email`,
     providerReceipt: null, lastError: null, createdAt: input.now, sentAt: null,
@@ -110,7 +116,7 @@ export function lineLiveNotifications(input: { tenantId: string; businessName: s
   if (input.pushOn) out.push(ownerPushNotification({ tenantId: input.tenantId, callId: null, keyBase, now: input.now, message: { title: "Your line is live", body: `${number} now answers for ${input.businessName}.`, url: "/app", tag: "line-live" } }));
   if (input.email) {
     out.push({ ...common, id: randomUUID(), channel: "email", destinationRef: `email:${input.email}`, idempotencyKey: `${keyBase}:email`,
-      body: formatEmailBody("Your Call Otto line is live", `Your Call Otto number ${number} now answers for ${input.businessName}.\n\nIf you haven't yet, send your missed calls to it: ${base}/app/start?step=forward\n\nSee your calls: ${base}/app`) });
+      body: formatBrandedEmailBody("line_live", "Your Call Otto line is live", `Your Call Otto number ${number} now answers for ${input.businessName}.\n\nIf you haven't yet, send your missed calls to it: ${base}/app/start?step=forward\n\nSee your calls: ${base}/app`, { baseUrl: base, shop: input.businessName }) });
   }
   for (const destinationRef of input.smsRefs) {
     out.push({ ...common, id: randomUUID(), channel: "sms", destinationRef, idempotencyKey: `${keyBase}:sms:${destinationRef}`,

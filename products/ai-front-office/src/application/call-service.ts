@@ -14,6 +14,7 @@ import type {
 import { evaluateServiceArea, isInServiceArea, slotWithinBookableHours } from "../domain/config.js";
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { triageEmergency } from "../domain/triage.js";
+import { BLIND_CLOSURE_FLAG, callerSpeech } from "../domain/call-transcript.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
 import { buildCallPlan, nextStepFromFacts, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
@@ -26,15 +27,13 @@ import { ownerCallLink } from "./call-links.js";
 import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { listPushSubscriptions } from "../adapters/web-push.js";
+import { emailAlertWords } from "../adapters/resend.js";
 
 /** Sticky quality flag: a spam mark was refused or undone, so this call always counts and reaches the owner. */
 const SPAM_REFUSED = "spam_refused";
 
-/**
- * The last resort: the call was closed with nothing from the provider (no transcript), and the owner and caller
- * were told so. Anything that arrives later only repairs the record; nobody is alerted or texted twice.
- */
-export const BLIND_CLOSURE_FLAG = "call_ended_without_final_provider_payload";
+// The blind-closure flag and the caller's words live in the domain (the owner's email reads them too).
+export { BLIND_CLOSURE_FLAG, callerSpeech };
 /** The end-of-call callback never arrived, so the record was built from the provider's own conversation history. */
 export const PROVIDER_HISTORY_FLAG = "finalized_from_provider_history";
 /**
@@ -75,8 +74,11 @@ export class ToolWriteInProgressError extends Error {
  */
 const LIVE_ALERT_PREFIX = "human-handoff";
 
-/** One owner copy of a call text (a text, a push or an email): its words, and whether it follows an earlier alert. */
-type OwnerCopy = { body: string; update: boolean } | null;
+/**
+ * One owner copy of a call text (a text, a push or an email): its words, whether it follows an earlier alert, and the
+ * call-back link in it (the email's See the call button).
+ */
+type OwnerCopy = { body: string; update: boolean; link: string } | null;
 
 /** The most pressing alert already sent for a call; "routine" when none was. Keys from before kinds count as "owner". */
 function liveAlertKind(alerts: ReadonlyArray<Pick<OutboxNotification, "idempotencyKey">>): OwnerAlertKind {
@@ -818,13 +820,14 @@ export class CallService {
     // The text copies go last, so when every one is queued the alert is complete.
     const complete = config.ownerNotificationRefs.length > 0 && config.ownerNotificationRefs.every((ref) => queued.has(`${keyBase}:sms:${ref}`));
     if (OWNER_ALERT_RANK[kind] >= OWNER_ALERT_RANK[liveAlertKind(alerts)] && !complete) {
+      const link = await this.ownerCallLink(call);
       const handoffBody = ownerCallSms({
         call,
         callerQuote: input.callerQuote ?? null,
         wants: this.wantsLine(call.fields.requestedStart, config.timezone),
-        link: await this.ownerCallLink(call),
+        link,
       });
-      await this.enqueueOwnerCopies(call, async () => ({ body: handoffBody, update: false }), true, keyBase, true);
+      await this.enqueueOwnerCopies(call, config, call.fields.requestedStart, async () => ({ body: handoffBody, update: false, link }), true, keyBase, true);
       for (const destinationRef of config.ownerNotificationRefs) {
         await this.store.enqueueNotification({
           id: randomUUID(),
@@ -1246,20 +1249,27 @@ export class CallService {
     const alerts = await this.liveAlerts(call.id);
     const toldKind = liveAlertKind(alerts);
     const escalated = OWNER_ALERT_RANK[ownerAlertKind(call)] > OWNER_ALERT_RANK[toldKind];
-    const news = alerts.length > 0 && !escalated ? ownerCallNews({ call, booked, wants, told: alerts.map((alert) => alert.body).join("\n") }) : null;
+    // An email's words are the ones it has always carried (see emailAlertWords), not its HTML or its longer text.
+    const told = alerts.map((alert) => alert.channel === "email" ? emailAlertWords(alert.body) : alert.body).join("\n");
+    const news = alerts.length > 0 && !escalated ? ownerCallNews({ call, booked, wants, told }) : null;
     let link: Promise<string> | null = null;
-    const told = (keySuffix: string) => alerts.some((alert) => alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}:${toldKind}${keySuffix}`
+    const toldOn = (keySuffix: string) => alerts.some((alert) => alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}:${toldKind}${keySuffix}`
       // An alert queued before its key named its kind (before 11-30) reads as the ask for the owner (see liveAlertKind).
       || (toldKind === "owner" && alert.idempotencyKey === `${LIVE_ALERT_PREFIX}:${call.id}${keySuffix}`));
     const copyFor = async (keySuffix: string): Promise<OwnerCopy> => {
-      if (escalated || !told(keySuffix)) return { body: ownerCallSms({ call, booked, wants, link: await (link ??= this.ownerCallLink(call)) }), update: false };
-      return news ? { body: ownerCallUpdateSms({ call, news, toldKind, link: await (link ??= this.ownerCallLink(call)) }), update: true } : null;
+      if (escalated || !toldOn(keySuffix)) {
+        const url = await (link ??= this.ownerCallLink(call));
+        return { body: ownerCallSms({ call, booked, wants, link: url }), update: false, link: url };
+      }
+      if (!news) return null;
+      const url = await (link ??= this.ownerCallLink(call));
+      return { body: ownerCallUpdateSms({ call, news, toldKind, link: url }), update: true, link: url };
     };
     // An emergency's follow-up (where it is, say) is as pressing as its alert.
     const high = call.emergency?.emergency === true;
     // Phones with call alerts on hear about every lead; email and texts follow the instant-alerts switch for routine ones.
     const routineAllowed = safetyAlert || config.ownerRealtimeSmsEnabled;
-    await this.enqueueOwnerCopies(call, copyFor, high, `${keyPrefix}:${call.id}`, routineAllowed);
+    await this.enqueueOwnerCopies(call, config, when, copyFor, high, `${keyPrefix}:${call.id}`, routineAllowed);
     if (!routineAllowed) return;
     for (const destinationRef of config.ownerNotificationRefs) {
       const copy = await copyFor(`:sms:${destinationRef}`);
@@ -1290,7 +1300,7 @@ export class CallService {
    * The owner text's words, by email too: texts can't reach an owner before carrier approval (or one who never
    * opted in), so email is how every lead still reaches them. Only for owner-app shops with email configured.
    */
-  private async enqueueOwnerCopies(call: CallRecord, copyFor: (keySuffix: string) => Promise<OwnerCopy>, high: boolean, keyBase: string, emailAllowed: boolean): Promise<void> {
+  private async enqueueOwnerCopies(call: CallRecord, config: BusinessConfig, when: string | null, copyFor: (keySuffix: string) => Promise<OwnerCopy>, high: boolean, keyBase: string, emailAllowed: boolean): Promise<void> {
     const now = this.clock.now().toISOString();
     // Urgent or life-safety: ring the owner's mobile too, once per call (the handoff alert and the summary share it).
     if (this.#urgentCallAvailable && call.emergency?.emergency === true
@@ -1311,10 +1321,11 @@ export class CallService {
     const account = await this.store.getOwnerAccountByTenant(call.tenantId);
     const email = account?.email ? await copyFor(":email") : null;
     if (!account?.email || !email) return;
+    const baseUrl = this.publicBaseUrl.replace(/\/$/, "");
     await this.store.enqueueNotification(ownerCallEmailNotification({
       tenantId: call.tenantId, callId: call.id, email: account.email, smsBody: email.body,
-      settingsUrl: `${this.publicBaseUrl.replace(/\/$/, "")}/app/settings`, high, keyBase, now,
-      extraAnswers: call.fields.extraAnswers,
+      settingsUrl: `${baseUrl}/app/settings`, high, keyBase, now,
+      call, shop: config.businessName, timeZone: config.timezone, baseUrl, link: email.link, update: email.update, when,
     }));
   }
 
@@ -1553,18 +1564,6 @@ function formatSpokenSlots(slots: AvailabilitySlot[], timeZone: string, now: Dat
   return [...groups.values()]
     .map((group) => `${group.label}: ${new Intl.ListFormat("en-US", { style: "long", type: "disjunction" }).format(group.times)} ${group.zone}`)
     .join("; ");
-}
-
-/** Caller lines from a readable transcript ("Caller: …" / "Otto: …", or "AI assistant: …" before the rename), including wrapped continuation lines. */
-export function callerSpeech(transcript: string | null): string {
-  let speaker: "caller" | "assistant" | null = null;
-  const lines: string[] = [];
-  for (const line of (transcript ?? "").split("\n")) {
-    if (line.startsWith("Caller:")) { speaker = "caller"; lines.push(line.slice("Caller:".length).trim()); continue; }
-    if (line.startsWith("Otto:") || line.startsWith("AI assistant:")) { speaker = "assistant"; continue; }
-    if (speaker === "caller") lines.push(line.trim());
-  }
-  return lines.filter(Boolean).join("\n");
 }
 
 /** Idempotency key for a voice-tool write: tool + provider call + a hash of what makes the write unique. */

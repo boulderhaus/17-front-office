@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { formatEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody } from "../adapters/resend.js";
 import type { BusinessConfig, OutboxNotification, UsageSummary } from "../domain/models.js";
 import { fairUseCalls } from "../domain/plans.js";
 import { isCompStatus } from "../domain/billing.js";
@@ -46,7 +46,7 @@ export class UsageAlertService {
         id: randomUUID(), tenantId, callId: null,
         channel: smsRef ? "sms" : "email",
         destinationRef: smsRef ?? `email:${email}`,
-        body: smsRef ? text.sms : formatEmailBody(text.subject, `${text.sms}\n\nSee your calls or change plans: ${this.publicBaseUrl.replace(/\/$/, "")}/app/settings`),
+        body: smsRef ? text.sms : formatBrandedEmailBody("usage_alert", text.subject, `${text.sms}\n\nSee your calls or change plans: ${this.publicBaseUrl.replace(/\/$/, "")}/app/settings`, { baseUrl: this.publicBaseUrl, shop: config.businessName }),
         priority: "normal", state: "pending", attempts: 0, nextAttemptAt: stamp,
         idempotencyKey: `usage-alert:${tenantId}:${periodStart}:${percent}`,
         providerReceipt: null, lastError: null, createdAt: stamp, sentAt: null,

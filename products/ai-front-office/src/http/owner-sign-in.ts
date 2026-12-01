@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, createHash, createPublicK
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { clientForNewConnections } from "../adapters/google-oauth-clients.js";
-import { formatEmailBody } from "../adapters/resend.js";
+import { formatBrandedEmailBody } from "../adapters/resend.js";
 import { renderOwnerLogin, renderSignInLinkConfirm, renderSignInLinkSent, type LoginPageOptions, type SignInProviders, type VerifiedSignupEmail } from "../admin/render.js";
 import { withTimeout } from "../application/retry.js";
 import { TeamService } from "../application/team-service.js";
@@ -406,7 +406,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     const link = `${base}/login/link?token=${encodeURIComponent(token)}${next ? `&next=${encodeURIComponent(next)}` : ""}${picks ? `&${picks}` : ""}`;
     await store.enqueueNotification({
       id: randomUUID(), tenantId: account?.tenantId ?? SIGN_IN_LINK_OUTBOX_TENANT, callId: null, channel: "email", destinationRef: `email:${email}`,
-      body: formatEmailBody("Your Call Otto sign-in link", `Tap this link to sign in to Call Otto. It works once, for 15 minutes:\n\n${link}\n\nIf you didn't ask for this, ignore this email.`),
+      body: formatBrandedEmailBody("sign_in", "Your Call Otto sign-in link", `Tap this link to sign in to Call Otto. It works once, for 15 minutes:\n\n${link}\n\nIf you didn't ask for this, ignore this email.`, { baseUrl: base }),
       priority: "high", state: "pending", attempts: 0, nextAttemptAt: now.toISOString(),
       idempotencyKey: `sign-in-link:${tokenHash}`, providerReceipt: null, lastError: null, createdAt: now.toISOString(), sentAt: null,
     });
