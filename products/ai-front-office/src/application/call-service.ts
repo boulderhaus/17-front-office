@@ -1271,6 +1271,9 @@ export class CallService {
     if (!call.recordingUrl && audioRecordingEnabled(config)) flags.push("recording_missing");
     if (!isAllowedCustomerNumber(call.fields.callbackNumber ?? call.fromNumber)) flags.push("callback_number_invalid");
     if (!call.fields.problemDescription.trim()) flags.push("problem_description_missing");
+    // Walk 12 round 2: urgent and emergency alerts carry the out-of-area line too, so the owner knows before calling.
+    const steps = callSteps(config);
+    if (steps.askAddress && steps.checkServiceArea && call.fields.address?.trim() && !isInServiceArea(call.fields.address, config)) flags.push("outside_service_area");
     return flags;
   }
 
