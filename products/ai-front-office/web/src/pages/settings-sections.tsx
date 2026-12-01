@@ -29,6 +29,7 @@ import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
 import { joinPrice, offeringSample, priceTextFor, splitPrice } from "@/lib/offerings"
+import { addable, addAllRows, markRows, suggestionRows, withRows, type SuggestionRow, type WebsiteSuggestionsReply } from "@/lib/website-suggestions"
 import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
 
@@ -697,6 +698,8 @@ interface PairWords {
    * price (lib/offerings), so the saved shape stays {label, text}. The notes box's label and sample.
    */
   notes?: { label: string; example: string }
+  /** Fill from your website: an offering the site gives no price for opens the boxes with its name, for the owner's price. */
+  prefill?: { id: number; label: string; notes: string } | null
 }
 
 const parsePairs = (value: string): Array<[string, string]> => value.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
@@ -711,7 +714,7 @@ const joinPairs = (list: Array<[string, string]>) => list.filter(([left, right])
  * that line right away ("Saved"), not with the page's Save button. An empty list shows a sample, marked as one, that
  * "Fill in an example" puts in the boxes for the owner to change (walk 12: "why is a service call price an example?").
  */
-function SavedPairs({ name, columns, example, addLabel, savedToast, empty, notes }: PairWords) {
+function SavedPairs({ name, columns, example, addLabel, savedToast, empty, notes, prefill }: PairWords) {
   const { text, saveField } = useSettings()
   const saved = parsePairs(text(name))
   const [editing, setEditing] = useState<number | null>(null)
@@ -722,12 +725,17 @@ function SavedPairs({ name, columns, example, addLabel, savedToast, empty, notes
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [mark, flash] = useSavedMark()
-  const open = (index: number, start?: { pair: [string, string]; notes?: string }) => {
+  const open = (index: number, start?: { pair: [string, string]; notes?: string; fromSite?: boolean }) => {
     const pair = start?.pair ?? saved[index] ?? ["", ""]
     // An offering's saved words split back into its price and notes boxes.
     const parts = notes && !start ? splitPrice(pair[1]) : { price: pair[1], notes: start?.notes ?? "" }
-    setEditing(index); setDraft([pair[0], notes ? parts.price : pair[1]]); setDraftNotes(notes ? parts.notes : ""); setSample(Boolean(start)); setError(null)
+    setEditing(index); setDraft([pair[0], notes ? parts.price : pair[1]]); setDraftNotes(notes ? parts.notes : ""); setSample(Boolean(start) && !start?.fromSite); setError(null)
   }
+  // A suggestion from the website with no price: its name (and notes) in new boxes, waiting for the owner's price.
+  useEffect(() => {
+    if (prefill) open(saved.length, { pair: [prefill.label, ""], notes: prefill.notes, fromSite: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefill?.id])
   const cancel = () => { setEditing(null); setDraft(["", ""]); setDraftNotes(""); setSample(false); setError(null) }
   const commit = async (next: Array<[string, string]>, message: string) => {
     setBusy(true)
@@ -829,8 +837,118 @@ function CallerExample({ caller, otto }: { caller: string; otto: string }) {
   )
 }
 
+/**
+ * Fill from your website (walk 13: "let them put in their website so we can go scrape content from their website to
+ * see what their prices and offerings might be and pre-fill some"): the owner's website in, suggested offerings and
+ * answers out. Each one is added or skipped (or Add all); nothing saves until the owner adds it, through the same save
+ * as the lists below. An offering the site gives no price for opens the Add boxes for the owner's price.
+ */
+function WebsiteFill({ onNeedsPrice }: { onNeedsPrice: (row: SuggestionRow) => void }) {
+  const { text, saveField } = useSettings()
+  const [site, setSite] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [rows, setRows] = useState<SuggestionRow[] | null>(null)
+  const [saving, setSaving] = useState(false)
+  const read = async () => {
+    if (busy) return
+    if (!site.trim()) { setError("Enter your website, like yourshop.com."); return }
+    setBusy(true); setError(null)
+    try {
+      const reply = await api<WebsiteSuggestionsReply>("/api/app/website-suggestions", { method: "POST", body: { url: site.trim() } })
+      if (!reply.available) { setRows(null); setError(reply.message); return }
+      setRows(suggestionRows(reply, text("priceSnippets"), text("approvedKnowledge")))
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "That didn’t work. Please try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  // Saved since (by Add, or by hand below): a waiting row whose name is on the list now reads Added.
+  const savedNames = new Set([...text("priceSnippets").split("\n"), ...text("approvedKnowledge").split("\n")].map((line) => line.split(":")[0]!.trim().toLowerCase()))
+  const shown = (rows ?? []).filter((row) => row.state !== "skipped").map((row) => (row.state === "new" && savedNames.has(row.label.trim().toLowerCase()) ? { ...row, state: "added" as const } : row))
+  const add = async (adding: SuggestionRow[]) => {
+    if (saving || adding.length === 0) return
+    setSaving(true)
+    let added: string[] = []
+    let full = false
+    for (const [kind, field] of [["offering", "priceSnippets"], ["answer", "approvedKnowledge"]] as const) {
+      const some = adding.filter((row) => row.kind === kind)
+      if (some.length === 0) continue
+      const next = withRows(text(field), some)
+      full ||= next.full
+      if (next.added.length === 0) continue
+      const problem = await saveField(field, next.text)
+      if (problem) { toast.error(problem); break }
+      added = [...added, ...next.added.map((row) => row.key)]
+    }
+    setSaving(false)
+    if (added.length > 0) {
+      setRows((current) => current && markRows(current, added, "added"))
+      toast.success(added.length === 1 ? "Added." : `Added ${added.length}.`)
+    }
+    if (full) toast.error("Your list holds 50. Remove some to add more.")
+  }
+  const waiting = addAllRows(shown)
+  const group = (kind: SuggestionRow["kind"], title: string) => {
+    const list = shown.filter((row) => row.kind === kind)
+    if (list.length === 0) return null
+    return (
+      <div className="grid gap-1.5">
+        <h4 className="text-sm font-semibold text-muted-foreground">{title}</h4>
+        <ul className="grid divide-y rounded-lg border bg-card">
+          {list.map((row) => (
+            <li key={row.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
+              <span className="grid min-w-0 flex-1 basis-56 gap-0.5">
+                <span className="text-[15px] font-semibold break-words">{row.label}</span>
+                {row.kind === "offering"
+                  ? <span className="text-[15px] break-words">{row.price ? <span className="tabular font-medium">{row.price}</span> : <span className="text-muted-foreground">No price on your site</span>}{row.note && <span className="text-muted-foreground">{` · ${row.note}`}</span>}</span>
+                  : <span className="text-[15px] break-words text-foreground/85">{row.text}</span>}
+              </span>
+              {row.state === "new" ? (
+                <span className="flex shrink-0 gap-2">
+                  {addable(row)
+                    ? <Button type="button" size="tap" variant="outline" className="h-11 px-3" disabled={saving} aria-label={`Add ${row.label}`} onClick={() => void add([row])}><Plus />Add</Button>
+                    : <Button type="button" size="tap" variant="outline" className="h-11 px-3" disabled={saving} aria-label={`Add a price for ${row.label}`} onClick={() => onNeedsPrice(row)}><Plus />Add price</Button>}
+                  <Button type="button" size="tap" variant="ghost" className="h-11 px-3 text-muted-foreground" disabled={saving} aria-label={`Skip ${row.label}`} onClick={() => setRows((current) => current && markRows(current, [row.key], "skipped"))}>Skip</Button>
+                </span>
+              ) : (
+                <span className="inline-flex min-h-11 shrink-0 items-center gap-1.5 text-sm font-medium text-muted-foreground"><Check className="size-4" />{row.state === "added" ? "Added" : "On your list"}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+  return (
+    <SettingsCard title="Fill from your website" description="We read your site and suggest offerings and answers. You pick what to add.">
+      <form className="flex flex-col gap-2 sm:flex-row sm:items-end" onSubmit={(event) => { event.preventDefault(); void read() }}>
+        <Field label="Your website" className="flex-1" error={error}>
+          <Input type="text" inputMode="url" autoComplete="url" spellCheck={false} autoCapitalize="none" className={fieldClass} placeholder="yourshop.com" value={site} aria-invalid={Boolean(error)} onChange={(event) => { setSite(event.target.value); setError(null) }} />
+        </Field>
+        <Button type="submit" size="tap" variant="outline" className={cn(actionClass, "sm:w-auto sm:self-start sm:mt-[30px]")} disabled={busy}>{busy ? <Loader2 className="animate-spin" /> : null}{busy ? "Reading your site…" : "Fill from website"}</Button>
+      </form>
+      {rows && (shown.length === 0
+        ? <p role="status" className="text-[15px] text-muted-foreground">No offerings or answers found on that site. Add them below.</p>
+        : (
+          <div className="grid gap-3" role="region" aria-label="Suggestions from your website">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p role="status" className="text-[15px] text-muted-foreground">{waiting.length > 0 ? "Check each one. Prices are only ones your site shows." : shown.some((row) => row.state === "new") ? "Add a price, or skip it." : "All done. Change any of them below."}</p>
+              {waiting.length > 1 && <Button type="button" size="tap" className="h-11 px-3" disabled={saving} onClick={() => void add(waiting)}>{saving ? <Loader2 className="animate-spin" /> : <Check />}Add all ({waiting.length})</Button>}
+            </div>
+            {group("offering", "Offerings")}
+            {group("answer", "Answers to common questions")}
+          </div>
+        ))}
+    </SettingsCard>
+  )
+}
+
 export function AnswersSection() {
   const { flag, text, settings } = useSettings()
+  // Fill from your website: an offering with no price on the site opens the Add boxes below for the owner's price.
+  const [priceFor, setPriceFor] = useState<{ id: number; label: string; notes: string } | null>(null)
   // "Add answers" on How calls are answered lands on the answers.
   const { hash } = useLocation()
   useEffect(() => { if (hash === "#answers") requestAnimationFrame(() => document.getElementById("answers")?.scrollIntoView({ block: "start" })) }, [hash])
@@ -838,10 +956,11 @@ export function AnswersSection() {
   const sample = offeringSample(splitServices(text("serviceCategories"), settings.catalog?.trades ?? []).picked)
   return (
     <>
+      <WebsiteFill onNeedsPrice={(row) => setPriceFor((current) => ({ id: (current?.id ?? 0) + 1, label: row.label, notes: row.note }))} />
       <SettingsCard title="Offerings" description="Otto quotes these word for word when a caller asks. It never makes a price up.">
         <CallerExample caller={sample.ask} otto={joinPrice(sample.price, sample.notes)} />
         {!flag("stepQuotePrices") && <OffNote>Otto isn’t giving prices right now.</OffNote>}
-        <SavedPairs name="priceSnippets" columns={["Offering", "Price"]} example={[sample.name, sample.price]} notes={{ label: "Notes (optional)", example: sample.notes }} addLabel="Add an offering" savedToast="Offering saved." empty="No offerings yet. Without a price, Otto takes a message." />
+        <SavedPairs name="priceSnippets" columns={["Offering", "Price"]} example={[sample.name, sample.price]} notes={{ label: "Notes (optional)", example: sample.notes }} addLabel="Add an offering" savedToast="Offering saved." empty="No offerings yet. Without a price, Otto takes a message." prefill={priceFor} />
       </SettingsCard>
       <SettingsCard id="answers" title="Answers to common questions" description="When a caller asks about one of these topics, Otto says your answer. Anything else, Otto takes a message.">
         <CallerExample caller="Do you work on Trane?" otto="We service all major brands." />

@@ -115,6 +115,7 @@ import { noopTelemetry, type Telemetry } from "../adapters/posthog.js";
 import { TelnyxTranscriber, type Transcriber } from "../adapters/telnyx-transcribe.js";
 import { telnyxCallSummarizer } from "../adapters/telnyx-call-summary.js";
 import type { CallSummarizer } from "../domain/call-summary.js";
+import { nodePageFetcher, systemResolver, websiteSuggestions, websiteUrl, WebsiteError, type PageFetcher, type Resolver, type SuggestionModel } from "../application/website-suggestions.js";
 import { cleanHeard, parseClipUpload, respell, withPronunciation, wordFromHeard, WORD_CLIP_MAX_BYTES } from "../domain/word-clips.js";
 import { taskChoice, withOwnerBookings, type TaskChoice } from "../domain/task-outcome.js";
 import { injectAnalytics, POSTHOG_PROXY_PREFIX, proxyToPostHog } from "./posthog-proxy.js";
@@ -420,6 +421,11 @@ export interface AppDependencies {
   transcriber?: Transcriber | null;
   /** Writes each call's short summary for the owner's text and email; tests inject a fake. Defaults to Telnyx when its key is set (never in demo or test mode). */
   callSummarizer?: CallSummarizer | null;
+  /**
+   * "Fill from your website": DNS, the page fetcher and the text model; tests and the walk harness inject fakes. The
+   * model defaults to the call summary's Telnyx model (never in demo or test mode); null means not available.
+   */
+  websiteReader?: { resolve?: Resolver; fetchPage?: PageFetcher; model?: SuggestionModel | null };
 }
 
 /** An authenticated voice tool call whose budget is already charged, before its arguments are parsed. */
@@ -572,7 +578,10 @@ function publicOwnerDemo(now: Date): {
 
 /** Owner-app pages an owner who hasn't paid yet may open: the card step itself, and Settings. */
 /** Owner API routes that email someone, place a call or spend our money: only for a shop on a plan (maySendAsShop). */
-const SENDS_OR_SPENDS_PATH = /^\/api\/app\/(?:team\/(?:invite|confirm-email)|line\/(?:business-number|check|help|handoff\/email)|words\/clip)$/;
+const SENDS_OR_SPENDS_PATH = /^\/api\/app\/(?:team\/(?:invite|confirm-email)|line\/(?:business-number|check|help|handoff\/email)|words\/clip|website-suggestions)$/;
+/** "Fill from your website": tries per shop per hour (each reads up to four pages and asks the text model once). */
+const WEBSITE_SUGGESTIONS_PER_HOUR = 5;
+const WEBSITE_NOT_AVAILABLE = "Filling from your website isn’t available right now. Add your offerings below.";
 const PLAN_NEEDED = "This turns on once your plan is active. Add or update your card in Plan and billing.";
 /** Opt-in confirmation texts one shop may cause in any 24 hours (a new or changed mobile each sends one), counted in the database. */
 const OPT_IN_TEXTS_PER_DAY = 3;
@@ -605,6 +614,17 @@ function defaultCallSummarizer(dependencies: AppDependencies): CallSummarizer | 
   return telnyxCallSummarizer({
     apiKey: env.TELNYX_API_KEY, store: dependencies.store, models: [env.CALL_SUMMARY_MODEL, env.TELNYX_S2S_BACKEND_MODEL],
     defaultTenantId: env.DEFAULT_TENANT_ID, defaultAssistantId: env.TELNYX_ASSISTANT_ID,
+    ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}), ...(dependencies.logger ? { log: dependencies.logger } : {}),
+  });
+}
+
+/** The call summary's Telnyx text model (same model choice), with room for a longer answer. */
+function defaultWebsiteModel(dependencies: AppDependencies): SuggestionModel | null {
+  const { env } = dependencies;
+  if (!env.TELNYX_API_KEY || env.PROVIDER_TEST_MODE || env.DEMO_MODE) return null;
+  return telnyxCallSummarizer({
+    apiKey: env.TELNYX_API_KEY, store: dependencies.store, models: [env.CALL_SUMMARY_MODEL, env.TELNYX_S2S_BACKEND_MODEL],
+    defaultTenantId: env.DEFAULT_TENANT_ID, defaultAssistantId: env.TELNYX_ASSISTANT_ID, maxTokens: 3_000, purpose: "website_suggestions",
     ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}), ...(dependencies.logger ? { log: dependencies.logger } : {}),
   });
 }
@@ -649,6 +669,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const deletionService = new DataDeletionService(dependencies.store, recordingClient);
   const dummyOwnerPasswordHash = hashOwnerPassword(`unregistered:${randomUUID()}`);
   const limiter = new RateLimiter();
+  const websiteModel = dependencies.websiteReader?.model !== undefined ? dependencies.websiteReader.model : defaultWebsiteModel(dependencies);
   /** Voice tool requests that passed provider auth and whose signed body names the call: request -> provider call id. */
   const signedToolCalls = new WeakMap<IncomingMessage, string>();
   /** Setup-helper tool requests running on a shop's live support call. */
@@ -1735,6 +1756,32 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // The review account has no line: no number, carrier lookup, test call or setup-helper call, ever.
     if (method === "POST" && /^\/api\/app\/line\/(?:business-number|check|help|go-live)$/.test(url.pathname) && isCompStatus((await dependencies.store.getSubscription(account.tenantId))?.status)) {
       throw new HttpError(409, REVIEW_NO_LINE);
+    }
+    if (method === "POST" && url.pathname === "/api/app/website-suggestions") {
+      // "Fill from your website" (Settings › Your offerings and prices): suggestions only. Nothing saves until the
+      // owner adds each one through the usual settings save.
+      if (!owner) throw new HttpError(403, "Only the owner can change shop settings");
+      const body = await readApiJson(request, session, 2_000) as { url?: unknown };
+      let start: URL;
+      try { start = websiteUrl(typeof body.url === "string" ? body.url : ""); } catch (error) {
+        if (error instanceof WebsiteError) throw new HttpError(error.status, error.message);
+        throw error;
+      }
+      if (!websiteModel) return sendJson(response, 200, { available: false, message: WEBSITE_NOT_AVAILABLE });
+      if (!limiter.allow(`website-suggestions:${account.tenantId}`, WEBSITE_SUGGESTIONS_PER_HOUR, 60 * 60_000)) throw new HttpError(429, "You’ve read your website a few times this hour. Try again later.");
+      try {
+        const result = await websiteSuggestions(start, {
+          tenantId: account.tenantId, model: websiteModel,
+          resolve: dependencies.websiteReader?.resolve ?? systemResolver, fetchPage: dependencies.websiteReader?.fetchPage ?? nodePageFetcher,
+        });
+        if (!result) return sendJson(response, 200, { available: false, message: WEBSITE_NOT_AVAILABLE });
+        log({ level: "info", event: "website_suggestions", tenantId: account.tenantId, pages: result.pages, offerings: result.offerings.length, answers: result.answers.length });
+        return sendJson(response, 200, { available: true, ...result });
+      } catch (error) {
+        if (error instanceof WebsiteError) throw new HttpError(error.status, error.message);
+        log({ level: "warn", event: "website_suggestions_failed", tenantId: account.tenantId, error: error instanceof Error ? error.message.slice(0, 200) : "unknown" });
+        throw new HttpError(502, "We couldn’t read suggestions from that website. Try again, or add them below.");
+      }
     }
     if (method === "POST" && url.pathname === "/api/app/push/subscribe") {
       if (!vapid) throw new HttpError(404, "Call alerts on this phone aren’t available yet.");
