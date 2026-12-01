@@ -4,14 +4,14 @@ import { Clock, MapPinOff, Phone } from "lucide-react"
 import { ToneBadge } from "@/components/app/bits"
 import { Button } from "@/components/ui/button"
 import { derive } from "@/lib/derive"
-import { callerLabel, compactDate } from "@/lib/format"
+import { callerLabel, shortDay, shortWhen } from "@/lib/format"
 import { BOARD_CAP, cappedCards, jobColumns, jobTab, PHONE_CAP, type JobCard, type JobColumn, type JobColumnId } from "@/lib/jobs"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { callOrigin } from "@/lib/nav"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useFreshDashboard } from "@/lib/fresh"
-import { backLabel } from "@/lib/waiting"
+import { shortBackLabel } from "@/lib/waiting"
 
 /**
  * Jobs, the way Linear and Notion show a board. Computer: four columns in the order a job moves (Needs reply,
@@ -26,7 +26,7 @@ export function JobsPage() {
   useFreshDashboard()
   if (!dashboard) return null
   const d = derive(dashboard)
-  const columns = jobColumns({ callsById: d.callsById, actionable: d.actionable, snoozed: d.snoozed, handled: d.handled, nowMs: d.nowMs, date: (iso) => compactDate(iso, d.tz), back: (iso) => backLabel(iso, d.nowMs, d.tz) })
+  const columns = jobColumns({ callsById: d.callsById, actionable: d.actionable, snoozed: d.snoozed, handled: d.handled, nowMs: d.nowMs, date: (iso) => shortWhen(iso, d.nowMs, d.tz), day: (iso) => shortDay(iso, d.nowMs, d.tz), back: (iso) => shortBackLabel(iso, d.nowMs, d.tz, (value) => shortWhen(value, d.nowMs, d.tz)) })
   if (board) {
     return (
       // One row as tall as the board (minmax(0,1fr)), so each column's max-h-full is a real height and its list scrolls on its own.
