@@ -136,8 +136,8 @@ export function lineLiveNotifications(input: { tenantId: string; businessName: s
   const base = input.baseUrl.replace(/\/$/, "");
   const common = { tenantId: input.tenantId, callId: null, priority: "normal" as const, state: "pending" as const, attempts: 0, nextAttemptAt: input.now, providerReceipt: null, lastError: null, createdAt: input.now, sentAt: null };
   const out: OutboxNotification[] = [];
-  // Every channel points at the one step left: /app/start opens forwarding until a test passes.
-  if (input.pushOn) out.push(ownerPushNotification({ tenantId: input.tenantId, callId: null, keyBase, now: input.now, message: { title: "Your Otto line is ready", body: `Finish forwarding so missed calls reach Otto at ${number}.`, url: "/app/start", tag: "line-live" } }));
+  // Every channel points at the one step left: the forwarding step of setup.
+  if (input.pushOn) out.push(ownerPushNotification({ tenantId: input.tenantId, callId: null, keyBase, now: input.now, message: { title: "Your Otto line is ready", body: `Finish forwarding so missed calls reach Otto at ${number}.`, url: "/app/start?step=forward", tag: "line-live" } }));
   if (input.email) {
     const email = lineLiveEmail({ businessName: input.businessName, number: input.inboundNumber, baseUrl: base });
     out.push({ ...common, id: randomUUID(), channel: "email", destinationRef: `email:${input.email}`, idempotencyKey: `${keyBase}:email`,
@@ -146,7 +146,7 @@ export function lineLiveNotifications(input: { tenantId: string; businessName: s
   for (const destinationRef of input.smsRefs) {
     out.push({ ...common, id: randomUUID(), channel: "sms", destinationRef, idempotencyKey: `${keyBase}:sms:${destinationRef}`,
       // No phone number in a text (carrier registration): the page shows the line and how to forward to it.
-      body: lineLiveSms(input.businessName, `${base}/app/start`) });
+      body: lineLiveSms(input.businessName, `${base}/app/start?step=forward`) });
   }
   return out;
 }

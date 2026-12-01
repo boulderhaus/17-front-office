@@ -328,7 +328,7 @@ describe("owner one-tap go-live", () => {
     expect(email.body).toContain("Subject: Your Otto line for Gulf Air is ready");
     expect(email.body).toContain("Otto now answers calls to (941) 555-0123 for Gulf Air.");
     const sms = notices().find((item) => item.channel === "sms")!.body;
-    expect(sms).toMatch(/^Otto: Gulf Air is set up\. Your Otto line is ready\.\nFinish forwarding so missed calls reach Otto: https?:\/\/\S+\/app\/start$/);
+    expect(sms).toMatch(/^Otto: Gulf Air is set up\. Your Otto line is ready\.\nForward missed calls to Otto: https?:\/\/\S+\/app\/start\?step=forward$/);
     expect(sms).not.toMatch(/\d{3}[\s.-]\d{4}|\(\d{3}\)/);
     await handler.runActivationJobs();
     expect(notices()).toHaveLength(2);

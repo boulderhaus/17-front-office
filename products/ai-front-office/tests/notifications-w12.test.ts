@@ -170,12 +170,14 @@ describe("carrier names people know", () => {
 
 describe("owner texts that aren't about one call", () => {
   it("line live: what happened, then the one step left, straight to it", () => {
-    const text = lineLiveSms("Totos tomatos 3", `${BASE}/app/start`);
-    expect(text).toBe("Otto: Totos tomatos 3 is set up. Your Otto line is ready.\nFinish forwarding so missed calls reach Otto: https://callotto.co/app/start");
+    const text = lineLiveSms("Totos tomatos 3", `${BASE}/app/start?step=forward`);
+    expect(text).toBe("Otto: Totos tomatos 3 is set up. Your Otto line is ready.\nForward missed calls to Otto: https://callotto.co/app/start?step=forward");
     expectSendable(text, "lineLive");
     expect(segments(withOwnerSmsCompliance(text, true))).toBe(1);
     const sms = lineLiveNotifications({ tenantId: "t", businessName: "Gulf Air", inboundNumber: "+15555550123", baseUrl: BASE, email: null, pushOn: false, smsRefs: ["owner-primary"], now: "2026-11-30T12:00:00.000Z" })[0]!;
-    expect(sms.body.endsWith(`${BASE}/app/start`)).toBe(true);
+    expect(sms.body.endsWith(`${BASE}/app/start?step=forward`)).toBe(true);
+    // The longest shop name still fits one segment with the STOP line.
+    expect(segments(withOwnerSmsCompliance(lineLiveSms("Toto’s Tomatoes & Sons Plumbing, Heating and Air Conditioning", `${BASE}/app/start?step=forward`), true))).toBe(1);
   });
 
   it("billing paused, back on, and the last week: Otto first, the fix as a link to the plan, GSM-7, no number", () => {
@@ -185,7 +187,7 @@ describe("owner texts that aren't about one call", () => {
       "For 30 days callers get your voicemail and we text you each message. Then your Otto line stops working.",
       "",
       "Update your card: https://callotto.co/app/settings/plan",
-      "Or dial *73 to stop forwarding.",
+      "Or dial *73 on your business phone to stop forwarding.",
     ].join("\n"));
     expect(billingPausedText({ status: "canceled", graceDays: null, family: null, baseUrl: BASE }).split("\n").slice(0, 2)).toEqual([
       "Otto: Your plan was cancelled, so Otto is paused", "Calls forwarded to your Otto line won't be answered.",
@@ -193,7 +195,7 @@ describe("owner texts that aren't about one call", () => {
     expect(billingRestoredText()).toBe("Otto: You're back on. Your payment went through and Otto is answering your calls again.");
     const reminder = graceReminderText({ daysLeft: 1, family: "gsm", baseUrl: BASE });
     expect(reminder.split("\n")[0]).toBe("Otto: Your Otto line stops working in 1 day");
-    expect(reminder).toContain("Or dial ##002# to stop forwarding.");
+    expect(reminder).toContain("Or dial ##002# on your business phone to stop forwarding.");
     const texts: Record<string, string> = {
       grace, reminder, restored: billingRestoredText(),
       paused: billingPausedText({ status: "unpaid", graceDays: null, family: null, baseUrl: BASE }),
@@ -226,7 +228,7 @@ describe("owner texts that aren't about one call", () => {
 describe("phone notifications (web push)", () => {
   it("line live: a short title, the one step as the body, and a tap opens the forwarding step", () => {
     const push = lineLiveNotifications({ tenantId: "t", businessName: "Gulf Air", inboundNumber: "+15555550123", baseUrl: BASE, email: null, pushOn: true, smsRefs: [], now: "2026-11-30T12:00:00.000Z" })[0]!;
-    expect(JSON.parse(push.body)).toEqual({ title: "Your Otto line is ready", body: "Finish forwarding so missed calls reach Otto at (555) 555-0123.", url: "/app/start", tag: "line-live", urgent: false });
+    expect(JSON.parse(push.body)).toEqual({ title: "Your Otto line is ready", body: "Finish forwarding so missed calls reach Otto at (555) 555-0123.", url: "/app/start?step=forward", tag: "line-live", urgent: false });
   });
 
   it("a call: the text's first line as the title (40 characters at most), every detail line as the body, never the link", () => {

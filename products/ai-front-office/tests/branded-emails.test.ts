@@ -301,7 +301,7 @@ describe("every other owner and system email", () => {
     const parsed = parseEmailBody(email.body);
     expect(parsed.subject).toBe("Your Otto line for Gulf Air is ready");
     expect(parsed.text).toContain("Otto now answers calls to (941) 555-0123 for Gulf Air.");
-    expect(parsed.html).toMatch(/<a href="https:\/\/callotto\.co\/app\/start"[^>]*>Finish forwarding<\/a>/);
+    expect(parsed.html).toMatch(/<a href="https:\/\/callotto\.co\/app\/start\?step=forward"[^>]*>Finish forwarding<\/a>/);
     expect(parsed.html).toMatch(/<div style="display:none;[^"]*">One step left: forward your missed calls to \(941\) 555-0123 so Otto can answer them\./);
     expect(parsed.html!.match(/<a href="https:\/\/callotto\.co\/app/g)).toHaveLength(1);
     expectCleanHtml(parsed.html!);

@@ -80,7 +80,7 @@ export function lineLiveEmail(input: { businessName: string; number: string; bas
       "",
       "One step left: forward your missed calls to that number. It takes a minute, and we show you the code to dial.",
       "",
-      `Finish forwarding: ${base}/app/start`,
+      `Finish forwarding: ${base}/app/start?step=forward`,
     ].join("\n"),
   };
 }
@@ -95,10 +95,13 @@ function lapseReason(status: string): string {
   return "Your plan isn't active";
 }
 
-/** "dial *73 to stop forwarding", or the plain words when we don't know the carrier's code. */
+/**
+ * "dial *73 on your business phone to stop forwarding", or the plain words when we don't know the carrier's code.
+ * Always the business phone: the owner's alert mobile may be another phone, and dialing there changes nothing.
+ */
 function stopForwardingWords(family: CarrierFamily | null): string {
   const code = forwardingStopCode(family);
-  return code ? `dial ${code} to stop forwarding` : "turn off call forwarding on your business phone";
+  return code ? `dial ${code} on your business phone to stop forwarding` : "turn off call forwarding on your business phone";
 }
 
 /**
@@ -109,7 +112,7 @@ function stopForwardingWords(family: CarrierFamily | null): string {
  *   For 30 days callers get your voicemail and we text you each message. Then your Otto line stops working.
  *
  *   Update your card: https://callotto.co/app/settings/plan
- *   Or dial *73 to stop forwarding.
+ *   Or dial *73 on your business phone to stop forwarding.
  */
 export function billingPausedText(input: { status: string; graceDays: number | null; family: CarrierFamily | null; baseUrl: string }): string {
   const what = input.graceDays
@@ -137,7 +140,7 @@ export function billingRestoredText(): string {
  *   After that, calls forwarded to it hit a dead line.
  *
  *   Update your card: https://callotto.co/app/settings/plan
- *   Or dial *73 to stop forwarding.
+ *   Or dial *73 on your business phone to stop forwarding.
  */
 export function graceReminderText(input: { daysLeft: number; family: CarrierFamily | null; baseUrl: string }): string {
   return [
