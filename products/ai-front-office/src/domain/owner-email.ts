@@ -120,8 +120,7 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   if (call.fields.companyName?.trim()) rows.push({ label: "Company", value: oneLine(call.fields.companyName) });
   // A missed call's number is in its headline or its Call back line already.
   if (phone && !missed) rows.push({ label: "Callback number", value: prettyNumber(phone), href: `tel:${phone}` });
-  // The summary already says what's wrong (walk 12: headline, summary and Problem row said it three times).
-  if (problem && !summary) rows.push({ label: "Problem", value: problem });
+  if (problem) rows.push({ label: "Problem", value: problem });
   if (address) rows.push({ label: "Address", value: address });
   if (outsideArea) rows.push({ label: "Service area", value: OUTSIDE_AREA_LINE });
   if (call.fields.equipmentDetails?.trim()) rows.push({ label: "Equipment", value: oneLine(call.fields.equipmentDetails) });
@@ -136,6 +135,8 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   const htmlRows = rows.filter((row) => {
     if ((row.label === "Caller" || row.label === "Callback number") && heading.toLowerCase().includes(row.value.toLowerCase())) return false;
     if (row.label === "Problem" && kind === "update" && lead && sameWords(lead) === sameWords(row.value)) return false;
+    // The summary leads and already says what's wrong (walk 12: headline, summary and Problem row said it three times).
+    if (row.label === "Problem" && summary) return false;
     return true;
   });
 
@@ -171,10 +172,13 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   // The plain part: the owner text's lines first (as before), then what Otto told the caller, the facts the text had no
   // room for, the AI note, the Settings line and the footer.
   const told = new Set([...smsDetails, ...alertLines].map((line) => line.trim().toLowerCase()));
+  // The text may cut a long summary to fit; the problem stays in the plain part unless the whole summary is there.
+  const wholeSummary = Boolean(summary) && alertLines.some((line) => sameWords(line) === sameWords(summary));
   const extra = rows
     .filter((row) => (row.label === "Caller" && row.value !== first) || row.label === "Company" || row.label === "Callback number" || row.label === "Called"
       || row.label === "Equipment" || row.label === "Access notes" || row.label === "Booked for" || row.label === "Wants" || row.label === "On the line"
-      || ((row.label === "Problem" || row.label === "Address") && !told.has(row.value.toLowerCase())))
+      || (row.label === "Problem" && !wholeSummary && !told.has(row.value.toLowerCase()))
+      || (row.label === "Address" && !told.has(row.value.toLowerCase())))
     .map((row) => `${row.label}: ${row.value}`);
   const facts = [
     ...(safetyLine ? [safetyLine] : []),
