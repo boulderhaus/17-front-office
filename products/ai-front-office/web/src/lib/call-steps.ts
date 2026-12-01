@@ -51,6 +51,8 @@ export const ANSWERS_LINK = "/app/settings/answers#answers"
  * message.
  */
 export const AREA_NEEDED_HINT = "No cities saved yet, so Otto offers no times and you confirm each address."
+/** Offer times, on, while the area check is on with no cities saved: Otto offers no times until there are some. */
+export const OFFER_TIMES_AREA_HINT = "Otto offers your open times once your cities are saved. Until then you confirm each address and time."
 export const PRICES_NEEDED_HINT = "No prices saved yet, so Otto gives none and takes a message."
 export const ANSWERS_NEEDED_HINT = "No answers saved yet, so Otto takes a message."
 
@@ -73,6 +75,7 @@ export function stepState(row: StepRow, flag: (field: string) => boolean, conten
   if (checked && content) {
     if (row.field === "stepCheckServiceArea" && !content.area) return { checked, disabled: false, hint: AREA_NEEDED_HINT, needs: { label: "Add your cities", to: AREA_LINK, badge: "Needs cities" } }
     if (row.field === "stepQuotePrices" && !content.prices) return { checked, disabled: false, hint: PRICES_NEEDED_HINT, needs: { label: "Add your prices", to: PRICES_LINK, badge: "Needs prices" } }
+    if (row.field === "stepOfferTimes" && !content.area && flag("stepAskAddress") && flag("stepCheckServiceArea")) return { checked, disabled: false, hint: OFFER_TIMES_AREA_HINT, needs: { label: "Add your cities", to: AREA_LINK } }
     if (row.field === "stepAnswerQuestions" && !content.answers) return { checked, disabled: false, hint: ANSWERS_NEEDED_HINT, needs: { label: "Add answers", to: ANSWERS_LINK, badge: "Needs answers" } }
   }
   return { checked, disabled: false, hint: checked ? row.on : row.off }
