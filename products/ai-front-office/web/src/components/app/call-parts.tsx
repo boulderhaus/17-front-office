@@ -61,9 +61,32 @@ export function ConfirmNote({ call, when }: { call: ApiCall; when: string }) {
   return (
     <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-[15px] text-amber-950 ring-1 ring-amber-200 ring-inset">
       <CalendarClock className="mt-0.5 size-4 shrink-0" />
-      <span>{name} asked for {when}. Otto didn’t book it. Call {name === "The caller" ? "them" : name} to confirm, then tap Done and pick Booked.</span>
+      <span>{name} asked for {when}. Otto didn’t book it. Call or text {name === "The caller" ? "them" : name} to confirm, then tap Done and pick Booked.</span>
     </p>
   )
+}
+
+/**
+ * The Text button's link: the phone's message app on a draft written from the call (lib/sms-draft). A booked visit's
+ * draft confirms its time; `confirming` (a time the caller asked for that nobody has confirmed yet) asks whether that
+ * time still works.
+ */
+export function textHref(call: ApiCall, shop: string | null, tz: string, confirming = false): string | null {
+  if (!call.phone) return null
+  const start = call.fields.requestedStart
+  const bookedFor = call.outcome === "booked" && start ? visitWords(start, tz) : null
+  const askedFor = !bookedFor && confirming && start ? visitWords(start, tz) : null
+  const draft = smsDraft({ callerName: call.fields.callerName, problem: call.fields.problemDescription, shop, bookedFor, askedFor, emergency: Boolean(call.emergency?.emergency) })
+  const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
+  return smsHref(call.phone, draft, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac)
+}
+
+/**
+ * A time the caller asked for is still waiting on the owner's yes: it isn't booked and the follow-up is still open.
+ * The note says "Call or text", and Text's draft asks whether that time still works.
+ */
+export function confirmingTime(call: ApiCall, task: { status: string } | null | undefined): boolean {
+  return call.outcome !== "ignored_spam" && Boolean(call.fields.requestedStart) && call.outcome !== "booked" && Boolean(task) && task!.status !== "completed" && task!.status !== "cancelled"
 }
 
 /** "Call Linda": who you're about to call. No name: a plain "Call" (walk 12: "Call back" beside a "Call back" badge read as a status). */
@@ -109,7 +132,7 @@ export interface Action {
  * (StatusBar): a gray-outline Done (or Reopen) and a quiet Later. Call back, Text and Map never show for likely spam.
  * The call's own page passes no status here and shows StatusBar after the call's details instead (walk 12).
  */
-export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extra?: Action[]; reachNote?: ReactNode }) {
+export function ActionBar({ call, extra = [], reachNote, confirming = false }: { call: ApiCall; extra?: Action[]; reachNote?: ReactNode; confirming?: boolean }) {
   const { preview, dashboard } = useMode()
   const address = call.fields.address?.trim() || null
   const spam = call.outcome === "ignored_spam"
@@ -120,11 +143,9 @@ export function ActionBar({ call, extra = [], reachNote }: { call: ApiCall; extr
     // Three equal buttons in a phone row leave no room for a name: "Call" there, "Call Linda" when it's Call and Text.
     actions.push({ key: "call", label: address ? "Call" : callLabel(call), icon: <Phone />, ...(preview ? { onClick: demo("calls") } : { href: `tel:${call.phone}` }), primary: true, group: "reach" })
     // A draft written from the call ("Hi Linda, this is ... Saw you called about ..."): the owner only taps Send.
-    // A booked visit: the draft confirms its time instead of asking for one.
-    const bookedFor = call.outcome === "booked" && call.fields.requestedStart ? visitWords(call.fields.requestedStart, dashboard?.shop.timezone ?? "America/New_York") : null
-    const draft = smsDraft({ callerName: call.fields.callerName, problem: call.fields.problemDescription, shop: dashboard?.shop.businessName ?? null, bookedFor, emergency: Boolean(call.emergency?.emergency) })
-    const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
-    actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...(preview ? { onClick: demo("texts") } : { href: smsHref(call.phone, draft, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac) }), group: "reach" })
+    // A booked visit: the draft confirms its time instead of asking for one; an asked-for time: whether it still works.
+    const href = textHref(call, dashboard?.shop.businessName ?? null, dashboard?.shop.timezone ?? "America/New_York", confirming)!
+    actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...(preview ? { onClick: demo("texts") } : { href }), group: "reach" })
   }
   if (address && !spam) actions.push({ key: "map", label: "Map", icon: <MapPin />, href: mapsUrl(address), external: true, group: "look" })
   actions.push(...extra)
@@ -170,9 +191,12 @@ export function StatusBar({ actions, className }: { actions: Action[]; className
     action.disabled && "pointer-events-none opacity-50",
   )
   const open = actions.some((action) => action.key === "done")
+  // Two plain buttons (Change time and Reopen): an equal-width pair across the whole width (walk 13: Reopen stopped
+  // short of the edge). Done beside Later's quiet menu keeps its own widths.
+  const pair = actions.length > 1 && actions.every((action) => !action.menu)
   return (
     <div className={cn("ph-no-capture grid gap-2", className)}>
-      <div className="flex gap-2">{actions.map((action) => action.menu ? (
+      <div className={cn("gap-2", pair ? "grid auto-cols-fr grid-flow-col [&>*]:min-w-0" : "flex")}>{actions.map((action) => action.menu ? (
         <DropdownMenu key={action.key}>
           <DropdownMenuTrigger asChild><button type="button" className={tile(action)} disabled={action.disabled} aria-busy={action.busy || undefined}>{action.icon}{action.label}<ChevronDown /></button></DropdownMenuTrigger>
           <LaterMenu items={action.menu} note={action.menuNote} />

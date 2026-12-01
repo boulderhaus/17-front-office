@@ -26,6 +26,18 @@ export function backWhen(value: string, nowMs: number, tz: string): string {
   return `${new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(value))} ${at}`
 }
 
+/**
+ * A Jobs card's shorter line (walk 13): "Back in 45 min", "Back at 10:19 PM" (today), "Back tomorrow 9 AM",
+ * "Back Thu 9 AM", "Back Dec 9, 9 AM". `when` is lib/format shortWhen.
+ */
+export function shortBackLabel(value: string, nowMs: number, tz: string, when: (value: string) => string): string {
+  const minutes = Math.ceil((Date.parse(value) - nowMs) / 60_000)
+  if (minutes > 0 && minutes < 60) return `Back in ${minutes} min`
+  if (daysAhead(value, nowMs, tz) <= 0) return `Back at ${time(value, tz).replace(":00 ", " ")}`
+  const words = when(value)
+  return `Back ${/^(Today|Tomorrow|Yesterday)\b/.test(words) ? words[0]!.toLowerCase() + words.slice(1) : words}`
+}
+
 /** A waiting call's line: "Back at 10:19 PM", "Back tomorrow at 9:00 AM". */
 export function backLabel(value: string, nowMs: number, tz: string): string {
   return `Back ${backWhen(value, nowMs, tz)}`

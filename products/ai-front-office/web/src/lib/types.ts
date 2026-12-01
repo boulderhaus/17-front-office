@@ -161,6 +161,8 @@ export interface ApiDashboard {
     hours: string
     /** When the shop opens on a weekday, "08:00": Later's "Remind me tomorrow" time. Older servers leave it out. */
     opensAt?: string
+    /** When booking hours end on a weekday, "17:00": the phone's Day view opens on the shop's hours. Older servers leave it out. */
+    closesAt?: string
     /** Upcoming days off, "YYYY-MM-DD" in the shop's time zone, both ends included. Older servers leave it out. */
     daysOff?: Array<{ start: string; end: string }>
     flatMonthlyPriceCents: number

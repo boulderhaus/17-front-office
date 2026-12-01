@@ -79,6 +79,8 @@ const schema = z.object({
   TELNYX_S2S_MODEL: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).max(200).optional()),
   /** The voice paired with TELNYX_S2S_MODEL (Telnyx rejects a speech-to-speech model with another provider's voice). No default. */
   TELNYX_S2S_VOICE: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).max(200).optional()),
+  /** Telnyx integration secret name with our provider key, for a speech-to-speech model on our own key (OpenAI GPT-Live). */
+  TELNYX_S2S_LLM_KEY_REF: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).max(200).optional()),
   /** Optional backend text model that runs tools for a speech-to-speech assistant. Unset: the model the shop's assistant already uses. */
   TELNYX_S2S_BACKEND_MODEL: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).max(200).optional()),
   /**

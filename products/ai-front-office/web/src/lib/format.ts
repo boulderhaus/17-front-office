@@ -121,3 +121,33 @@ export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s call
 
 /** The add-on's name, word for word (src/domain/plans.ts ADDON_NAME): it triples the plan's calls, it isn't unlimited. */
 export const ADDON_NAME = "Triple calls"
+
+/** Whole calendar days from today to that day in the shop's time zone (negative: in the past). */
+function daysFrom(value: string, nowMs: number, tz: string): number {
+  const day = (ms: number) => Date.parse(`${dateKey(new Date(ms), tz)}T00:00:00Z`)
+  return Math.round((day(Date.parse(value)) - day(nowMs)) / 86_400_000)
+}
+
+/** "4 PM", "1:30 PM": the minutes only when there are some. */
+export function shortTime(value: string, tz: string): string {
+  return timeOnly(value, tz).replace(":00 ", " ")
+}
+
+/**
+ * A job card's time, short (walk 13: "Visit Dec 1, 4:00 PM" on every card was too long): "Today 4 PM",
+ * "Tomorrow 11 AM", "Yesterday 9 AM", "Sat 1:30 PM" within six days either way, else "Nov 30, 4 PM".
+ */
+export function shortWhen(value: string, nowMs: number, tz: string): string {
+  const day = shortDay(value, nowMs, tz)
+  return `${day}${day.includes(" ") ? "," : ""} ${shortTime(value, tz)}`
+}
+
+/** The day alone: "Today", "Yesterday", "Tomorrow", "Sat" within six days either way, else "Nov 30". */
+export function shortDay(value: string, nowMs: number, tz: string): string {
+  const days = daysFrom(value, nowMs, tz)
+  if (days === 0) return "Today"
+  if (days === 1) return "Tomorrow"
+  if (days === -1) return "Yesterday"
+  if (Math.abs(days) < 7) return new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(new Date(value))
+  return new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(value))
+}
