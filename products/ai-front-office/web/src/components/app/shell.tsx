@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom"
 import { ArrowLeft, BellOff, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CircleUser, Columns3, LogOut, Menu, PhoneCall, Settings2, Users, X, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -48,8 +48,13 @@ const FOCUS_IN = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-
 const ROW = cn("flex min-h-11 min-w-0 items-center gap-3 rounded-lg px-3 text-[15px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground motion-reduce:transition-none", FOCUS_IN)
 const ROW_ON = "bg-sidebar-accent font-semibold text-sidebar-foreground hover:bg-sidebar-accent"
 
+/** The menu row to light for a page that lives outside its menu group's paths (AppShell's navPath). */
+const NavPathContext = createContext<string | null>(null)
+
 function usePath() {
-  return useLocation().pathname.replace(/\/$/, "")
+  const shown = useContext(NavPathContext)
+  const path = useLocation().pathname.replace(/\/$/, "")
+  return shown ?? path
 }
 
 /**
@@ -391,8 +396,10 @@ function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: st
 /**
  * title: the page's name, at the top of the page. subtitle and actions: see PageHeader.
  * back: a sub-page (a call, a settings page) shows "‹ Calls" in the phone's top bar beside the menu button.
+ * navPath: light the menu as if this path were open (walk 12: Settings › Call forwarding lives at /app/start, and the
+ * Settings group closed with nothing lit).
  */
-export function AppShell({ title, subtitle, actions, back, hideTitle, children }: { title: string; subtitle?: string; actions?: ReactNode; back?: BackLink; hideTitle?: boolean; children: ReactNode }) {
+export function AppShell({ title, subtitle, actions, back, hideTitle, navPath, children }: { title: string; subtitle?: string; actions?: ReactNode; back?: BackLink; hideTitle?: boolean; navPath?: string; children: ReactNode }) {
   useEffect(() => { document.title = `${title} · Call Otto` }, [title])
   const location = useLocation()
   const navigationType = useNavigationType()
@@ -412,6 +419,7 @@ export function AppShell({ title, subtitle, actions, back, hideTitle, children }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname])
   return (
+    <NavPathContext.Provider value={navPath ?? null}>
     <div className="min-h-dvh lg:grid lg:grid-cols-[280px_minmax(0,1fr)]">
       {/* Moves focus without touching the URL, so Back never lands on the same page. */}
       <a href="#main" onClick={(event) => { event.preventDefault(); document.getElementById("main")?.focus() }}
@@ -429,5 +437,6 @@ export function AppShell({ title, subtitle, actions, back, hideTitle, children }
         </main>
       </div>
     </div>
+    </NavPathContext.Provider>
   )
 }

@@ -295,7 +295,16 @@ export function AnsweringSection() {
   // calls nobody picks up, at any hour), so it shows as Ring my phone first.
   const everyCall = text("operationMode") === "always"
   const mode = everyCall ? "always" : "overflow"
-  const forwarding = dashboard?.line.number ? (forwardingOn(dashboard.line) ? (dashboard.line.business.update ? "Finish your change" : "Works") : "Not on yet") : null
+  // A saved change still waiting on its code: dial it (office lines change it in the phone company's website). One
+  // way to say it here, in the row below and in the menu (walk 12: "Finish your change" read as setup not done).
+  const update = Boolean(dashboard?.line.business.update)
+  const newCode = dashboard?.line.business.plan?.on ? "Dial your new code" : "Change forwarding in your phone company’s website"
+  // An unsaved change to how calls ring: the "after you save" line, never next to the saved change's box.
+  const routingEdited = text("operationMode") !== String(settings.values.operationMode ?? "") || text("answerAfterRings") !== String(settings.values.answerAfterRings ?? "")
+  // The row says what to do next: never "turn it off" before it's on (walk 12).
+  const forwarding = dashboard?.line.number
+    ? (forwardingOn(dashboard.line) ? (update ? `${newCode}, then test it.` : "Works. See, test or turn it off.") : "Not on yet. Set it up and test it.")
+    : null
   return (
     <>
       <SettingsCard title="Answering">
@@ -313,15 +322,15 @@ export function AnsweringSection() {
           </RadioGroup>
         </fieldset></div>
         {/* Ring time only matters when the phone rings first. */}
-        {!everyCall && <div className="sm:max-w-80"><RingFirstField rings={Number(text("answerAfterRings"))} onChange={(value) => set("answerAfterRings", value)} family={dashboard?.line.business.carrier?.family ?? null} confirmed={Boolean(dashboard?.line.confirmedAt)} /></div>}
-        {dashboard?.line.business.update && (
+        {!everyCall && <div className="sm:max-w-80"><RingFirstField rings={Number(text("answerAfterRings"))} onChange={(value) => set("answerAfterRings", value)} family={dashboard?.line.business.carrier?.family ?? null} confirmed={Boolean(dashboard?.line.confirmedAt)} edited={routingEdited} /></div>}
+        {update && !routingEdited && (
           <p className="rounded-md border border-brand-ink/15 bg-accent px-3 py-2.5 text-sm text-accent-foreground" role="status">
-            Finish your change to apply it. <Link className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" to="/app/start?step=forward&from=settings">Show me how</Link>
+            {newCode}. Until you do, calls still work the old way. <Link className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" to="/app/start?step=forward&from=settings">Show me how</Link>
           </p>
         )}
         {forwarding && (
           <Link to="/app/start?step=forward&from=settings" className="group flex min-h-12 items-center justify-between gap-3 border-t pt-3 text-[15px]">
-            <span className="grid"><strong className="font-semibold group-hover:underline">Call forwarding</strong><span className="text-sm text-muted-foreground">{forwarding}. See, test or turn it off.</span></span>
+            <span className="grid"><strong className="font-semibold group-hover:underline">Call forwarding</strong><span className="text-sm text-muted-foreground">{forwarding}</span></span>
             <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
           </Link>
         )}
@@ -629,11 +638,12 @@ function EmergencyCallSwitch() {
  * "Ring my phone first", in what the owner gets: the GSM forwarding timer (about 6 s a ring, 5–30 s). Verizon's
  * timer is fixed, and in "every call" mode the phone never rings, so both show it locked with the reason.
  */
-function RingFirstField({ rings, onChange, family, confirmed }: { rings: number; onChange: (value: string) => void; family: string | null; confirmed: boolean }) {
+function RingFirstField({ rings, onChange, family, confirmed, edited }: { rings: number; onChange: (value: string) => void; family: string | null; confirmed: boolean; edited: boolean }) {
   const verizon = family === "verizon"
   const choices = ringChoicesWith(rings)
+  // "After you save" only while there is an unsaved change: once saved, the box below says what's left (walk 12).
   const hint = verizon ? VERIZON_RING_LINE
-    : family === "gsm" && confirmed ? "After you save, dial the new code once to apply it."
+    : family === "gsm" && confirmed && edited ? "After you save, dial the new code once to apply it."
     : family === "office" ? "For an office line, set the ring time in your phone company’s website or app."
     : undefined
   return (

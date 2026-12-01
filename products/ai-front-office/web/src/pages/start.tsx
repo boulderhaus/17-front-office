@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom"
-import { ArrowLeft, ArrowRight, CalendarClock, Check, CheckCircle2, Clock3, Loader2, MessageSquareText, Phone, PhoneCall } from "lucide-react"
+import { ArrowLeft, ArrowRight, CalendarClock, Check, CheckCircle2, ChevronLeft, Clock3, Loader2, MessageSquareText, Phone, PhoneCall } from "lucide-react"
 import { BrandMark } from "@/components/app/bits"
 import { AppShell } from "@/components/app/shell"
 import { CallAlertsCard } from "@/components/app/call-alerts"
@@ -102,8 +102,18 @@ export function StartPage() {
   if (dashboard.onboarding.completed && step === "forward") {
     // From Settings it's a change; from Calls or the status line it's finishing (or fixing) forwarding.
     const fromSettings = params.get("from") === "settings"
+    const title = fromSettings ? "Change how calls are answered" : "Forward your calls"
+    const back = fromSettings ? { to: "/app/settings/answering", label: "Settings" } : { to: "/app", label: "Calls" }
+    // A computer has no top bar, so "‹ Settings" sits over the title there too, and the menu keeps How calls are
+    // answered lit (walk 12: no way back and nothing lit on a computer). The phone's top bar has its own.
     return (
-      <AppShell title={fromSettings ? "Change how calls are answered" : "Forward your calls"} back={fromSettings ? { to: "/app/settings/answering", label: "Settings" } : { to: "/app", label: "Calls" }}>
+      <AppShell title={title} back={back} navPath={fromSettings ? "/app/settings/answering" : undefined} hideTitle>
+        <div className="mb-5 grid justify-items-start gap-1 lg:mb-6">
+          <Link to={back.to} className="-ml-2 hidden min-h-11 items-center rounded-lg pr-3 text-[17px] font-semibold text-brand-ink hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink lg:inline-flex">
+            <ChevronLeft aria-hidden className="size-6" strokeWidth={2.25} />{back.label}
+          </Link>
+          <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-balance">{title}</h1>
+        </div>
         <div className="grid max-w-xl gap-4"><ForwardingCard dashboard={dashboard} inApp /></div>
       </AppShell>
     )
@@ -219,8 +229,11 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}
-      {/* Never a dead end: leave. The app itself opens once the card is in (walk 11-30). */}
-      <nav aria-label="Leave setup" className="flex flex-wrap items-center gap-x-6 px-1">
+      {/* Never a dead end: fix step 1 (the shop name or the mobile, where alerts and the help call go) or leave. The
+          app itself opens once the card is in (walk 11-30); Settings stays open before it (walk 12: no way back). */}
+      <nav aria-label="Your shop" className="flex flex-wrap items-center gap-x-6 px-1">
+        <Link to="/app/settings/business" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Edit shop name</Link>
+        <Link to="/app/settings/alerts" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Edit mobile</Link>
         <a href="/logout" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Sign out</a>
       </nav>
     </>

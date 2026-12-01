@@ -74,11 +74,12 @@ export function lineLiveEmail(input: { businessName: string; number: string; bas
   const number = prettyNumber(input.number);
   return {
     subject: `Your Otto line for ${shop} is ready`,
-    preheader: `One step left: forward your missed calls to ${number} so Otto can answer them.`,
+    // "Forward your calls", never "missed calls": the owner may pick every call (walk 12).
+    preheader: `One step left: forward your calls to ${number} so Otto can answer them.`,
     text: [
       `Otto now answers calls to ${number} for ${shop}.`,
       "",
-      "One step left: forward your missed calls to that number. It takes a minute, and we show you the code to dial.",
+      "One step left: forward your calls to that number. It takes a minute, and we show you the code to dial.",
       "",
       `Finish forwarding: ${base}/app/start?step=forward`,
     ].join("\n"),

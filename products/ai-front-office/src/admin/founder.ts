@@ -1,5 +1,6 @@
 import type { FounderAccount } from "../adapters/founder-calendar.js";
 import { maskEmail, slotDayLabel, slotFullLabel, slotTimeLabel, zoneLabel, type FounderSlot } from "../domain/founder-booking.js";
+import { COMPANY } from "./footer.js";
 import { authPage, escapeHtml, layout } from "./render.js";
 
 const BOOKING_STYLE = `<style>
@@ -12,6 +13,8 @@ const BOOKING_STYLE = `<style>
 .booking .publicform>p.done{margin:0 0 10px;text-wrap:balance;font:900 24px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.02em}
 .booking .publicform>p{margin:0 0 8px;font:600 17px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif}.booking .publicform>p:last-child{margin:0}
 .nowrap{white-space:nowrap}
+.booking .heads{margin:0 0 18px;padding:16px;background:#fff;border:3px solid var(--red);font:600 16px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif}.booking .heads p{margin:0}.booking .heads p+p{margin-top:4px}.booking .heads a{display:inline-flex;align-items:center;min-height:44px;color:var(--blue);font-weight:800;text-underline-offset:4px}
+.booking .publicform button[hidden]{display:none}.booking .callat{margin:0 0 22px}.booking .callat>p{margin:0 0 12px;font:600 16px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .backtoapp{margin:18px 0 14px}.backtoapp .button{display:flex;align-items:center;justify-content:center;min-height:52px;padding:12px 18px;border:0;border-radius:12px;box-shadow:none;background:#0b2545;color:#fff;text-decoration:none;text-transform:none;letter-spacing:0;transition:none;font:650 17px/1.2 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 .backtoapp .button:hover{background:#16365e;transform:none;box-shadow:none}.backtoapp .button:focus-visible{outline:2px solid #0b2545;outline-offset:3px;transform:none;box-shadow:none}
 </style>`;
@@ -25,8 +28,13 @@ function pageWith(title: string, eyebrow: string, heading: string, body: string,
 }
 
 export type FounderBookingView = (
-  | { state: "pick"; token: string; businessName: string; timeZone: string; slots: FounderSlot[]; taken?: boolean }
-  | { state: "booked"; slot: FounderSlot; timeZone: string; callNumber: string | null; justBooked: boolean }
+  /**
+   * `reachesOtto`: the number we'd call sends every call to Otto right now (one-phone shops on every call), so the
+   * page asks for another number (`callAt`), with what the owner typed and why it was refused.
+   */
+  | { state: "pick"; token: string; businessName: string; timeZone: string; slots: FounderSlot[]; taken?: boolean; reachesOtto?: { number: string } | null; callAt?: { typed: string; error: string } | null }
+  /** `reachesOtto`: our call would still reach Otto, so the page says to switch to Ring my phone first first (`href`). */
+  | { state: "booked"; slot: FounderSlot; timeZone: string; callNumber: string | null; justBooked: boolean; reachesOtto?: { href: string } | null }
   | { state: "expired" }
   | { state: "reply"; reason: "no_calendar" | "unavailable" | "nothing_open" }
 ) & { back?: string | null };
@@ -42,16 +50,22 @@ export function renderFounderBooking(view: FounderBookingView): string {
     return page("Link expired", "Setup call", "This link has expired.", `<p class="authnote">Reply to our team’s email and we’ll find a time with you.</p>`, `<p>Booking links work for 7 days.</p>`);
   }
   if (view.state === "reply") {
+    // Our team's address, never "reply to our email": an owner who came from the app may never have got one (walk 12).
     const why = view.reason === "nothing_open"
-      ? "Our team’s open times are full this week. Reply to our email"
-      : view.reason === "unavailable" ? "We couldn’t load our team’s open times just now. Reply to our email" : "Online booking isn’t open yet. Reply to our team’s email";
-    return page("Book a setup call", "Setup call", "Reply with a good time.", "", `<p>${why} with a good time and we’ll call you.</p>`);
+      ? "Our team’s open times are full this week."
+      : view.reason === "unavailable" ? "We couldn’t load our team’s open times just now." : "Online booking isn’t open yet.";
+    return page("Book a setup call", "Setup call", "Email us a good time.", "", `<p>${why} Email <a class="textlink" href="mailto:${COMPANY.email}">${COMPANY.email}</a> with a good time and we’ll call you.</p>`);
   }
   if (view.state === "booked") {
     const when = slotFullLabel(view.slot.start, view.timeZone);
     const call = view.callNumber ? `Our team will call you at <span class="nowrap">${escapeHtml(view.callNumber)}</span>.` : "Our team will call you.";
     const sent = view.justBooked ? `<p>We emailed you a calendar invite.</p>` : "";
-    return page("You’re set", "Setup call", "You’re set.", `<div class="publicform"><p class="done">${escapeHtml(when)}</p><p>${call} It takes about 10 minutes.</p>${sent}</div>${backButton(back ?? "/app")}<p class="authnote">Need a different time? Reply to our email.</p>`);
+    // The number we call sends every call to Otto (walk 12: the team's setup call would have reached Otto).
+    const heads = view.reachesOtto && view.callNumber
+      ? `<div class="heads" role="status"><p><strong>Otto answers every call to <span class="nowrap">${escapeHtml(view.callNumber)}</span> right now,</strong> so our call would reach Otto.</p><p><a href="${escapeHtml(view.reachesOtto.href)}">Switch to Ring my phone first before your call</a></p></div>`
+      : "";
+    // Booked help, not a finished setup (walk 12: "You're set." read as if forwarding was done).
+    return page("You’re booked", "Setup call", "You’re booked.", `<div class="publicform"><p class="done">${escapeHtml(when)}</p><p>${call} It takes about 10 minutes.</p>${sent}</div>${heads}${backButton(back ?? "/app")}<p class="authnote">Need a different ${heads ? "number or time" : "time"}? Reply to our email.</p>`);
   }
   const days = new Map<string, FounderSlot[]>();
   for (const slot of view.slots) {
@@ -60,12 +74,22 @@ export function renderFounderBooking(view: FounderBookingView): string {
   }
   const zone = view.slots[0] ? zoneLabel(view.slots[0].start, view.timeZone) : "";
   const groups = [...days.entries()].map(([label, slots], index) => `<div class="slotday" role="group" aria-labelledby="day-${index}"><h2 id="day-${index}">${escapeHtml(label)}</h2><div class="slotgrid">${slots.map((slot) => `<button name="start" value="${escapeHtml(slot.start)}">${escapeHtml(slotTimeLabel(slot.start, view.timeZone))}</button>`).join("")}</div></div>`).join("");
-  // A taken time is said on load, so the box takes focus: screen readers skip an alert that is already there.
+  // The number we'd call sends every call to Otto: ask for another one, sent with the time they tap. A disabled first
+  // button keeps Enter in the box from booking the first time on the list.
+  const error = view.callAt?.error ?? null;
+  const callAt = view.reachesOtto
+    ? `<button type="submit" disabled hidden></button><div class="callat"><p>Otto answers every call to <span class="nowrap">${escapeHtml(view.reachesOtto.number)}</span> right now, so our call would reach Otto, not you.</p><div class="field"><label for="callat">Another number we can call</label><input id="callat" name="callAt" type="tel" inputmode="tel" autocomplete="tel" maxlength="30" placeholder="e.g. (941) 555-0123" value="${escapeHtml(view.callAt?.typed ?? "")}" aria-describedby="${error ? "callat-error " : ""}callat-hint"${error ? ` aria-invalid="true" autofocus` : ""}>${error ? `<span class="fielderror" id="callat-error">${escapeHtml(error)}</span>` : ""}<span class="hint" id="callat-hint">Or leave it blank and switch to Ring my phone first before the call.</span></div></div>`
+    : "";
+  // A taken time is said on load, so the box takes focus: screen readers skip an alert that is already there. A bad
+  // number is said at the top too, and the box itself takes focus.
+  const top = view.taken
+    ? `<div class="formerror" role="alert" tabindex="-1" autofocus><p>That time just got taken. Pick another.</p></div>`
+    : error ? `<div class="formerror" role="alert"><p><a href="#callat">${escapeHtml(error)}</a></p></div>` : "";
   return page(
     "Book a setup call",
     "Setup call",
     "Book a 10-minute call with our team.",
-    `${view.taken ? `<div class="formerror" role="alert" tabindex="-1" autofocus><p>That time just got taken. Pick another.</p></div>` : ""}${zone ? `<p class="zone">Times are in your time zone (${escapeHtml(zone)}).</p>` : ""}<form class="publicform" method="post" action="/book-setup"><input type="hidden" name="t" value="${escapeHtml(view.token)}">${groups}</form>`,
+    `${top}${zone ? `<p class="zone">Times are in your time zone (${escapeHtml(zone)}).</p>` : ""}<form class="publicform" method="post" action="/book-setup"><input type="hidden" name="t" value="${escapeHtml(view.token)}">${callAt}${groups}</form>`,
     `<p>Our team will call and turn on call forwarding for ${escapeHtml(view.businessName)}.</p>`,
   );
 }
