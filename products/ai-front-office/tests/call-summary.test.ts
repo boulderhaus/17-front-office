@@ -154,7 +154,7 @@ describe("owner texts with the summary", () => {
       .toBe(`${"A".repeat(60)} leak.`);
   });
 
-  it("the email leads with the summary and keeps the full problem; the push reads the new layout and the old one", () => {
+  it("the email leads with the summary and drops the saved problem it already says; the push reads the new layout and the old one", () => {
     const call: CallRecord["fields"] = withSummary;
     const sms = ownerCallSms({ call: { fields: call, emergency: null }, link: LINK });
     const content = ownerCallEmailContent({
@@ -164,11 +164,13 @@ describe("owner texts with the summary", () => {
     });
     const html = content.html;
     expect(html.indexOf(summary)).toBeGreaterThan(-1);
-    // The lead line sits above the details, which keep the full problem.
-    expect(html).toContain("Yeah. Hey.");
-    expect(html.indexOf(summary)).toBeLessThan(html.indexOf("Yeah. Hey."));
+    // The lead line sits above the details. The problem as Otto saved it is not a row: the summary says it (walk 12: an
+    // emergency email said the problem three times).
+    expect(html).not.toContain("Yeah. Hey.");
+    expect(html).not.toContain(">Problem</td>");
+    expect(html.indexOf(summary)).toBeLessThan(html.indexOf(">Address</td>"));
     expect(content.text.split("\n").slice(0, 4)).toEqual(["New call - Maria", "", summary, "41 Palm Ave, Springfield"]);
-    expect(content.text).toContain(`Problem: ${fields.problemDescription}`);
+    expect(content.text).not.toContain("Problem:");
     // Without a summary the email reads as it did.
     const plain = ownerCallEmailContent({
       baseUrl: "https://callotto.co", shop: "Suncoast Plumbing", timeZone: "America/Chicago", smsBody: ownerCallSms({ call: { fields, emergency: null }, link: LINK }), update: false, link: LINK, when: null,
@@ -176,6 +178,9 @@ describe("owner texts with the summary", () => {
       call: { fromNumber: "+15555550142", startedAt: "2026-11-30T20:09:00.000Z", fields, emergency: null, outcome: "pending_confirmation", durationSeconds: 95, transcript: TRANSCRIPT, qualityFlags: [] },
     });
     expect(plain.html).not.toContain(summary);
+    // Without one, the saved problem is the email's Problem row.
+    expect(plain.html).toMatch(/>Problem<\/td><td [^>]*>Yeah\. Hey\./);
+    expect(plain.text).toContain(`Problem: ${fields.problemDescription}`);
     expect(ownerCallPushMessage(sms, "call-1", false)).toMatchObject({ title: "New call - Maria", body: `${summary} · 41 Palm Ave, Springfield` });
     // A text queued before the blank line existed still reads the same way.
     expect(ownerTextParts(`Otto: New call - Maria\nAC out\n41 Palm Ave, Springfield\n\nCall back: ${LINK}`)).toEqual({ headline: "New call - Maria", details: ["AC out", "41 Palm Ave, Springfield"], tail: [`Call back: ${LINK}`] });
@@ -260,13 +265,13 @@ describe("the end of a call writes the summary, or falls back to the saved probl
     expect(unscreened.fields.summary).toBe("Wants to talk about a supplier quote.");
   });
 
-  it("never asks about a call with nothing said, and keeps a missed call a missed call", async () => {
+  it("never asks about a call with nothing said, and keeps it a call that left no details", async () => {
     let asked = 0;
     const s = await shop(async () => { asked += 1; return "Called and said nothing."; });
     const call = await s.finish("empty-1", { callerName: null, problemDescription: "", address: null }, "Otto: Thanks for calling. How can I help?\nCaller: Hello?");
     expect(asked).toBe(0);
     expect(call.fields.summary).toBeUndefined();
-    expect(s.texts(call.id)[0]).toMatch(/^Otto: Missed call - no details left\n\nSee the call: /);
+    expect(s.texts(call.id)[0]).toMatch(/^Otto: Call ended - no details left\n\nSee the call: /);
   });
 
   it("through Telnyx: the request it sends, the model it picks, and the fallback when Telnyx fails", async () => {

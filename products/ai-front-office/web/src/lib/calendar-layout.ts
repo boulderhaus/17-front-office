@@ -36,12 +36,28 @@ export function layoutVisits(starts: number[], span: number, minSpan: number): V
 }
 
 /**
- * Where Day and Week open in their midnight-to-midnight grid, in minutes from midnight (walk 12): with today in view,
- * an hour above the current time, so the red line shows with some context; otherwise half an hour above the first
- * visit, or 7 AM on a day with none.
+ * Where Day and Week open in their midnight-to-midnight grid, in minutes from midnight (walk 12). Half an hour above
+ * the first visit in view, however late it is: at 11 PM the grid used to open on the red line and hide that morning's
+ * visits, and a week looked empty. On today with that visit still ahead, an hour above now when both fit in the frame
+ * (`viewMinutes`, the minutes the frame shows), so the red line shows with what's next. With no visit in view: an hour
+ * above now on today, else 7 AM.
  */
-export function openingMinutes(input: { hasToday: boolean; nowMinutes: number; visitMinutes: number[] }): number {
-  if (input.hasToday) return Math.max(0, input.nowMinutes - 60)
-  if (input.visitMinutes.length) return Math.max(0, Math.min(...input.visitMinutes) - 30)
-  return 7 * 60
+export function openingMinutes(input: { hasToday: boolean; nowMinutes: number; visitMinutes: number[]; viewMinutes?: number }): number {
+  const aboveNow = Math.max(0, input.nowMinutes - 60)
+  if (!input.visitMinutes.length) return input.hasToday ? aboveNow : 7 * 60
+  const first = Math.min(...input.visitMinutes)
+  if (input.hasToday && input.nowMinutes < first && first + 60 - aboveNow <= (input.viewMinutes ?? 0)) return aboveNow
+  return Math.max(0, first - 30)
+}
+
+/**
+ * The visits a scrolled frame hides, above and below it: the Day and Week grids say "2 more visits below" so a visit
+ * outside the frame is never mistaken for none. `tops` are the visits' top edges and `top`/`height` the frame's
+ * scroll window, all in pixels; a visit counts as shown once `peek` pixels of it are in view.
+ */
+export function hiddenVisits(tops: number[], top: number, height: number, peek = 20): { above: number[]; below: number[] } {
+  return {
+    above: tops.filter((y) => y + peek <= top).sort((a, b) => b - a),
+    below: tops.filter((y) => y + peek > top + height).sort((a, b) => a - b),
+  }
 }
