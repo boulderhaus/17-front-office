@@ -248,7 +248,7 @@ describe("6, 7. a booked call, and one name per state", () => {
 
   it("uses the Jobs board's names everywhere: Needs reply, Waiting, Booked, Done", () => {
     expect(outcomeLabel("callback_later")).toBe("Waiting");
-    expect(web("lib/derive.ts")).toContain('if (task.status === "snoozed") return { tone: "neutral", label: "Waiting" }');
+    expect(web("lib/derive.ts")).toContain('if (task.status === "snoozed" && (nowMs === undefined || Date.parse(task.dueAt) > nowMs)) return { tone: "neutral", label: "Waiting" }');
     expect(OUTCOME_CHOICES.find((choice) => choice.id === "callback_later")?.line).toContain("Waiting");
     const call = { id: "c1", startedAt: "2026-11-30T12:00:00.000Z", outcome: "handoff_queued", fields: { requestedStart: null } };
     const task = { callId: "c1", priority: "normal", dueAt: "2026-12-01T12:00:00.000Z", completedAt: null, updatedAt: "2026-11-30T12:05:00.000Z" };

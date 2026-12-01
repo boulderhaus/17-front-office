@@ -166,7 +166,9 @@ describe("the Jobs board (APP-08)", () => {
   });
   it("says plainly when a column is empty, and maps old tab links", () => {
     const columns = build([], {});
-    expect(columns[0]!.empty).toBe("Nobody is waiting on you.");
+    // Walk 12: "Nobody is waiting on you" beside a column called Waiting read as a contradiction.
+    expect(columns[0]!.empty).toBe("Nobody needs a reply.");
+    expect(columns[1]!.empty).toBe("Calls you put off with Later wait here.");
     expect(columns[2]!.empty).toBe("Nothing booked yet.");
     expect([jobTab(null), jobTab("handled"), jobTab("all"), jobTab("booked")]).toEqual(["reply", "done", "reply", "booked"]);
   });
