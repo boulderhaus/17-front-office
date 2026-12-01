@@ -10,10 +10,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, StatusBar, Transcript } from "@/components/app/call-parts"
 import { CallPathCard, useLiveCallPath } from "@/components/app/call-path"
 import { useTaskTiles } from "./today"
-import { outcomeLabel, withOwnerBookings } from "@/lib/outcome"
+import { outcomeLabel, withOwnerBookings, type OwnerOutcome } from "@/lib/outcome"
 import { api, useApi } from "@/lib/api"
 import { urgency } from "@/lib/derive"
-import { compactDate, nextStepAdds, notificationWords, outcomeWords } from "@/lib/format"
+import { compactDate, nextStepAdds, notificationWords, statusFacts } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
 import { recordingState } from "@/lib/recording"
@@ -96,20 +96,23 @@ export function CallPage() {
   const ownerBooked = task?.status === "completed" && task.ownerOutcome === "booked"
   const when = ownerBooked ? call.fields.requestedStart : booking?.requestedStart ?? call.fields.requestedStart
   const bookedFor = ownerBooked ? true : booking?.requestedStart ? booking.status === "confirmed" : call.outcome === "booked"
+  // One status on the page (walk 12): what the owner marked once they closed it, Waiting while it's put off, else
+  // what Otto got. Never Otto's "Needs your OK" beside the owner's "Handled".
+  const status = statusFacts({ call, task, nowMs: dashboard ? Date.parse(dashboard.now) : Date.now(), date: (iso) => compactDate(iso, tz), marked: (mark) => outcomeLabel(mark as OwnerOutcome | null | undefined) })
   const facts: Array<[string, string]> = [
     phoneFact(call),
     ...addressFact(call, dashboard?.shop.asksAddress),
     ["Called", compactDate(call.startedAt, tz)],
     ["Length", minutes(call.durationSeconds)],
     ...(spam ? [] : [["Job type", call.fields.serviceCategory ?? "Not sure"] as [string, string]]),
-    ["Outcome", outcomeWords(call.outcome)],
+    status.outcome,
     ...(when ? [[bookedFor ? "Booked for" : "Asked for", compactDate(when, tz)] as [string, string]] : []),
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
     // What's left to do shows only while it is left: a booked or closed call never says "Call back" (walk 11-30).
-    // And never the same words twice: "Outcome: Call back" already says it, so "Next step: Call back" is dropped.
-    ...(task && task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, outcomeWords(call.outcome)) ? [["Next step", task.reason] as [string, string]] : []),
-    ...(task ? [[task.status === "completed" ? "You marked" : "Call back by", task.status === "completed" ? `${outcomeLabel(task.ownerOutcome)}, ${compactDate(task.completedAt ?? task.updatedAt, tz)}` : compactDate(task.dueAt, tz)] as [string, string]] : []),
+    // And never the same words twice: "Next step" is dropped when it only repeats the Outcome row.
+    ...(task && task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, status.outcome[1]) ? [["Next step", task.reason] as [string, string]] : []),
+    ...(status.when ? [status.when] : []),
   ]
   const remove = async () => {
     setDeleting(true)
@@ -132,17 +135,19 @@ export function CallPage() {
       <SafetyNote call={call} />
       {spam && <SpamNote />}
       {!spam && call.fields.requestedStart && call.outcome !== "booked" && task && task.status !== "completed" && task.status !== "cancelled" && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart, tz)} />}
-      {/* Reach out first (Call, Text, Map). Done and Later come after the call's details (walk 12): read it, then file it. */}
+      {/* Reach out first (Call, Text, Map), then the call's details, then Done and Later: read it, then file it. The
+          same order as the Calls pane. Otto's path, the recording and the transcript come after (walk 12: Done sat two
+          screens down, under the transcript). */}
       <ActionBar call={call} reachNote={<CallBackNote call={call} />} />
-      {detail.data.path && <CallPathCard path={detail.data.path} stale={pathStale} onRefresh={() => { setPathStale(false); void detail.reload() }} />}
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
+      {!spam && <StatusBar actions={tiles(task, () => detail.reload(), undefined, call)} className="rounded-xl border bg-card p-4" />}
+      {detail.data.path && <CallPathCard path={detail.data.path} stale={pathStale} onRefresh={() => { setPathStale(false); void detail.reload() }} />}
       {call.outcome !== "in_progress" && <Recording url={detail.data.recordingUrl} />}
       <section className="grid gap-3 rounded-xl border bg-card p-4">
         <h3 className="text-[17px] font-semibold">Call transcript</h3>
         <Transcript call={call} />
       </section>
-      {!spam && <StatusBar actions={tiles(task, () => detail.reload(), undefined, call)} className="rounded-xl border bg-card p-4" />}
       {detail.data.alerts.length > 0 && (
         <section className="grid gap-2">
           <h3 className="text-[15px] font-semibold">Alerts we sent you</h3>

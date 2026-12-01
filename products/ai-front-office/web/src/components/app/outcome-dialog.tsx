@@ -22,8 +22,16 @@ export interface OutcomeRequest {
   requestedStart: string | null
   /** "Change time" on a job already marked Booked: only the Booked time picker, starting on the saved time. */
   changeTime?: boolean
+  /** Otto wrote this visit to Google Calendar (Change time on a visit Otto booked): say to move it there too. */
+  calendarNote?: boolean
   /** What happens after Call back later (lib/waiting laterThen): it comes back to Needs reply, and whether we text. */
   laterNote?: string
+  /** Call back later's quick picks: the Later menu's own (lib/waiting laterChoices), so both say the same times. */
+  laterPicks?: Array<{ short: string; minutes?: number; until?: string }>
+  /** Later > "Pick a time…": only the day and time boxes for the reminder. */
+  pickLater?: boolean
+  /** The caller's other open calls that close with this one ("Wendy Cole: AC not cooling"): named before they do. */
+  alsoCloses?: string[]
   /** Saves the choice; resolves true once saved (the dialog then closes). */
   run: (action: "complete" | "snooze", minutes: number | undefined, options: TaskOptions) => Promise<boolean>
 }
@@ -42,7 +50,8 @@ export function askOutcome(request: OutcomeRequest): void {
 
 const close = () => { current = null; emit() }
 
-const LATER: Array<[string, number]> = [["In 1 hour", 60], ["In 4 hours", 240], ["Tomorrow", 1440]]
+/** Older callers that pass no picks: the server's own quick picks. */
+const LATER: Array<{ short: string; minutes?: number; until?: string }> = [{ short: "In 1 hour", minutes: 60 }, { short: "In 4 hours", minutes: 240 }, { short: "Tomorrow", minutes: 1440 }]
 const ICONS: Record<OwnerOutcome, typeof Check> = { booked: CalendarCheck, callback_later: Clock, handled: Check, declined: Ban, spam: ShieldX }
 
 export function OutcomeDialogHost() {
@@ -104,12 +113,45 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
       {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
     </>
   )
+  // The other calls from this number that close with this one (one job per caller), so none closes unseen (walk 12).
+  const others = request.alsoCloses ?? []
+  const alsoCloses = others.length > 0 && (
+    <div className="ph-no-capture grid gap-1 rounded-lg bg-secondary px-3 py-2.5 text-sm">
+      <p className="font-semibold">Also {others.length === 1 ? "this other call" : `these ${others.length} other calls`} from the same number:</p>
+      <ul className="grid gap-0.5 text-muted-foreground">{others.map((line, index) => <li key={index} className="truncate">{line}</li>)}</ul>
+    </div>
+  )
+  // Day and time boxes for a reminder: Done > Call back later > "Or pick a time", and Later > "Pick a time…".
+  const laterBoxes = (
+    <>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="grid gap-1"><span className={cn(request.pickLater ? "text-sm font-medium" : "sr-only")}>{request.pickLater ? "Day" : "Day to call back"}</span><DateInput className="h-12 bg-card" value={laterDate} onChange={(event) => { setLaterDate(event.target.value); setProblem(null) }} /></label>
+        <label className="grid gap-1"><span className={cn(request.pickLater ? "text-sm font-medium" : "sr-only")}>{request.pickLater ? "Time" : "Time to call back"}</span><Input type="time" className="h-12 bg-card" value={laterTime} onChange={(event) => { setLaterTime(event.target.value); setProblem(null) }} /></label>
+      </div>
+      {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
+      <Button size="tap" variant={request.pickLater ? "default" : "outline"} className={cn(!request.pickLater && "bg-card")} disabled={Boolean(busy) || !laterDate} onClick={saveLater}>{spinner("later-time") ?? <Clock />}{laterDate && !laterTime ? "Remind me at 9 AM" : "Remind me then"}</Button>
+    </>
+  )
+  if (request.pickLater) {
+    return (
+      <DialogContent aria-describedby="outcome-line">
+        <DialogHeader>
+          <DialogTitle>Remind me about {who}</DialogTitle>
+          <DialogDescription id="outcome-line">It moves to Waiting until the time you pick.{request.laterNote ? ` ${request.laterNote}` : ""}</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3">
+          {alsoCloses}
+          {laterBoxes}
+        </div>
+      </DialogContent>
+    )
+  }
   if (request.changeTime) {
     return (
       <DialogContent aria-describedby="outcome-line">
         <DialogHeader>
           <DialogTitle>Change the time for {who}</DialogTitle>
-          <DialogDescription id="outcome-line">When is the visit now? It moves on Coming up, Jobs and your calendar here.</DialogDescription>
+          <DialogDescription id="outcome-line">When is the visit now? It moves on Coming up, Jobs and your calendar here.{request.calendarNote ? " Otto put it on your Google Calendar, so move it there too." : ""}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
           {picker}
@@ -125,6 +167,7 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
         <DialogTitle>What happened with {who}?</DialogTitle>
         <DialogDescription id="outcome-line">Pick one. It shows on the call and in Jobs.</DialogDescription>
       </DialogHeader>
+      {alsoCloses}
       <ul className="grid gap-2">
         {OUTCOME_CHOICES.map((choice) => {
           const Icon = ICONS[choice.id]
@@ -153,18 +196,13 @@ function OutcomeForm({ request }: { request: OutcomeRequest }) {
               {expanded && choice.id === "callback_later" && (
                 <div className="grid gap-3 border-t px-3.5 pt-3 pb-3.5">
                   {request.laterNote && <p className="text-sm text-muted-foreground text-pretty">{request.laterNote}</p>}
-                  <div className="grid grid-cols-3 gap-2">
-                    {LATER.map(([label, minutes]) => (
-                      <Button key={label} type="button" size="tap" variant="outline" className="bg-card px-2" disabled={Boolean(busy)} onClick={() => void save(`later-${minutes}`, "snooze", minutes, {})}>{spinner(`later-${minutes}`)}{label}</Button>
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-2">
+                    {(request.laterPicks ?? LATER).map((pick) => (
+                      <Button key={pick.short} type="button" size="tap" variant="outline" className="bg-card px-2" disabled={Boolean(busy)} onClick={() => void save(`later-${pick.short}`, "snooze", pick.minutes, pick.until ? { until: pick.until } : {})}>{spinner(`later-${pick.short}`)}{pick.short}</Button>
                     ))}
                   </div>
                   <p className="text-sm font-medium">Or pick a time</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="grid gap-1"><span className="sr-only">Day to call back</span><DateInput className="h-12 bg-card" value={laterDate} onChange={(event) => { setLaterDate(event.target.value); setProblem(null) }} /></label>
-                    <label className="grid gap-1"><span className="sr-only">Time to call back</span><Input type="time" className="h-12 bg-card" value={laterTime} onChange={(event) => { setLaterTime(event.target.value); setProblem(null) }} /></label>
-                  </div>
-                  {problem && <p role="alert" className="text-sm font-medium text-red-700">{problem}</p>}
-                  <Button size="tap" variant="outline" className="bg-card" disabled={Boolean(busy) || !laterDate} onClick={saveLater}>{spinner("later-time") ?? <Clock />}{laterDate && !laterTime ? "Remind me at 9 AM" : "Remind me then"}</Button>
+                  {laterBoxes}
                 </div>
               )}
             </li>

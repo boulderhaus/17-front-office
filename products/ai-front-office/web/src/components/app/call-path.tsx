@@ -27,6 +27,8 @@ function Mark({ step, index, live }: { step: ApiCallPathStep; index: number | nu
   if (step.state === "flagged") return <span className={cn(base, "border-red-600 bg-red-600 text-white")}><TriangleAlert className="size-3.5" strokeWidth={2.5} /></span>
   if (step.state === "partial") return <span className={cn(base, "border-amber-600 bg-card text-amber-700")}><Minus className="size-3.5" strokeWidth={3} /></span>
   if (step.state === "current") return <span className={cn(base, "border-foreground bg-card")}><i className={cn("size-2 rounded-full", live ? "animate-pulse bg-red-600" : "bg-muted-foreground")} /></span>
+  // Skipped: an empty dashed ring, never a step number (walk 12: "7 Open times" read as a step Otto missed).
+  if (step.state === "skipped") return <span className={cn(base, "border-dashed border-muted-foreground/60 bg-card")} />
   return <span className={cn(base, "border-border bg-card text-muted-foreground")}>{index === null ? "" : index + 1}</span>
 }
 
@@ -37,7 +39,7 @@ function Row({ step, index, path }: { step: ApiCallPathStep; index: number | nul
       <Mark step={step} index={index} live={path.live && !path.ended} />
       <span className={cn("grid min-w-0", !reached && step.state !== "current" && "text-muted-foreground")}>
         <strong className={cn("text-sm", step.state === "skipped" ? "font-medium" : "font-semibold")}>{step.label}</strong>
-        {step.note && <small className="text-xs text-muted-foreground">{step.note}</small>}
+        {(step.note ?? (step.state === "skipped" ? "Skipped" : null)) && <small className="text-xs text-muted-foreground">{step.note ?? "Skipped"}</small>}
       </span>
       <span className="text-xs text-muted-foreground tabular-nums">
         {reached && step.at ? <time dateTime={step.at}>{callClock(step.at, path.startedAt)}</time> : <span className="sr-only">{STATE_WORDS[step.state]}</span>}
@@ -57,7 +59,8 @@ export function CallPathCard({ path, stale, onRefresh }: { path: ApiCallPath; st
         ) : (
           <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-muted-foreground">
             {path.live && !path.ended && <i className="size-2 animate-pulse rounded-full bg-red-600" />}
-            {path.live && !path.ended ? "Live · " : "Ended · "}{path.done} of {path.steps.length}
+            {/* Live: how far Otto is. Ended: no "7 of 9" score (walk 12: skipping times on an emergency was right). */}
+            {path.live && !path.ended ? `Live · ${path.done} of ${path.steps.length}` : "Ended"}
           </span>
         )}
       </div>

@@ -90,29 +90,55 @@ export function jobTab(value: string | null): JobColumnId {
 }
 
 /**
- * One job per caller (walk 11-26): four calls from Dana are one job, not four cards. Her job is her most urgent call,
- * then her newest; `earlier` maps that call to her other open calls, which Done and Later close with it. Calls with
- * no number, and spam, stay one job each. Keeps the order it was given.
+ * The same caller on the same job: the first name and the street match, or one call doesn't say (a hang-up with no
+ * details). Walk 12: a spouse or a property manager calling from one number about another job is a job of its own.
  */
-export function oneJobPerCaller<T extends { callId: string; priority: string }>(tasks: T[], callsById: ReadonlyMap<string, { phone: string | null; startedAt: string; outcome: string }>): { jobs: T[]; earlier: Map<string, string[]> } {
-  const keyOf = (task: T) => {
-    const call = callsById.get(task.callId)
-    return call?.phone && call.outcome !== "ignored_spam" ? call.phone : null
-  }
+export function sameJob(left: CallerKey, right: CallerKey): boolean {
+  return (!left.name || !right.name || left.name === right.name) && (!left.street || !right.street || left.street === right.street)
+}
+
+export interface CallerKey { name: string | null; street: string | null }
+
+/** First name, and the house number and street name ("18 birch": Ln or Lane alike), lowercased, for sameJob. */
+export function callerKey(fields: { callerName?: string | null; address?: string | null } | undefined): CallerKey {
+  const plain = (value: string | null | undefined) => value?.trim().toLowerCase().replace(/[.,]/g, " ").replace(/\s+/g, " ").trim() || null
+  return { name: plain(fields?.callerName)?.split(" ")[0] ?? null, street: plain(fields?.address?.split(",")[0])?.split(" ").slice(0, 2).join(" ") ?? null }
+}
+
+/**
+ * One job per caller (walk 11-26): four calls from Dana are one job, not four cards. Her job is her most urgent call,
+ * then her newest; `earlier` maps that call to her other open calls, which Done and Later close with it. Calls from
+ * one number group only when they are the same job (sameJob: walk 12, an emergency, another name's AC tune-up and a
+ * no-name call became one card, and Done closed all three). Calls with no number, and spam, stay one job each.
+ * Keeps the order it was given.
+ */
+export function oneJobPerCaller<T extends { callId: string; priority: string }>(tasks: T[], callsById: ReadonlyMap<string, { phone: string | null; startedAt: string; outcome: string; fields?: { callerName?: string | null; address?: string | null } }>): { jobs: T[]; earlier: Map<string, string[]> } {
   const newer = (left: T, right: T) => (callsById.get(left.callId)?.startedAt ?? "") > (callsById.get(right.callId)?.startedAt ?? "")
-  const lead = new Map<string, T>()
-  const members = new Map<string, string[]>()
+  interface Group { phone: string; key: CallerKey; lead: T; members: string[] }
+  const groups: Group[] = []
+  const groupOf = new Map<string, Group>()
   for (const task of tasks) {
-    const key = keyOf(task)
-    if (!key) continue
-    members.set(key, [...(members.get(key) ?? []), task.callId])
-    const current = lead.get(key)
-    if (!current || (task.priority === "high" && current.priority !== "high") || (task.priority === current.priority && newer(task, current))) lead.set(key, task)
+    const call = callsById.get(task.callId)
+    if (!call?.phone || call.outcome === "ignored_spam") continue
+    const key = callerKey(call.fields)
+    const group = groups.find((one) => one.phone === call.phone && sameJob(one.key, key))
+    if (!group) {
+      const created: Group = { phone: call.phone, key, lead: task, members: [task.callId] }
+      groups.push(created)
+      groupOf.set(task.callId, created)
+      continue
+    }
+    // The group takes the first name and street it learns, so a later call from someone else still stands apart.
+    group.key = { name: group.key.name ?? key.name, street: group.key.street ?? key.street }
+    group.members.push(task.callId)
+    groupOf.set(task.callId, group)
+    const current = group.lead
+    if ((task.priority === "high" && current.priority !== "high") || (task.priority === current.priority && newer(task, current))) group.lead = task
   }
   const earlier = new Map<string, string[]>()
-  for (const [key, task] of lead) {
-    const others = members.get(key)!.filter((callId) => callId !== task.callId)
-    if (others.length) earlier.set(task.callId, others)
+  for (const group of groups) {
+    const others = group.members.filter((callId) => callId !== group.lead.callId)
+    if (others.length) earlier.set(group.lead.callId, others)
   }
-  return { jobs: tasks.filter((task) => { const key = keyOf(task); return !key || lead.get(key) === task }), earlier }
+  return { jobs: tasks.filter((task) => { const group = groupOf.get(task.callId); return !group || group.lead === task }), earlier }
 }

@@ -59,10 +59,14 @@ export function taskChoice(body: { outcome?: unknown; bookedFor?: unknown; until
  * call, so a call Otto booked that the owner also marked Booked is still one visit.
  */
 export function withOwnerBookings(calls: CallRecord[], tasks: Array<Pick<CallbackTask, "callId" | "status" | "ownerOutcome" | "bookedFor">>): CallRecord[] {
-  const booked = new Map(tasks.filter((task) => task.status === "completed" && task.ownerOutcome === "booked").map((task) => [task.callId, task]));
-  if (!booked.size) return calls;
+  const closed = new Map(tasks.filter((task) => task.status === "completed" && task.ownerOutcome && task.ownerOutcome !== "callback_later").map((task) => [task.callId, task]));
+  if (!closed.size) return calls;
   return calls.map((call) => {
-    const task = booked.get(call.id);
-    return task ? { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } } : call;
+    const task = closed.get(call.id);
+    if (!task) return call;
+    if (task.ownerOutcome === "booked") return { ...call, outcome: "booked", fields: { ...call.fields, requestedStart: task.bookedFor ?? null } };
+    // A visit Otto booked that the owner reopened and closed as Handled, Not a fit or Spam (a customer who called to
+    // cancel) is no longer booked (walk 12).
+    return call.outcome === "booked" ? { ...call, outcome: "pending_confirmation" } : call;
   });
 }

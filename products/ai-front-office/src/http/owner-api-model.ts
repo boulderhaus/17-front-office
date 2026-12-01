@@ -4,6 +4,7 @@ import { forwardingInstructions } from "../adapters/telnyx-provisioning.js";
 import { CARRIER_CHOICES, everyCallProven, forwardingChoice, forwardingPlan, mayForwardAll, NOT_FORWARDING_AFTER_MS, passSuperseded, ringFirstSeconds, type CarrierInfo, type ForwardingChoice, type ForwardingMode, type ForwardingPlan, type TestedFor } from "../domain/forwarding.js";
 import { hasPlanAccess, isUnpaidSignup } from "../domain/billing.js";
 import { describeHours } from "../domain/hours.js";
+import { evaluateServiceArea } from "../domain/config.js";
 import { formatDaysOff, localDate, upcomingDaysOff, type DayOff } from "../domain/days-off.js";
 import { fairUseCalls, type PlanId, type PriceQuote } from "../domain/plans.js";
 import { extraCalls } from "../domain/usage.js";
@@ -35,6 +36,11 @@ export interface ApiCall {
   };
   emergency: { emergency: boolean; severity: "routine" | "urgent" | "life_safety"; immediateInstruction: string | null } | null;
   transcript: string | null;
+  /**
+   * Otto found the address outside the shop's service area, and it still is (the area may have grown since): the
+   * Calls card and the Jobs board say "Outside your area". Never true for a shop with no area set.
+   */
+  outsideArea: boolean;
 }
 
 export interface ApiTask {
@@ -142,6 +148,8 @@ export interface ApiDashboard {
     rulesSaved: boolean;
     greeting: string;
     hours: string;
+    /** When the shop opens on a weekday ("08:00", shop time): Later's "Remind me tomorrow" brings a call back then. */
+    opensAt: string;
     /** Upcoming days off (whole days in the shop's time zone, both ends included). */
     daysOff: DayOff[];
     flatMonthlyPriceCents: number;
@@ -199,7 +207,11 @@ export interface ApiCallDetail {
   path: CallPath | null;
 }
 
-export function apiCall(call: CallRecord): ApiCall {
+/**
+ * `config`: the shop's settings now, to say whether the address is still outside its service area. Without it, the
+ * flag Otto stored on the call decides.
+ */
+export function apiCall(call: CallRecord, config?: BusinessConfig): ApiCall {
   // The number the caller gave, else the number that called: a callback number that isn't a number never hides it.
   const phone = [call.fields.callbackNumber, call.fromNumber].find((value) => value && /^\+[1-9]\d{7,14}$/.test(value)) ?? null;
   return {
@@ -222,6 +234,10 @@ export function apiCall(call: CallRecord): ApiCall {
     },
     emergency: call.emergency ? { emergency: call.emergency.emergency, severity: call.emergency.severity, immediateInstruction: call.emergency.immediateInstruction } : null,
     transcript: call.transcript,
+    // Otto flagged it at the end of the call (outside_service_area, which also covers a shop with no area set): only
+    // an address the shop's area really leaves out is "outside your area".
+    outsideArea: call.qualityFlags.includes("outside_service_area")
+      && (config ? evaluateServiceArea(call.fields.address, config).status === "outside" : true),
   };
 }
 
@@ -287,6 +303,7 @@ export function apiDashboard(input: {
       rulesSaved: (c.serviceAreaTerms.length > 0 || !callSteps(c).checkServiceArea) && c.greeting.trim().length > 0,
       greeting: c.greeting,
       hours: describeHours(c.bookableHours),
+      opensAt: c.bookableHours.weekdayStart,
       daysOff: upcomingDaysOff(c.daysOff, localDate(new Date(input.now), c.timezone)),
       flatMonthlyPriceCents: c.flatMonthlyPriceCents,
       includedCalls: c.includedCalls,
@@ -323,7 +340,7 @@ export function apiDashboard(input: {
       unlimited: c.unlimitedCalls === true,
       fairUseCalls: c.unlimitedCalls ? fairUseCalls(c.includedCalls) : null,
     },
-    calls: input.calls.map(apiCall),
+    calls: input.calls.map((call) => apiCall(call, c)),
     tasks: input.tasks.map(apiTask),
   };
 }

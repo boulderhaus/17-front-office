@@ -19,6 +19,8 @@ export interface ApiCall {
     /** The caller's answers to the shop's own questions (Settings > "Ask every caller"). */
     extraAnswers?: Array<{ question: string; answer: string }>
   }
+  /** The address is outside the shop's service area (Otto checked it). Older servers leave it out. */
+  outsideArea?: boolean
   emergency: { emergency: boolean; severity: "routine" | "urgent" | "life_safety"; immediateInstruction: string | null } | null
   transcript: string | null
 }
@@ -157,6 +159,8 @@ export interface ApiDashboard {
     rulesSaved: boolean
     greeting: string
     hours: string
+    /** When the shop opens on a weekday, "08:00": Later's "Remind me tomorrow" time. Older servers leave it out. */
+    opensAt?: string
     /** Upcoming days off, "YYYY-MM-DD" in the shop's time zone, both ends included. Older servers leave it out. */
     daysOff?: Array<{ start: string; end: string }>
     flatMonthlyPriceCents: number

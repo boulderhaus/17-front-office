@@ -236,9 +236,9 @@ describe("6, 7. a booked call, and one name per state", () => {
     const page = web("pages/call.tsx");
     expect(page).not.toContain('"Follow-up"');
     expect(page).not.toContain('"Category"');
-    expect(page).toContain('task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, outcomeWords(call.outcome)) ? [["Next step", task.reason]');
+    expect(page).toContain('task.status !== "completed" && task.status !== "cancelled" && call.outcome !== "booked" && nextStepAdds(task.reason, status.outcome[1]) ? [["Next step", task.reason]');
     const today = web("pages/today.tsx");
-    expect(today).toContain('if (task.ownerOutcome !== "booked") return [reopen]');
+    expect(today).toContain('if (!ottoBooked && task?.ownerOutcome !== "booked") return [reopen]');
     expect(today).toContain('label: "Change time"');
     const dialog = web("components/app/outcome-dialog.tsx");
     expect(dialog).toContain("if (request.changeTime) {");
@@ -436,12 +436,14 @@ describe("re-walk of the walk fixes (11-30)", () => {
   });
 
   it("an open call never shows the same words as Outcome and Next step", () => {
-    expect(nextStepAdds("Call back", outcomeWords("handoff_queued"))).toBe(false);
+    // Walk 12: Outcome says what Otto got ("Took a message"), so "Next step: Call back" adds the to-do.
+    expect(nextStepAdds("Call back", outcomeWords("handoff_queued"))).toBe(true);
+    expect(nextStepAdds("Took a message", outcomeWords("handoff_queued"))).toBe(false);
     expect(nextStepAdds("call back.", "Call back")).toBe(false);
     expect(nextStepAdds("Send a quote for the water heater", "Call back")).toBe(true);
     expect(nextStepAdds("", "Call back")).toBe(false);
     expect(nextStepAdds(null, "Call back")).toBe(false);
-    expect(web("pages/call.tsx")).toContain("nextStepAdds(task.reason, outcomeWords(call.outcome))");
+    expect(web("pages/call.tsx")).toContain("nextStepAdds(task.reason, status.outcome[1])");
   });
 
   it("alerts that won't turn on leave the reason on the card, not only in a toast", () => {
