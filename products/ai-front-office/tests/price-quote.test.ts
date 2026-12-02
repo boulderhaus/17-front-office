@@ -14,9 +14,10 @@ const noOffer = planCatalog(demoEnvironment({ ...STRIPE_ENV, STRIPE_FIRST_MONTH_
 describe("priceQuote: one price for every summary", () => {
   // [plan, unlimited, today, monthly] with the half-off first month.
   const offerTable: Array<[string, boolean, number, number]> = [
-    ["solo", false, 2_499, 4_999], ["solo", true, 4_999, 9_999],
-    ["team", false, 7_499, 14_999], ["team", true, 11_249, 22_499],
-    ["fleet", false, 17_499, 34_999], ["fleet", true, 23_749, 47_499],
+    // Dec 2 pricing: Solo $49, Team $149, Fleet $299 (the retired add-on keeps $50/$75/$125 for shops that have it).
+    ["solo", false, 2_450, 4_900], ["solo", true, 4_950, 9_900],
+    ["team", false, 7_450, 14_900], ["team", true, 11_200, 22_400],
+    ["fleet", false, 14_950, 29_900], ["fleet", true, 21_200, 42_400],
   ];
   it.each(offerTable)("%s with Unlimited %s: today %i, struck-through full price, then %i a month", (id, unlimited, today, monthly) => {
     const plan = withOffer.find((item) => item.id === id)!;
@@ -31,12 +32,12 @@ describe("priceQuote: one price for every summary", () => {
 
   it("charges nothing today during a free trial and renews when it ends", () => {
     const plan = noOffer[0]!;
-    expect(priceQuote({ plan, unlimited: true, now, trialDays: 7 })).toEqual({ todayCents: 0, monthlyCents: 9_999, strikeCents: null, renewsAt: "2026-12-03T15:00:00.000Z" });
+    expect(priceQuote({ plan, unlimited: true, now, trialDays: 7 })).toEqual({ todayCents: 0, monthlyCents: 9_900, strikeCents: null, renewsAt: "2026-12-03T15:00:00.000Z" });
   });
 
   it("ignores Unlimited where the plan has no add-on", () => {
     const plan = { ...withOffer[0]!, unlimited: null };
-    expect(priceQuote({ plan, unlimited: true, now }).monthlyCents).toBe(4_999);
+    expect(priceQuote({ plan, unlimited: true, now }).monthlyCents).toBe(4_900);
   });
 
   it("renews one calendar month later, clamped to the month's end", () => {
