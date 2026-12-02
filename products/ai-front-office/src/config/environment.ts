@@ -43,6 +43,13 @@ const schema = z.object({
    */
   PIPELINE_TENANT_IDS: z.preprocess((value) => value === undefined ? "" : value, z.string().max(4_000)
     .transform((value) => [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))])),
+  /**
+   * The lab's own test caller numbers (comma-separated E.164, at most 10): on a custom-voice-pipeline call to a shop on
+   * PIPELINE_TENANT_IDS, these numbers skip the repeat-caller daily limit. Nothing else changes for them or anyone.
+   */
+  PIPELINE_TEST_CALLERS: z.preprocess((value) => value === undefined ? "" : value, z.string().max(400)
+    .transform((value) => [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))])
+    .pipe(z.array(z.string().regex(/^\+[1-9]\d{7,14}$/, "PIPELINE_TEST_CALLERS must be E.164 numbers")).max(10, "PIPELINE_TEST_CALLERS takes at most 10 numbers"))),
   TELNYX_API_KEY: z.string().optional(),
   TELNYX_PUBLIC_KEY: z.preprocess(
     (value) => value === "" ? undefined : value,

@@ -5253,7 +5253,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ? await dependencies.store.countCallsFromNumberSince(config.tenantId, input.callerPhone, new Date(dependencies.clock.now().getTime() - 24 * 60 * 60_000).toISOString()) - already
       : 0;
     // A fixed safeguard, not an owner setting: one number can't use up the shop's calls in a day.
-    const access = recentCalls >= REPEAT_CALLER_DAILY_LIMIT ? "blocked_daily_limit" : "allowed";
+    // The lab's own test numbers skip the limit, only on pipeline calls to an allow-listed shop (PIPELINE_TEST_CALLERS).
+    const testCaller = Boolean(input.pipeline) && dependencies.env.PIPELINE_TENANT_IDS.includes(input.tenantId)
+      && dependencies.env.PIPELINE_TEST_CALLERS.includes(input.callerPhone);
+    const access = !testCaller && recentCalls >= REPEAT_CALLER_DAILY_LIMIT ? "blocked_daily_limit" : "allowed";
     const call = await service.recordStarted({
       eventId: input.eventId,
       tenantId: input.tenantId,

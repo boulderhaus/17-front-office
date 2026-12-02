@@ -28,7 +28,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string } = {}) {
+async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string; testCallers?: string } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -38,6 +38,7 @@ async function start(options: { token?: string | null; config?: Partial<Business
     TELNYX_PUBLIC_KEY: rawPublicKey, TELNYX_ASSISTANT_ID: "shop-assistant",
     ...(options.token === null ? {} : { PIPELINE_TOKEN: options.token ?? TOKEN }),
     PIPELINE_TENANT_IDS: options.tenants ?? "other-shop, shop",
+    ...(options.testCallers === undefined ? {} : { PIPELINE_TEST_CALLERS: options.testCallers }),
   });
   const store = new InMemoryStore();
   await store.saveConfig({ ...createDemoConfig("shop"), paused: false, ...options.config });
@@ -703,5 +704,69 @@ describe("voice v5: lookup instructions without save_intake", () => {
       expect(out).not.toMatch(/save_intake|access_notes/);
       expect(out).toMatch(/office notes/);
     }
+  });
+});
+
+describe("PIPELINE_TEST_CALLERS: the lab's test numbers skip the repeat-caller limit, only on pipeline calls to an allow-listed shop", () => {
+  const OTHER = "+13125550199";
+  async function fill(store: InMemoryStore, seedCallId: string) {
+    const seed = (await store.getCallByProviderId(seedCallId))!;
+    for (let index = 0; index < 12; index += 1) await store.saveCall({ ...seed, id: randomUUID(), providerCallId: `v3:seed-${index}-${randomUUID()}` });
+  }
+  const startFrom = (post: Awaited<ReturnType<typeof start>>["post"], from: string) =>
+    post("/pipeline/calls/start", { call_id: `v3:${randomUUID()}`, to: SHOP_NUMBER, from, started_at: now.toISOString() }).then(async (response) => ((await response.json()) as { call_access?: string }).call_access);
+
+  it("a listed number on a pipeline call to an allow-listed shop is let in past the limit", async () => {
+    const { post, store } = await start({ testCallers: `${CALLER}, ${OTHER}` });
+    const { callId } = await startCall(post);
+    await fill(store, callId);
+    expect(await startFrom(post, CALLER)).toBe("allowed");
+  });
+
+  it("a number not on the list is still blocked", async () => {
+    const { post, store } = await start({ testCallers: OTHER });
+    const { callId } = await startCall(post);
+    await fill(store, callId);
+    expect(await startFrom(post, CALLER)).toBe("blocked_daily_limit");
+  });
+
+  it("unset is today's behaviour", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    await fill(store, callId);
+    expect(await startFrom(post, CALLER)).toBe("blocked_daily_limit");
+  });
+
+  it("the same number on the Telnyx assistant (not a pipeline call) is still blocked", async () => {
+    const { post, store, signed } = await start({ testCallers: CALLER });
+    const { callId } = await startCall(post);
+    await fill(store, callId);
+    const body = { data: { record_type: "event", event_type: "assistant.initialization", id: `evt-${randomUUID()}`, occurred_at: now.toISOString(), payload: { telnyx_end_user_target: CALLER, call_control_id: `v3:${randomUUID()}`, assistant_id: "shop-assistant" } } };
+    const response = await signed("/webhooks/telnyx", body);
+    expect((await response.json() as { dynamic_variables: { call_access: string } }).dynamic_variables.call_access).toBe("blocked_daily_limit");
+  });
+
+  it("the same number calling a shop outside PIPELINE_TENANT_IDS is still blocked", async () => {
+    // Off the allow-list a shop gets no pipeline calls at all (404), and its Telnyx-assistant calls keep the limit.
+    const { post, store, signed } = await start({ testCallers: CALLER, tenants: "other-shop" });
+    expect((await post("/pipeline/calls/start", { call_id: `v3:${randomUUID()}`, to: SHOP_NUMBER, from: CALLER, started_at: now.toISOString() })).status).toBe(404);
+    const init = (callId: string) => signed("/webhooks/telnyx", { data: { record_type: "event", event_type: "assistant.initialization", id: `evt-${randomUUID()}`, occurred_at: now.toISOString(), payload: { telnyx_end_user_target: CALLER, call_control_id: callId, assistant_id: "shop-assistant" } } });
+    const seedId = `v3:${randomUUID()}`;
+    await init(seedId);
+    await fill(store, seedId);
+    const response = await init(`v3:${randomUUID()}`);
+    expect((await response.json() as { dynamic_variables: { call_access: string } }).dynamic_variables.call_access).toBe("blocked_daily_limit");
+  });
+
+  it("rejects a malformed or overlong list at startup", () => {
+    const base = {
+      NODE_ENV: "production", DEMO_MODE: "false", PROVIDER_TEST_MODE: "false", LIVE_PROVIDER_PROOF_AT: "2026-11-01T00:00:00Z", PUBLIC_DEMO_TENANT_ID: "shop", PUBLIC_BASE_URL: "https://front-office.example",
+      ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", SESSION_SIGNING_KEY: "session-signing-key-abcdefghijklmnopqrstuvwxyz",
+      DATABASE_URL: "postgresql://synthetic", DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"), TELNYX_ASSISTANT_ID: "shop-assistant",
+    };
+    expect(() => loadEnvironment({ ...base, PIPELINE_TEST_CALLERS: "+13125550188, 3125550199" })).toThrow(/E\.164/);
+    expect(() => loadEnvironment({ ...base, PIPELINE_TEST_CALLERS: Array.from({ length: 11 }, (_, i) => `+1312555${String(1000 + i)}`).join(",") })).toThrow(/at most 10/);
+    expect(loadEnvironment({ ...base, PIPELINE_TEST_CALLERS: " +13125550188 , ,+13125550188" }).PIPELINE_TEST_CALLERS).toEqual(["+13125550188"]);
+    expect(loadEnvironment(base).PIPELINE_TEST_CALLERS).toEqual([]);
   });
 });
