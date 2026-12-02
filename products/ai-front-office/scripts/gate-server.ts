@@ -54,7 +54,7 @@ const env = loadEnvironment({
   DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"), TELNYX_ASSISTANT_ID: "gate-assistant",
   PIPELINE_TOKEN: token, PIPELINE_TENANT_IDS: "shop",
   // The gate's made-up callers (one per scenario, so no call looks like a returning caller) skip the shop's call limit.
-  PIPELINE_TEST_CALLERS: Array.from({ length: 10 }, (_, i) => `+1555010013${i}`).join(","),
+  PIPELINE_TEST_CALLERS: Array.from({ length: 10 }, (_, i) => `+1312555013${i}`).join(","),
 });
 const store = new InMemoryStore();
 await store.saveConfig({ ...createDemoConfig("shop"), paused: false, customQuestions: ["Do you have any pets?"], serviceAreaTerms: ["Springfield IL", "62701", "Lakeview IL"] });

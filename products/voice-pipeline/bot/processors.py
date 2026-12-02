@@ -93,6 +93,7 @@ def squeeze_silence(pcm: bytes, sample_rate: int, held: list[bytes], voiced: boo
 
 # Voice v8: the opener waits at most this long for Flux's final on an early-released line.
 OPENER_FINAL_WAIT_S = 0.6
+OPENER_TOKEN_WAIT_S = 1.5  # the opener waits this long at most for the model's first words
 # An acknowledgement is suppressed when the real reply is ready within this (A4).
 ACK_SUPPRESS_S = 0.35
 # "One sec" waits this long after a lookup starts: a result back sooner needs no hold.
@@ -595,6 +596,16 @@ class VoiceOut(FrameProcessor):
             while s.eager_release_mono and not s.user_turn_open and waited < OPENER_FINAL_WAIT_S:
                 await asyncio.sleep(0.05)
                 waited += 0.05
+            # Gate (Dec 2): an opener played before the model had said anything was an island: the reply
+            # came 0.3-0.7 s after it ended, every turn. The opener now waits for the model's first words,
+            # so the reply follows it without a gap (their first clause plus the voice's first byte is
+            # about the opener's length).
+            while (
+                not s.model_text_this_response and not self.reply_audio_this_turn and not s.reply_text_started
+                and not s.user_turn_open and not s.tool_running and waited < OPENER_TOKEN_WAIT_S
+            ):
+                await asyncio.sleep(0.02)
+                waited += 0.02
             why = (
                 "reply ready" if (self.reply_audio_this_turn or s.reply_text_started or s.reply_audio_first_mono)
                 else "caller has the floor" if (s.user_turn_open or s.caller_voiced_now(0.1))

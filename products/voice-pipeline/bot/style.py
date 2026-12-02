@@ -31,6 +31,7 @@ LONG_HARD_CAP = HARD_WORD_CAP
 # so the voice starts before the whole sentence exists.
 FIRST_CLAUSE_MIN_WORDS = 3
 # Voice v8 (fix 5a): no line under this many words goes to the voice on its own (backchannels excepted).
+CLOSING_WORD_CAP = 30  # the recap and goodbye, about 12 s
 MIN_UTTERANCE_WORDS = 5  # "I'll make a note." (4) stood alone on real call 10
 
 # ---------------------------------------------------------------------------
@@ -680,12 +681,20 @@ _SUFFIX = {"st": "street", "ave": "avenue", "rd": "road", "dr": "drive", "ln": "
 _STREET_NAME = re.compile(rf"\b([A-Za-z][a-z]+)\s+({_STREET_WORDS})\b\.?", re.I)
 
 
+_NOT_STREET_NAMES = frozenset(
+    "the a an your my our his her their its that this these those on at in off best better good easy quick fast "
+    "other another any each every either one same right wrong long short half all no some which what whose that's "
+    "first last next only whole own new old nice great safe usual normal regular same".split()
+)
+
+
 def streets_in(text: str) -> set[str]:
     """"birch lane" for every street named in text (suffixes spelled out)."""
     out = set()
     for m in _STREET_NAME.finditer(text):
         name, suffix = m.group(1).lower(), m.group(2).lower()
-        if name in ("the", "a", "your", "my", "that", "this", "on", "at", "in", "off"):
+        # Plain words before "way", "place", "court" are not street names ("Best way to reach you", gate run).
+        if name in _NOT_STREET_NAMES:
             continue
         out.add(f"{name} {_SUFFIX.get(suffix, suffix)}")
     return out
@@ -902,6 +911,7 @@ class TurnShaper:
     comma_trim: bool = False
     # Set per turn by the caller of the shaper.
     exempt: bool = False
+    _base_exempt: bool = False
     ack_played: bool = False
     closing: bool = False
     owner: str | None = None
@@ -979,6 +989,7 @@ class TurnShaper:
         self.opener = ""
         self.rules = {}
         self.exempt = exempt or closing
+        self._base_exempt = self.exempt
         self.closing = closing
         self.ack_played = ack_played
         self._turn_soft = self.soft_cap
@@ -1202,11 +1213,10 @@ class TurnShaper:
         n = word_count(text)
         is_question = text.rstrip().endswith("?")
         is_sentence_end = text.rstrip()[-1:] in ".!?"
+        # Gate (Dec 2): the safety line or the disclosure is exempt from the breath budget, but only to the end
+        # of that sentence: a whole exempt turn ran to 49 words (19 s) after the gas instruction.
         exempt = self.exempt or is_safety_line(text) or is_disclosure(text)
-        # A safety line or the disclosure keeps its whole turn exempt from the breath
-        # budget. The facts guard exempts only the safety instruction itself: "Dale is
-        # on his way" or a price in the same turn is still checked.
-        self.exempt = exempt
+        self.exempt = exempt if not is_sentence_end else self._base_exempt
         if safety_here:
             self._skip_sentence = False
             return self._emit_sentence(text, is_question, is_sentence_end)
@@ -1253,6 +1263,11 @@ class TurnShaper:
             self._count("hold_after_result_dropped")
             return []
         if self.closing:
+            if not _BYE.search(text) and self._words + n > CLOSING_WORD_CAP:
+                # Gate (Dec 2): a recap ran to 39 words. The recap is capped near 12 s; the bye still goes.
+                self._count("closing_over_cap_dropped")
+                self._skip_sentence = not is_sentence_end
+                return []
             if is_question:
                 self._count("closing_question_dropped")  # a goodbye asks nothing
                 return []

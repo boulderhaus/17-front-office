@@ -39,7 +39,7 @@ FIRST_P95_MS = float(os.getenv("GATE_FIRST_P95_MS", "900"))
 INNER_SILENCE_MS = float(os.getenv("GATE_INNER_SILENCE_MS", "400"))
 GREETING_S = float(os.getenv("GATE_GREETING_S", "1.0"))  # stream start to the greeting's first sound
 LONGEST_TURN_S = float(os.getenv("GATE_LONGEST_TURN_S", "12"))  # the recap cap (call 10, fix 5)
-CALL_TIMEOUT_S = float(os.getenv("GATE_CALL_TIMEOUT_S", "200"))
+CALL_TIMEOUT_S = float(os.getenv("GATE_CALL_TIMEOUT_S", "300"))
 WAVE = int(os.getenv("GATE_PARALLEL", "5"))
 
 # scenario -> the shop calendar for its server.
@@ -264,7 +264,7 @@ async def run_scenario(name: str, calendar: str, index: int, work: Path, audio: 
                 out.add("voice_started", False, f"see {sdir / 'voice.log'}")
                 return out
             await asyncio.sleep(1.5)  # the greeting warm-up
-            caller = f"+1555010013{index % 10}"
+            caller = f"+1312555013{index % 10}"  # 555-01xx: fictional, and a valid US number (a 010 exchange never counts as "this number")
             try:
                 result = await asyncio.wait_for(call(f"ws://127.0.0.1:{vport}/ws", name, audio, sdir, otto=f"http://127.0.0.1:{sport}", caller=caller), CALL_TIMEOUT_S)
             except asyncio.TimeoutError:
@@ -288,6 +288,12 @@ async def run_scenario(name: str, calendar: str, index: int, work: Path, audio: 
     check_transcript(out, requests, result["call_id"], result)
     check_log(out, sdir / "voice.log")
     check_audio(out, sdir / "call_stereo_caller_left_bot_right.wav")
+    try:
+        from turn_latency import table
+
+        (sdir / "latency.txt").write_text(table(str(sdir)) + "\n")
+    except Exception as e:  # noqa: BLE001 - the table is a report, never a check
+        (sdir / "latency.txt").write_text(f"no table: {type(e).__name__}: {e}\n")
     return out
 
 

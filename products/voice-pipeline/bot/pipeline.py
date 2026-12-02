@@ -108,6 +108,9 @@ def stall_fallback(owner: str | None) -> str:
 GOODBYE_HANGUP_DELAY_S = 2.5
 # Voice v8: an eager line's post waits at most this long for Flux's final.
 HELD_POST_S = 0.8
+from .style import _CALLBACK as _STYLE_CALLBACK  # noqa: E402
+DUPLICATE_POST_S = 3.0
+SHORT_LINE_WORDS = 2  # a caller line this short waits HELD_POST_S for words right behind it
 LOOKUP_WAIT_CAP_S = 3.0
 # Voice v7: no audio this long after a turn's release: step in (and again if still nothing).
 RELEASE_SILENCE_S = 2.5
@@ -263,6 +266,7 @@ class CallSession:
     _waiting_lookup: bool = False
     _turn_reply_done: bool = False
     _held_post: tuple | None = None
+    _last_user_post: tuple | None = None  # (words, when) of the last caller line posted
     _held_task: asyncio.Task | None = None
     _posted_at: dict = field(default_factory=dict)
     _release_task: asyncio.Task | None = None
@@ -301,7 +305,20 @@ class CallSession:
             self._goodbye_task.cancel()
         if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
             self._tasks.append(asyncio.create_task(self._safety_backstop()))
-        if self.state.committed_by == "eager" and not caller_reports_danger(text):
+        # A line the server runs lookups on (an address) goes at once: the model request waits for those
+        # lookups, and holding the post for Flux's final added 0.4-0.6 s to address turns (gate, Dec 2).
+        held = self._held_post
+        if held is not None and len(held[0].split()) <= SHORT_LINE_WORDS:
+            # Gate (Dec 2): "Yeah." then "This number is good." 0.2 s later reached the server as two caller
+            # turns. A held short line and the words right behind it are one post.
+            self._drop_held_post()
+            text = f"{held[0]} {text}".strip()
+            self._hold_post(text)
+            return
+        if len(text.split()) <= SHORT_LINE_WORDS and not caller_reports_danger(text):
+            self._hold_post(text)
+            return
+        if self.state.committed_by == "eager" and not caller_reports_danger(text) and not self.lookup_expected(text):
             # Voice v8 (call 11): one caller turn, one /utterance. A line released at the eager
             # end of turn is posted when Flux's own final settles it (or it is withdrawn and
             # the full line posts instead), not once early and again in full.
@@ -320,6 +337,13 @@ class CallSession:
             self.release_held_post()
         except asyncio.CancelledError:
             pass
+
+    def on_final_confirmed(self) -> None:
+        """Flux's final settled an eager line: post it, unless it is a short line still waiting for the words
+        right behind it (SHORT_LINE_WORDS); that one posts when its hold runs out."""
+        if self._held_post is not None and len(self._held_post[0].split()) <= SHORT_LINE_WORDS:
+            return
+        self.release_held_post()
 
     def release_held_post(self, text: str | None = None) -> None:
         """Flux's final settled an eager line (or the hold ran out): post it, once."""
@@ -495,7 +519,17 @@ class CallSession:
             if self._utterances_stopped:
                 continue
             if role == "user":
-                self._posted_at[_norm_line(text)] = time.monotonic()
+                key = _norm_line(text)
+                last = self._last_user_post
+                # Gate (Dec 2): one caller turn reached the server twice, 0.8 s apart (the eager line and its
+                # held copy). The same words again with no reply between them, within DUPLICATE_POST_S, are one turn.
+                if last and last[0] == key and time.monotonic() - last[1] < DUPLICATE_POST_S:
+                    logger.info("caller line already posted: duplicate dropped")
+                    continue
+                self._last_user_post = (key, time.monotonic())
+                self._posted_at[key] = time.monotonic()
+            else:
+                self._last_user_post = None
             answer = await self.api.utterance(self.call_id, role, text, at)
             try:
                 await self.act_on(answer)
@@ -794,7 +828,8 @@ class CallSession:
             self.spoken_after_tool[tool_call_id] = fast.spoken
         self.ledger.note_line(fast.spoken)
         self.transcript.add("assistant", fast.spoken)
-        if self.shaper is not None and re.search(r"\bcall you\b", fast.spoken, re.I):
+        # "the owner will give you a call" is the call-back line too (gate, slowcal): the model must not say it again.
+        if self.shaper is not None and (re.search(r"\bcall you\b", fast.spoken, re.I) or _STYLE_CALLBACK.search(fast.spoken)):
             self.shaper.callback_said = True
         await self._utterances.put(("assistant", fast.spoken, _iso()))
 
@@ -1454,7 +1489,7 @@ def wire_call(
     state.on_withdraw = session.on_withdraw
     # Voice v7: a released turn Pipecat still holds open can be ended, and every release arms the dead-air watchdog.
     state.force_turn_end = session.tap.force_stop
-    state.on_final_confirmed = session.release_held_post
+    state.on_final_confirmed = session.on_final_confirmed
     state.on_release = session.on_release
 
     session.voice_tap = VoiceTap(state)

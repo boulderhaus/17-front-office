@@ -13,6 +13,10 @@ ECHO_WINDOW_S = 0.6
 SPURT_GUARD_S = 0.2
 
 
+EARLY_ECHO_S = 8.0  # the greeting's echo can arrive late in the call's first seconds
+ECHO_TAIL_S = 1.5  # how long after the bot's last audio a transcript can still be its echo
+
+
 @dataclass
 class CallState:
     call_id: str = ""
@@ -144,6 +148,14 @@ class CallState:
 
         words = _re.findall(r"[a-z0-9']+", text.lower())
         if len(words) < 4:
+            return False
+        # Gate (volunteer run): the caller answering "It's forty two Birch Lane in Lakeview" right after Otto said
+        # "forty-two Birch Lane in Lakeview" was dropped as an echo and the call hung for 10 s. An echo comes back
+        # while the bot is heard or just after, never seconds after it went quiet.
+        # The greeting's echo in audio buffered before the recognizer connected (v7) can come back late: the
+        # call's first seconds keep the old rule.
+        early = time.monotonic() - self.started_mono < EARLY_ECHO_S
+        if not (early or self.bot_playing() or self.bot_audio_recent(ECHO_TAIL_S)):
             return False
         bot = set(_re.findall(r"[a-z0-9']+", " ".join(self.recent_bot_lines).lower()))
         return sum(1 for w in words if w in bot) / len(words) >= 0.8

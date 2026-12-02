@@ -208,3 +208,79 @@ def test_record_call_is_optional():
     assert CallStart.from_json({}).record_call is False
     assert CallStart.from_json({"record_call": True}).record_call is True
     assert CallStart.from_json({"record_call": "yes"}).record_call is False
+
+
+def test_caller_repeating_otto_after_a_pause_is_not_echo():
+    # Gate (volunteer): Otto said "forty-two Birch Lane in Lakeview"; two seconds after it went quiet the caller
+    # said "It's forty two Birch Lane in Lakeview" and the line was dropped as an echo.
+    import time
+
+    from bot.state import CallState
+
+    st = CallState(started_mono=time.monotonic() - 60)
+    st.note_bot_line("So that's forty two Birch Lane in Lakeview, right?")
+    st.playout_until_mono = time.monotonic() - 2.5
+    assert not st.is_bot_echo("It's forty two Birch Lane in Lakeview.")
+    st.playout_until_mono = time.monotonic() + 0.5
+    assert st.is_bot_echo("forty two Birch Lane in Lakeview")
+
+
+def test_safety_exemption_ends_with_its_sentence():
+    # Gate (gas): the safety line kept the whole turn exempt and ran to 49 words.
+    from bot.style import shape_reply, word_count
+
+    line = (
+        "Please leave the building right now and call nine one one from outside. "
+        "Once you're safely out, the owner will want your name and your address and the best number, "
+        "and also what you noticed first, and whether anyone else is inside the house with you right now, "
+        "and how long the smell has been there. What's your name?"
+    )
+    out = shape_reply(line)
+    assert "leave the building" in out and out.rstrip().endswith("?")
+    assert word_count(out) < 40
+
+
+def test_closing_recap_is_capped():
+    from bot.style import CLOSING_WORD_CAP, TurnShaper, word_count
+
+    sh = TurnShaper()
+    sh.start_turn(closing=True)
+    text = ("So that's a slow drip on the kitchen faucet at forty two Birch Lane in Lakeview, one small dog, "
+            "the owner calls this number to set the visit, and they'll bring the parts for the faucet too. "
+            "Thanks for calling, bye now.")
+    out = []
+    for ch in text.split(" "):
+        out += sh.feed(ch + " ")
+    out += sh.finish()
+    said = " ".join(out)
+    assert "bye" in said.lower()
+    assert word_count(said) <= CLOSING_WORD_CAP + 6
+
+
+async def test_short_line_and_words_behind_it_post_once():
+    # Gate: "Yeah." then "This number is good." 0.2 s later were two posts.
+    import asyncio
+
+    from bot import pipeline as pl
+
+    posts = []
+
+    class Q:
+        def put_nowait(self, item):
+            posts.append(item)
+
+        async def put(self, item):
+            posts.append(item)
+
+    s = pl.CallSession.__new__(pl.CallSession)
+    s._held_post = None
+    s._held_task = None
+    s._utterances = Q()
+    s._hold_post("Yeah.")
+    s.on_final_confirmed()
+    assert posts == []
+    held = s._held_post
+    s._drop_held_post()
+    s._hold_post(f"{held[0]} This number is good.")
+    await asyncio.sleep(pl.HELD_POST_S + 0.1)
+    assert [p[1] for p in posts] == ["Yeah. This number is good."]

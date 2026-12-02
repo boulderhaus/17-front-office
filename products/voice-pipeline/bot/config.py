@@ -125,6 +125,8 @@ class Settings:
     llm_presence_penalty: float | None = None
     # Open the model's connection during the greeting.
     llm_warmup: bool = True
+    # GLM's reasoning_effort: "none" (no thinking before it speaks) or "low", "medium", "high".
+    llm_reasoning: str = "none"
     # Fast path: speak a tool result's server-written say line at once (no second model pass).
     fast_say: bool = True
     # "One sec" only when a lookup is still running this long after it started.
@@ -153,7 +155,7 @@ class Settings:
     # Voice v6. The greeting plays straight to Telnyx from a cached render at stream start.
     early_greeting: bool = True
     # A "still with you" clip when the model's first words aren't out this long after the opener ends.
-    still_after_opener_s: float = 0.9
+    still_after_opener_s: float = 0.0  # off: the "still with you" clip was an island on every slow turn (gate)
     # Wait this long for the server's lookups on a line that gives an address (G2).
     lookup_wait_s: float = 1.5
     # G6: a dual-channel Telnyx recording of our leg, only for these shops (recording consent).
@@ -212,6 +214,7 @@ class Settings:
             llm_top_p=_opt_float("LLM_TOP_P", None),
             llm_frequency_penalty=_opt_float("LLM_FREQUENCY_PENALTY", None),
             llm_presence_penalty=_opt_float("LLM_PRESENCE_PENALTY", None),
+            llm_reasoning=_choice("LLM_REASONING", ("none", "low", "medium", "high"), "none"),
             llm_warmup=_env("LLM_WARMUP", "on").lower() not in ("0", "off", "false", "no"),
             fast_say=_env("FAST_SAY", "on").lower() not in ("0", "off", "false", "no"),
             hold_delay_s=_float("HOLD_DELAY_S", 0.3),
@@ -226,7 +229,7 @@ class Settings:
             out_chunk_ms=max(20, min(100, int(_float("OUT_CHUNK_MS", 20)) // 10 * 10)),
             first_piece_wait_s=max(0.0, _float("FIRST_PIECE_WAIT_MS", 200) / 1000),
             early_greeting=_on("EARLY_GREETING"),
-            still_after_opener_s=_float("STILL_AFTER_OPENER_S", 0.9),
+            still_after_opener_s=_float("STILL_AFTER_OPENER_S", 0.0),
             lookup_wait_s=_float("LOOKUP_WAIT_S", 1.5),
             stt_preconnect=_on("STT_PRECONNECT"),
             tts_backup=_flag("TTS_BACKUP"),

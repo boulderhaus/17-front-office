@@ -158,7 +158,8 @@ def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
             system_instruction=system_prompt,
             max_tokens=200,
             **sampling(s),
-            extra={"reasoning_effort": "low"},  # no thinking before it speaks
+            # "low" still streams thinking before the first word (gate, Dec 2); "none" skips it (LLM_REASONING).
+            extra={"reasoning_effort": s.llm_reasoning},
         ),
     )
 
