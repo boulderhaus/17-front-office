@@ -223,6 +223,11 @@ export class InMemoryStore implements Store {
     this.callRecordingTracks.set(record.callId, structuredClone(record));
   }
 
+  async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {
+    return [...this.calls.values()].filter((call) => call.startedAt >= startedAfter && !this.callRecordingTracks.has(call.id))
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt)).slice(0, limit).map((call) => structuredClone(call));
+  }
+
   async getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null> {
     const row = this.callRecordingTracks.get(callId);
     return row ? structuredClone(row) : null;

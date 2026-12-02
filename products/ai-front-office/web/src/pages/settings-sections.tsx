@@ -33,6 +33,7 @@ import { addable, addAllRows, markRows, suggestionRows, withRows, type Suggestio
 import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
 import { backupSaveCalls, backupSaveLabel } from "@/lib/backup"
+import { recordingsCardShown, recordingsSwitchDisabled } from "@/lib/recordings"
 
 const ZONES: Array<[string, string]> = [["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"], ["America/Phoenix", "Arizona"], ["America/Los_Angeles", "Pacific"], ["America/Anchorage", "Alaska"], ["Pacific/Honolulu", "Hawaii"]]
 /** Fields read easily (DESIGN): 17px, weight 500, dark ink on white, 48px tall, a solid ink focus edge. The arrow sits inside (see NativeSelect). */
@@ -210,7 +211,7 @@ export function BusinessSection() {
         <ToggleRow id="recordingNotice" label="Play a recording notice when a call is put through to you" checked={flag("recordingNotice")} onChange={(value) => set("recordingNotice", value)}
           hint={recordingHint(flag("recordingNotice"), text("serviceAreaTerms"))} />
       </SettingsCard>
-      {settings.recordings?.available && <CallRecordingsCard recordings={settings.recordings} onChange={(recordings) => patchSettings((current) => ({ ...current, recordings }))} />}
+      {recordingsCardShown(settings.recordings) && <CallRecordingsCard recordings={settings.recordings} onChange={(recordings) => patchSettings((current) => ({ ...current, recordings }))} />}
       <SettingsCard id="where-you-work" title="Where you work" description="Otto checks each caller’s address against this list.">
         <Field label="Cities and ZIP codes" hint="A city with its state, like “Sarasota FL”, or a 5-digit ZIP."><Textarea id="service-area" rows={2} placeholder="Sarasota FL, 34236" className={areaClass} {...bind("serviceAreaTerms")} /></Field>
         {/* Walk 12 (D10): the area check is on with no cities, so say what Otto does until there are some. */}
@@ -1019,7 +1020,7 @@ function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecording
   }
   return (
     <SettingsCard id="call-recordings" title="Call recordings" description={`${price} a month, added to your plan. Turn it off anytime.`}>
-      <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={busy} saved={saved}
+      <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={recordingsSwitchDisabled(recordings, busy)} saved={saved}
         hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
         onChange={(on) => void toggle(on)} />
       {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}

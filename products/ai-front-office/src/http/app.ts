@@ -775,12 +775,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * The Stripe idempotency key for one owner action (or settle), persisted before any Stripe write: an action's own
    * retries reuse it (a settle that finishes an undone action of the same kind), a new action never does.
    */
-  async function recordingsOp(tenantId: string, action: "on" | "off" | "settle", fresh: boolean): Promise<{ key: string; done: () => Promise<void> }> {
+  async function recordingsOp(tenantId: string, action: "on" | "off" | "settle", fresh: boolean, target: { subscriptionId: string; price: string | null }): Promise<{ key: string; done: () => Promise<void> }> {
     const raw = await dependencies.store.getIntegrationSecret(tenantId, RECORDINGS_OP.provider, RECORDINGS_OP.key);
-    type SavedOp = { id: string; action: string; done: boolean };
+    type SavedOp = { id: string; action: string; done: boolean; subscriptionId?: string; price?: string | null };
     let saved: SavedOp | null = null;
     try { saved = raw ? JSON.parse(raw) as SavedOp : null; } catch { saved = null; }
-    const op = !fresh && saved && !saved.done && saved.action === action ? saved : { id: randomUUID(), action, at: dependencies.clock.now().toISOString(), done: false };
+    // Reused only to finish the same change: same kind, same subscription, same target price. Anything else (an
+    // outside move to another tier, a new subscription) is a new operation with new keys.
+    const same = saved && !saved.done && saved.action === action && saved.subscriptionId === target.subscriptionId && (saved.price ?? null) === target.price;
+    const op = !fresh && same ? saved! : { id: randomUUID(), action, subscriptionId: target.subscriptionId, price: target.price, at: dependencies.clock.now().toISOString(), done: false };
     await dependencies.store.saveIntegrationSecret(tenantId, RECORDINGS_OP.provider, RECORDINGS_OP.key, JSON.stringify(op));
     return {
       key: `${tenantId}:${op.id}`,
@@ -810,7 +813,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         const tier = await shopTier(tenantId);
         const items = await stripeClient.recordingsItems(subscriptionId);
         if (!on && items.length > 0) {
-          const op = await recordingsOp(tenantId, "off", false);
+          const op = await recordingsOp(tenantId, "off", false, { subscriptionId, price: null });
           await stripeClient.setRecordingsAddOn(subscriptionId, false, op.key, tier);
           await op.done();
           log({ level: "warn", event: "recordings_addon_settled_off", tenantId, items: items.length });
@@ -820,7 +823,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           log({ level: "warn", event: "recordings_off_no_addon", tenantId });
         } else if (on && stripeClient.recordingsPriceFor(tier) && !StripeBillingClient.recordingsSettled(items, true, stripeClient.recordingsPriceFor(tier))) {
           // A plan that changed tier (the item moves to that tier's price), or two items that both landed.
-          const op = await recordingsOp(tenantId, "settle", false);
+          const op = await recordingsOp(tenantId, "settle", false, { subscriptionId, price: stripeClient.recordingsPriceFor(tier) ?? null });
           await stripeClient.setRecordingsAddOn(subscriptionId, true, op.key, tier);
           await op.done();
           log({ level: "info", event: "recordings_addon_settled", tenantId, tier, items: items.length });
@@ -2089,7 +2092,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // From now on the add-on is kept in step with the switch (settings loads and saves, Stripe's webhook).
       await dependencies.store.saveIntegrationSecret(account.tenantId, RECORDINGS_TOUCHED.provider, RECORDINGS_TOUCHED.key, dependencies.clock.now().toISOString());
       // A fresh, persisted operation for this one owner action (its Stripe idempotency keys come from it).
-      const op = stripeClient ? await recordingsOp(account.tenantId, on ? "on" : "off", true) : null;
+      const opSubscription = (await dependencies.store.getSubscription(account.tenantId))?.providerSubscriptionId ?? null;
+      const op = stripeClient && opSubscription ? await recordingsOp(account.tenantId, on ? "on" : "off", true, { subscriptionId: opSubscription, price: on ? stripeClient.recordingsPriceFor(tier) ?? null : null }) : null;
       let syncError: unknown = null;
       await dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
         const subscription = await dependencies.store.getSubscription(account.tenantId);
@@ -3413,6 +3417,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return { ...base, live: true, noChange: preview.noChange, todayCents: preview.chargeCents, creditCents: preview.creditCents, estimated: false, prorationDate: date };
     } catch (error) {
       log({ level: "warn", event: "plan_preview_failed", tenantId: account.tenantId, error: safeError(error) });
+      // The estimate covers the plan and the boost only: with call recordings on, the recordings item moves to the new
+      // tier too, so nothing is priced (or charged) without Stripe's own preview.
+      if (callRecordingOn(config)) throw new HttpError(503, "We couldn’t price this change just now. Nothing was charged. Try again in a minute.");
       const periodEnd = subscription.currentPeriodEnd ? new Date(subscription.currentPeriodEnd) : addOneMonth(dependencies.clock.now());
       const periodStart = oneMonthBefore(periodEnd);
       const change = prorationEstimateCents({ fromMonthlyCents: monthlyCents(current, config.unlimitedCalls === true), toMonthlyCents: base.monthlyCents, periodStart, periodEnd, at: new Date(date * 1_000) });

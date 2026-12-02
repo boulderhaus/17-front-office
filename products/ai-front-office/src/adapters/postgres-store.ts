@@ -324,6 +324,15 @@ export class PostgresStore implements Store {
     );
   }
 
+  async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {
+    const result = await this.#pool.query(
+      `SELECT c.* FROM calls c LEFT JOIN call_recordings r ON r.call_id = c.id
+        WHERE c.started_at >= $1 AND r.call_id IS NULL ORDER BY c.started_at LIMIT $2`,
+      [startedAfter, limit],
+    );
+    return result.rows.map((row) => this.mapCall(row as Row));
+  }
+
   async getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null> {
     const result = await this.#pool.query("SELECT * FROM call_recordings WHERE call_id=$1", [callId]);
     return result.rows[0] ? this.#trackRow(result.rows[0]) : null;

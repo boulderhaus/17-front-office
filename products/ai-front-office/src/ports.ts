@@ -115,6 +115,8 @@ export interface Store {
   listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]>;
   saveCallRecordingTrack(record: CallRecordingTrack): Promise<void>;
   getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null>;
+  /** Every shop's calls started at or after `startedAfter` that have no call_recordings row, oldest first, at most `limit`. */
+  listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]>;
   /** Remove every record for a shop. Provider call IDs are kept as tombstones so late webhooks cannot recreate calls. */
   deleteWorkspace(tenantId: string): Promise<void>;
   deleteCall(tenantId: string, callId: string): Promise<boolean>;

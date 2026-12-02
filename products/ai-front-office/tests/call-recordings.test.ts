@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { recordingsCardShown, recordingsSwitchDisabled } from "../web/src/lib/recordings.js";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
@@ -28,7 +29,8 @@ function fakeStripe(options: { boost?: boolean } = {}) {
   const requests: Array<{ method: string; path: string; body: string; key: string | null }> = [];
   // "timeout-landed": the create times out but Stripe made the item; "timeout-later": it times out and the item lands
   // only later (landLater); null: answers at once.
-  const control: { create: null | "timeout-landed" | "timeout-later"; pendingPrice: string | null; telnyxOk: boolean; telnyxPushes: number; onPush: (() => void) | null } = { create: null, pendingPrice: null, telnyxOk: true, telnyxPushes: 0, onPush: null };
+  const control: { create: null | "timeout-landed" | "timeout-later"; pendingPrice: string | null; telnyxOk: boolean; telnyxPushes: number; onPush: (() => void) | null; moveFails: boolean } = { create: null, pendingPrice: null, telnyxOk: true, telnyxPushes: 0, onPush: null, moveFails: false };
+  const bodiesByKey = new Map<string, string>();
   const byKey = new Map<string, string>();
   let made = 0;
   const fetcher = (async (input: string | URL, init?: RequestInit) => {
@@ -42,6 +44,11 @@ function fakeStripe(options: { boost?: boolean } = {}) {
     const method = init?.method ?? "GET";
     const key = (init?.headers as Record<string, string> | undefined)?.["idempotency-key"] ?? null;
     requests.push({ method, path, body: String(init?.body ?? ""), key });
+    if (key) {
+      const seen = bodiesByKey.get(key);
+      if (seen !== undefined && seen !== `${path}|${String(init?.body ?? "")}`) return Response.json({ error: { message: "Keys for idempotent requests can only be used with the same parameters" } }, { status: 400 });
+      bodiesByKey.set(key, `${path}|${String(init?.body ?? "")}`);
+    }
     if (method === "GET" && path.startsWith("subscriptions/sub_synthetic")) return Response.json({ id: "sub_synthetic", items: { data: items } });
     if (method === "POST" && path === "subscription_items") {
       const price = new URLSearchParams(String(init?.body)).get("price")!;
@@ -55,6 +62,7 @@ function fakeStripe(options: { boost?: boolean } = {}) {
       return Response.json({ id });
     }
     if (method === "POST" && path.startsWith("subscription_items/")) {
+      if (control.moveFails) return Response.json({ error: { message: "busy" } }, { status: 500 });
       const id = decodeURIComponent(path.slice("subscription_items/".length));
       const item = items.find((entry) => entry.id === id)!;
       item.price = { id: new URLSearchParams(String(init?.body)).get("price")! };
@@ -246,6 +254,44 @@ describe("call recordings add-on: Settings", () => {
     clock.ms += 2 * 60_000;
     expect((await settings()).recordings.priceCents).toBe(6_000);
     expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings")).map((item) => item.price.id)).toEqual(["price_recordings_fleet_synthetic"]);
+  });
+
+  it("never reuses an unfinished operation's key for another target (an outside move to Fleet mid-retry)", async () => {
+    const { store, tenantId, stripe, settings, toggle, clock } = await shop();
+    expect((await toggle(true)).status).toBe(200);
+    // Moving to Team fails both tries: that operation stays unfinished, keyed to Team's price.
+    stripe.control.moveFails = true;
+    await store.saveConfig({ ...(await store.getConfig(tenantId)), planId: "team" });
+    clock.ms += 2 * 60_000;
+    await settings();
+    expect(stripe.items.find((item) => item.id.startsWith("si_recordings"))!.price.id).toBe("price_recordings_synthetic");
+    // Then the plan moves to Fleet outside the app: a new operation, never Team's key with Fleet's price.
+    stripe.control.moveFails = false;
+    await store.saveConfig({ ...(await store.getConfig(tenantId)), planId: "fleet" });
+    clock.ms += 2 * 60_000;
+    await settings();
+    expect(stripe.items.find((item) => item.id.startsWith("si_recordings"))!.price.id).toBe("price_recordings_fleet_synthetic");
+    const moves = stripe.requests.filter((request) => request.method === "POST" && request.path.startsWith("subscription_items/"));
+    const teamKeys = new Set(moves.filter((request) => request.body.includes("price_recordings_team_synthetic")).map((request) => request.key));
+    const fleetKeys = moves.filter((request) => request.body.includes("price_recordings_fleet_synthetic")).map((request) => request.key);
+    expect(fleetKeys.length).toBeGreaterThan(0);
+    for (const key of fleetKeys) expect(teamKeys.has(key)).toBe(false);
+  });
+
+  it("never prices a plan change by estimate while recordings are on (the estimate can't include them)", async () => {
+    const { store, tenantId, toggle, base, cookie } = await shop();
+    const { csrf } = await (await fetch(`${base}/api/app/settings`, { headers: { cookie } })).json() as { csrf: string };
+    const preview = () => fetch(`${base}/api/app/billing/preview`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ plan: "team", unlimited: false }) });
+    // Stripe's preview fails (the fake answers 400). Recordings off: the plan-only estimate is shown, as before.
+    await store.saveConfig({ ...(await store.getConfig(tenantId)), unlimitedCalls: false });
+    const estimated = await preview();
+    expect(estimated.status).toBe(200);
+    expect(await estimated.json()).toMatchObject({ estimated: true });
+    // Recordings on: no estimate, nothing to confirm or charge.
+    expect((await toggle(true)).status).toBe(200);
+    const refused = await preview();
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ error: expect.stringContaining("Nothing was charged") });
   });
 
   it("allows Off on a tier with no recordings price, removing the item", async () => {
@@ -444,6 +490,39 @@ describe("call recordings add-on: audio is tracked apart from its link", () => {
     await recordingLink(store, recordings.port, "https://front-office.example", other, { now });
     await deletion.deleteCall("shop", other.id);
     expect(recordings.audio.has(other.providerCallId)).toBe(false);
+  });
+});
+
+describe("call recordings add-on: a failed registration is recovered from the call", () => {
+  it("registers recent calls with no row, in shops recording (or with a change pending), on the hourly pass", async () => {
+    const store = new InMemoryStore();
+    for (const [tenantId, on] of [["shop", true], ["quiet", false]] as const) {
+      await store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId, email: `${tenantId}@example.test`, displayName: "Sam Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() }, config: { ...createDemoConfig(tenantId), callRecordings: on }, ownerPhone: "+15555550100" });
+    }
+    // Both calls started while registration was failing: no row.
+    const recorded = call("shop", 0, false);
+    const quiet = call("quiet", 0, false);
+    const old = call("shop", 10, false);
+    for (const item of [recorded, quiet, old]) await store.saveCall(item);
+    const deletion = new DataDeletionService(store, { deleteForCall: async () => undefined, getDownloadUrl: async () => null });
+    await runRetentionCycle(store, now, deletion);
+    expect(await store.getCallRecordingTrack(recorded.id)).toMatchObject({ state: "open", keepUntil: new Date(Date.parse(recorded.startedAt) + 90 * 86_400_000).toISOString() });
+    expect(await store.getCallRecordingTrack(quiet.id)).toBeNull();
+    // Beyond the lookback, never touched (calls from long before, or before the add-on).
+    expect(await store.getCallRecordingTrack(old.id)).toBeNull();
+  });
+});
+
+describe("call recordings add-on: the card", () => {
+  it("shows the switch while recording is on, even with no price for the tier, and lets it turn off only", () => {
+    const sold = { available: true, on: false, priceCents: 2_000, keepDays: 90 };
+    expect(recordingsCardShown(sold)).toBe(true);
+    expect(recordingsCardShown({ ...sold, available: false })).toBe(false);
+    expect(recordingsCardShown({ ...sold, available: false, on: true })).toBe(true);
+    expect(recordingsCardShown(undefined)).toBe(false);
+    expect(recordingsSwitchDisabled({ ...sold, available: false, on: true }, false)).toBe(false);
+    expect(recordingsSwitchDisabled({ ...sold, available: false, on: false }, false)).toBe(true);
+    expect(recordingsSwitchDisabled(sold, true)).toBe(true);
   });
 });
 

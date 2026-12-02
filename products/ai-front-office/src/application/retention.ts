@@ -10,6 +10,8 @@ export interface ExpiredCallDeleter {
   deleteOldRecordings?(startedBefore: string, limit?: number, now?: string): Promise<{ deleted: number; failed: number }>;
   /** Calls that may have audio at the provider (call_recordings): delete and confirm, when due. */
   processRecordingTracks?(now?: Date, limit?: number): Promise<{ done: number; pending: number; failed: number }>;
+  /** Calls whose registration failed at their start: registered from their own record. */
+  recoverRecordingRegistrations?(now?: Date, limit?: number): Promise<number>;
 }
 
 type RetentionStore = Pick<Store, "purgeWebhookEvents" | "purgeToolLedger" | "listTenantIds" | "getConfig" | "getOwnerAccountByTenant" | "getSubscription">;
@@ -32,6 +34,7 @@ export async function runRetentionCycle(
   if (deletion?.deleteOldRecordings) {
     try {
       purgedRecordings = (await deletion.deleteOldRecordings(new Date(now.getTime() - RECORDING_KEEP_DAYS * DAY_MS).toISOString(), 100, now.toISOString())).deleted;
+      if (deletion.recoverRecordingRegistrations) await deletion.recoverRecordingRegistrations(now);
       if (deletion.processRecordingTracks) purgedRecordings += (await deletion.processRecordingTracks(now, 200)).done;
     } catch (error) {
       onTenantError("recordings", error);
