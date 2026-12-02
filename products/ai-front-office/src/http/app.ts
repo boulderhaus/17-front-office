@@ -5125,7 +5125,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Nothing open on an earlier look too (this one is already on the record): say so now, with the reason.
       const emptyLooks = events.filter((event) => event.tool === "calendar.availability" && event.result === "success" && (event.metadata?.count ?? 0) === 0).length;
       const coverage = [...events].reverse().find((event) => event.tool === "coverage.check" && event.result === "success")?.metadata?.status;
-      const say = pipelineSay(tool, result, { owner: owner ?? null, timeZone: config.timezone, now: dependencies.clock.now(), widened: emptyLooks >= 2, coverage: typeof coverage === "string" ? coverage : null });
+      const calendarError = [...events].reverse().find((event) => event.tool === "calendar.availability")?.redactedError ?? null;
+      const say = pipelineSay(tool, result, { owner: owner ?? null, timeZone: config.timezone, now: dependencies.clock.now(), widened: emptyLooks >= 2, coverage: typeof coverage === "string" ? coverage : null, calendarError });
       return say ? { ...result, ...say } : answer;
     } catch {
       return answer;
