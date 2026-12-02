@@ -20,6 +20,7 @@ from .acks import clip_kinds, library_for
 from .config import Settings
 from .otto_api import OttoApi
 from .pipeline import ACTIVE_CALLS, greeting_cache, run_call
+from .warmup import log_network
 
 logger.remove()
 logger.add(sys.stderr, level=os.getenv("LOG_LEVEL", "INFO"))
@@ -36,9 +37,12 @@ async def lifespan(_app: FastAPI):
     task = asyncio.create_task(lib.ensure(kinds)) if kinds else None
     # Voice v6 (G1): every allow-listed shop's greeting rendered before its first call.
     warm = asyncio.create_task(_warm_greetings(tts)) if settings.early_greeting and settings.pipeline_token else None
+    # Where this replica runs and how far each provider is (Railway geography check).
+    net = asyncio.create_task(log_network(settings.otto_api_base))
     yield
     if warm:
         warm.cancel()
+    net.cancel()
     # SIGTERM: uvicorn stops accepting new connections and waits for open calls
     # (--timeout-graceful-shutdown, set to the longest call in the Dockerfile).
     logger.info(f"shutting down: {len(ACTIVE_CALLS)} active calls drained")

@@ -77,6 +77,8 @@ from .telnyx_call import CallControl
 from .tools import RESULT_NOTE, SAID_NOTE, FastReply, register_tools, tools_schema
 from .turns import BackchannelAwareStartStrategy, OttoTurnStopStrategy
 from .voice_guard import VoiceTap, decide
+from .warmup import keyterms, send_keyterms, warm_cartesia
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 
 FORWARDING_CHECK_LINE = "Forwarding check complete. Goodbye."
 BLOCKED_LINE = "Sorry, this line can't take another call from your number today. Please call the shop directly. Bye now."
@@ -1247,7 +1249,8 @@ class CallSession:
         """Opens the model's connection while the greeting plays, so the first reply
         doesn't pay for the handshake (the first turn was the slowest on real calls)."""
         try:
-            await asyncio.wait_for(providers.warm_llm(self.settings, self.llm, prompt), timeout=6)
+            tools = getattr(self.context, "tools", None) if self.context is not None else None
+            await asyncio.wait_for(providers.warm_llm(self.settings, self.llm, prompt, tools if isinstance(tools, ToolsSchema) else None), timeout=6)
         except Exception as e:  # noqa: BLE001 - a warm-up never matters to the call
             logger.info(f"llm warm-up skipped: {type(e).__name__}")
 
@@ -1657,6 +1660,9 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         session._tasks.append(asyncio.create_task(session._limits()))
         session._tasks.append(asyncio.create_task(session._voice_watch()))
         session._tasks.append(asyncio.create_task(session.warm_llm(prompt)))
+        # The voice's first generation and the recognizer's word list, while the greeting plays (warmup.py).
+        session._tasks.append(asyncio.create_task(warm_cartesia(tts)))
+        session._tasks.append(asyncio.create_task(send_keyterms(worker, stt, keyterms(start.business_name, start.owner_name, start.prompt))))
         if session.greeting_job is not None:
             # Voice v6 (G1): the greeting went (or is going) straight to Telnyx.
             session._tasks.append(asyncio.create_task(greet_after_early()))

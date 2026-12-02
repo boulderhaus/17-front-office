@@ -121,6 +121,8 @@ def build_stt(s: Settings):
                 eot_threshold=s.flux_eot_threshold,
                 eot_timeout_ms=s.flux_eot_timeout_ms,
                 eager_eot_threshold=s.flux_eager_eot_threshold,
+                # Digits for spoken numbers ("forty two Birch Lane" -> "42 Birch Lane"): addresses read as streets.
+                numerals=True,
             ),
             enable_eager_end_of_turn=s.flux_eager_eot_threshold is not None,
         )
@@ -176,9 +178,11 @@ def sampling(s: Settings) -> dict:
     return {k: v for k, v in out.items() if v is not None}
 
 
-async def warm_llm(s: Settings, llm, system_prompt: str) -> None:
+async def warm_llm(s: Settings, llm, system_prompt: str, tools_schema=None) -> None:
     """One tiny request on the call's own model client while the greeting plays:
-    the connection (TLS, HTTP/2) is open and the prompt prefix is warm for turn one."""
+    the connection (TLS, HTTP/2) is open and the prompt prefix is warm for turn one.
+    With the call's tools, so the warmed prefix is the real requests' (the tools are
+    rendered into the prompt ahead of the conversation)."""
     if not s.llm_warmup or llm is None:
         return
     client = getattr(llm, "_client", None)
@@ -194,8 +198,19 @@ async def warm_llm(s: Settings, llm, system_prompt: str) -> None:
             config=types.GenerateContentConfig(system_instruction=system_prompt, max_output_tokens=1, thinking_config=types.ThinkingConfig(thinking_budget=0) if model and model.startswith("gemini-2") else None),
         )
     elif hasattr(client, "chat"):  # OpenAI-compatible (Telnyx inference)
+        tools = None
+        if tools_schema is not None:
+            try:
+                tools = llm.get_llm_adapter().to_provider_tools_format(tools_schema) or None
+            except Exception:  # noqa: BLE001 - warm without them
+                tools = None
+        extra = dict(getattr(getattr(llm, "_settings", None), "extra", None) or {})
         await client.chat.completions.create(
-            model=model, messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": "Hi."}], max_tokens=1
+            model=model,
+            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": "Hi."}],
+            max_tokens=1,
+            **({"tools": tools} if tools else {}),
+            **extra,
         )
     logger.info("llm warm-up done")
 

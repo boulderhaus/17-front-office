@@ -19,7 +19,8 @@ from loguru import logger
 from pipecat.frames.frames import CancelFrame, EndFrame, Frame, InputAudioRawFrame, StartFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-GAP_S = 0.04
+# 0.4 s, not 0.04: Telnyx frames arrive with jitter well over 40 ms, and Pipecat's own Flux watchdog covers long gaps.
+GAP_S = 0.4
 FRAME_S = 0.02
 
 
