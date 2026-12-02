@@ -93,6 +93,12 @@ async def texml(request: Request):
 @app.websocket("/ws")
 async def ws(websocket: WebSocket):
     await websocket.accept()
+    if os.getenv("BOT_MODE", "").strip().lower() == "baseline":
+        # E2 baseline-0 (bot/baseline.py): the plain bot, only when asked for. Default: the full bot below.
+        from .baseline import run_call as run_baseline
+
+        await run_baseline(websocket, settings)
+        return
     await run_call(websocket, settings)
 
 
