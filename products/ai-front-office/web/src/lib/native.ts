@@ -132,12 +132,10 @@ export function startNativeApp(navigate: (path: string) => void): void {
   void App.addListener("appUrlOpen", ({ url }) => go(url))
   // Back from the background: fresh calls.
   void App.addListener("resume", () => window.dispatchEvent(new Event("otto:refresh")))
-  // Signing out stops this phone's alerts first, so a phone handed on doesn't keep getting the shop's calls.
+  // Signing out: the server revokes this phone's alerts in the same request that ends the session (GET /logout reads
+  // the phone's device cookie), so nothing here can fail or time out in between. This only forgets the token locally,
+  // so the next person to sign in on this phone is asked again.
   document.addEventListener("click", (event) => {
-    const link = (event.target as Element | null)?.closest?.("a[href='/logout']")
-    if (!link || !rememberedNativeToken()) return
-    event.preventDefault()
-    void Promise.race([turnOffNativeAlerts().catch(() => undefined), new Promise((resolve) => window.setTimeout(resolve, 2_500))])
-      .finally(() => window.location.assign("/logout"))
+    if ((event.target as Element | null)?.closest?.("a[href='/logout']")) rememberToken(null)
   }, true)
 }

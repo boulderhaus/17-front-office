@@ -54,7 +54,7 @@ export const PUSH_TITLE_MAX = 40;
  * per call, so a later alert for the call replaces an earlier one; a follow-up after an urgent alert passes its own
  * tag, so it sits beside that alert instead.
  */
-export function ownerCallPushMessage(smsBody: string, callId: string, urgent: boolean, tag = `call:${callId}`): PushMessage {
+export function ownerCallPushMessage(smsBody: string, callId: string, urgent: boolean, tag = `call:${callId}`, emergency = false): PushMessage {
   const lines = smsBody.replace(new RegExp(`^${OWNER_SMS_PREFIX}`), "").split("\n").map((line) => line.trim());
   const content = lines.filter((line) => line && !/^[^:]{1,40}:\s+https?:\/\/\S+$/.test(line) && !/^https?:\/\/\S+$/.test(line) && !/^Reply STOP\b/i.test(line));
   const title = content[0] ?? "New call";
@@ -63,7 +63,8 @@ export function ownerCallPushMessage(smsBody: string, callId: string, urgent: bo
     body: [...(title.length > PUSH_TITLE_MAX ? [title] : []), ...content.slice(1)].join(" · ") || "Tap to see the call.",
     url: `/app/calls/${encodeURIComponent(callId)}`,
     tag,
-    urgent,
+    urgent: urgent || emergency,
+    ...(emergency ? { level: "emergency" as const } : {}),
   };
 }
 

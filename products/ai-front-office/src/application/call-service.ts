@@ -1568,10 +1568,11 @@ export class CallService {
       const speech = urgentCallSpeech(call, this.wantsLine(call.fields.requestedStart, config.timezone));
       await this.store.enqueueNotification(urgentOwnerCallNotification({ tenantId: call.tenantId, callId: call.id, speech, now }));
     }
-    const push = anyPush(this.#push) && await pushDeviceCount(this.store, call.tenantId, this.#push) > 0 ? await copyFor(":push") : null;
+    const push = anyPush(this.#push) && await pushDeviceCount(this.store, call.tenantId, this.#push, this.clock.now()) > 0 ? await copyFor(":push") : null;
     if (push) {
       // A follow-up sits beside the urgent alert on the lock screen instead of replacing it.
-      const message = ownerCallPushMessage(push.body, call.id, high, push.update ? `call-update:${call.id}` : undefined);
+      // A life-safety call says so on the phone app's lock screen ("Emergency call - call now"), with no caller details.
+      const message = ownerCallPushMessage(push.body, call.id, high, push.update ? `call-update:${call.id}` : undefined, call.emergency?.severity === "life_safety");
       await this.store.enqueueNotification(ownerPushNotification({ tenantId: call.tenantId, callId: call.id, message, keyBase, now }));
     }
     if (!this.#ownerEmailAvailable || !emailAllowed) return;

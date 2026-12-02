@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { DEFAULT_TELNYX_VOICE } from "../voice/system-prompt.js";
 import { validVapidKeys } from "../adapters/web-push.js";
-import { apnsConfigFrom, assertPrivateKey, fcmConfigFrom } from "../adapters/native-push.js";
 import { parseBookingWindows } from "../domain/founder-booking.js";
 import { DEFAULT_PLANS } from "../domain/plans.js";
 
@@ -226,21 +225,24 @@ const schema = z.object({
    * base64 of the file; a secret). FCM (Android): a Google service account JSON with Firebase Messaging access (a secret).
    */
   PUSH_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
-  APNS_KEY_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Z0-9]{10}$/, "APNS_KEY_ID must be the 10-character key id").optional()),
-  APNS_TEAM_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Z0-9]{10}$/, "APNS_TEAM_ID must be the 10-character Apple team id").optional()),
-  APNS_PRIVATE_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().min(40).max(4_000).optional()),
+  // Read only with PUSH_ENABLED=true, and never fatal: a bad or partial credential turns that platform off and is
+  // logged at start-up (nativePushStatus in adapters/native-push.ts).
+  APNS_KEY_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  APNS_TEAM_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  APNS_PRIVATE_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   /** The app's bundle id: APNs' topic. */
-  APNS_BUNDLE_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/).default("co.callotto.app")),
-  FCM_SERVICE_ACCOUNT_JSON: z.preprocess((value) => value === "" ? undefined : value, z.string().min(40).max(10_000).optional()),
-  FCM_PROJECT_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[a-z0-9-]{4,40}$/).optional()),
+  APNS_BUNDLE_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().default("co.callotto.app")),
+  FCM_SERVICE_ACCOUNT_JSON: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  FCM_PROJECT_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   /**
    * The phone app's identity, so emailed sign-in links and call links open in the app (not a secret): Apple's
    * "TEAMID.bundle.id" for /.well-known/apple-app-site-association, and the Android package with its signing
    * certificate's SHA-256 fingerprint(s), comma-separated, for /.well-known/assetlinks.json. Unset serves neither.
    */
-  OWNER_APP_APPLE_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/, "OWNER_APP_APPLE_ID must look like TEAMID.co.callotto.app").optional()),
-  OWNER_APP_ANDROID_PACKAGE: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/).optional()),
-  OWNER_APP_ANDROID_SHA256: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^([0-9A-F]{2}(:[0-9A-F]{2}){31})(,[0-9A-F]{2}(:[0-9A-F]{2}){31})*$/, "OWNER_APP_ANDROID_SHA256 must be colon-separated SHA-256 fingerprints").optional()),
+  // Never fatal either: a malformed value serves nothing (appLinkFiles in http/app-links.ts) and is logged at start-up.
+  OWNER_APP_APPLE_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  OWNER_APP_ANDROID_PACKAGE: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  OWNER_APP_ANDROID_SHA256: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   RESEND_API_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("re_").optional()),
   RESEND_FROM_EMAIL: z.preprocess((value) => value === "" ? undefined : value, z.string().email().optional()),
   /** Display name on owner emails: "Call Otto <hello@callotto.co>". No angle brackets or quotes, so it cannot break the header. */
@@ -293,13 +295,6 @@ export function loadEnvironment(values: NodeJS.ProcessEnv): Environment {
   }
   if (Boolean(parsed.VAPID_PUBLIC_KEY) !== Boolean(parsed.VAPID_PRIVATE_KEY)) throw new Error("VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be configured together");
   if (parsed.VAPID_PUBLIC_KEY && parsed.VAPID_PRIVATE_KEY && !validVapidKeys(parsed.VAPID_PUBLIC_KEY, parsed.VAPID_PRIVATE_KEY)) throw new Error("VAPID_PUBLIC_KEY does not match VAPID_PRIVATE_KEY");
-  const apnsParts = [parsed.APNS_KEY_ID, parsed.APNS_TEAM_ID, parsed.APNS_PRIVATE_KEY].filter(Boolean).length;
-  if (apnsParts !== 0 && apnsParts !== 3) throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be configured together");
-  const apns = apnsConfigFrom(parsed);
-  if (apns) assertPrivateKey(apns.privateKey, "APNS_PRIVATE_KEY", "ec");
-  const fcm = fcmConfigFrom(parsed);
-  if (fcm) assertPrivateKey(fcm.privateKey, "FCM_SERVICE_ACCOUNT_JSON private_key", "rsa");
-  if (Boolean(parsed.OWNER_APP_ANDROID_PACKAGE) !== Boolean(parsed.OWNER_APP_ANDROID_SHA256)) throw new Error("OWNER_APP_ANDROID_PACKAGE and OWNER_APP_ANDROID_SHA256 must be configured together");
   if (Boolean(parsed.RESEND_API_KEY) !== Boolean(parsed.RESEND_FROM_EMAIL)) {
     throw new Error("RESEND_API_KEY and RESEND_FROM_EMAIL must be configured together");
   }

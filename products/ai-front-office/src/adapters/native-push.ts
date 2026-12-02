@@ -3,8 +3,8 @@ import { createHash, createPrivateKey, sign, type KeyObject } from "node:crypto"
 import { z } from "zod";
 import { withTimeout } from "../application/retry.js";
 import type { OutboxNotification } from "../domain/models.js";
-import type { Clock, NotificationPort, Store } from "../ports.js";
-import { listPushSubscriptions, type PushMessage } from "./web-push.js";
+import { PLATFORM_TENANT_ID, type Clock, type NotificationPort, type Store } from "../ports.js";
+import { listPushSubscriptions, removePushSubscriptions, type PushMessage } from "./web-push.js";
 
 /**
  * Native push for the Call Otto phone app (Capacitor): APNs on iPhone, FCM on Android, no dependencies.
@@ -21,8 +21,20 @@ export interface NativeDeviceRecord {
   /** iPhone only: a development build's token works only against APNs' sandbox. */
   environment: ApnsEnvironment;
   accountId: string;
+  /** The account's session version when it registered: "Sign out everywhere" ends this phone's pushes too. */
+  sv?: number;
+  /** When the app last registered (it does on every start). */
   createdAt: string;
 }
+
+/** One phone, one shop and one account: the newest sign-in on the phone owns its alerts. */
+export interface NativeDeviceBinding { tenantId: string; accountId: string }
+
+/**
+ * A phone the app hasn't registered from in this long belongs to a session that has expired (the app's session
+ * lasts 30 days from its last use, renewed as it registers), so it gets no pushes until someone signs in again.
+ */
+export const NATIVE_DEVICE_STALE_MS = 30 * 24 * 60 * 60_000;
 
 export interface ApnsConfig { keyId: string; teamId: string; privateKey: string; bundleId: string }
 export interface FcmConfig { projectId: string; clientEmail: string; privateKey: string }
@@ -66,7 +78,7 @@ export async function listNativeDevices(store: Store, tenantId: string): Promise
   }
 }
 
-/** Add (or refresh) one phone. The newest ten phones per shop are kept. */
+/** Add (or refresh) one phone in one shop's list. The newest ten phones per shop are kept. Use registerNativeDevice. */
 export async function saveNativeDevice(store: Store, tenantId: string, device: Omit<NativeDeviceRecord, "createdAt">, now: string): Promise<void> {
   await store.withLock(`push-native:${tenantId}`, async () => {
     const others = (await listNativeDevices(store, tenantId)).filter((item) => item.token !== device.token);
@@ -86,6 +98,81 @@ export async function removeNativeDevices(store: Store, tenantId: string, tokens
   });
 }
 
+export async function readNativeBinding(store: Store, deviceId: string): Promise<NativeDeviceBinding | null> {
+  const raw = await store.getIntegrationSecret(PLATFORM_TENANT_ID, "push-device", deviceId);
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<NativeDeviceBinding>;
+    return typeof value.tenantId === "string" && typeof value.accountId === "string" ? { tenantId: value.tenantId, accountId: value.accountId } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The app's registration: binds the phone's token to exactly this account and shop, atomically (one lock per
+ * phone). Whoever signed in on the phone before, in this shop or another, stops getting its pushes: the binding
+ * moves first, then the token leaves the earlier shop's list. keepEnvironment: a re-registration that didn't say
+ * which APNs it is keeps what sending already learned (a development build's sandbox).
+ * known: this account already had this phone (no second welcome).
+ */
+export async function registerNativeDevice(store: Store, input: {
+  tenantId: string; accountId: string; sessionVersion: number; now: string; keepEnvironment: boolean;
+  device: { platform: NativePlatform; token: string; environment: ApnsEnvironment };
+}): Promise<{ known: boolean }> {
+  const id = nativeDeviceId(input.device.token);
+  return store.withLock(`push-device:${id}`, async () => {
+    const previous = await readNativeBinding(store, id);
+    await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device", id, JSON.stringify({ tenantId: input.tenantId, accountId: input.accountId } satisfies NativeDeviceBinding));
+    if (previous && previous.tenantId !== input.tenantId) await removeNativeDevices(store, previous.tenantId, [input.device.token]);
+    const existing = (await listNativeDevices(store, input.tenantId)).find((item) => item.token === input.device.token);
+    const environment = input.keepEnvironment && existing ? existing.environment : input.device.environment;
+    await saveNativeDevice(store, input.tenantId, { ...input.device, environment, accountId: input.accountId, sv: input.sessionVersion }, input.now);
+    return { known: Boolean(existing && existing.accountId === input.accountId && previous?.accountId === input.accountId) };
+  });
+}
+
+/** Sign-out on the phone (or the app turning alerts off): the phone leaves its shop and its binding goes. */
+export async function revokeNativeDevice(store: Store, deviceId: string): Promise<void> {
+  if (!/^[0-9a-f]{16}$/.test(deviceId)) return;
+  await store.withLock(`push-device:${deviceId}`, async () => {
+    const binding = await readNativeBinding(store, deviceId);
+    if (!binding) return;
+    const tokens = (await listNativeDevices(store, binding.tenantId)).filter((item) => nativeDeviceId(item.token) === deviceId).map((item) => item.token);
+    await removeNativeDevices(store, binding.tenantId, tokens);
+    await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, "push-device", deviceId);
+  });
+}
+
+/** A teammate removed (or every teammate, on reclaim): none of their phones, app or browser, get the shop's pushes. */
+export async function removeAccountPushDevices(store: Store, tenantId: string, accountId: string): Promise<void> {
+  for (const device of (await listNativeDevices(store, tenantId)).filter((item) => item.accountId === accountId)) await revokeNativeDevice(store, nativeDeviceId(device.token));
+  // Anything left behind (no binding, an older record): out of the list all the same.
+  await removeNativeDevices(store, tenantId, (await listNativeDevices(store, tenantId)).filter((item) => item.accountId === accountId).map((item) => item.token));
+  await removePushSubscriptions(store, tenantId, (await listPushSubscriptions(store, tenantId)).filter((item) => item.accountId === accountId).map((item) => item.endpoint));
+}
+
+/**
+ * The phones that may get this shop's pushes right now, checked at every send: the phone is still bound to this shop
+ * and this account, the account is in this shop and not removed, it hasn't signed out everywhere since, and the app
+ * registered within a session's lifetime.
+ */
+export async function eligibleNativeDevices(store: Store, tenantId: string, devices: NativeDeviceRecord[], now: Date): Promise<NativeDeviceRecord[]> {
+  const accounts = new Map<string, Awaited<ReturnType<Store["getOwnerAccountById"]>>>();
+  const out: NativeDeviceRecord[] = [];
+  for (const device of devices) {
+    if (!(now.getTime() - Date.parse(device.createdAt) <= NATIVE_DEVICE_STALE_MS)) continue;
+    const binding = await readNativeBinding(store, nativeDeviceId(device.token));
+    if (!binding || binding.tenantId !== tenantId || binding.accountId !== device.accountId) continue;
+    if (!accounts.has(device.accountId)) accounts.set(device.accountId, await store.getOwnerAccountById(device.accountId));
+    const account = accounts.get(device.accountId);
+    if (!account || account.tenantId !== tenantId || account.status === "suspended") continue;
+    if ((account.sessionVersion ?? 0) !== (device.sv ?? 0)) continue;
+    out.push(device);
+  }
+  return out;
+}
+
 /** A .p8 or service-account key as PEM: pasted as is, with literal \n, or base64 of the whole file. */
 export function pemFromEnv(value: string): string {
   const text = value.includes("-----BEGIN") ? value : Buffer.from(value, "base64").toString("utf8");
@@ -98,7 +185,7 @@ export function apnsConfigFrom(env: { APNS_KEY_ID?: string | undefined; APNS_TEA
   return { keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, privateKey: pemFromEnv(env.APNS_PRIVATE_KEY), bundleId: env.APNS_BUNDLE_ID };
 }
 
-/** The FCM settings from a Google service-account JSON (pasted, or base64), or null. Throws on a malformed one. */
+/** The FCM settings from a Google service-account JSON (pasted, or base64), or null. Throws on a malformed one (see nativePushStatus). */
 export function fcmConfigFrom(env: { FCM_SERVICE_ACCOUNT_JSON?: string | undefined; FCM_PROJECT_ID?: string | undefined }): FcmConfig | null {
   if (!env.FCM_SERVICE_ACCOUNT_JSON) return null;
   const raw = env.FCM_SERVICE_ACCOUNT_JSON.trim().startsWith("{") ? env.FCM_SERVICE_ACCOUNT_JSON : Buffer.from(env.FCM_SERVICE_ACCOUNT_JSON, "base64").toString("utf8");
@@ -113,21 +200,73 @@ export function fcmConfigFrom(env: { FCM_SERVICE_ACCOUNT_JSON?: string | undefin
   return { projectId, clientEmail: parsed.client_email, privateKey: pemFromEnv(parsed.private_key) };
 }
 
-/** Whether native push is switched on and at least one platform can send. */
-export function nativePushPlatforms(env: Parameters<typeof apnsConfigFrom>[0] & Parameters<typeof fcmConfigFrom>[0] & { PUSH_ENABLED: boolean }): { ios: boolean; android: boolean } {
-  if (!env.PUSH_ENABLED) return { ios: false, android: false };
-  return { ios: apnsConfigFrom(env) !== null, android: fcmConfigFrom(env) !== null };
+type PushEnv = Parameters<typeof apnsConfigFrom>[0] & Parameters<typeof fcmConfigFrom>[0] & { PUSH_ENABLED: boolean };
+
+/**
+ * Which platforms can send, and why any can't. Never throws and never echoes a key: with PUSH_ENABLED off nothing
+ * is even read; with it on, a missing, partial or unreadable credential turns that platform off (fail closed) and
+ * says so in `problems` for the start-up log. The server always starts.
+ */
+export function nativePushStatus(env: PushEnv): { ios: ApnsConfig | null; android: FcmConfig | null; problems: string[] } {
+  if (!env.PUSH_ENABLED) return { ios: null, android: null, problems: [] };
+  const problems: string[] = [];
+  let ios: ApnsConfig | null = null;
+  const apnsParts = [env.APNS_KEY_ID, env.APNS_TEAM_ID, env.APNS_PRIVATE_KEY].filter(Boolean).length;
+  if (apnsParts > 0 && apnsParts < 3) problems.push("APNs off: APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must all be set");
+  else if (apnsParts === 3) {
+    const config = apnsConfigFrom(env)!;
+    const problem = !/^[A-Z0-9]{10}$/.test(config.keyId) ? "APNS_KEY_ID must be the 10-character key id"
+      : !/^[A-Z0-9]{10}$/.test(config.teamId) ? "APNS_TEAM_ID must be the 10-character Apple team id"
+      : !/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(config.bundleId) ? "APNS_BUNDLE_ID must be a bundle id"
+      : privateKeyProblem(config.privateKey, "APNS_PRIVATE_KEY", "ec");
+    if (problem) problems.push(`APNs off: ${problem}`);
+    else ios = config;
+  }
+  let android: FcmConfig | null = null;
+  try {
+    const config = fcmConfigFrom(env);
+    const problem = !config ? null
+      : !/^[a-z0-9-]{4,40}$/.test(config.projectId) ? "FCM project id must be a Firebase project id"
+      : privateKeyProblem(config.privateKey, "FCM_SERVICE_ACCOUNT_JSON private_key", "rsa");
+    if (problem) problems.push(`FCM off: ${problem}`);
+    else android = config;
+  } catch (error) {
+    problems.push(`FCM off: ${error instanceof Error ? error.message : "unreadable FCM_SERVICE_ACCOUNT_JSON"}`);
+  }
+  if (!ios && !android && problems.length === 0) problems.push("PUSH_ENABLED is on but neither APNs nor FCM credentials are set");
+  return { ios, android, problems };
 }
 
-/** A key that parses, without ever echoing it. */
-export function assertPrivateKey(pem: string, name: string, type: "ec" | "rsa"): void {
+/** Whether native push is switched on and each platform can send (fail closed: see nativePushStatus). */
+export function nativePushPlatforms(env: PushEnv): { ios: boolean; android: boolean } {
+  const status = nativePushStatus(env);
+  return { ios: status.ios !== null, android: status.android !== null };
+}
+
+/** Why a key can't be used, without ever echoing it; null when it's a readable key of the right type. */
+function privateKeyProblem(pem: string, name: string, type: "ec" | "rsa"): string | null {
   let key: KeyObject;
   try {
     key = createPrivateKey(pem);
   } catch {
-    throw new Error(`${name} is not a readable private key`);
+    return `${name} is not a readable private key`;
   }
-  if (key.asymmetricKeyType !== type) throw new Error(`${name} must be an ${type.toUpperCase()} private key`);
+  return key.asymmetricKeyType === type ? null : `${name} must be an ${type.toUpperCase()} private key`;
+}
+
+/**
+ * What a lock screen may show: no caller name, street or problem (anyone can read a locked phone). The kind of
+ * call is enough to act on; the details load once the app is open and signed in. Alerts that carry no caller data
+ * (call alerts on, your line is ready) pass through unchanged.
+ */
+export function lockScreenMessage(message: PushMessage): PushMessage {
+  const tag = message.tag ?? "";
+  if (tag.startsWith("call-backup:")) return { ...message, title: "Your backup has the emergency", body: "Tap to see the call." };
+  if (!/^\/app\/calls\//.test(message.url) && !tag.startsWith("call")) return message;
+  if (message.level === "emergency") return { ...message, title: "Emergency call - call now", body: "Tap to see who called and call them back.", urgent: true };
+  if (message.urgent) return { ...message, title: "Urgent call", body: "Tap to see the call and call back." };
+  if (tag.startsWith("call-update:")) return { ...message, title: "Call update", body: "Tap to see what changed." };
+  return { ...message, title: "New call - needs a callback", body: "Tap to see the call." };
 }
 
 const b64 = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -146,7 +285,8 @@ export function googleAssertion(config: Pick<FcmConfig, "clientEmail" | "private
 }
 
 /** What an iPhone shows: the alert, a sound, and the page a tap opens. Urgent calls break through Focus where allowed. */
-export function apnsPayload(message: PushMessage): Record<string, unknown> {
+export function apnsPayload(original: PushMessage): Record<string, unknown> {
+  const message = lockScreenMessage(original);
   return {
     aps: {
       alert: { title: message.title.slice(0, 80), body: message.body.slice(0, 240) },
@@ -159,7 +299,8 @@ export function apnsPayload(message: PushMessage): Record<string, unknown> {
 }
 
 /** What an Android phone shows, on the app's "Urgent calls" or "Calls" channel; data.url is the page a tap opens. */
-export function fcmMessage(token: string, message: PushMessage): Record<string, unknown> {
+export function fcmMessage(token: string, original: PushMessage): Record<string, unknown> {
+  const message = lockScreenMessage(original);
   return {
     message: {
       token,
@@ -232,9 +373,12 @@ export class NativePushSender implements NotificationPort {
     if (notification.channel !== "push") throw new Error("Native push only sends push notifications");
     const message = JSON.parse(notification.body) as PushMessage;
     const all = await listNativeDevices(this.options.store, notification.tenantId);
-    const targets = (notification.destinationRef === "devices" ? all : all.filter((item) => `device:${nativeDeviceId(item.token)}` === notification.destinationRef))
+    const picked = (notification.destinationRef === "devices" ? all : all.filter((item) => `device:${nativeDeviceId(item.token)}` === notification.destinationRef))
       // A platform without credentials is skipped, not retried forever.
       .filter((item) => (item.platform === "ios" ? this.options.apns : this.options.fcm) !== null);
+    // Checked at every send, not only at sign-out: a removed teammate, a phone someone else signed in on since, a
+    // "Sign out everywhere", an expired session.
+    const targets = await eligibleNativeDevices(this.options.store, notification.tenantId, picked, this.options.clock.now());
     if (targets.length === 0) return { providerReceipt: `native:${notification.id}:none` };
     const gone: string[] = [];
     const sandboxed: NativeDeviceRecord[] = [];
@@ -259,7 +403,7 @@ export class NativePushSender implements NotificationPort {
       ownTransport?.close();
     }
     // A development or Xcode build's token: remember it is a sandbox token, so later sends go straight there.
-    for (const device of sandboxed) await saveNativeDevice(this.options.store, notification.tenantId, { platform: device.platform, token: device.token, environment: "sandbox", accountId: device.accountId }, device.createdAt);
+    for (const device of sandboxed) await saveNativeDevice(this.options.store, notification.tenantId, { platform: device.platform, token: device.token, environment: "sandbox", accountId: device.accountId, ...(device.sv === undefined ? {} : { sv: device.sv }) }, device.createdAt);
     if (gone.length > 0) {
       await removeNativeDevices(this.options.store, notification.tenantId, gone);
       this.options.log?.({ level: "info", event: "native_push_devices_forgotten", tenantId: notification.tenantId, count: gone.length });
@@ -361,9 +505,9 @@ export class PushFanout implements NotificationPort {
 }
 
 /** How many phones get this shop's pushes, counting only the kinds this server can send to. */
-export async function nativeDeviceCount(store: Store, tenantId: string, platforms: { ios: boolean; android: boolean }): Promise<number> {
+export async function nativeDeviceCount(store: Store, tenantId: string, platforms: { ios: boolean; android: boolean }, now = new Date()): Promise<number> {
   if (!platforms.ios && !platforms.android) return 0;
-  return (await listNativeDevices(store, tenantId)).filter((item) => platforms[item.platform]).length;
+  return (await eligibleNativeDevices(store, tenantId, (await listNativeDevices(store, tenantId)).filter((item) => platforms[item.platform]), now)).length;
 }
 
 function safeJson(text: string): Record<string, unknown> | null {
@@ -392,7 +536,7 @@ export function anyPush(reach: PushReach): boolean {
 }
 
 /** Every phone that gets this shop's pushes: browsers with web push on, plus app phones this server can reach. */
-export async function pushDeviceCount(store: Store, tenantId: string, reach: PushReach): Promise<number> {
+export async function pushDeviceCount(store: Store, tenantId: string, reach: PushReach, now = new Date()): Promise<number> {
   const web = reach.web ? (await listPushSubscriptions(store, tenantId)).length : 0;
-  return web + await nativeDeviceCount(store, tenantId, reach);
+  return web + await nativeDeviceCount(store, tenantId, reach, now);
 }

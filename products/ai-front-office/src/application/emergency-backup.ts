@@ -448,7 +448,7 @@ export class EmergencyBackup {
   /** The backup has it: a phone notification to the owner (no text: this feature sends none). Never a phone number. */
   private async tellOwnerBackupHasIt(tenantId: string, callId: string, name: string): Promise<void> {
     const reach = { web: this.options.pushAvailable === true, ios: this.options.nativePush?.ios === true, android: this.options.nativePush?.android === true };
-    if (await pushDeviceCount(this.store, tenantId, reach) === 0) return;
+    if (await pushDeviceCount(this.store, tenantId, reach, this.clock.now()) === 0) return;
     const call = await this.store.getCall(callId);
     const who = plainCallText(callerFirstName(call?.fields.callerName ?? null), 30);
     const problem = plainCallText(call?.fields.problemDescription, 80);

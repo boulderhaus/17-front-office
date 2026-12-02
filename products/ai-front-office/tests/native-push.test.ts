@@ -4,15 +4,19 @@ import { createServer as createHttp2Server, type IncomingHttpHeaders, type Serve
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import {
-  apnsJwt, apnsPayload, fcmMessage, googleAssertion, http2Transport, listNativeDevices, nativeDeviceId, NativePushSender, parseNativeDevice, PushFanout,
-  saveNativeDevice, type ApnsRequest, type ApnsResponse,
+  apnsJwt, apnsPayload, eligibleNativeDevices, fcmMessage, googleAssertion, http2Transport, listNativeDevices, lockScreenMessage, nativeDeviceId,
+  nativePushPlatforms, nativePushStatus, NativePushSender, parseNativeDevice, PushFanout, readNativeBinding, registerNativeDevice, removeAccountPushDevices,
+  saveNativeDevice, type ApnsRequest, type ApnsResponse, type NativePlatform,
 } from "../src/adapters/native-push.js";
 import { OutboxWorker } from "../src/application/outbox-worker.js";
 import { CallService } from "../src/application/call-service.js";
 import { ownerPushNotification } from "../src/application/owner-alerts.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
-import { appLinkFiles } from "../src/http/app-links.js";
+import { appLinkFiles, appLinkProblems } from "../src/http/app-links.js";
+import { TeamService } from "../src/application/team-service.js";
+import { listPushSubscriptions, parsePushSubscription, savePushSubscription } from "../src/adapters/web-push.js";
+import { createECDH } from "node:crypto";
 import { createRequestHandler } from "../src/http/app.js";
 import { OWNER_APP_SESSION_TTL_SECONDS, verifyOwnerSession } from "../src/security/owner-auth.js";
 
@@ -46,6 +50,29 @@ function fakeApns(answer: (request: ApnsRequest) => ApnsResponse = () => ({ stat
   return { requests, transport: async (request: ApnsRequest) => { requests.push(request); return answer(request); } };
 }
 
+/** One shop with its owner, as sign-up makes it. Returns the owner's account id. */
+async function makeShop(store: InMemoryStore, tenantId = "shop"): Promise<string> {
+  const accountId = randomUUID();
+  await store.createOwnerWorkspace({
+    account: { id: accountId, tenantId, email: `${tenantId}-${accountId.slice(0, 6)}@example.test`, displayName: "Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() },
+    config: { ...createDemoConfig(tenantId), ownerNotificationRefs: [], ownerRealtimeSmsEnabled: false },
+    ownerPhone: "+15555550100",
+  });
+  return accountId;
+}
+
+async function addTeammate(store: InMemoryStore, tenantId: string): Promise<string> {
+  const id = randomUUID();
+  await store.createTeamAccount({ id, tenantId, email: `mate-${id.slice(0, 6)}@example.test`, displayName: "Mate", passwordHash: "synthetic", role: "member", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() });
+  return id;
+}
+
+/** What POST /api/app/push/native/register does for a signed-in account. */
+async function register(store: InMemoryStore, tenantId: string, accountId: string, device: { platform: NativePlatform; token: string; environment: "production" | "sandbox" }, at = now): Promise<void> {
+  const sessionVersion = (await store.getOwnerAccountById(accountId))?.sessionVersion ?? 0;
+  await registerNativeDevice(store, { tenantId, accountId, sessionVersion, now: at.toISOString(), keepEnvironment: false, device: { platform: device.platform, token: device.token, environment: device.environment } });
+}
+
 describe("native push (the Call Otto phone app)", () => {
   let server: Server | null = null;
   afterEach(async () => {
@@ -76,20 +103,103 @@ describe("native push (the Call Otto phone app)", () => {
   });
 
   it("shapes the alert for each phone: urgent calls are time-sensitive (iPhone) and on the Urgent channel (Android)", () => {
-    expect(apnsPayload(message)).toEqual({ aps: { alert: { title: message.title, body: message.body }, sound: "default", "interruption-level": "time-sensitive", "thread-id": "calls" }, url: "/app/calls/call-1" });
+    expect(apnsPayload(message)).toEqual({ aps: { alert: { title: "Urgent call", body: "Tap to see the call and call back." }, sound: "default", "interruption-level": "time-sensitive", "thread-id": "calls" }, url: "/app/calls/call-1" });
     expect(apnsPayload({ ...message, urgent: false, tag: "push-welcome" }).aps).toMatchObject({ "interruption-level": "active", "thread-id": "account" });
     expect(fcmMessage("tok", message)).toEqual({ message: {
-      token: "tok", notification: { title: message.title, body: message.body }, data: { url: "/app/calls/call-1", tag: "call:call-1" },
+      token: "tok", notification: { title: "Urgent call", body: "Tap to see the call and call back." }, data: { url: "/app/calls/call-1", tag: "call:call-1" },
       android: { priority: "HIGH", ttl: "3600s", collapse_key: "call:call-1", notification: { channel_id: "urgent", sound: "default", tag: "call:call-1" } },
     } });
     expect((fcmMessage("tok", { ...message, urgent: false }).message as { android: { notification: { channel_id: string } } }).android.notification.channel_id).toBe("calls");
+  });
+
+  it("never puts a caller's name, street or problem on the lock screen; the kind of call is enough, and an emergency reads as one", () => {
+    const caller = { title: "New call - Maria", body: "AC not cooling · 41 Palm Ave, Sarasota", url: "/app/calls/call-1", tag: "call:call-1", urgent: false };
+    expect(lockScreenMessage(caller)).toMatchObject({ title: "New call - needs a callback", body: "Tap to see the call.", url: "/app/calls/call-1" });
+    expect(lockScreenMessage({ ...caller, title: "URGENT - Maria wants you", urgent: true })).toMatchObject({ title: "Urgent call", urgent: true });
+    expect(lockScreenMessage({ ...caller, title: "URGENT - gas smell at Maria's", urgent: true, level: "emergency" })).toMatchObject({ title: "Emergency call - call now", urgent: true });
+    expect(lockScreenMessage({ ...caller, tag: "call-update:call-1" })).toMatchObject({ title: "Call update" });
+    expect(lockScreenMessage({ title: "Dana has the emergency", body: "Maria · gas smell", url: "/app/calls/call-1", tag: "call-backup:call-1" })).toMatchObject({ title: "Your backup has the emergency", body: "Tap to see the call." });
+    // No caller data in these: they pass through as written.
+    const welcome = { title: "Call alerts are on", body: "You’ll get an alert like this for every new call.", url: "/app", tag: "push-welcome" };
+    expect(lockScreenMessage(welcome)).toEqual(welcome);
+    for (const shown of [apnsPayload({ ...caller, level: "emergency", urgent: true }), fcmMessage("tok", caller)]) {
+      const text = JSON.stringify(shown);
+      for (const detail of ["Maria", "Palm", "Sarasota", "AC not cooling", "gas"]) expect(text, detail).not.toContain(detail);
+    }
+    const emergency = apnsPayload({ ...caller, level: "emergency" }) as { aps: Record<string, unknown> };
+    expect(emergency.aps["interruption-level"]).toBe("time-sensitive");
+    expect(((fcmMessage("tok", { ...caller, level: "emergency" }).message as { android: { priority: string; notification: { channel_id: string } } }).android)).toMatchObject({ priority: "HIGH", notification: { channel_id: "urgent" } });
+  });
+
+  it("binds each phone to one account and one shop: the newest sign-in on it owns its alerts", async () => {
+    const store = new InMemoryStore();
+    const first = await makeShop(store, "shop_a");
+    const second = await makeShop(store, "shop_b");
+    await register(store, "shop_a", first, ios);
+    await register(store, "shop_b", second, ios);
+    expect(await readNativeBinding(store, nativeDeviceId(ios.token))).toEqual({ tenantId: "shop_b", accountId: second });
+    expect(await listNativeDevices(store, "shop_a")).toEqual([]);
+    const apnsServer = fakeApns();
+    const sender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: apnsServer.transport });
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop_a", callId: null, message, keyBase: "a", now: now.toISOString() }))).providerReceipt).toMatch(/:none$/);
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop_b", callId: null, message, keyBase: "b", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+    // An old list entry the move didn't clean (a crash between the two writes) still gets nothing: the binding decides.
+    await saveNativeDevice(store, "shop_a", { ...ios, accountId: first }, now.toISOString());
+    expect(await eligibleNativeDevices(store, "shop_a", await listNativeDevices(store, "shop_a"), now)).toEqual([]);
+    // A teammate signing in on the owner's phone in the same shop takes it over too.
+    const mate = await addTeammate(store, "shop_b");
+    await register(store, "shop_b", mate, ios);
+    expect((await listNativeDevices(store, "shop_b")).map((item) => item.accountId)).toEqual([mate]);
+  });
+
+  it("checks the account at every send: a removed teammate, a 'Sign out everywhere' or an expired session gets nothing", async () => {
+    const store = new InMemoryStore();
+    const owner = await makeShop(store);
+    const mate = await addTeammate(store, "shop");
+    const matePhone = { ...ios, token: randomBytes(32).toString("hex") };
+    await register(store, "shop", owner, ios);
+    await register(store, "shop", mate, matePhone);
+    const eligible = async (at = now) => (await eligibleNativeDevices(store, "shop", await listNativeDevices(store, "shop"), at)).map((item) => item.accountId).sort();
+    expect(await eligible()).toEqual([owner, mate].sort());
+    // Suspended without the cleanup (any path): the send-time check alone stops it.
+    await store.updateOwnerAccountStatus(mate, "suspended", now.toISOString());
+    expect(await eligible()).toEqual([owner]);
+    await store.updateOwnerAccountStatus(mate, "active", now.toISOString());
+    // Sign out everywhere bumps the session version.
+    await store.revokeOwnerSessions(owner, now.toISOString());
+    expect(await eligible()).toEqual([mate]);
+    // Thirty days without the app registering: its session is over.
+    expect(await eligible(new Date(now.getTime() + 31 * 24 * 60 * 60_000))).toEqual([]);
+  });
+
+  it("forgets a removed teammate's phones (app and browser) on removal and on reclaim", async () => {
+    const store = new InMemoryStore();
+    const owner = await makeShop(store);
+    const mate = await addTeammate(store, "shop");
+    const ownerPhone = { ...ios, token: randomBytes(32).toString("hex") };
+    await register(store, "shop", owner, ownerPhone);
+    await register(store, "shop", mate, ios);
+    const ua = createECDH("prime256v1");
+    ua.generateKeys();
+    const browser = parsePushSubscription({ endpoint: "https://fcm.googleapis.com/fcm/send/mate-laptop", keys: { p256dh: ua.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") } })!;
+    await savePushSubscription(store, "shop", { ...browser, accountId: mate }, now.toISOString());
+    await removeAccountPushDevices(store, "shop", mate);
+    expect((await listNativeDevices(store, "shop")).map((item) => item.token)).toEqual([ownerPhone.token]);
+    expect(await readNativeBinding(store, nativeDeviceId(ios.token))).toBeNull();
+    expect(await listPushSubscriptions(store, "shop")).toEqual([]);
+    // Reclaim removes every teammate, phones included.
+    const other = await addTeammate(store, "shop");
+    await register(store, "shop", other, ios);
+    await new TeamService(store, clock).reclaim("shop");
+    expect((await listNativeDevices(store, "shop")).map((item) => item.accountId)).toEqual([owner]);
   });
 
   it("sends to every iPhone over APNs (sandbox for a development build), forgets a gone phone, and retries a temporary failure", async () => {
     const store = new InMemoryStore();
     const sandbox = { ...ios, token: randomBytes(32).toString("hex"), environment: "sandbox" as const };
     const gone = { ...ios, token: randomBytes(32).toString("hex") };
-    for (const device of [ios, sandbox, gone]) await saveNativeDevice(store, "shop", device, now.toISOString());
+    const owner = await makeShop(store);
+    for (const device of [ios, sandbox, gone]) await register(store, "shop", owner, device);
     const apnsServer = fakeApns((request) => request.path.endsWith(gone.token) ? { status: 410, body: JSON.stringify({ reason: "Unregistered" }) } : { status: 200, body: "" });
     const sender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: apnsServer.transport });
     const result = await sender.send(ownerPushNotification({ tenantId: "shop", callId: "call-1", message, keyBase: "k1", now: now.toISOString() }));
@@ -104,7 +214,7 @@ describe("native push (the Call Otto phone app)", () => {
 
     // A development build's token: production says BadDeviceToken, the sandbox takes it, and the phone is remembered as sandbox.
     const dev = { ...ios, token: randomBytes(32).toString("hex") };
-    await saveNativeDevice(store, "shop", dev, now.toISOString());
+    await register(store, "shop", owner, dev);
     const devServer = fakeApns((request) => request.path.endsWith(dev.token) && request.origin === "https://api.push.apple.com" ? { status: 400, body: JSON.stringify({ reason: "BadDeviceToken" }) } : { status: 200, body: "" });
     const devSender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: devServer.transport });
     const one = ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "k-dev", now: now.toISOString(), destinationRef: `device:${nativeDeviceId(dev.token)}` });
@@ -115,7 +225,7 @@ describe("native push (the Call Otto phone app)", () => {
     expect(devServer.requests.at(-1)!.origin).toBe("https://api.sandbox.push.apple.com");
     // A token neither APNs knows is forgotten.
     const junk = { ...ios, token: randomBytes(32).toString("hex") };
-    await saveNativeDevice(store, "shop", junk, now.toISOString());
+    await register(store, "shop", owner, junk);
     const junkSender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: fakeApns(() => ({ status: 400, body: JSON.stringify({ reason: "BadDeviceToken" }) })).transport });
     await junkSender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "k-junk", now: now.toISOString(), destinationRef: `device:${nativeDeviceId(junk.token)}` }));
     expect((await listNativeDevices(store, "shop")).some((item) => item.token === junk.token)).toBe(false);
@@ -128,8 +238,9 @@ describe("native push (the Call Otto phone app)", () => {
   it("sends to Android over FCM v1 with a cached Google token, and forgets an unregistered phone", async () => {
     const store = new InMemoryStore();
     const stale = { ...android, token: `${android.token.slice(0, -4)}zzzz` };
-    await saveNativeDevice(store, "shop", android, now.toISOString());
-    await saveNativeDevice(store, "shop", stale, now.toISOString());
+    const owner = await makeShop(store);
+    await register(store, "shop", owner, android);
+    await register(store, "shop", owner, stale);
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
@@ -151,8 +262,9 @@ describe("native push (the Call Otto phone app)", () => {
 
   it("skips a platform it has no credentials for, sends one phone only for device:{id}, and runs beside web push", async () => {
     const store = new InMemoryStore();
-    await saveNativeDevice(store, "shop", ios, now.toISOString());
-    await saveNativeDevice(store, "shop", android, now.toISOString());
+    const owner = await makeShop(store);
+    await register(store, "shop", owner, ios);
+    await register(store, "shop", owner, android);
     const apnsServer = fakeApns();
     const sender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: apnsServer.transport });
     expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "k", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
@@ -172,12 +284,7 @@ describe("native push (the Call Otto phone app)", () => {
     const make = async (nativePush: { ios: boolean; android: boolean }) => {
       const store = new InMemoryStore();
       const tenantId = `shop_${randomUUID().slice(0, 6)}`;
-      await store.createOwnerWorkspace({
-        account: { id: randomUUID(), tenantId, email: `${tenantId}@example.test`, displayName: "Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() },
-        config: { ...createDemoConfig(tenantId), ownerNotificationRefs: [], ownerRealtimeSmsEnabled: false },
-        ownerPhone: "+15555550100",
-      });
-      await saveNativeDevice(store, tenantId, ios, now.toISOString());
+      await register(store, tenantId, await makeShop(store, tenantId), ios);
       const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example", { nativePush });
       await service.finalize({
         webhookEventId: `end:${tenantId}`, tenantId, providerCallId: `native-${tenantId}`, fromNumber: "+15555550142", startedAt: "2026-12-02T21:50:00.000Z", endedAt: now.toISOString(), durationSeconds: 95,
@@ -194,23 +301,42 @@ describe("native push (the Call Otto phone app)", () => {
     expect(await make({ ios: false, android: true })).toHaveLength(0);
   });
 
-  it("checks the push settings at start-up without ever echoing a key", () => {
+  it("never stops the server over push settings: off unless PUSH_ENABLED, and a bad credential turns that platform off", () => {
     const base = { ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz" };
-    expect(() => demoEnvironment({ ...base, APNS_KEY_ID: "ABC123DEFG" })).toThrow("must be configured together");
     const secret = "-----BEGIN PRIVATE KEY-----\nTHIS-IS-NOT-A-KEY-1234567890-abcdefghijklmnopqrstuvwxyz\n-----END PRIVATE KEY-----";
-    let message = "";
-    try {
-      demoEnvironment({ ...base, APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: secret });
-    } catch (error) {
-      message = error instanceof Error ? error.message : "";
+    // PUSH_ENABLED unset: partial, malformed and unreadable settings all load; nothing is read, nothing is on.
+    for (const overrides of [
+      { APNS_KEY_ID: "ABC123DEFG" },
+      { APNS_KEY_ID: "not-a-key-id", APNS_TEAM_ID: "x", APNS_PRIVATE_KEY: secret },
+      { FCM_SERVICE_ACCOUNT_JSON: "{not json" },
+      { OWNER_APP_APPLE_ID: "nope", OWNER_APP_ANDROID_PACKAGE: "co.callotto.app" },
+    ]) {
+      const env = demoEnvironment({ ...base, ...overrides });
+      expect(nativePushPlatforms(env)).toEqual({ ios: false, android: false });
+      expect(nativePushStatus(env).problems).toEqual([]);
     }
-    expect(message).toBe("APNS_PRIVATE_KEY is not a readable private key");
-    expect(() => demoEnvironment({ ...base, APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: google.pem })).toThrow("must be an EC private key");
-    expect(() => demoEnvironment({ ...base, FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: "callotto-test", note: "no client email or key in this one" }) })).toThrow("needs project_id, client_email and private_key");
+    // PUSH_ENABLED on: each broken platform is off and says why, without the key in the words.
+    const status = (overrides: Record<string, string>) => nativePushStatus(demoEnvironment({ ...base, PUSH_ENABLED: "true", ...overrides }));
+    expect(status({ APNS_KEY_ID: "ABC123DEFG" })).toMatchObject({ ios: null, problems: ["APNs off: APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must all be set"] });
+    const unreadable = status({ APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: secret });
+    expect(unreadable.problems).toEqual(["APNs off: APNS_PRIVATE_KEY is not a readable private key"]);
+    expect(JSON.stringify(unreadable.problems)).not.toContain("THIS-IS-NOT-A-KEY");
+    expect(status({ APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: google.pem }).problems).toEqual(["APNs off: APNS_PRIVATE_KEY must be an EC private key"]);
+    expect(status({ APNS_KEY_ID: "lower", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: apns.pem }).problems).toEqual(["APNs off: APNS_KEY_ID must be the 10-character key id"]);
+    expect(status({ FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: "callotto-test" }) }).problems).toEqual(["FCM off: FCM_SERVICE_ACCOUNT_JSON needs project_id, client_email and private_key"]);
+    expect(status({ FCM_SERVICE_ACCOUNT_JSON: "{not json" }).problems).toEqual(["FCM off: FCM_SERVICE_ACCOUNT_JSON must be a Google service account JSON"]);
+    expect(status({}).problems).toEqual(["PUSH_ENABLED is on but neither APNs nor FCM credentials are set"]);
+    // One platform broken never takes the other down.
+    const mixed = status({ APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: secret, FCM_SERVICE_ACCOUNT_JSON: serviceAccount });
+    expect({ ios: mixed.ios !== null, android: mixed.android !== null }).toEqual({ ios: false, android: true });
     // Literal \n (one-line env vars) and base64 of the .p8 file both work.
     const env = demoEnvironment({ ...base, PUSH_ENABLED: "true", APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: apns.pem.replace(/\n/g, "\\n"), FCM_SERVICE_ACCOUNT_JSON: Buffer.from(serviceAccount).toString("base64") });
-    expect(env.PUSH_ENABLED).toBe(true);
-    expect(demoEnvironment({ ...base, APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: Buffer.from(apns.pem).toString("base64") }).PUSH_ENABLED).toBe(false);
+    expect(nativePushPlatforms(env)).toEqual({ ios: true, android: true });
+    expect(nativePushPlatforms(demoEnvironment({ ...base, PUSH_ENABLED: "true", APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: Buffer.from(apns.pem).toString("base64") }))).toEqual({ ios: true, android: false });
+    // App links: a malformed value serves nothing and is reported, never fatal.
+    const links = demoEnvironment({ ...base, OWNER_APP_APPLE_ID: "nope", OWNER_APP_ANDROID_PACKAGE: "co.callotto.app" });
+    expect(appLinkFiles(links)).toEqual({ apple: null, android: null });
+    expect(appLinkProblems(links)).toHaveLength(2);
   });
 
   it("talks HTTP/2 the way APNs needs (one session, status and body back)", async () => {
@@ -311,5 +437,39 @@ describe("native push (the Call Otto phone app)", () => {
     const gone = await post("/api/app/push/native/unregister", { token: ios.token });
     expect(await gone.json()).toEqual({ on: false, devices: 0 });
     expect(await listNativeDevices(on.store, account.tenantId)).toEqual([]);
+
+    // Signing out on the phone revokes it in the same request that clears the session: no second call to lose.
+    const again = await post("/api/app/push/native/register", { platform: "ios", token: ios.token });
+    const deviceCookie = again.headers.getSetCookie().find((item) => item.startsWith("afo_app_device="))!;
+    expect(deviceCookie).toContain(`afo_app_device=${nativeDeviceId(ios.token)}`);
+    expect(deviceCookie).toContain("HttpOnly");
+    expect(await listNativeDevices(on.store, account.tenantId)).toHaveLength(1);
+    const out = await fetch(`${on.base}/logout`, { redirect: "manual", headers: { cookie: `${on.cookie}; ${deviceCookie.split(";")[0]}`, "user-agent": app } });
+    expect(out.headers.get("location")).toBe("/login");
+    expect(out.headers.getSetCookie().some((item) => item.startsWith("afo_app_device=;"))).toBe(true);
+    expect(out.headers.getSetCookie().some((item) => item.startsWith("afo_owner=;"))).toBe(true);
+    expect(await listNativeDevices(on.store, account.tenantId)).toEqual([]);
+    expect(await readNativeBinding(on.store, nativeDeviceId(ios.token))).toBeNull();
+  });
+
+  it("removing a teammate from the app stops their phone's alerts at once", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig());
+    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUSH_ENABLED: "true", APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: apns.pem });
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined }));
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const email = `owner-${randomUUID().slice(0, 6)}@push.example`;
+    const signup = await fetch(`${base}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Gulf Air", email, password: "synthetic-password-42", consent: "yes", phone: "9415550199" }) });
+    const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
+    const { csrf } = await (await fetch(`${base}/api/app/dashboard`, { headers: { cookie } })).json() as { csrf: string };
+    const owner = (await store.getOwnerAccountByEmail(email))!;
+    const mate = await addTeammate(store, owner.tenantId);
+    await register(store, owner.tenantId, mate, ios);
+    expect(await listNativeDevices(store, owner.tenantId)).toHaveLength(1);
+    const removed = await fetch(`${base}/api/app/team/remove`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ accountId: mate }) });
+    expect(removed.status).toBe(200);
+    expect(await listNativeDevices(store, owner.tenantId)).toEqual([]);
+    expect(await readNativeBinding(store, nativeDeviceId(ios.token))).toBeNull();
   });
 });

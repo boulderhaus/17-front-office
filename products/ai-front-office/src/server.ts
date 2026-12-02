@@ -25,11 +25,14 @@ import { telnyxCallSummarizer } from "./adapters/telnyx-call-summary.js";
 import { conductorQuestions, listenOnlyMessenger } from "./application/call-conductor.js";
 import { conductorFacts, serviceRecorder } from "./application/conductor-recorder.js";
 import { isGptLiveModel, isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
-import { nativePushPlatforms } from "./adapters/native-push.js";
+import { nativePushPlatforms, nativePushStatus } from "./adapters/native-push.js";
+import { appLinkProblems } from "./http/app-links.js";
 
 const env = loadEnvironment(process.env);
 const runtime = await createRuntime(env);
 const logger = (entry: Record<string, unknown>): void => console.log(JSON.stringify({ timestamp: new Date().toISOString(), ...entry }));
+// The phone app's push and link settings never stop the server: anything unusable is off, and said here once.
+for (const problem of [...nativePushStatus(env).problems, ...appLinkProblems(env)]) logger({ level: "warn", event: "owner_app_config", problem });
 const telemetry = createTelemetry(env);
 const handler = createRequestHandler({ env, store: runtime.store, calendar: runtime.calendar, clock: systemClock, integrations: runtime.integrations, logger, telemetry, ownerWeb: { dir: resolve(process.cwd(), "web/dist") } });
 const server = createServer(handler);

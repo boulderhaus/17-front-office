@@ -8,8 +8,8 @@ import { backupGotItWords } from "../domain/emergency-backup.js";
 import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from "./backup-routes.js";
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
-import { appLinkFiles, isOwnerAppRequest } from "./app-links.js";
-import { listNativeDevices, nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, removeNativeDevices, saveNativeDevice, type PushReach } from "../adapters/native-push.js";
+import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
+import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
 import { readFile } from "node:fs/promises";
@@ -1606,7 +1606,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return redirect(response, "/login");
     }
     if (method === "GET" && url.pathname === "/logout") {
-      response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
+      // The phone app: this phone's alerts end with the session, in this same request (no second call to lose).
+      const appDevice = readCookie(request, APP_DEVICE_COOKIE);
+      if (appDevice) await revokeNativeDevice(dependencies.store, appDevice).catch((error: unknown) => log({ level: "warn", event: "push_native_revoke_failed", error: safeError(error) }));
+      response.setHeader("set-cookie", appDevice
+        ? [clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"), clearAppDeviceCookie(dependencies.env.NODE_ENV === "production")]
+        : clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
       // The phone app has no homepage to show: back to its sign-in screen.
       return redirect(response, isOwnerAppRequest(request.headers["user-agent"]) ? "/login" : "/");
     }
@@ -1911,7 +1916,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // Opaque ids only, so the browser can identify the owner and group by shop without email or phone.
     // The app's own alerts (native) only when this server can send them; the shape is unchanged otherwise.
     const push = nativePush.ios || nativePush.android
-      ? { publicKey: vapid?.publicKey ?? null, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach), native: nativePush }
+      ? { publicKey: vapid?.publicKey ?? null, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()), native: nativePush }
       : { publicKey: vapid?.publicKey ?? null, devices: vapid ? (await listPushSubscriptions(dependencies.store, account.tenantId)).length : 0 };
     // Backup for emergencies: the listed calls' follow-ups (their timelines), plus any still open on an older call.
     const followups = new Map((await dependencies.store.listEmergencyFollowupsForCalls(account.tenantId, model.calls.map((call) => call.id))).map((item) => [item.callId, item]));
@@ -2206,27 +2211,39 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!nativePush[device.platform]) throw new HttpError(404, "Alerts in the app aren’t available yet. Texts and emails still work.");
       if (!limiter.allow(`push-native:${account.tenantId}`, 20, 60 * 60_000)) throw new HttpError(429, "Too many tries. Please try again in a bit.");
       const now = dependencies.clock.now().toISOString();
-      const known = (await listNativeDevices(dependencies.store, account.tenantId)).find((item) => item.token === device.token);
-      // The app reopening re-sends its token: keep what sending already learned (a development build's sandbox).
-      const environment = body.environment === undefined && known ? known.environment : device.environment;
-      await saveNativeDevice(dependencies.store, account.tenantId, { ...device, environment, accountId: account.id }, now);
+      // The phone now belongs to this account and shop only: whoever was signed in on it before stops getting pushes.
+      // The app reopening re-sends its token and keeps what sending already learned (a development build's sandbox).
+      const { known } = await registerNativeDevice(dependencies.store, {
+        tenantId: account.tenantId, accountId: account.id, sessionVersion: account.sessionVersion ?? 0, now,
+        keepEnvironment: body.environment === undefined, device,
+      });
       const id = nativeDeviceId(device.token);
+      // Signing out on this phone (GET /logout) revokes it in the same request that clears the session.
+      response.setHeader("set-cookie", appDeviceCookie(id, dependencies.env.NODE_ENV === "production"));
       // A first alert right away, to this phone only, so the owner sees it work. Not again each time the app opens.
       if (!known) {
         await dependencies.store.enqueueNotification(ownerPushNotification({
           tenantId: account.tenantId, callId: null, destinationRef: `device:${id}`, now,
-          keyBase: `push-native-welcome:${account.tenantId}:${id}`,
+          keyBase: `push-native-welcome:${account.tenantId}:${account.id}:${id}`,
           message: { title: "Call alerts are on", body: "You’ll get an alert like this for every new call.", url: "/app", tag: "push-welcome" },
         }));
         log({ level: "info", event: "push_native_registered", tenantId: account.tenantId, device: id, platform: device.platform });
         telemetry.capture("push_alerts_on", account.id, account.tenantId);
       }
-      return sendJson(response, 200, { on: true, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach) });
+      return sendJson(response, 200, { on: true, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) });
     }
     if (method === "POST" && url.pathname === "/api/app/push/native/unregister") {
       const body = await readApiJson(request, session, 4_000) as { token?: unknown };
-      if (typeof body.token === "string") await removeNativeDevices(dependencies.store, account.tenantId, [body.token.toLowerCase(), body.token]);
-      return sendJson(response, 200, { on: false, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach) });
+      if (typeof body.token === "string") {
+        for (const token of new Set([body.token.toLowerCase(), body.token])) {
+          // Only this shop's phone: another shop's binding for the same token is left alone.
+          const binding = await readNativeBinding(dependencies.store, nativeDeviceId(token));
+          if (binding?.tenantId === account.tenantId) await revokeNativeDevice(dependencies.store, nativeDeviceId(token));
+        }
+        await removeNativeDevices(dependencies.store, account.tenantId, [body.token.toLowerCase(), body.token]);
+      }
+      response.setHeader("set-cookie", clearAppDeviceCookie(dependencies.env.NODE_ENV === "production"));
+      return sendJson(response, 200, { on: false, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) });
     }
     if (method === "POST" && url.pathname === "/api/app/push/unsubscribe") {
       const body = await readApiJson(request, session, 4_000) as { endpoint?: unknown };
@@ -3882,7 +3899,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function announceLineLive(account: OwnerAccount, businessName: string, smsRefs: string[], inboundNumber: string, now: string): Promise<void> {
     try {
       const email = dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL ? account.email : null;
-      const pushOn = await pushDeviceCount(dependencies.store, account.tenantId, pushReach) > 0;
+      const pushOn = await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) > 0;
       for (const notification of lineLiveNotifications({ tenantId: account.tenantId, businessName, inboundNumber, baseUrl: dependencies.env.PUBLIC_BASE_URL, email, pushOn, smsRefs, now })) {
         await dependencies.store.enqueueNotification(notification);
       }
