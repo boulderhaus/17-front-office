@@ -60,7 +60,17 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     const config = createDemoConfig("shop");
     const prompt = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "Wednesday, December 2, 2026", localTime: "9:00 AM", timezone: "America/Chicago" }, { openTimes: null, towns: ["Springfield IL"] }, leanToolNames(config, BASE));
     expect(prompt).toContain("save_intake once, in the same turn as your goodbye line");
-    expect(prompt).toContain("Never say a house number back");
+    expect(prompt).toContain("Confirm the full address once, right after the caller gives it, with the house number");
+    expect(prompt).toContain("never digit by digit");
+    expect(prompt).toContain("The final recap can say the street and town only");
+    expect(prompt).toContain("ask for the town once");
+    expect(prompt).toContain("Never ask the same question twice in a row");
+    expect(prompt).toContain("wait for them to finish");
+    expect(prompt).not.toContain("Never say a house number back");
+    expect(prompt).not.toContain("Don't read an address back");
+    const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
+    expect(noAddress).not.toMatch(/Confirm the full address|house number|ask for the town/);
+    expect(noAddress).toContain("Never ask the same question twice in a row");
     expect(prompt).toContain("Never promise a visit or a time");
     expect(prompt).toContain("No exclamation marks");
     expect(prompt).toContain("check in once");
