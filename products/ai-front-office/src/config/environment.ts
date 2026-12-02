@@ -55,6 +55,15 @@ const schema = z.object({
    * shop (application/voice-lab.ts). Unset: no effect anywhere.
    */
   LAB_S2S_ASSISTANT: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^assistant-[\w-]+$/, "LAB_S2S_ASSISTANT is a Telnyx assistant id").optional()),
+  /**
+   * The lean voice rollout (voice/lean-voice.ts): shops (tenant ids, comma-separated, or "*" for every shop and the demo)
+   * whose assistant runs on a text model with a text-to-speech voice and gets its prompt at call start. Unset: off.
+   */
+  LEAN_VOICE_TENANT_IDS: z.string().max(4_000).optional(),
+  /** The lean voice's text model (default zai-org/GLM-5.3-Flash). */
+  LEAN_VOICE_MODEL: z.string().max(200).optional(),
+  /** The lean voice's text-to-speech voice (default the standard Telnyx voice). */
+  LEAN_VOICE: z.string().max(200).optional(),
   TELNYX_API_KEY: z.string().optional(),
   TELNYX_PUBLIC_KEY: z.preprocess(
     (value) => value === "" ? undefined : value,

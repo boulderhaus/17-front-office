@@ -2,6 +2,7 @@ import type { Environment } from "../config/environment.js";
 import type { BusinessConfig } from "../domain/models.js";
 import type { Store } from "../ports.js";
 import { buildTelnyxAssistantUpdate } from "../voice/system-prompt.js";
+import { buildLeanAssistantPayload, isLeanVoiceTenant, LEAN_MARKER, leanVoiceSettings, leavingLean, withoutLean } from "../voice/lean-voice.js";
 import { buildShopAssistantPayload, isPayloadRejection, isSpeechToSpeechTenant, resolveVoiceMode, speechToSpeechConfigured, speechToSpeechSettings, standardVoicePayload, voiceRequest, type ShopAssistantPayload } from "../voice/voice-mode.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import { TelnyxVoiceRoutingClient } from "./telnyx.js";
@@ -57,13 +58,39 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
       return await found.json() as Record<string, unknown>;
     };
     let existing: Record<string, unknown> | null = null;
-    const build = (assistant: Record<string, unknown>): ShopAssistantPayload => {
+    let rawExisting: Record<string, unknown> | null = null;
+    const build = (found: Record<string, unknown>): ShopAssistantPayload => {
+      rawExisting = found;
+      // A shop leaving the lean voice: today's payload from what it ran on before (lean-voice.ts withoutLean).
+      const assistant = withoutLean(found);
       existing = assistant;
       return buildShopAssistantPayload(value, env.PUBLIC_BASE_URL, { voice: env.TELNYX_VOICE, speechToSpeech: s2s, existing: assistant });
     };
     const push = (body: Record<string, unknown>): Promise<Response> => withTimeout(fetcher(url, { method: "POST", headers, body: JSON.stringify(body) }), 8_000);
     let built: ShopAssistantPayload | null = null;
-    if (isSpeechToSpeechTenant(s2s, value.tenantId) || s2s.defaultMode === "speech_to_speech") {
+    const lean = leanVoiceSettings(env);
+    if (isLeanVoiceTenant(lean, value.tenantId)) {
+      // The lean voice rollout: the shop's save keeps its assistant on the lean voice (read first, never pushed blind).
+      const payload = buildLeanAssistantPayload(value, env.PUBLIC_BASE_URL, lean, await read());
+      // The marker first: if it can't be stored, nothing has changed at the provider. If the push then fails, it goes
+      // again (a marker left behind by a failed delete only makes the next save read the assistant: harmless).
+      const hadMarker = Boolean(await store.getIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key));
+      await store.saveIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key, "on");
+      // A timeout, network error or 5xx may still have been applied: the marker stays (the next save reads the
+      // assistant anyway). Only a definite refusal (4xx) takes back a marker this save added.
+      const response = await push(payload);
+      if (!response.ok) {
+        if (!hadMarker && response.status >= 400 && response.status < 500) await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch(() => undefined);
+        throw new Error(`Voice configuration update failed with HTTP ${response.status}`);
+      }
+      return;
+    }
+    // A shop whose assistant was put on the lean voice (and is no longer listed): read it, always, so its pre-lean
+    // model comes back; a read that fails stops the save rather than erase that. Never-lean shops: no extra read.
+    const wasLean = Boolean(await store.getIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key));
+    if (wasLean) {
+      built = build(await read());
+    } else if (isSpeechToSpeechTenant(s2s, value.tenantId) || s2s.defaultMode === "speech_to_speech") {
       // Speech-to-speech by default or by the opt-in list (src/voice/voice-mode.ts), the demo line included: read the
       // assistant for its backend text model. A shop the default can't make speech-to-speech, or one opted out, gets
       // the standard payload, with its text model back when its assistant is still in speech-to-speech mode.
@@ -75,7 +102,7 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
       built = await read().then(build).catch(() => null);
     }
     if (built && (built.fallback || built.rollback)) log({ level: built.fallback ? "warn" : "info", event: "assistant_voice_mode", tenantId: value.tenantId, mode: built.mode, fallback: built.fallback ?? null, rollback: built.rollback });
-    const body = built?.payload ?? buildTelnyxAssistantUpdate(value, env.PUBLIC_BASE_URL, { voice: env.TELNYX_VOICE });
+    const body = leavingLean(built?.payload ?? buildTelnyxAssistantUpdate(value, env.PUBLIC_BASE_URL, { voice: env.TELNYX_VOICE }), rawExisting);
     let response = await push(body);
     if (!response.ok && built?.mode === "speech_to_speech" && !voiceRequest(s2s, value.tenantId).strict && isPayloadRejection(response.status)) {
       // Telnyx refused the speech-to-speech payload itself. The default never stops a save: push the standard payload
@@ -84,9 +111,15 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
       const detail = await response.json().then((answer) => (answer as { errors?: Array<{ detail?: unknown }> } | null)?.errors?.[0]?.detail, () => undefined);
       const standard = standardVoicePayload(buildTelnyxAssistantUpdate(value, env.PUBLIC_BASE_URL, { voice: env.TELNYX_VOICE }), { speechToSpeech: s2s, existing }, "provider_rejected");
       log({ level: "warn", event: "assistant_voice_mode", tenantId: value.tenantId, mode: standard.mode, fallback: "provider_rejected", rollback: standard.rollback, providerError: redactError(new Error(`HTTP ${response.status}${typeof detail === "string" && detail ? `: ${detail}` : ""}`)) });
-      response = await push(standard.payload);
+      response = await push(leavingLean(standard.payload, rawExisting));
     }
     if (!response.ok) throw new Error(`Voice configuration update failed with HTTP ${response.status}`);
+    // Only after the restore went through; a failed delete leaves a marker the next save simply reads again.
+    if (wasLean) {
+      await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch((error: unknown) => {
+        log({ level: "warn", event: "lean_marker_delete_failed", tenantId: value.tenantId, error: redactError(error) });
+      });
+    }
   };
   await update(config);
   try { await store.saveConfig(config); }
