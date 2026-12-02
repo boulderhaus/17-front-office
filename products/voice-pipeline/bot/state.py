@@ -105,6 +105,14 @@ class CallState:
     lookup_said_this_turn: bool = False
     last_tool_start_mono: float = 0.0
     withdrawn_count: int = 0
+    # Voice v7: the stop strategy asked for this turn's end (released); cleared when the
+    # turn really ends. Hooks the session sets: a watchdog per release, and a forced stop.
+    release_reported: bool = False
+    echo_line_dropped: bool = False
+    recent_bot_lines: deque = field(default_factory=lambda: deque(maxlen=3))
+    on_release: object | None = None
+    force_turn_end: object | None = None
+    model_busy: bool = False
     # Voice v6 (G4): "anything else?" was asked on this call (it is asked once).
     anything_else_asked: bool = False
     # The session's hook for a withdrawn reply (set by the session).
@@ -123,6 +131,21 @@ class CallState:
     # Ending
     ending: bool = False
     end_reason: str = ""
+
+    def note_bot_line(self, text: str) -> None:
+        """What the bot said lately (the greeting, its replies): an echo of it isn't the caller."""
+        self.recent_bot_lines.append(text)
+
+    def is_bot_echo(self, text: str) -> bool:
+        """Voice v7 (item 3): a transcript that is the bot's own words coming back (the
+        greeting's echo in audio buffered before the recognizer connected)."""
+        import re as _re
+
+        words = _re.findall(r"[a-z0-9']+", text.lower())
+        if len(words) < 4:
+            return False
+        bot = set(_re.findall(r"[a-z0-9']+", " ".join(self.recent_bot_lines).lower()))
+        return sum(1 for w in words if w in bot) / len(words) >= 0.8
 
     def closing(self) -> bool:
         """The goodbye is under way: nothing the caller says cuts it or gets an answer."""

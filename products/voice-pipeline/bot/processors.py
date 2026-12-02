@@ -189,7 +189,9 @@ class CallerTap(FrameProcessor):
                 if _same_line(committed, text):
                     # Flux's own final for a line the silence fallback already committed.
                     logger.info("late final for a committed line dropped")
-                    self._swallow_stop = True
+                    # Voice v7 (real call 7): Flux's end of turn still goes on while that turn
+                    # hasn't really ended: it is what lets Pipecat end it.
+                    self._swallow_stop = not (self._state.user_turn_open and self._state.release_reported)
                     return
                 if _extends(committed, text) and self._state.user_turn_open:
                     # Voice v5: the caller went on past the withdraw window and cut in: the
@@ -224,6 +226,13 @@ class CallerTap(FrameProcessor):
                     if self._on_line_extended is not None:
                         await self._on_line_extended(committed, text)
                     return
+            if self._state.is_bot_echo(text):
+                # Voice v7: the bot's own words back (the greeting's echo in audio buffered
+                # before the recognizer connected): never a caller line.
+                logger.info("transcript is the bot's own words: echo dropped")
+                self._swallow_stop = not self._state.user_turn_open
+                self._state.echo_line_dropped = True
+                return
             if self._state.closing():
                 logger.info("caller line during the goodbye: not answered")
                 self._swallow_stop = True
@@ -261,6 +270,11 @@ class CallerTap(FrameProcessor):
                 return
         await self.push_frame(frame, direction)
 
+
+    async def force_stop(self) -> None:
+        """Voice v7: end a released turn Pipecat still holds open (the caller stopped)."""
+        self._state.caller_speaking = False
+        await self.push_frame(ProposedUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
 
     async def commit(self, text: str, by: str = "silence") -> None:
         """The silence fallback (or the eager release, voice v5) ends the turn on
@@ -542,6 +556,10 @@ class VoiceOut(FrameProcessor):
             if s.tool_running and not s.reply_text_started and not s.ending and not self._caller_has_floor(started):
                 await self._play_clip("thinking")
         return True
+
+    async def play_clip_now(self, kind: str) -> bool:
+        """Voice v7: a clip at once, for the dead-air watchdog (no condition but having one)."""
+        return await self._play_clip(kind)
 
     async def _play_clip(self, kind: str) -> bool:
         picked = self._acks.pick(kind, self._used_clips) if self._acks else None

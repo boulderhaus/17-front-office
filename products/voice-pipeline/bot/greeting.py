@@ -186,6 +186,9 @@ class PumpedWebSocket:
         self._loud_s = 0.0
         self._encoding = encoding
         self._task: asyncio.Task | None = None
+        # Voice v7: the stream's own round trip, timed here (not behind the pipeline's start).
+        self.rtt_sent_mono = 0.0
+        self.rtt_ms: int | None = None
 
     def start(self) -> None:
         if self._task is None:
@@ -199,10 +202,28 @@ class PumpedWebSocket:
                 if message.get("type") == "websocket.disconnect":
                     return
                 text = message.get("text")
+                if text and self.rtt_sent_mono and self.rtt_ms is None and '"mark"' in text:
+                    self._rtt_echo(text)
                 if text and not self.pipeline_listening and self.greeting is not None and self.greeting.playing:
                     await self._watch(text)
         except Exception as e:  # noqa: BLE001 - the transport sees the disconnect
             await self._queue.put({"type": "websocket.disconnect", "code": 1006, "reason": type(e).__name__})
+
+    async def send_rtt_mark(self) -> None:
+        """A mark with nothing queued at Telnyx: its echo is the stream's round trip.
+        Sent before the greeting's media, timed by this reader at once (voice v7: the old
+        mark rode behind the pipeline's start-up and measured that, 819-1285 ms)."""
+        self.rtt_sent_mono = time.monotonic()
+        await self._ws.send_text(json.dumps({"event": "mark", "mark": {"name": "rtt"}}))
+
+    def _rtt_echo(self, text: str) -> None:
+        try:
+            msg = json.loads(text)
+        except ValueError:
+            return
+        if msg.get("event") == "mark" and (msg.get("mark") or {}).get("name") == "rtt":
+            self.rtt_ms = int(round((time.monotonic() - self.rtt_sent_mono) * 1000))
+            logger.info(f"stream_rtt_ms={self.rtt_ms} (mark round trip to Telnyx at stream start, nothing queued)")
 
     async def _watch(self, text: str) -> None:
         try:
