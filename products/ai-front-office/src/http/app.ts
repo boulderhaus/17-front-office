@@ -69,7 +69,7 @@ import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-p
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
 import { buildLabS2sPrompt, LAB_S2S_TOOLS, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
-import { isOttoVoice } from "../voice/otto-voices.js";
+import { isOttoVoice, ottoVoiceKeyFor } from "../voice/otto-voices.js";
 
 /** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
 const LAB_S2S_BUDGET_MS = 1_200;
@@ -2415,6 +2415,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           warmTransferAvailable: dependencies.env.WARM_TRANSFER_BETA,
           // "Otto's voice" shows only for a shop on the lean voice, where the pick is what callers hear.
           voiceChoiceAvailable: isLeanVoiceTenant(leanVoiceSettings(dependencies.env), account.tenantId),
+          // What a shop with no pick hears (LEAN_VOICE, else Tessa), so the card shows that one; null: not one of ours.
+          defaultVoice: ottoVoiceKeyFor(leanVoiceSettings(dependencies.env).voice),
         },
         // "What Otto does on a call": the limits the card shows next to "Ask every caller".
         callSteps: { maxQuestions: MAX_CUSTOM_QUESTIONS, maxQuestionLength: MAX_CUSTOM_QUESTION_LENGTH },

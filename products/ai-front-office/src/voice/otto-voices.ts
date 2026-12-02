@@ -23,6 +23,11 @@ export function isOttoVoice(value: unknown): value is OttoVoiceKey {
   return OTTO_VOICES.some((voice) => voice.key === value);
 }
 
+/** The key whose Telnyx voice this is, or null (a LEAN_VOICE outside the catalog). */
+export function ottoVoiceKeyFor(telnyxVoice: string): OttoVoiceKey | null {
+  return OTTO_VOICES.find((voice) => voice.telnyxVoice === telnyxVoice)?.key ?? null;
+}
+
 /** The Telnyx voice id for a key. */
 export function telnyxVoiceFor(key: OttoVoiceKey): string {
   return OTTO_VOICES.find((voice) => voice.key === key)!.telnyxVoice;

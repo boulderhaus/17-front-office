@@ -29,7 +29,7 @@ import type { ApiBackup, ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
 import { VoicePicker } from "@/components/app/voice-picker"
-import { pickedVoice, voiceName, type OttoVoiceChoice } from "@/lib/voices"
+import { shownVoice, voiceName, type OttoVoiceChoice } from "@/lib/voices"
 import { joinPrice, offeringSample, priceTextFor, splitPrice } from "@/lib/offerings"
 import { addable, addAllRows, markRows, suggestionRows, withRows, type SuggestionRow, type WebsiteSuggestionsReply } from "@/lib/website-suggestions"
 import { wordKey } from "@/lib/words"
@@ -241,8 +241,9 @@ function OttoVoiceCard() {
   const [pending, setPending] = useState<OttoVoiceChoice | null>(null)
   const [mark, flash] = useSavedMark()
   if (!settings.integrations.voiceChoiceAvailable) return null
+  // Any tap saves, the voice already shown included (it may be the default, never picked); only the saved pick is a no-op.
   const pick = async (key: OttoVoiceChoice) => {
-    if (pending !== null || key === pickedVoice(text("ottoVoice"))) return
+    if (pending !== null || key === text("ottoVoice")) return
     setPending(key)
     const problem = await saveField("ottoVoice", key)
     setPending(null)
@@ -252,7 +253,7 @@ function OttoVoiceCard() {
   }
   return (
     <SettingsCard id="otto-voice" title="Otto’s voice" description="Pick who answers your calls. Tap Play to hear each one." action={mark}>
-      <VoicePicker value={pending ?? pickedVoice(text("ottoVoice"))} disabled={pending !== null} onPick={(key) => void pick(key)} />
+      <VoicePicker value={pending ?? shownVoice(text("ottoVoice"), settings.integrations.defaultVoice)} disabled={pending !== null} onPick={(key) => void pick(key)} />
     </SettingsCard>
   )
 }

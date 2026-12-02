@@ -14,9 +14,14 @@ export type OttoVoiceChoice = (typeof OTTO_VOICE_CHOICES)[number]["key"]
 /** What a shop that never picked gets. */
 export const DEFAULT_VOICE_CHOICE: OttoVoiceChoice = "tessa"
 
-/** The voice shown as picked: the saved pick ("" when there is none), else the default. */
-export function pickedVoice(saved: string): OttoVoiceChoice {
-  return OTTO_VOICE_CHOICES.find((voice) => voice.key === saved)?.key ?? DEFAULT_VOICE_CHOICE
+const choice = (key: string | null | undefined): OttoVoiceChoice | null => OTTO_VOICE_CHOICES.find((voice) => voice.key === key)?.key ?? null
+
+/**
+ * The voice shown as picked: what callers hear. The saved pick ("" when there is none), else the deployment's default
+ * from the server (LEAN_VOICE, else Tessa), else none when that default isn't one of the four.
+ */
+export function shownVoice(saved: string, effectiveDefault: string | null | undefined): OttoVoiceChoice | null {
+  return choice(saved) ?? (effectiveDefault === undefined ? DEFAULT_VOICE_CHOICE : choice(effectiveDefault))
 }
 
 export function voiceName(key: string): string {

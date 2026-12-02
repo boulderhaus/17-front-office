@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { saveAssistantConfig } from "../src/adapters/assistant-config.js";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { demoEnvironment } from "../src/config/environment.js";
@@ -8,10 +8,10 @@ import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { apiSettings, settingsForm } from "../src/http/owner-api-model.js";
 import { buildLeanAssistantPayload, leanVoiceSettings } from "../src/voice/lean-voice.js";
-import { DEFAULT_OTTO_VOICE, OTTO_VOICES, telnyxVoiceFor } from "../src/voice/otto-voices.js";
+import { DEFAULT_OTTO_VOICE, OTTO_VOICES, ottoVoiceKeyFor, telnyxVoiceFor } from "../src/voice/otto-voices.js";
 import { buildTelnyxAssistantUpdate } from "../src/voice/system-prompt.js";
 import { planAssistantPushes } from "../scripts/configure-telnyx.js";
-import { DEFAULT_VOICE_CHOICE, OTTO_VOICE_CHOICES, pickedVoice } from "../web/src/lib/voices.js";
+import { DEFAULT_VOICE_CHOICE, OTTO_VOICE_CHOICES, shownVoice } from "../web/src/lib/voices.js";
 
 const BASE = "https://front-office.example";
 const TESSA = "Telnyx.Ultra.6ccbfb76-1fc6-48f7-b71d-91ac6298247b";
@@ -32,9 +32,14 @@ describe("Otto's voice: the catalog", () => {
     expect(OTTO_VOICE_CHOICES.map((voice) => voice.key)).toEqual(OTTO_VOICES.map((voice) => voice.key));
     expect(OTTO_VOICE_CHOICES.map((voice) => voice.name)).toEqual(OTTO_VOICES.map((voice) => voice.name));
     expect(DEFAULT_VOICE_CHOICE).toBe(DEFAULT_OTTO_VOICE);
-    expect(pickedVoice("")).toBe("tessa");
-    expect(pickedVoice("joey")).toBe("joey");
-    expect(pickedVoice("nobody")).toBe("tessa");
+    // Shown as picked: the saved pick, else the deployment's default (Codex on #168: LEAN_VOICE=Katie showed Tessa).
+    expect(shownVoice("", "tessa")).toBe("tessa");
+    expect(shownVoice("", "katie")).toBe("katie");
+    expect(shownVoice("joey", "katie")).toBe("joey");
+    expect(shownVoice("", null)).toBeNull();
+    expect(shownVoice("nobody", "keith")).toBe("keith");
+    expect(ottoVoiceKeyFor(KATIE)).toBe("katie");
+    expect(ottoVoiceKeyFor("Telnyx.Other")).toBeNull();
   });
 });
 
@@ -126,30 +131,29 @@ describe("Otto's voice: the settings API", () => {
     expect(settingsForm({ ottoVoice: "joey" }).get("ottoVoice")).toBe("joey");
   });
 
-  let server: Server;
-  let baseUrl: string;
+  const servers: Server[] = [];
   let store: InMemoryStore;
   const start = async (extra: Record<string, string>) => {
     store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "http://127.0.0.1:8787", ...extra });
-    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-12-02T15:00:00.000Z") }, integrations: {}, logger: () => undefined }));
+    const server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-12-02T15:00:00.000Z") }, integrations: {}, logger: () => undefined }));
+    servers.push(server);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no port");
-    baseUrl = `http://127.0.0.1:${address.port}`;
+    const baseUrl = `http://127.0.0.1:${address.port}`;
     const email = `owner-${Math.random().toString(36).slice(2, 8)}@synthetic.example`;
     const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Plumbing", email, password: "long-password-for-tests", phone: "(941) 555-0142", trade: "plumbing" }) });
     expect(signup.status).toBe(303);
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const tenantId = (await store.getOwnerAccountByEmail(email))!.tenantId;
-    const read = async () => await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json() as { csrf: string; values: Record<string, unknown>; integrations: { voiceChoiceAvailable?: boolean } };
+    const read = async () => await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json() as { csrf: string; values: Record<string, unknown>; integrations: { voiceChoiceAvailable?: boolean; defaultVoice?: string | null } };
     const csrf = (await read()).csrf;
     const put = (body: Record<string, unknown>) => fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify(body) });
     return { tenantId, read, put };
   };
-  afterEach(async () => { if (server?.listening) await new Promise<void>((resolve) => server.close(() => resolve())); });
-  beforeEach(() => undefined);
+  afterEach(async () => { await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve())))); });
 
   it("a lean shop sees the card, saves a pick on its own, and an unknown voice is refused", async () => {
     const shop = await start({ LEAN_VOICE_TENANT_IDS: "*" });
@@ -166,6 +170,21 @@ describe("Otto's voice: the settings API", () => {
     // Another save leaves the pick alone, and a save with no pick never records one.
     expect((await shop.put({ businessName: "Renamed Plumbing" })).status).toBe(200);
     expect((await store.getConfig(shop.tenantId)).ottoVoice).toBe("keith");
+  });
+
+  it("LEAN_VOICE=Katie: the card shows Katie for a shop with no pick, and picking Tessa saves", async () => {
+    const shop = await start({ LEAN_VOICE_TENANT_IDS: "*", LEAN_VOICE: KATIE });
+    const before = await shop.read();
+    expect(before.integrations.defaultVoice).toBe("katie");
+    expect(shownVoice(String(before.values.ottoVoice), before.integrations.defaultVoice)).toBe("katie");
+    expect((await shop.put({ ottoVoice: "tessa", changedFrom: { ottoVoice: "" } })).status).toBe(200);
+    expect((await store.getConfig(shop.tenantId)).ottoVoice).toBe("tessa");
+    expect(voiceOf(buildLeanAssistantPayload(await store.getConfig(shop.tenantId), BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "*", LEAN_VOICE: KATIE }), null))).toBe(TESSA);
+    // A default outside the four shows none picked.
+    const other = await start({ LEAN_VOICE_TENANT_IDS: "*", LEAN_VOICE: "Telnyx.Other" });
+    expect((await other.read()).integrations.defaultVoice).toBeNull();
+    // And with no LEAN_VOICE, the default shown is Tessa.
+    expect((await (await start({ LEAN_VOICE_TENANT_IDS: "*" })).read()).integrations.defaultVoice).toBe("tessa");
   });
 
   it("a save from a shop that never picked records no voice", async () => {
@@ -186,6 +205,9 @@ describe("Otto's voice: the owner app card", () => {
     expect(sections).toMatch(/<Field label="What Otto says when it picks up">[^\n]*\n\s*<\/SettingsCard>\n\s*<OttoVoiceCard \/>/);
     expect(sections).toContain("if (!settings.integrations.voiceChoiceAvailable) return null");
     expect(sections).toContain('saveField("ottoVoice", key)');
+    // The shown voice comes from the server's default, and tapping it saves (only the saved pick is a no-op).
+    expect(sections).toContain('shownVoice(text("ottoVoice"), settings.integrations.defaultVoice)');
+    expect(sections).toContain('if (pending !== null || key === text("ottoVoice")) return');
     expect(sections).toContain('title="Otto’s voice"');
   });
 
@@ -197,6 +219,9 @@ describe("Otto's voice: the owner app card", () => {
       expect(statSync(clip).size).toBeLessThan(64_000);
       expect(picker).toContain(`import ${voice.key} from "@/assets/voices/${voice.key}.mp3"`);
     }
+    // Each row's own click is the pick (Radix fires no value change for the row already checked).
+    expect(picker).toContain("onClick={() => onPick(voice.key)}");
+    expect(picker).not.toContain("onValueChange");
     // Play sits outside each row's label: hearing a voice never picks it.
     expect(picker).toMatch(/<\/label>\s*<Button[^>]*aria-label=\{`\$\{playing === voice\.key \? "Stop" : "Play"\} \$\{voice\.name\}`\}/);
   });

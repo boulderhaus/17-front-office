@@ -336,6 +336,8 @@ export interface ApiSettings {
     warmTransferAvailable?: boolean
     /** "Otto's voice" shows: the shop is on the lean voice, where the pick is what callers hear. */
     voiceChoiceAvailable?: boolean
+    /** The voice a shop with no pick hears (the deployment's default); null when it isn't one of the four. */
+    defaultVoice?: string | null
   }
   /** "Ask every caller": how many questions, and how long each may be. */
   callSteps?: { maxQuestions: number; maxQuestionLength: number }
