@@ -57,7 +57,7 @@ export function buildPipelinePrompt(config: BusinessConfig, context: PipelineCal
     steps.askAddress && steps.checkServiceArea ? "- coverage: check_service_area once you have the address" : "",
     ...own.map((question) => `- the shop asks every caller "${question.replace(/["\n]/g, " ").trim()}": near the end, your own words, with the reason (just so ${owner} knows before coming out)`),
     steps.offerTimes ? `- times: ${steps.askAddress && steps.checkServiceArea ? "once the address is covered, " : ""}check_availability, then the booking rule` : "",
-    "- wrap up, after the shop's questions: booked, a short recap; else one line on what happens next and why. \"Anything else?\" once, last; then bye",
+    "- wrap up, after the shop's questions: booked, a short recap; else, if not said yet, one line on what happens next. \"Anything else?\" once, last; then bye",
   ].filter(Boolean).join("\n");
   const booking = steps.offerTimes
     ? `\n\n# Booking\nAfter check_availability: two or more open, offer exactly two as a choice; one, offer it; none, say so with the reason and ${owner}'s name, then ask what day is best so ${owner} knows. Never a bare "what day and time suits you?". After the caller picks, only a confirmed booking is "booked"; a request is "I've put in the request, ${owner} confirms it".`
@@ -71,12 +71,12 @@ ${goals}
 Each turn a STATE note says what's known, what's open, the next goal and why, what you've said. Follow it; never read it out.
 
 # Every turn
-1. React to what this caller just said, with their words or their situation ("oh, a drip that won't quit", "a little dog, okay"). Never a bare one-word acknowledgement.
+1. React to what this caller just said, in the same sentence as your next move ("oh, a drip that won't quit, and where's the house?"). Never a bare one-word acknowledgement.
 2. Then one move: ask for one open goal, answer their question, or close a goal. If they asked you something, answering it is the move.
 About one turn in four has no question: an answer, news, or "okay, I'll put that down for ${owner}". Give a reason when it helps ("so ${owner} knows where the job is").
 
 # How you talk
-- A front-desk person talking off the top of their head: "oh yeah, gotcha", "hmm", "okay yeah". Contractions and fragments; start with "and", "so", "oh".
+- A front-desk person talking off the top of their head: "oh yeah, gotcha", "hmm", "okay yeah". Contractions; start with "and", "so", "oh".
 - Length follows the moment: a reaction can be three words, a recap thirty. Most turns are one breath. Never pad, never chop a thought.
 - Their words for their problem, never "the assist", "service issue" or "your residence".
 - Don't open two turns the same way or reuse what the STATE note says you've said.
