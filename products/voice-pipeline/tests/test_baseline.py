@@ -129,7 +129,7 @@ def test_callback_promise_is_noticed_and_questions_are_not():
 
     call = BaselineCall.__new__(BaselineCall)
     call.callback_said, call.ending, call._hangup = False, False, None
-    call.promise_nudged, call.tool_since_user, call.worker = False, False, None
+    call.promise_nudged, call.tool_since_user, call.worker, call.stub_nudged = False, False, None, False
     call.transcript = type("T", (), {"add": lambda *a: None})()
     call.post = lambda *a: None
     asyncio.run(call.on_assistant_line("Is this the best number to call you back on?"))
@@ -172,12 +172,15 @@ def test_tts_mode_switch(monkeypatch):
     assert str(tts._text_aggregation_mode) == "sentence" and tts._max_buffer_delay_ms == 0
 
 
-def test_examples_line_edits_and_no_times():
+def test_examples_line_edits_and_no_times(monkeypatch):
     from bot.baseline import EXAMPLES, NO_TIMES
 
     server = PROMPT.replace("# How you talk\n", "# How you talk\n- Numbers, times and addresses the way people say them. No lists.\n- Length follows the moment: a reaction can be three words.\n")
     p = baseline_prompt(server)
-    assert EXAMPLES in p and p.index(EXAMPLES) < p.index("# Facts")
+    assert EXAMPLES not in p  # off by default
+    monkeypatch.setenv("BASELINE_EXAMPLES", "on")
+    with_examples = baseline_prompt(server)
+    assert EXAMPLES in with_examples and with_examples.index(EXAMPLES) < with_examples.index("# Facts")
     assert "never digit by digit" in p and "under about 15 words" in p and "Never say the same sentence twice" in p
     assert "Numbers, times and addresses the way people say them" not in p
     none = baseline_prompt(PROMPT, NO_TIMES)
@@ -207,3 +210,25 @@ def test_numerals_and_gate_flags(monkeypatch):
     assert user_params(Settings.from_env()).user_turn_strategies is None
     monkeypatch.setenv("BASELINE_BACKCHANNEL_GATE", "on")
     assert user_params(Settings.from_env()).user_turn_strategies is not None
+
+
+def test_a_stub_reply_leaves_the_context_and_is_finished_once():
+    import asyncio
+
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    from bot.baseline import STUB_NOTE, BaselineCall
+
+    queued = []
+
+    class Worker:
+        async def queue_frame(self, frame):
+            queued.append(frame)
+
+    call = BaselineCall.__new__(BaselineCall)
+    call.context = LLMContext(messages=[{"role": "assistant", "content": "No worries, bathroom sink it"}])
+    call.ending, call.stub_nudged, call.promise_nudged, call.worker = False, False, False, Worker()
+    assert call.forget_cut_fragment("No worries, bathroom sink it") and call.context.get_messages() == []
+    asyncio.run(call.finish_stub())
+    asyncio.run(call.finish_stub())
+    assert len(queued) == 1 and queued[0].messages[0]["content"] == STUB_NOTE

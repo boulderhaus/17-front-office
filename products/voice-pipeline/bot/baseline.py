@@ -56,13 +56,13 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.runner.utils import parse_telephony_websocket
-from pipecat.serializers.telnyx import TelnyxFrameSerializer
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
 
 from . import providers
 from .config import TELNYX_AI_BASE, Settings
 from .greeting import EarlyGreeting, PumpedWebSocket
+from .playout import MarkingTelnyxSerializer
 from .otto_api import CallStart, OttoApi, OttoApiError, ToolSpec, Transcript
 from .telnyx_call import CallControl
 from .warmup import keyterms, send_keyterms, warm_cartesia
@@ -86,6 +86,7 @@ NOT_LET_IN_LINE = "Sorry, this line can't take this call right now. Please call 
 CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a (?:quick )?call|get back to you|reach out|be in touch|call to (?:confirm|set|lock))\b", re.I)
 # A line that promises a lookup ("let me see what's open") with no tool behind it (real call 12: 8 s of silence).
 PROMISE = re.compile(r"\b(?:let me|lemme|i'll|i will|i'm going to|gonna)\s+(?:just\s+|quickly\s+)?(?:check|see|look|pull up|find out|take a look)\b", re.I)
+STUB_NOTE = "(Your last reply stopped mid-sentence. Say the whole thought in one sentence, with your next move.)"
 PROMISE_NOTE = "(You said you'd check, but no lookup ran. If a tool does it, call it now; if not, say in one short line what happens next.)"
 GOODBYE = re.compile(r"\b(?:good)?bye\b|\bhave a (?:good|great|nice) (?:one|day|night|evening|afternoon)\b|\btake care\b(?!\s+of)", re.I)
 TOOLS = ("check_service_area", "check_availability", "save_intake", "book_slot")
@@ -121,7 +122,7 @@ SAVE_INTAKE = ToolSpec(
 TURN_RULES = """# Turn rules
 1. One or two sentences per turn.
 2. At most one question per turn, at the end.
-3. One flowing sentence: a few words reacting to what they said, joined to your next move with a comma or "and", as in the examples. Never a short sentence on its own like "Thanks, Sam." Never a bare one-word turn.
+3. One flowing sentence: a few words reacting to what they said, joined to your next move with a comma or "and". Never a short sentence on its own like "Thanks, Sam." Never a bare one-word turn.
 4. The recap is one line: what, where and when. It never repeats the callback, and never says "you're all set" or "booked" unless book_slot came back confirmed.
 5. Call check_service_area, check_availability or book_slot straight away, with no words before the call; speak once the result is back. Never say you'll check something without calling the tool in the same turn. Call save_intake only in the same turn as your goodbye line.
 6. If your last line was cut off, say what you meant in full, in new words. Never repeat a cut-off fragment.
@@ -197,6 +198,12 @@ LINE_EDITS = [
 ]
 
 
+def examples_on() -> bool:
+    # Default off: in the gate the model copied example lines ("who am I talking with", "can the owner reach you on this
+    # number", 1-2 a call), and in replays of interrupt2 it asked its next question less often with them (0 of 8 vs 2 of 8).
+    return os.getenv("BASELINE_EXAMPLES", "off").strip().lower() in ("1", "on", "true", "yes")
+
+
 def baseline_prompt(prompt: str, open_times: str | None = None) -> str:
     """The server's pipeline prompt minus the STATE note and the office-lookup lines, with the research's line edits,
     plus the turn rules, the examples and the split safety turn. Lines the server stops sending are simply not found.
@@ -224,11 +231,12 @@ def baseline_prompt(prompt: str, open_times: str | None = None) -> str:
     text, n = re.subn(r"# Safety\n.*?(?=\n# |\Z)", lambda _m: SAFETY + "\n", text, flags=re.S)
     if not n:
         text += "\n\n" + SAFETY
-    # The turn rules and the examples go before the Facts (the per-call part stays last).
+    # The turn rules (and the examples, when on) go before the Facts (the per-call part stays last).
+    rules = TURN_RULES + ("\n\n" + EXAMPLES if examples_on() else "")
     if "\n# Facts" in text:
-        text = text.replace("\n# Facts", "\n" + TURN_RULES + "\n\n" + EXAMPLES + "\n\n# Facts", 1)
+        text = text.replace("\n# Facts", "\n" + rules + "\n\n# Facts", 1)
     else:
-        text += "\n\n" + TURN_RULES + "\n\n" + EXAMPLES
+        text += "\n\n" + rules
     if open_times == NO_TIMES:
         text += "\n\n# Open times\n" + NO_TIMES
     elif open_times:
@@ -555,6 +563,7 @@ class BaselineCall:
         # Whether a tool ran since the caller's last line, and whether this turn's empty promise was already nudged.
         self.tool_since_user = False
         self.promise_nudged = False
+        self.stub_nudged = False
         self.flux_events: dict[str, float] = {}
         self._posts: asyncio.Queue = asyncio.Queue()
         self._stopped_posting = False
@@ -634,6 +643,7 @@ class BaselineCall:
         self.idle_count = 0
         self.tool_since_user = False
         self.promise_nudged = False
+        self.stub_nudged = False
         self.metrics.turn_ended(self.flux_events)
         self.transcript.add("user", text)
         self.post("user", text)
@@ -645,6 +655,14 @@ class BaselineCall:
         sentences = [x for x in re.split(r"(?<=[.!?])\s+", text.strip()) if x]
         last = sentences[-1] if sentences else ""
         return bool(PROMISE.search(last)) and not last.rstrip().endswith("?")
+
+    async def finish_stub(self) -> None:
+        """The model's own reply stopped mid-sentence (not the caller cutting in): it finishes the thought now, once a turn."""
+        if self.ending or self.stub_nudged or self.promise_nudged or self.worker is None:
+            return
+        self.stub_nudged = True
+        logger.info("reply stopped mid-sentence: the model finishes it now")
+        await self.worker.queue_frame(LLMMessagesAppendFrame(messages=[{"role": "system", "content": STUB_NOTE}], run_llm=True))
 
     def forget_cut_fragment(self, text: str) -> bool:
         """A reply the caller cut off mid-sentence ("I've got two") leaves the model's context: kept there, the model
@@ -890,7 +908,7 @@ def _flux_logger(event: str, events: dict):
 
 
 async def run_call(websocket: WebSocket, settings: Settings) -> None:
-    from .pipeline import greeting_cache, preconnect_stt
+    from .pipeline import greeting_cache, lab_record_for, preconnect_stt
 
     transport_type, call_data = await parse_telephony_websocket(websocket)
     stream_started = time.monotonic()
@@ -913,6 +931,8 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
     greeting = EarlyGreeting(websocket.send_text, stream_started) if settings.early_greeting else None
     pumped = PumpedWebSocket(websocket, greeting, encoding=call_data.get("outbound_encoding") or "PCMU")
     pumped.start()
+    if settings.playout_marks:
+        await pumped.send_rtt_mark()
     stt = build_stt(settings, call.flux_events)
     if settings.stt_preconnect:
         call._tasks.append(asyncio.create_task(preconnect_stt(stt, stream_started)))
@@ -945,6 +965,9 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
         start = call.start
         if start.call_access == "allowed":
             cache.remember(to_number, start.greeting_variants or [start.greeting])
+            # The recordings add-on, or the lab's own recording (LAB_RECORD for a listed shop), as on the full bot.
+            if start.record_call or lab_record_for(settings, start.tenant_id):
+                call._tasks.append(asyncio.create_task(control.record_start(call_id)))
             if greeting is not None and greeting_job is None:
                 cached = cache.pick(voice_key, to_number)
                 if cached:
@@ -964,13 +987,14 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
     start = call.start
     assert start is not None
     providers.log_choices(tts_choice, llm_choice)
-    serializer = TelnyxFrameSerializer(
+    # Reads Telnyx's mark echoes (the stock serializer drops them): the stream round trip is logged per call.
+    serializer = MarkingTelnyxSerializer(
         stream_id=call_data["stream_id"],
         outbound_encoding=call_data.get("outbound_encoding") or "PCMU",
         inbound_encoding="PCMU",
         call_control_id=call.call_id,
         api_key=settings.telnyx_api_key or None,
-        params=TelnyxFrameSerializer.InputParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, auto_hang_up=False),
+        params=MarkingTelnyxSerializer.InputParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, auto_hang_up=False),
     )
     transport = FastAPIWebsocketTransport(
         websocket=pumped,
@@ -1012,9 +1036,13 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
 
     @assistant_agg.event_handler("on_assistant_turn_stopped")
     async def _assistant(_agg, message):
-        if message.interrupted:
-            call.forget_cut_fragment(message.content or "")
-        await call.on_assistant_line(message.content or "")
+        text = message.content or ""
+        # A reply that stops mid-sentence leaves the context, interrupted or not: Qwen ends 2 of 8 replies mid-sentence
+        # on its own ("No worries, bathroom sink it"), then copies the stub, shorter each turn ("And can the", "And").
+        cut = call.forget_cut_fragment(text)
+        await call.on_assistant_line(text)
+        if cut and not message.interrupted:
+            await call.finish_stub()
 
     async def speak_greeting() -> None:
         line = random.choice(start.greeting_variants) if start.greeting_variants else start.greeting
