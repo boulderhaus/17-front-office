@@ -118,3 +118,27 @@ def test_short_first_sentence_waits_for_the_next():
     assert asyncio.run(run(["Thanks", ", Sam", ".", " And is this the best", " number for you", "?"])) == ["Thanks, Sam. And is this the best number for you?"]
     assert asyncio.run(run(["We have two openings today at one and four.", " Which works?"])) == ["We have two openings today at one and four.", "Which works?"]
     assert asyncio.run(run(["Bye, Sam!"])) == ["Bye, Sam!"]
+
+
+def test_cut_off_fragment_leaves_the_context_but_not_a_whole_sentence():
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    from bot.baseline import BaselineCall
+
+    call = BaselineCall.__new__(BaselineCall)
+    call.context = LLMContext(messages=[{"role": "user", "content": "Okay."}, {"role": "assistant", "content": "I've got two"}])
+    assert call.forget_cut_fragment("I've got two")
+    assert [m["content"] for m in call.context.get_messages()] == ["Okay."]
+    call.context = LLMContext(messages=[{"role": "assistant", "content": "Got it, thanks."}])
+    assert not call.forget_cut_fragment("Got it, thanks.")
+    assert len(call.context.get_messages()) == 1
+
+
+def test_book_slot_has_no_fee_question():
+    from bot.baseline import baseline_tools
+    from bot.otto_api import CallStart, ToolSpec
+
+    start = CallStart.from_json({"tools": [{"name": "book_slot", "path": "/tools/book", "parameters": {"type": "object", "properties": {"slot_start": {}, "diagnostic_fee_accepted": {"type": "boolean"}}, "required": ["slot_start", "diagnostic_fee_accepted"]}}]})
+    book = next(t for t in baseline_tools(start) if t.name == "book_slot")
+    assert "diagnostic_fee_accepted" not in book.parameters["properties"] and book.parameters["required"] == ["slot_start"]
+    assert isinstance(book, ToolSpec)

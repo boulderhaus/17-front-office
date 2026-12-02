@@ -186,6 +186,14 @@ def schema_for(tools: list[ToolSpec]) -> ToolsSchema:
 def baseline_tools(start: CallStart) -> list[ToolSpec]:
     """The server's own specs for the three lookups it sends, plus save_intake (its route takes the pipeline token)."""
     by_name = {t.name: t for t in start.tools}
+    if "book_slot" in by_name:
+        # No fee question: the model has no fee to quote, and asked "are you okay with a small diagnostic fee?" on its
+        # own (debug gate run). The handler sends false; the server then leaves a fee-gated time for the owner.
+        b = by_name["book_slot"]
+        params = dict(b.parameters or {})
+        params["properties"] = {k: v for k, v in (params.get("properties") or {}).items() if k != "diagnostic_fee_accepted"}
+        params["required"] = [r for r in params.get("required") or [] if r != "diagnostic_fee_accepted"]
+        by_name["book_slot"] = ToolSpec(name=b.name, description=b.description, parameters=params, path=b.path)
     return [by_name[n] for n in ("check_service_area", "check_availability", "book_slot") if n in by_name] + [SAVE_INTAKE]
 
 
@@ -413,6 +421,7 @@ class BaselineCall:
         self.metrics = Metrics()
         self.start: CallStart | None = None
         self.worker: PipelineWorker | None = None
+        self.context: LLMContext | None = None
         self.checked_addresses: list[str] = []
         self.spoke_this_response = False
         self.bot_speaking = False
@@ -453,6 +462,8 @@ class BaselineCall:
     def handler(self, spec: ToolSpec):
         async def run(params) -> None:
             args = {k: v for k, v in dict(params.arguments or {}).items() if k != "provider_call_id"}
+            if spec.name == "book_slot":
+                args["diagnostic_fee_accepted"] = False
             self.transcript.add_tool_call(params.tool_call_id, spec.name, json.dumps(args))
             started = time.monotonic()
             refused = spec.name == "book_slot" and self.checks_area and not address_checked(str(args.get("address", "")), self.checked_addresses)
@@ -492,6 +503,26 @@ class BaselineCall:
         self.metrics.turn_ended()
         self.transcript.add("user", text)
         self.post("user", text)
+
+    def forget_cut_fragment(self, text: str) -> bool:
+        """A reply the caller cut off mid-sentence ("I've got two") leaves the model's context: kept there, the model
+        copied it on the next turns and said only "I've got two" eight times running (gate, volunteer). The transcript
+        and the server still get what was said."""
+        said = text.strip()
+        if not said or said[-1] in ".?!" or self.context is None:
+            return False
+        try:
+            msgs = self.context.get_messages()
+            for i in range(len(msgs) - 1, -1, -1):
+                m = msgs[i]
+                if isinstance(m, dict) and m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip() == said:
+                    del msgs[i]
+                    self.context.set_messages(msgs)
+                    logger.info(f"cut-off reply left out of the model's context ({len(said.split())} words)")
+                    return True
+        except Exception as e:  # noqa: BLE001 - the call goes on with it in place
+            logger.warning(f"cut-off reply kept: {type(e).__name__}")
+        return False
 
     async def on_assistant_line(self, text: str) -> None:
         if not text.strip():
@@ -723,6 +754,7 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
     pipeline = Pipeline([transport.input(), stt, user_agg, llm, LlmTap(call), tts, transport.output(), OutTap(call), assistant_agg])
     worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, enable_metrics=True, enable_usage_metrics=True))
     call.worker = worker
+    call.context = context
     logger.info(f"baseline: {len(prompt)} prompt chars, tools {', '.join(t.name for t in tools)}")
 
     @user_agg.event_handler("on_user_turn_started")
@@ -740,6 +772,8 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
 
     @assistant_agg.event_handler("on_assistant_turn_stopped")
     async def _assistant(_agg, message):
+        if message.interrupted:
+            call.forget_cut_fragment(message.content or "")
         await call.on_assistant_line(message.content or "")
 
     async def speak_greeting() -> None:
