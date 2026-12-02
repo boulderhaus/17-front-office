@@ -18,7 +18,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(lab: string | undefined, options: { labLine?: boolean; routeLabTo?: string; calendar?: InMemoryCalendar } = {}) {
+async function start(lab: string | undefined, options: { labLine?: boolean; routeLabTo?: string; calendar?: InMemoryCalendar; testCallers?: string } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -27,6 +27,7 @@ async function start(lab: string | undefined, options: { labLine?: boolean; rout
     DATABASE_URL: "postgresql://synthetic", DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
     TELNYX_PUBLIC_KEY: rawPublicKey, TELNYX_ASSISTANT_ID: "shop-assistant",
     ...(lab ? { LAB_S2S_ASSISTANT: lab } : {}),
+    ...(options.testCallers ? { PIPELINE_TEST_CALLERS: options.testCallers } : {}),
   });
   const store = new InMemoryStore();
   await store.saveConfig({ ...createDemoConfig("lab-shop"), paused: false, serviceAreaTerms: ["Lakeview IL", "62701"] });
@@ -40,8 +41,8 @@ async function start(lab: string | undefined, options: { labLine?: boolean; rout
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no address");
-  const init = async (assistantId: string) => {
-    const body = { data: { record_type: "event", event_type: "assistant.initialization", id: `evt-${randomUUID()}`, occurred_at: now.toISOString(), payload: { telnyx_end_user_target: CALLER, call_control_id: `v3:${randomUUID()}`, assistant_id: assistantId } } };
+  const init = async (assistantId: string, caller = CALLER) => {
+    const body = { data: { record_type: "event", event_type: "assistant.initialization", id: `evt-${randomUUID()}`, occurred_at: now.toISOString(), payload: { telnyx_end_user_target: caller, call_control_id: `v3:${randomUUID()}`, assistant_id: assistantId } } };
     const text = JSON.stringify(body);
     const timestamp = String(Math.floor(now.getTime() / 1_000));
     const response = await fetch(`http://127.0.0.1:${address.port}/webhooks/telnyx`, { method: "POST", headers: { "content-type": "application/json", "telnyx-timestamp": timestamp, "telnyx-signature-ed25519": sign(null, Buffer.from(`${timestamp}|${text}`), keys.privateKey).toString("base64") }, body: text });
@@ -120,4 +121,22 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
     expect(took).toBeLessThan(1_700);
     expect(String(res.json.dynamic_variables?.otto_prompt)).toContain("# Open times\nNone can be offered on this call.");
   }, 10_000);
+
+  it("the lab's test numbers skip the daily limit on lab-assistant calls to the lab shop only", async () => {
+    const OTHER = "+13125550199";
+    const { init } = await start(LAB, { testCallers: CALLER });
+    for (let i = 0; i < 11; i += 1) await init(LAB, CALLER);
+    expect((await init(LAB, CALLER)).json.dynamic_variables?.call_access).toBe("allowed");
+    // An unlisted number on the lab assistant, and the listed number on a shop's own assistant, keep the limit.
+    for (let i = 0; i < 11; i += 1) await init(LAB, OTHER);
+    expect((await init(LAB, OTHER)).json.dynamic_variables?.call_access).toBe("blocked_daily_limit");
+    for (let i = 0; i < 11; i += 1) await init("shop-assistant", CALLER);
+    expect((await init("shop-assistant", CALLER)).json.dynamic_variables?.call_access).toBe("blocked_daily_limit");
+  });
+
+  it("without LAB_S2S_ASSISTANT the listed number keeps the limit on assistant calls", async () => {
+    const { init } = await start(undefined, { testCallers: CALLER });
+    for (let i = 0; i < 11; i += 1) await init("shop-assistant", CALLER);
+    expect((await init("shop-assistant", CALLER)).json.dynamic_variables?.call_access).toBe("blocked_daily_limit");
+  });
 });
