@@ -124,6 +124,29 @@ describe("call recordings add-on: priced by plan tier", () => {
   });
 });
 
+describe("call recordings add-on: a plan change's one total", () => {
+  it("previews and makes the plan change with the recordings item's move to the new tier, in one Stripe call", async () => {
+    const items = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }, { id: "si_boost", price: { id: "price_boost_solo" } }, { id: "si_rec", price: { id: "price_rs" } }];
+    const posts: Array<{ path: string; body: URLSearchParams }> = [];
+    const fetcher = (async (input: string | URL, init?: RequestInit) => {
+      const path = String(input).slice("https://api.stripe.com/v1/".length);
+      if ((init?.method ?? "GET") === "GET") return Response.json({ id: "sub_synthetic", items: { data: items } });
+      const body = new URLSearchParams(String(init?.body));
+      posts.push({ path, body });
+      if (path === "invoices/create_preview") return Response.json({ lines: { data: [{ amount: 9_000, proration: true }, { amount: 2_000, proration: true }] }, starting_balance: 0 });
+      return Response.json({ id: "sub_synthetic", items: { data: items } });
+    }) as typeof fetch;
+    const client = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", team: "price_team_synthetic", unlimited: { solo: "price_boost_solo", team: "price_boost_team" }, recordings: { solo: "price_rs", team: "price_rt" } }, fetcher);
+    const quote = await client.previewChange("sub_synthetic", "team", { unlimited: true, prorationDate: 1_796_223_600 });
+    expect(quote.chargeCents).toBe(11_000);
+    const changes = (body: URLSearchParams, prefix: string) => [0, 1, 2].map((index) => [body.get(`${prefix}[${index}][id]`), body.get(`${prefix}[${index}][price]`)]);
+    expect(changes(posts[0]!.body, "subscription_details[items]")).toEqual([["si_plan", "price_team_synthetic"], ["si_boost", "price_boost_team"], ["si_rec", "price_rt"]]);
+    await client.changePlan("sub_synthetic", "team", { unlimited: true, prorationDate: 1_796_223_600 });
+    expect(posts[1]!.path).toBe("subscriptions/sub_synthetic");
+    expect(changes(posts[1]!.body, "items")).toEqual([["si_plan", "price_team_synthetic"], ["si_boost", "price_boost_team"], ["si_rec", "price_rt"]]);
+  });
+});
+
 describe("call recordings add-on: Settings", () => {
   let server: Server | null = null;
   afterEach(async () => { if (server) await new Promise<void>((resolve) => server!.close(() => resolve())); server = null; });

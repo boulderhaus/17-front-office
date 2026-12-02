@@ -232,7 +232,8 @@ export class StripeBillingClient {
 
   /**
    * The item changes that put a subscription on a plan, with or without the Unlimited add-on: the plan item's
-   * price is swapped, the add-on item is added, re-priced for the new plan, or removed. Any other item is left alone.
+   * price is swapped, the add-on item is added, re-priced for the new plan, or removed, and a call recordings item
+   * moves to the new tier's price. Any other item is left alone.
    */
   private async planItemChanges(subscriptionId: string, plan: PlanId, unlimited: boolean): Promise<{ changes: Array<{ id?: string; price?: string; deleted?: boolean }>; items: Array<Record<string, unknown>> }> {
     const price = requiredPrice(this.planPrice(plan), `${plan} plan`);
@@ -249,6 +250,14 @@ export class StripeBillingClient {
     if (addOnPrice && !addOnItem) changes.push({ price: addOnPrice });
     else if (addOnPrice && addOnItem?.id && addOnItem.price?.id !== addOnPrice) changes.push({ id: addOnItem.id, price: addOnPrice });
     else if (!addOnPrice && addOnItem?.id) changes.push({ id: addOnItem.id, deleted: true });
+    // The call recordings add-on moves to the new plan's tier price in the same change, so the preview the owner
+    // confirms is one total (plan, boost and recordings) and Stripe bills exactly that. A tier it isn't sold at:
+    // left as it is (settleRecordings deals with it).
+    const recordingsPrice = this.recordingsPriceFor(plan);
+    const recordingsPrices = this.recordingsPrices();
+    for (const entry of items) {
+      if (entry.id && entry.price?.id && recordingsPrice && recordingsPrices.includes(entry.price.id) && entry.price.id !== recordingsPrice) changes.push({ id: entry.id, price: recordingsPrice });
+    }
     return { changes, items: items as Array<Record<string, unknown>> };
   }
 
