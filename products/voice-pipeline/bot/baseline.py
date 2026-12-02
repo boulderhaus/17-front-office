@@ -44,6 +44,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     FunctionCallResultProperties,
+    InterruptionFrame,
     InputAudioRawFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
@@ -531,6 +532,124 @@ class InTap(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+# Two deterministic rules on the model's words before the voice (real calls 13/14, gate runs). Not an enforcer: only
+# these phrases, nothing else touched.
+# 1. Until book_slot returns confirmed, "you're all set", "booked", "confirmed" become the request wording.
+CLAIMS = [
+    (re.compile(r"\b(?:you're|you are|that's|that is|it's|it is|we're|we are)\s+all set\b", re.I), "the request is in"),
+    (re.compile(r"\b(?:you're|you are)\s+set\b", re.I), "the request is in"),
+    (re.compile(r"\ball set\b", re.I), "all noted"),
+    (re.compile(r"\b(?:you're|you are|it's|it is|that's|that is)\s+(?:all\s+)?(?:booked|confirmed)\b", re.I), "the request is in"),
+    (re.compile(r"\b(?:i've|i have|we've|we have)\s+booked\b", re.I), "I've put in the request for"),
+    (re.compile(r"(?<!not )(?<!n't )\bbooked\b", re.I), "requested"),
+    (re.compile(r"(?<!not )(?<!n't )(?<!un)\bconfirmed\b", re.I), "requested"),
+]
+# 2. Once Otto has promised the owner's call, a later clause promising it again is left out, to the end of its sentence.
+CALLBACK_CLAUSE = re.compile(
+    r"(?:,\s*)?(?:\b(?:and|so|then)\s+)?\b(?:the owner|owner|they|he|she|we|{owner})(?:'ll|\s+will|\s+is going to|'s going to|\s+is gonna|'s gonna)\s+"
+    r"(?:give you a (?:quick )?call|call|reach|be in touch|get back)",
+    re.I,
+)
+# Words that can start one of those phrases: held until the next word shows whether it does (a token or two).
+HOLD_WORDS = {
+    "and", "so", "then", "the", "owner", "they", "he", "she", "we", "they'll", "he'll", "she'll", "we'll", "will", "is", "going",
+    "to", "gonna", "give", "you", "a", "quick", "be", "in", "get", "you're", "are", "that's", "it's", "it", "we're", "all", "i've",
+    "i", "have", "we've", "been", "that", "not", "isn't", "aren't", "wasn't", "hasn't", "haven't",
+}
+
+
+def _bare(word: str) -> str:
+    return re.sub(r"[^a-z']", "", word.lower().replace("\u2019", "'"))
+
+
+class ReplyGuard:
+    """The two rules above, on streamed text: whatever could still turn into a claim or a repeated callback is held
+    until the next word decides it; the rest goes straight on."""
+
+    def __init__(self, call: "BaselineCall"):
+        self.call = call
+        self.pending = ""
+        self.dropping = False
+        # Text was kept before the dropped clause: the clause's closing punctuation is kept for it.
+        self.keep_punct = False
+
+    def reset(self) -> None:
+        self.pending, self.dropping, self.keep_punct = "", False, False
+
+    def feed(self, text: str) -> str:
+        self.pending += text
+        words = list(re.finditer(r"\S+\s*", self.pending))
+        i = len(words)
+        if i and not words[-1].group().endswith((" ", "\n", "\t")):
+            i -= 1  # the last word may still be growing
+        owner = _bare(getattr(getattr(self.call, "start", None), "owner_name", None) or "")
+        while i > 0 and (_bare(words[i - 1].group()) in HOLD_WORDS or (owner and _bare(words[i - 1].group()) == owner)):
+            i -= 1
+        cut = words[i].start() if i < len(words) else len(self.pending)
+        out, self.pending = self.pending[:cut], self.pending[cut:]
+        return self._clean(out)
+
+    def flush(self) -> str:
+        out, self.pending = self.pending, ""
+        cleaned = self._clean(out)
+        self.dropping = False
+        return cleaned
+
+    def _clean(self, text: str) -> str:
+        if not text:
+            return text
+        if self.dropping:
+            end = re.search(r"[,.!?]", text)
+            if not end:
+                return ""
+            text = (end.group() if self.keep_punct else "") + (text[end.end():] if self.keep_punct else text[end.end():].lstrip())
+            self.dropping = self.keep_punct = False
+        if getattr(self.call, "callback_said", False):
+            owner = re.escape(getattr(getattr(self.call, "start", None), "owner_name", None) or "the owner")
+            pattern = re.compile(CALLBACK_CLAUSE.pattern.replace("{owner}", owner), re.I)
+            m = pattern.search(text)
+            if m:
+                # Out to the end of its clause: "Alright, Sam, the owner will call to confirm. Take care!" ->
+                # "Alright, Sam. Take care!"
+                end = re.search(r"[,.!?]", text[m.end():])
+                head = text[: m.start()].rstrip(" ,")
+                keep = bool(head) and not head.endswith((".", "!", "?"))
+                if end:
+                    tail = text[m.end() + end.end():]
+                    text = head + (end.group() + tail if keep else (" " + tail.lstrip() if head else tail.lstrip()))
+                else:
+                    self.dropping, self.keep_punct = True, keep
+                    text = head
+                logger.info("repeated callback left out")
+        if not getattr(self.call, "booking_confirmed", False):
+            for pattern, repl in CLAIMS:
+                text = pattern.sub(lambda m, r=repl: r[0].upper() + r[1:] if m.group(0)[0].isupper() else r, text)
+        return text
+
+
+class GuardTap(FrameProcessor):
+    """Between the model and the voice: the reply guard on every text frame."""
+
+    def __init__(self, call: "BaselineCall"):
+        super().__init__()
+        self.guard = ReplyGuard(call)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, LLMFullResponseStartFrame) or isinstance(frame, InterruptionFrame):
+            self.guard.reset()
+        elif isinstance(frame, LLMTextFrame) and direction == FrameDirection.DOWNSTREAM:
+            frame.text = self.guard.feed(frame.text)
+            if frame.text:
+                await self.push_frame(frame, direction)
+            return
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            rest = self.guard.flush()
+            if rest:
+                await self.push_frame(LLMTextFrame(rest), direction)
+        await self.push_frame(frame, direction)
+
+
 class LlmTap(FrameProcessor):
     """Between the model and the voice: the model's first words of each turn, and whether a response spoke at all."""
 
@@ -596,6 +715,7 @@ class BaselineCall:
         self.end_reason: str | None = None
         self.idle_count = 0
         self.callback_said = False
+        self.booking_confirmed = False
         # Whether a tool ran since the caller's last line, and whether this turn's empty promise was already nudged.
         self.tool_since_user = False
         self.promise_nudged = False
@@ -647,6 +767,8 @@ class BaselineCall:
                 except Exception as e:  # noqa: BLE001 - the model must never invent an answer
                     logger.warning(f"tool={spec.name} failed: {type(e).__name__}")
                     result = {"ok": False, "status": "unavailable", "message": "Couldn't reach the office. Don't guess: the owner will call them back."}
+                if spec.name == "book_slot" and result.get("status") == "confirmed":
+                    self.booking_confirmed = True
                 if spec.name == "check_service_area" and args.get("address") and result.get("status") in ("covered", "outside", "unconfigured"):
                     self.checked_addresses.append(str(args["address"]))
             if self.callback_said:
@@ -1073,7 +1195,7 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
     context = LLMContext(tools=schema_for(tools))
     user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=user_params(settings))
     logger.info(f"backchannel gate {'on' if backchannel_gate_on() else 'off'}")
-    pipeline = Pipeline([transport.input(), InTap(call.flux_events), stt, user_agg, llm, LlmTap(call), tts, transport.output(), OutTap(call), assistant_agg])
+    pipeline = Pipeline([transport.input(), InTap(call.flux_events), stt, user_agg, llm, LlmTap(call), GuardTap(call), tts, transport.output(), OutTap(call), assistant_agg])
     worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, enable_metrics=True, enable_usage_metrics=True))
     call.worker = worker
     call.context = context

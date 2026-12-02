@@ -284,3 +284,45 @@ def test_listed_towns_need_no_lookup_and_book_slot_guards_the_area():
     out = call_with("outside")
     refused = asyncio.run(out.area_guard({"address": "9 Elm St, Far Town"}))
     assert refused["ok"] is False and refused["status"] == "area_outside"
+
+
+def _stream_guard(text, call, seed):
+    import random
+
+    from bot.baseline import ReplyGuard
+
+    rnd, g, out, i = random.Random(seed), ReplyGuard(call), "", 0
+    while i < len(text):
+        n = rnd.randint(1, 6)
+        out += g.feed(text[i : i + n])
+        i += n
+    return out + g.flush()
+
+
+class _GuardCall:
+    class start:
+        owner_name = "Dale"
+
+    def __init__(self, callback_said=False, booking_confirmed=False):
+        self.callback_said, self.booking_confirmed = callback_said, booking_confirmed
+
+
+def test_no_all_set_or_booked_until_book_slot_confirmed():
+    cases = {
+        "Alright, you're all set for today at 2:36, thanks for calling, bye now.": "Alright, the request is in for today at 2:36, thanks for calling, bye now.",
+        "Noted. You're set for today at 2:45 PM.": "Noted. The request is in for today at 2:45 PM.",
+        "Booked for today at 2:24 PM. Do you have any pets?": "Requested for today at 2:24 PM. Do you have any pets?",
+        "It's not booked yet, the owner will call to confirm.": "It's not booked yet, the owner will call to confirm.",
+    }
+    for text, want in cases.items():
+        assert {_stream_guard(text, _GuardCall(), s) for s in range(25)} == {want}
+    assert _stream_guard("You're all set for Thursday at 9.", _GuardCall(booking_confirmed=True), 1) == "You're all set for Thursday at 9."
+
+
+def test_the_callback_is_not_promised_twice():
+    said = _GuardCall(callback_said=True)
+    assert {_stream_guard("Thanks, Sam, and Dale will give you a quick call to lock it in, bye now.", said, s) for s in range(25)} == {"Thanks, Sam, bye now."}
+    assert {_stream_guard("Alright, the owner will call tomorrow morning to confirm. Take care!", said, s) for s in range(25)} == {"Alright, Take care!"}
+    first = "Alright, Sam, the owner will call tomorrow morning to confirm. Take care!"
+    assert _stream_guard(first, _GuardCall(), 3) == first
+    assert _stream_guard("Got it, and what's the address there?", said, 2) == "Got it, and what's the address there?"
