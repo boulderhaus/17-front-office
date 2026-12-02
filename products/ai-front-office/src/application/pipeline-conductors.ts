@@ -68,11 +68,14 @@ interface Entry {
   queue: Promise<unknown>;
   usedAt: number;
   announced: keyof typeof EMERGENCY_RANK;
-  /** Area checks the conductor ran on this line (its address capture), for the answer's lookups. */
-  lookups: PipelineLookup[];
-  /** The server looked up open times for this call itself (once a call). */
-  timesLooked: boolean;
+  /** Finished lookups not yet given to the voice (raw results: worded when delivered). Nothing found is dropped. */
+  ready: PipelineLookup[];
+  /** The server's own open-times lookup: once a call; a lookup that threw may be tried once more. */
+  times: { state: "idle" | "running" | "done" | "gave_up"; failures: number; promise: Promise<void> | null };
 }
+
+/** How long from a line's arrival its answer may wait for the server's own lookups (the voice gives up at 4 s). */
+export const PIPELINE_LOOKUP_BUDGET_MS = 1_500;
 
 /**
  * The speech-to-speech conductor (application/call-conductor.ts), driven by the custom voice pipeline instead of
@@ -89,7 +92,8 @@ export class PipelineConductors {
 
   async utterance(input: { call: CallRecord; config: BusinessConfig; role: "user" | "assistant"; text: string }): Promise<PipelineUtteranceAnswer> {
     const entry = this.#entry(input.call, input.config);
-    const run = entry.queue.then(() => this.#feed(entry, input));
+    const arrived = this.#now();
+    const run = entry.queue.then(() => this.#feed(entry, input, arrived));
     entry.queue = run.catch(() => undefined);
     return run;
   }
@@ -104,7 +108,21 @@ export class PipelineConductors {
     return this.#calls.size;
   }
 
-  async #feed(entry: Entry, input: { call: CallRecord; role: "user" | "assistant"; text: string }): Promise<PipelineUtteranceAnswer> {
+  /**
+   * The model asked for a lookup the server already ran or is running (voice v6): its result, once, instead of a second
+   * lookup. Null when there is none (the tool runs as usual).
+   */
+  async takeLookup(providerCallId: string, tool: PipelineLookup["tool"]): Promise<Record<string, unknown> | null> {
+    const entry = this.#calls.get(providerCallId);
+    if (!entry) return null;
+    if (tool === "check_availability" && entry.times.state === "running" && entry.times.promise) await entry.times.promise;
+    const at = entry.ready.findIndex((lookup) => lookup.tool === tool);
+    if (at < 0) return null;
+    const [lookup] = entry.ready.splice(at, 1);
+    return lookup!.result as Record<string, unknown>;
+  }
+
+  async #feed(entry: Entry, input: { call: CallRecord; role: "user" | "assistant"; text: string }, arrived: number = this.#now()): Promise<PipelineUtteranceAnswer> {
     entry.notes = [];
     entry.hangUp = false;
     entry.usedAt = this.#now();
@@ -134,10 +152,7 @@ export class PipelineConductors {
     }
     if (closing) answer.hang_up = true;
     else if (!answer.emergency) {
-      const lookups = await this.#lookups(entry, call).catch((error: unknown) => {
-        this.deps.log?.({ level: "warn", event: "pipeline_lookup_failed", error: error instanceof Error ? error.name : "unknown" });
-        return [];
-      });
+      const lookups = await this.#lookups(entry, call, arrived);
       if (lookups.length) answer.lookups = lookups;
     }
     if (!closing) {
@@ -150,27 +165,66 @@ export class PipelineConductors {
   }
 
   /**
-   * Voice v6: the lookups this line set off (the conductor's area check on the heard address), then open times once the
-   * area is covered and the shop offers times, once a call, never in an emergency and never after the voice's own look.
+   * Voice v6: the lookups ready for the voice. The conductor's area check on the heard address is one; open times start
+   * once that shop's steps allow (covered when it checks its area, else the address when it asks one, else the problem),
+   * once a call, never in an emergency and never after a look already on record. The answer waits for them only until
+   * PIPELINE_LOOKUP_BUDGET_MS after the line arrived; a slower one finishes in the background and goes with the next
+   * answer, or to the model's own call for it (takeLookup). A decoration that fails gives the plain result.
    */
-  async #lookups(entry: Entry, call: CallRecord | null): Promise<PipelineLookup[]> {
+  async #lookups(entry: Entry, call: CallRecord | null, arrived: number): Promise<PipelineLookup[]> {
     const deps = this.deps.lookups;
-    const ran = entry.lookups.splice(0);
     if (!deps || !call || call.emergency?.emergency) return [];
+    await this.#startTimes(entry, call).catch(() => undefined);
+    const left = arrived + PIPELINE_LOOKUP_BUDGET_MS - this.#now();
+    if (entry.times.state === "running" && entry.times.promise && left > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([entry.times.promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, left); })]);
+      clearTimeout(timer);
+    }
     const out: PipelineLookup[] = [];
-    for (const lookup of ran) out.push({ ...lookup, result: await deps.answer(lookup.tool, call.providerCallId, lookup.result as Record<string, unknown>) });
-    const config = await this.deps.store.getConfig(call.tenantId);
-    if (entry.timesLooked || !callSteps(config).offerTimes) return out;
-    const events = await this.deps.store.listToolEvents(call.id).catch(() => []);
-    const coverage = [...events].reverse().find((event) => event.tool === "coverage.check" && event.result === "success");
-    const covered = coverage?.metadata?.status === "covered";
-    const looked = events.some((event) => event.tool === "calendar.availability");
-    if (!covered || looked) return out;
-    entry.timesLooked = true;
-    const result = await deps.availability(call.tenantId, call.providerCallId);
-    entry.conductor.tracker.onToolResult("check_availability", result);
-    out.push({ tool: "check_availability", arguments: {}, result: await deps.answer("check_availability", call.providerCallId, result) });
+    for (const lookup of entry.ready.splice(0)) {
+      const raw = lookup.result as Record<string, unknown>;
+      const result = await deps.answer(lookup.tool, call.providerCallId, raw).catch((error: unknown) => {
+        this.deps.log?.({ level: "warn", event: "pipeline_lookup_wording_failed", tool: lookup.tool, error: error instanceof Error ? error.name : "unknown" });
+        return raw;
+      });
+      out.push({ ...lookup, result });
+    }
     return out;
+  }
+
+  async #startTimes(entry: Entry, call: CallRecord): Promise<void> {
+    const deps = this.deps.lookups;
+    if (!deps || entry.times.state !== "idle") return;
+    const steps = callSteps(await this.deps.store.getConfig(call.tenantId));
+    if (!steps.offerTimes) return;
+    const events = await this.deps.store.listToolEvents(call.id);
+    // A look already on record (the model's own, or this server's before a restart): never another.
+    if (events.some((event) => event.tool === "calendar.availability")) {
+      entry.times.state = "done";
+      return;
+    }
+    let ready: boolean;
+    if (steps.askAddress && steps.checkServiceArea) {
+      const coverage = [...events].reverse().find((event) => event.tool === "coverage.check" && event.result === "success");
+      ready = coverage?.metadata?.status === "covered";
+    } else if (steps.askAddress) {
+      ready = Boolean(call.fields.address?.trim());
+    } else {
+      ready = Boolean(call.fields.problemDescription?.trim());
+    }
+    if (!ready) return;
+    entry.times.state = "running";
+    entry.times.promise = deps.availability(call.tenantId, call.providerCallId).then((result) => {
+      entry.times.state = "done";
+      entry.conductor.tracker.onToolResult("check_availability", result);
+      entry.ready.push({ tool: "check_availability", arguments: {}, result });
+    }, (error: unknown) => {
+      // Nothing in hand: tried once more on a later line, then left to the model.
+      entry.times.failures += 1;
+      entry.times.state = entry.times.failures >= 2 ? "gave_up" : "idle";
+      this.deps.log?.({ level: "warn", event: "pipeline_times_lookup_failed", failures: entry.times.failures, error: error instanceof Error ? error.name : "unknown" });
+    }).finally(() => { entry.times.promise = null; });
   }
 
   /** Waits for the saves and lookups this line set off, and the ones they set off in turn, within the budget. */
@@ -207,12 +261,14 @@ export class PipelineConductors {
       return promise;
     };
     let entry: Entry;
+    // Made before the recorder that fills it: no window where an area result has nowhere to go.
+    const ready: PipelineLookup[] = [];
     const inner = serviceRecorder(this.deps.store, this.deps.service, { tenantId: call.tenantId, callControlId: call.providerCallId });
     const recorder: ConductorRecorder = {
       saveIntake: (value) => track(inner.saveIntake(value)),
       triage: (words) => track(inner.triage(words)),
       checkServiceArea: (address) => track(inner.checkServiceArea(address).then((result) => {
-        if (result) entry.lookups.push({ tool: "check_service_area", arguments: { address }, result });
+        if (result) ready.push({ tool: "check_service_area", arguments: { address }, result });
         return result;
       })),
       callerId: () => track(inner.callerId()),
@@ -241,7 +297,7 @@ export class PipelineConductors {
       ...(this.deps.log ? { log: this.deps.log } : {}),
     });
     const announced = call.emergency?.emergency ? call.emergency.severity : "routine";
-    entry = { conductor, notes: [], hangUp: false, pending, queue: Promise.resolve(), usedAt: this.#now(), announced, lookups: [], timesLooked: false };
+    entry = { conductor, notes: [], hangUp: false, pending, queue: Promise.resolve(), usedAt: this.#now(), announced, ready, times: { state: "idle", failures: 0, promise: null } };
     this.#calls.set(call.providerCallId, entry);
     return entry;
   }

@@ -28,7 +28,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string; testCallers?: string } = {}) {
+async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string; testCallers?: string; calendar?: InMemoryCalendar; store?: InMemoryStore } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -40,11 +40,11 @@ async function start(options: { token?: string | null; config?: Partial<Business
     PIPELINE_TENANT_IDS: options.tenants ?? "other-shop, shop",
     ...(options.testCallers === undefined ? {} : { PIPELINE_TEST_CALLERS: options.testCallers }),
   });
-  const store = new InMemoryStore();
+  const store = options.store ?? new InMemoryStore();
   await store.saveConfig({ ...createDemoConfig("shop"), paused: false, ...options.config });
   await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", SHOP_NUMBER);
   await store.saveProviderRoute({ provider: "telnyx", externalId: "shop-assistant", tenantId: "shop", createdAt: now.toISOString(), updatedAt: now.toISOString() });
-  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
+  server = createServer(createRequestHandler({ env, store, calendar: options.calendar ?? new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no address");
@@ -434,6 +434,103 @@ describe("POST /pipeline/calls/utterance", () => {
     const next = await say(post, callId, "user", "Okay.");
     expect(next.json.lookups).toBeUndefined();
     expect((await store.listToolEvents(call.id)).filter((event) => event.tool === "coverage.check" || event.tool === "calendar.availability").length).toBe(events.filter((event) => event.tool === "coverage.check" || event.tool === "calendar.availability").length);
+  });
+
+  const heardAddress = async (post: Awaited<ReturnType<typeof start>>["post"], callId: string) => {
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await say(post, callId, "user", "My kitchen faucet keeps dripping.");
+    await say(post, callId, "assistant", "Oh no. What's the address there?");
+    return say(post, callId, "user", "100 Main Street, Springfield IL 62701.");
+  };
+  const toolsOf = (answer: { json: Record<string, unknown> }) => ((answer.json.lookups ?? []) as Array<{ tool: string; result: Record<string, unknown> }>);
+  const looks = async (store: InMemoryStore, callId: string) => (await store.listToolEvents((await store.getCallByProviderId(callId))!.id)).filter((event) => event.tool === "calendar.availability").length;
+
+  it("review 1: a slow calendar never holds the answer past its budget; its result goes with the next answer, once", async () => {
+    class SlowCalendar extends InMemoryCalendar {
+      override async listAvailableSlots(...args: Parameters<InMemoryCalendar["listAvailableSlots"]>) {
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        return super.listAvailableSlots(...args);
+      }
+    }
+    const { post, store } = await start({ config: { customQuestions: [] }, calendar: new SlowCalendar() });
+    const { callId } = await startCall(post);
+    const began = Date.now();
+    const heard = await heardAddress(post, callId);
+    expect(Date.now() - began).toBeLessThan(3_000);
+    expect(toolsOf(heard).map((lookup) => lookup.tool)).toEqual(["check_service_area"]);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const next = await say(post, callId, "user", "Okay.");
+    expect(toolsOf(next).map((lookup) => lookup.tool)).toEqual(["check_availability"]);
+    expect(typeof toolsOf(next)[0]!.result.say).toBe("string");
+    expect(toolsOf(await say(post, callId, "user", "Sure.")).length).toBe(0);
+    expect(await looks(store, callId)).toBe(1);
+  }, 15_000);
+
+  it("review 1: the model's own call for a lookup still running gets that result, not a second lookup", async () => {
+    class SlowCalendar extends InMemoryCalendar {
+      override async listAvailableSlots(...args: Parameters<InMemoryCalendar["listAvailableSlots"]>) {
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        return super.listAvailableSlots(...args);
+      }
+    }
+    const { post, store } = await start({ config: { customQuestions: [] }, calendar: new SlowCalendar() });
+    const { callId } = await startCall(post);
+    await heardAddress(post, callId);
+    const tool = await post("/tools/check-availability", { provider_call_id: callId, window_start: now.toISOString(), window_end: new Date(now.getTime() + 86_400_000).toISOString() }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId });
+    expect(tool.status).toBe(200);
+    expect(await looks(store, callId)).toBe(1);
+    expect(toolsOf(await say(post, callId, "user", "Okay.")).length).toBe(0);  // delivered once, to the model
+  }, 15_000);
+
+  it("review 2: a real calendar failure is said once; a lookup that throws keeps the area result and is tried once more", async () => {
+    const calendar = new InMemoryCalendar();
+    calendar.failAvailability = true;
+    const down = await start({ config: { customQuestions: [] }, calendar });
+    const one = await startCall(down.post);
+    const failed = toolsOf(await heardAddress(down.post, one.callId));
+    expect(failed.map((lookup) => lookup.tool)).toEqual(["check_service_area", "check_availability"]);
+    expect(String(failed[1]!.result.say)).toBeTruthy();
+    expect(toolsOf(await say(down.post, one.callId, "user", "Okay.")).length).toBe(0);
+
+    const flaky = await start({ config: { customQuestions: [] } });
+    const write = flaky.store.addToolEvent.bind(flaky.store);
+    let rejected = 0;
+    vi.spyOn(flaky.store, "addToolEvent").mockImplementation(async (event) => {
+      if (event.tool === "calendar.availability" && rejected < 2) { rejected += 1; throw new Error("write rejected"); }
+      return write(event);
+    });
+    const two = await startCall(flaky.post);
+    expect(toolsOf(await heardAddress(flaky.post, two.callId)).map((lookup) => lookup.tool)).toEqual(["check_service_area"]);
+    expect(toolsOf(await say(flaky.post, two.callId, "user", "Okay.")).map((lookup) => lookup.tool)).toEqual(["check_availability"]);
+    expect(toolsOf(await say(flaky.post, two.callId, "user", "Sure.")).length).toBe(0);
+  });
+
+  it("review 3: a shop that offers times but doesn't check its area gets open times on its own, and the prompt says so", async () => {
+    const config = { customQuestions: [], callSteps: { ...createDemoConfig("shop").callSteps, checkServiceArea: false } };
+    const { post, store } = await start({ config });
+    const { callId, response } = await startCall(post);
+    expect(String(((await response.json()) as { prompt: string }).prompt)).toMatch(/The office checks the calendar itself/);
+    expect(toolsOf(await heardAddress(post, callId)).map((lookup) => lookup.tool)).toEqual(["check_availability"]);
+    expect(await looks(store, callId)).toBe(1);
+  });
+
+  it("review 4: after the automatic open-times lookup the times goal stays open until a time is chosen", async () => {
+    const { post, callId } = await (async () => { const started = await start({ config: { customQuestions: [] } }); const { callId } = await startCall(started.post); return { post: started.post, callId }; })();
+    const heard = await heardAddress(post, callId);
+    expect(toolsOf(heard).map((lookup) => lookup.tool)).toContain("check_availability");
+    expect(heard.json.open_goals).toContain("times");
+    expect(toolsOf(heard).find((lookup) => lookup.tool === "check_availability")!.result.open_goals).toContain("times");
+  });
+
+  it("review 5a: the lookup is on record, so a restarted server never runs it again", async () => {
+    const first = await start({ config: { customQuestions: [] } });
+    const { callId } = await startCall(first.post);
+    expect(toolsOf(await heardAddress(first.post, callId)).map((lookup) => lookup.tool)).toContain("check_availability");
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = null;
+    const again = await start({ config: { customQuestions: [] }, store: first.store });
+    expect(toolsOf(await say(again.post, callId, "user", "Okay.")).length).toBe(0);
+    expect(await looks(first.store, callId)).toBe(1);
   });
 
   it("voice v6: the allow-listed shops' greetings, by the number callers dial", async () => {

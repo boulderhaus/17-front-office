@@ -1535,7 +1535,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // a tool on an unrecorded call is refused).
     const asciiRead = speaksAscii(callId).catch(() => false);
     const context: ToolRequest = { name: tool, rawBody, callId, signal };
-    const answered = await toolResult(url.pathname, context);
+    // Voice v6: a lookup the server already ran (or is running) for this pipeline call answers the model's call for it.
+    const held = pipeline && (tool === "check_service_area" || tool === "check_availability") ? await pipelineConductors.takeLookup(callId, tool).catch(() => null) : null;
+    const answered = held ? { ...held, wrap_up: await service.wrapUp(callId) } : await toolResult(url.pathname, context);
     signal.throwIfAborted();
     const result = pipeline ? await withGoals(callId, await withExpects(callId, await withPipelineSay(tool, callId, answered))) : answered;
     signal.throwIfAborted();
