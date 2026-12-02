@@ -48,3 +48,19 @@ def test_loudness_matched():
     loud_ref = rms(tone(200, amp=6000))
     out = match_loudness(quiet, loud_ref)
     assert abs(rms(out) - loud_ref) / loud_ref < 0.05
+
+
+async def test_tools_only_renders_hold_lines_only(tmp_path):
+    from bot.acks import REFERENCE_LINE, clip_kinds
+
+    rendered = []
+
+    async def renderer(text):
+        rendered.append(text)
+        return tone(200)
+
+    lib = AckLibrary(voice_key="t2", renderer=renderer, cache_dir=tmp_path)
+    await lib.ensure(clip_kinds("tools_only"))
+    assert set(rendered) == set(HOLD_LINES) | {REFERENCE_LINE}
+    await lib.ensure(clip_kinds("on"))
+    assert set(ACK_LINES) <= set(lib.clips)

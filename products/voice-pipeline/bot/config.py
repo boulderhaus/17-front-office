@@ -39,6 +39,7 @@ class Settings:
     voice_public_host: str = ""
     tts_provider: str = "telnyx"
     tts_voice: str = ""
+    tts_model: str = ""
     llm_provider: str = "telnyx"
     llm_model: str = ""
     elevenlabs_api_key: str = ""
@@ -85,6 +86,7 @@ class Settings:
             voice_public_host=_env("VOICE_PUBLIC_HOST"),
             tts_provider=_env("TTS_PROVIDER", "telnyx").lower(),
             tts_voice=_env("TTS_VOICE"),
+            tts_model=_env("TTS_MODEL"),
             llm_provider=_env("LLM_PROVIDER", "telnyx").lower(),
             llm_model=_env("LLM_MODEL"),
             elevenlabs_api_key=_env("ELEVENLABS_API_KEY"),

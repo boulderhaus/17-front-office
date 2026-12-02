@@ -84,20 +84,25 @@ class AckLibrary:
     _last: dict[str, str] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _ready: bool = False
+    _reference: bytes | None = None
+    _render_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(3))
 
     def _path(self, text: str) -> Path:
         digest = hashlib.sha1(f"{self.voice_key}|{SAMPLE_RATE}|{text}".encode()).hexdigest()[:16]
         return self.cache_dir / f"{digest}.pcm"
 
-    async def ensure(self) -> None:
-        if self._ready:
+    async def ensure(self, kinds: tuple[str, ...] = ("ack", "hold")) -> None:
+        """Render (or load) the clips of `kinds`: 'hold' alone for ACK_MODE=tools_only,
+        so a paid voice isn't spent on acknowledgements that will never play."""
+        wanted = [REFERENCE_LINE] + (ACK_LINES if "ack" in kinds else []) + (HOLD_LINES if "hold" in kinds else [])
+        if self._ready and all(t in self.clips for t in wanted if t != REFERENCE_LINE):
             return
         async with self._lock:
-            if self._ready:
-                return
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             missing = []
-            for text in [REFERENCE_LINE] + ACK_LINES + HOLD_LINES:
+            for text in wanted:
+                if text in self.clips:
+                    continue
                 path = self._path(text)
                 if path.exists() and path.stat().st_size > 0:
                     self.clips[text] = path.read_bytes()
@@ -115,12 +120,14 @@ class AckLibrary:
             if ref:
                 target = rms(ref)
                 self.clips = {t: match_loudness(p, target) for t, p in self.clips.items()}
+                self._reference = ref
             logger.info(f"ack clips ready: {len(self.clips)} of {len(ACK_LINES) + len(HOLD_LINES)}")
             self._ready = True
 
     async def _render(self, text: str) -> bytes:
         assert self.renderer is not None
-        return trim_silence(await self.renderer(text))
+        async with self._render_slots:  # paid voices cap concurrent requests
+            return trim_silence(await self.renderer(text))
 
     def pick(self, kind: str, used: set[str] | None = None) -> tuple[str, bytes] | None:
         """A clip of `kind` ('ack' or 'hold'): none from `used` (this call's), never
@@ -141,6 +148,10 @@ class AckLibrary:
         if used is not None:
             used.add(text)
         return text, self.clips[text]
+
+
+def clip_kinds(ack_mode: str) -> tuple[str, ...]:
+    return ("ack", "hold") if ack_mode == "on" else ("hold",)
 
 
 _LIBRARIES: dict[str, AckLibrary] = {}

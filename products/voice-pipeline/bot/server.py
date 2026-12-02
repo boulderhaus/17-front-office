@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request, Response, WebSocket
 from loguru import logger
 
 from . import providers
-from .acks import library_for
+from .acks import clip_kinds, library_for
 from .config import Settings
 from .pipeline import ACTIVE_CALLS, run_call
 
@@ -31,12 +31,13 @@ async def lifespan(_app: FastAPI):
     # Render the acknowledgement clips once, before the first call needs them.
     tts = providers.pick_tts(settings)
     lib = library_for(tts.key, providers.ack_renderer(settings, tts), settings.ack_cache_dir)
-    task = asyncio.create_task(lib.ensure())
+    task = asyncio.create_task(lib.ensure(clip_kinds(settings.ack_mode))) if settings.ack_mode != "off" else None
     yield
     # SIGTERM: uvicorn stops accepting new connections and waits for open calls
     # (--timeout-graceful-shutdown, set to the longest call in the Dockerfile).
     logger.info(f"shutting down: {len(ACTIVE_CALLS)} active calls drained")
-    task.cancel()
+    if task:
+        task.cancel()
 
 
 app = FastAPI(lifespan=lifespan)

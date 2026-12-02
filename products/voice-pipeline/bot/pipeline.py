@@ -39,7 +39,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from . import providers
-from .acks import library_for
+from .acks import clip_kinds, library_for
 from .config import Settings
 from .endpointing import endpointing_for
 from .metrics import CallMetrics
@@ -414,7 +414,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     if settings.ack_mode != "off":
         acks = library_for(tts_choice.key, providers.ack_renderer(settings, tts_choice), settings.ack_cache_dir)
         try:
-            await asyncio.wait_for(asyncio.shield(acks.ensure()), timeout=1.5)
+            await asyncio.wait_for(asyncio.shield(acks.ensure(clip_kinds(settings.ack_mode))), timeout=1.5)
         except TimeoutError:
             logger.warning("clips not ready in time; call continues without them")
 

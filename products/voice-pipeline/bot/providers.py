@@ -20,6 +20,12 @@ from .acks import Renderer
 from .config import DEFAULT_LLM_MODEL, DEFAULT_TELNYX_VOICE, TELNYX_AI_BASE, Settings
 
 TTS_SAMPLE_RATE = 16000
+ELEVENLABS_DEFAULT_MODEL = "eleven_v4_turbo"
+
+
+def is_dialogue_model(model: str) -> bool:
+    """Eleven v3/v4 (and the default, eleven_v4_turbo) need the Text-to-Dialogue endpoint."""
+    return not model or model.startswith(("eleven_v3", "eleven_v4"))
 
 
 @dataclass(frozen=True)
@@ -28,9 +34,11 @@ class TTSChoice:
     voice: str
     fallback_reason: str | None = None
 
+    model: str = ""
+
     @property
     def key(self) -> str:
-        return f"{self.provider}:{self.voice}"
+        return f"{self.provider}:{self.voice}" + (f":{self.model}" if self.model else "")
 
 
 @dataclass(frozen=True)
@@ -44,12 +52,12 @@ def pick_tts(s: Settings) -> TTSChoice:
     want = s.tts_provider or "telnyx"
     if want == "elevenlabs":
         if s.elevenlabs_api_key and s.tts_voice:
-            return TTSChoice("elevenlabs", s.tts_voice)
+            return TTSChoice("elevenlabs", s.tts_voice, model=s.tts_model)
         reason = "ELEVENLABS_API_KEY missing" if not s.elevenlabs_api_key else "TTS_VOICE missing"
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"elevenlabs requested but {reason}")
     if want == "cartesia":
         if s.cartesia_api_key and s.tts_voice:
-            return TTSChoice("cartesia", s.tts_voice)
+            return TTSChoice("cartesia", s.tts_voice, model=s.tts_model)
         reason = "CARTESIA_API_KEY missing" if not s.cartesia_api_key else "TTS_VOICE missing"
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"cartesia requested but {reason}")
     if want != "telnyx":
@@ -130,13 +138,30 @@ def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
 
 
 def build_tts(s: Settings, choice: TTSChoice):
+    if choice.provider == "elevenlabs" and is_dialogue_model(s.tts_model):
+        # Eleven v3/v4 are served only by the Text-to-Dialogue endpoint.
+        from pipecat.services.elevenlabs.dialogue.tts import ElevenLabsDialogueTTSService
+
+        return ElevenLabsDialogueTTSService(
+            api_key=s.elevenlabs_api_key,
+            sample_rate=TTS_SAMPLE_RATE,
+            settings=ElevenLabsDialogueTTSService.Settings(
+                voice=choice.voice,
+                model=s.tts_model or ELEVENLABS_DEFAULT_MODEL,
+                **({"stability": s.tts_stability} if s.tts_stability is not None else {}),
+            ),
+        )
     if choice.provider == "elevenlabs":
         from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 
         return ElevenLabsTTSService(
             api_key=s.elevenlabs_api_key,
             sample_rate=TTS_SAMPLE_RATE,
-            settings=ElevenLabsTTSService.Settings(voice=choice.voice, **({"stability": s.tts_stability} if s.tts_stability is not None else {})),
+            settings=ElevenLabsTTSService.Settings(
+                voice=choice.voice,
+                **({"model": s.tts_model} if s.tts_model else {}),
+                **({"stability": s.tts_stability} if s.tts_stability is not None else {}),
+            ),
         )
     if choice.provider == "cartesia":
         from pipecat.services.cartesia.tts import CartesiaTTSService
@@ -144,7 +169,7 @@ def build_tts(s: Settings, choice: TTSChoice):
         return CartesiaTTSService(
             api_key=s.cartesia_api_key,
             sample_rate=TTS_SAMPLE_RATE,
-            settings=CartesiaTTSService.Settings(voice=choice.voice),
+            settings=CartesiaTTSService.Settings(voice=choice.voice, **({"model": s.tts_model} if s.tts_model else {})),
         )
     from .telnyx_tts import TelnyxTTSService
 
@@ -163,13 +188,21 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
     if choice.provider == "elevenlabs":
 
         async def render(text: str) -> bytes:
-            async with httpx.AsyncClient(timeout=10) as client:
-                res = await client.post(
-                    f"https://api.elevenlabs.io/v1/text-to-speech/{choice.voice}",
-                    params={"output_format": f"pcm_{TTS_SAMPLE_RATE}"},
-                    headers={"xi-api-key": s.elevenlabs_api_key},
-                    json={"text": text},
-                )
+            async with httpx.AsyncClient(timeout=15) as client:
+                if is_dialogue_model(s.tts_model):
+                    res = await client.post(
+                        "https://api.elevenlabs.io/v1/text-to-dialogue",
+                        params={"output_format": f"pcm_{TTS_SAMPLE_RATE}"},
+                        headers={"xi-api-key": s.elevenlabs_api_key},
+                        json={"inputs": [{"text": text, "voice_id": choice.voice}], "model_id": s.tts_model or ELEVENLABS_DEFAULT_MODEL},
+                    )
+                else:
+                    res = await client.post(
+                        f"https://api.elevenlabs.io/v1/text-to-speech/{choice.voice}",
+                        params={"output_format": f"pcm_{TTS_SAMPLE_RATE}"},
+                        headers={"xi-api-key": s.elevenlabs_api_key},
+                        json={"text": text, **({"model_id": s.tts_model} if s.tts_model else {})},
+                    )
                 res.raise_for_status()
                 return await to_8k(res.content)
 
@@ -182,7 +215,7 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
                     "https://api.cartesia.ai/tts/bytes",
                     headers={"X-API-Key": s.cartesia_api_key, "Cartesia-Version": "2025-04-16"},
                     json={
-                        "model_id": "sonic-3.6",
+                        "model_id": s.tts_model or "sonic-3.6",
                         "transcript": text,
                         "voice": {"mode": "id", "id": choice.voice},
                         "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": TTS_SAMPLE_RATE},

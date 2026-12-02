@@ -31,3 +31,8 @@ def test_services_construct_for_each_provider():
         assert build_tts(s, pick_tts(Settings(tts_provider=p, tts_voice=v, elevenlabs_api_key="k", cartesia_api_key="k"))) is not None
     assert build_llm(s, pick_llm(s), "prompt") is not None
     assert build_llm(s, pick_llm(Settings(llm_provider="gemini", gemini_api_key="k")), "prompt") is not None
+
+
+def test_tts_model_selected():
+    choice = pick_tts(Settings(tts_provider="elevenlabs", tts_voice="v1", tts_model="eleven_v4_turbo", elevenlabs_api_key="k"))
+    assert choice.key == "elevenlabs:v1:eleven_v4_turbo"
