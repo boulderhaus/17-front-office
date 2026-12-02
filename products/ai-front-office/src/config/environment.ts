@@ -50,6 +50,11 @@ const schema = z.object({
   PIPELINE_TEST_CALLERS: z.preprocess((value) => value === undefined ? "" : value, z.string().max(400)
     .transform((value) => [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))])
     .pipe(z.array(z.string().regex(/^\+[1-9]\d{7,14}$/, "PIPELINE_TEST_CALLERS must be E.164 numbers")).max(10, "PIPELINE_TEST_CALLERS takes at most 10 numbers"))),
+  /**
+   * LAB ONLY (voice/lab-s2s.ts): the separate speech-to-speech lab assistant's id. It serves only the recorded voice lab
+   * shop (application/voice-lab.ts). Unset: no effect anywhere.
+   */
+  LAB_S2S_ASSISTANT: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^assistant-[\w-]+$/, "LAB_S2S_ASSISTANT is a Telnyx assistant id").optional()),
   TELNYX_API_KEY: z.string().optional(),
   TELNYX_PUBLIC_KEY: z.preprocess(
     (value) => value === "" ? undefined : value,
