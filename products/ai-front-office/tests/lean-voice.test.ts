@@ -6,7 +6,7 @@ import { planAssistantPushes, describePush } from "../scripts/configure-telnyx.j
 import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { buildLabS2sPrompt } from "../src/voice/lab-s2s.js";
-import { buildLeanAssistantPayload, isLeanVoiceTenant, leanToolNames, leanVoiceSettings, LEAN_VOICE_DEFAULT_MODEL } from "../src/voice/lean-voice.js";
+import { leanTools as leanToolsRaw, buildLeanAssistantPayload, isLeanVoiceTenant, leanToolNames, leanVoiceSettings, LEAN_VOICE_DEFAULT_MODEL } from "../src/voice/lean-voice.js";
 import { buildTelnyxAssistantUpdate } from "../src/voice/system-prompt.js";
 import { DEFAULT_OTTO_VOICE, telnyxVoiceFor } from "../src/voice/otto-voices.js";
 
@@ -16,6 +16,8 @@ const TESSA = telnyxVoiceFor(DEFAULT_OTTO_VOICE);
 const stamp = "2026-12-02T00:00:00.000Z";
 const names = (tools: unknown) => (tools as Array<Record<string, unknown>>).map((tool) => tool.type === "webhook" ? String((tool.webhook as { name: string }).name) : String(tool.type));
 const speechToSpeechAssistant = { model: "openai/gpt-live-1", delegation_settings: { enabled: true, model: "zai-org/GLM-5.3-Flash" }, websocket_settings: { enabled: true }, post_conversation_settings: { enabled: true }, voice_settings: { voice: "OpenAILive.marin" }, instructions: "x".repeat(3000), tools: [{ type: "webhook", webhook: { name: "save_intake" } }] };
+
+const leanToolsFor = (config: ReturnType<typeof createDemoConfig>) => leanToolsRaw(config, BASE);
 
 describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
   it("is off unless listed; '*' is every shop", () => {
@@ -75,14 +77,20 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain("never ask the same question twice in a row");
     expect(prompt).toContain("wait for them to finish");
     expect(prompt).toContain('They go quiet: "Are you still there?" once.');
-    expect(prompt).toContain('"Thanks for calling, bye now." and hang up in that same reply. Never ask it again. If they speak after your goodbye, say only "Bye now." and hang up.');
-    // Brock's live call (Dec 2): "Anything else?" once, urgent trouble triaged, echo of the greeting ignored, unclear town asked once.
-    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call. Whatever they answer');
-    expect(prompt).toContain('Already asked "Anything else"? Then this reply is the recap and the goodbye.');
-    expect(prompt).toContain("Urgent trouble (water rushing or flooding");
-    expect(prompt).toContain('say once: "I\'ve flagged it urgent for the owner."');
-    expect(prompt).toContain("that is your own voice echoing. Say nothing and wait");
-    expect(prompt).toContain('first ask once: "Sorry, which town was that?"');
+    expect(prompt).toContain('"Thanks for calling, bye now." and hang up in that same reply.');
+    // Live call + Codex review of #172: "Anything else?" once, handled turns after goodbye, urgent triage that stops booking,
+    // urgent only when triage confirms, echo only when that's all they said, town re-asked only when unclear.
+    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call. If their answer needs a reply');
+    expect(prompt).toContain("anything new (a safety worry, a correction, a request to mark it urgent, a question, asking for a person) you handle");
+    expect(prompt).toContain('Already asked "Anything else"? Then answer what they said, or close; never ask it again, in any words.');
+    expect(prompt).toContain('Saying "bye"? Then call hangup in this same reply.');
+    expect(prompt).toContain("Once triage says urgent or emergency, offer and book no times");
+    expect(prompt).toContain('adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once');
+    const triage = leanToolsFor(config).find((tool: any) => tool.webhook?.name === "triage_call") as any;
+    expect(triage.webhook.body_parameters.properties.urgent_requested).toMatchObject({ type: "boolean" });
+    expect(prompt).toContain("If all they say first is your own greeting back");
+    expect(prompt).toContain('Only if you didn\'t catch the town clearly, ask once: "Sorry, which town was that?"');
+    expect(prompt).toContain("if it's still not answered, leave it unknown and move on");
     expect(prompt).toContain("Ask a new question only after the last one is answered");
     expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
     expect(prompt).toContain("# Before every reply, check");
@@ -95,8 +103,9 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(one).toContain("two as a choice when there are two, the one when there's one");
     // A named owner keeps the capital mid-sentence (it once came out "and dale will call you").
     const named = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago", ownerName: "Dale" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
-    expect(named).toContain("I've put in the request and Dale will call you to confirm the time.");
+    expect(named).toContain("I've put in the request for nine tomorrow, and Dale will call you to confirm the time.");
     expect(named).not.toContain("dale will");
+    expect(named).toContain('ask "Does nine tomorrow work?" and book only on a clear yes');
     const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(noAddress).not.toMatch(/address|which town|Birch Lane|street and town/);
     expect(noAddress).toContain("never ask the same question twice in a row");

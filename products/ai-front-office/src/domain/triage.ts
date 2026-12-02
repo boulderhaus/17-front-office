@@ -89,8 +89,15 @@ function hazardSmell(text: string): { gas: boolean; smoke: boolean } | null {
   return found.gas || found.smoke ? found : null;
 }
 
+/** The one safety tip that fits active water (Dec 2 review: a tip must match the hazard). */
+export const WATER_SHUTOFF_INSTRUCTION = "If it's safe, shut off the main water valve.";
+
+const ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|bursting|split)|bust(?:ed)? pipes?|broken pipes?|active flooding|flood(?:ed|ing)|(?:water|it)(?:'s| is| was)? (?:pouring|rushing|gushing|spraying|flooding|coming in|everywhere)|(?:pouring|rushing|gushing|spraying) water|water (?:all over|everywhere|on the floor)|sewage (?:backup|back[ -]?up|is backing up|backing up|coming up)|sewer (?:backup|back[ -]?up|is backing up|backing up)|(?:toilet|drain)s? (?:is |are )?(?:overflowing|backing up))\b/i;
+/** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
+export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
+
 const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
-  { pattern: /\b(burst pipe|active flooding|water pouring|sewage backup)\b/i, evidence: "active water or sewage damage" },
+  { pattern: ACTIVE_WATER, evidence: "active water or sewage damage" },
   { pattern: /\b(no heat|heat (?:is )?out|furnace (?:is )?out)\b/i, evidence: "loss of heat" },
   { pattern: /\b(no ac|no a\/c|air conditioner (?:is )?(?:out|broken))\b/i, evidence: "loss of cooling" },
   { pattern: /\b(baby|infant|elderly|medical condition|oxygen)\b/i, evidence: "vulnerable occupant" },
@@ -101,6 +108,8 @@ export function triageEmergency(
   config: Pick<BusinessConfig, "emergencyKeywords" | "emergencyThreshold">,
   llmScore?: number,
   llmReason?: string,
+  /** The caller asked for it to be treated as urgent (triage_call's urgent_requested). */
+  options: { urgentRequested?: boolean } = {},
 ): EmergencyDecision {
   const evidence: string[] = [];
   for (const rule of LIFE_SAFETY_RULES) {
@@ -149,9 +158,12 @@ export function triageEmergency(
   const deterministicScore = urgentMatches === 0 ? 0 : Math.min(0.95, 0.55 + urgentMatches * 0.15);
   const boundedLlmScore = llmScore === undefined || !Number.isFinite(llmScore) ? 0 : Math.max(0, Math.min(1, llmScore));
   const threshold = Math.min(0.9, Math.max(0.5, config.emergencyThreshold));
+  // A caller asking for urgent is urgent (the owner decides what it really is on the callback).
+  const askedUrgent = options.urgentRequested === true || URGENT_REQUEST.test(description);
+  if (askedUrgent) evidence.push("caller asked for it to be urgent");
   // Something the owner ticked as an emergency always counts, however strict the setting: the setting only
   // tunes Otto's own judgment of everything else.
-  const score = Math.max(deterministicScore, boundedLlmScore, ownerMatches > 0 ? threshold : 0);
+  const score = Math.max(deterministicScore, boundedLlmScore, ownerMatches > 0 || askedUrgent ? threshold : 0);
   if (llmReason && boundedLlmScore >= threshold) {
     evidence.push(`model judgment: ${llmReason}`);
   }
@@ -161,7 +173,8 @@ export function triageEmergency(
     severity: score >= threshold ? "urgent" : "routine",
     score,
     evidence: [...new Set(evidence)],
-    immediateInstruction: null,
+    // Active water: the one tip that fits it. Anything else urgent: no tip.
+    immediateInstruction: score >= threshold && evidence.includes("active water or sewage damage") && ACTIVE_WATER.test(description) && !/sewage|sewer|toilet|drain/i.test(description.match(ACTIVE_WATER)?.[0] ?? "") ? WATER_SHUTOFF_INSTRUCTION : null,
   };
 }
 
