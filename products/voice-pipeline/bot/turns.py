@@ -1,15 +1,26 @@
-"""When a caller's speech should cut the bot off.
+"""When a caller's speech should cut the bot off, and when their turn is over.
 
-Flux proposes a turn start at the first sound. While the bot is quiet that opens
-the turn at once. While the bot is talking, a one- or two-word backchannel
-("mhm", "yeah okay") must not stop it, so the turn opens only once the words so
-far are real speech: two recognised words that aren't a backchannel. Real
-speech therefore interrupts on Flux's first interim words; "mhm" and noise
-that Flux can't turn into words never do.
+Start (barge-in). Flux proposes a turn start at the first sound. While the bot
+is quiet that opens the turn at once. While the bot is talking, the turn opens on
+the first of:
+- real words: two recognised words that aren't a backchannel ("mhm", "yeah okay");
+- sustained voice: the VAD hears speech for VAD_BARGE_IN_S, it is still voiced
+  BARGE_CONFIRM_S later (a cough or a clunk is over by then), and it is loud
+  enough relative to what the bot is sending that it can't be the bot's own echo.
+
+Stop. Flux decides the end of turn; Pipecat's eager strategy answers Flux's early
+prediction speculatively and keeps the answer only if the turn ends as predicted.
+On top of that, when the server says the caller is giving a name, phone number,
+address, time or a free answer, the end of turn waits a little longer, and longer
+still when the turn looks unfinished (ends on a number, a conjunction, a
+preposition; an address with no street word yet), so "The morning works. My name
+is Dana." stays one turn.
 """
 
 from __future__ import annotations
 
+import asyncio
+import re
 import time
 
 from loguru import logger
@@ -22,13 +33,18 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     UserStartedSpeakingFrame,
     VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnStartStrategy
+from pipecat.turns.user_stop import EagerUserTurnStopStrategy
 
 from .state import CallState
 from .style import is_backchannel, word_count
 
 BARGE_IN_MIN_WORDS = 2
+# The caller's input must be at most this much quieter than the bot's output to
+# count as the caller (line echo of the bot sits well below it).
+ECHO_MARGIN_DB = 12.0
 
 
 def is_real_speech(text: str) -> bool:
@@ -36,11 +52,60 @@ def is_real_speech(text: str) -> bool:
     return word_count(text) >= BARGE_IN_MIN_WORDS and not is_backchannel(text)
 
 
+def louder_than_echo(input_db: float, output_db: float, bot_audio_recent: bool, margin_db: float = ECHO_MARGIN_DB) -> bool:
+    """Whether caller-side sound can't be the bot's own audio coming back."""
+    if not bot_audio_recent:
+        return True
+    return input_db > output_db - margin_db
+
+
+_NUMBER_WORDS = set(
+    "zero oh one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand".split()
+)
+_TRAILING_OPEN = set("and or but so um uh at on in to of the a an my is it's its for from with by near".split())
+_STREET = re.compile(
+    r"\b(street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct|way|place|pl|parkway|circle|terrace|trail|highway|hwy)\b",
+    re.I,
+)
+RELAXED_EXPECTS = {"address", "phone", "time", "name", "free"}
+
+
+def looks_unfinished(text: str, expects: str | None) -> bool:
+    """A transcript that probably has more coming."""
+    words = re.findall(r"[\w']+", text.lower())
+    if not words:
+        return False
+    if expects == "phone":
+        digits = sum(len(w) if w.isdigit() else (1 if w in _NUMBER_WORDS else 0) for w in words)
+        if digits:
+            return digits < 10
+    last = words[-1]
+    if last.isdigit() or last in _NUMBER_WORDS or last in _TRAILING_OPEN:
+        return True
+    if text.rstrip().endswith((",", "-")):
+        return True
+    if expects == "address" and not _STREET.search(text):
+        return True
+    return False
+
+
+def hold_open_s(text: str, expects: str | None, base_s: float, unfinished_s: float) -> float:
+    """Extra wait before ending the caller's turn: none unless the next answer is
+    one that people say in pieces."""
+    if expects not in RELAXED_EXPECTS:
+        return 0.0
+    return unfinished_s if looks_unfinished(text, expects) else base_s
+
+
 class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
-    def __init__(self, state: CallState, **kwargs):
+    def __init__(self, state: CallState, confirm_s: float = 0.15, **kwargs):
         super().__init__(enable_interruptions=True, **kwargs)
         self._state = state
         self._pending = False
+        self._confirm_s = confirm_s
+        self._vad_voiced = False
+        self._confirm_task: asyncio.Task | None = None
 
     @property
     def resolves_proposed_turn_start_frames(self) -> bool:
@@ -49,6 +114,7 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
     async def handle_user_turn_started(self):
         self._pending = False
         self._state.user_turn_open = True
+        await self._cancel_confirm()
 
     async def handle_user_turn_stopped(self):
         self._pending = False
@@ -59,23 +125,36 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
             self._state.bot_speaking = True
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._state.bot_speaking = False
-            if self._pending and self._state.caller_speaking:
+            if self._pending and self._state.caller_speaking and not self._state.bot_playing():
                 await self._open("bot finished while caller talking")
             self._pending = self._pending and self._state.caller_speaking
         elif isinstance(frame, ProposedUserStartedSpeakingFrame):
-            if self._state.bot_speaking:
+            s = self._state
+            if s.bot_audio_recent() and not louder_than_echo(s.input_peak_db, s.output_peak_db, True):
+                # Flux heard words, but no louder than the bot's own audio coming
+                # back: treat this whole utterance as echo (CallerTap drops it).
+                s.echo_suspect = True
+                s.echo_rejections += 1
+                logger.info(f"caller sound looks like echo of the bot: ignored (in={s.input_peak_db:.0f} dB out={s.output_peak_db:.0f} dB)")
+                return
+            if self._state.bot_speaking or self._state.bot_playing():
                 self._pending = True
-                self._state.speech_onset_mono = time.monotonic()
+                if not self._state.speech_onset_mono:
+                    self._state.speech_onset_mono = time.monotonic()
                 logger.info("caller sound while bot speaking: waiting for real words")
             else:
                 await self._open("caller started")
         elif isinstance(frame, VADUserStartedSpeakingFrame):
-            # Sustained voice (the VAD's start_secs, longer than a "mhm") while the
-            # bot talks: cut it off without waiting for words (contract A3).
-            if self._state.bot_speaking and not self._state.user_turn_open:
+            self._vad_voiced = True
+            if (self._state.bot_speaking or self._state.bot_playing()) and not self._state.user_turn_open:
                 if not self._state.speech_onset_mono:
                     self._state.speech_onset_mono = time.monotonic() - (frame.start_secs or 0)
-                await self._open("sustained voice over bot")
+                await self._cancel_confirm()
+                self._confirm_task = self.create_task(self._confirm_voice())
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._vad_voiced = False
+            if not self._pending and not self._state.user_turn_open:
+                self._state.speech_onset_mono = 0.0
         elif isinstance(frame, UserStartedSpeakingFrame):
             await self.report_user_turn_started(enable_interruptions=False, enable_user_speaking_frames=False)
         elif isinstance(frame, InterimTranscriptionFrame) and self._pending:
@@ -88,7 +167,92 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
             else:
                 self._pending = False
 
+    async def _confirm_voice(self):
+        """Still voiced after confirm_s, and not the bot's echo: a real cut-in."""
+        try:
+            await asyncio.sleep(self._confirm_s)
+            s = self._state
+            # The VAD's own "voiced" state lags by its stop_secs, so ask the level
+            # meter whether the caller is still making sound right now.
+            if not (self._vad_voiced and s.caller_voiced_now() and (s.bot_speaking or s.bot_playing()) and not s.user_turn_open):
+                logger.info(f"voice over bot too short: no cut (in={s.input_db:.0f} dB floor={s.noise_floor_db:.0f} dB)")
+                return
+            if not louder_than_echo(s.input_peak_db, s.output_peak_db, s.bot_audio_recent()):
+                s.echo_rejections += 1
+                logger.info(f"voice over bot looks like echo: no cut (in={s.input_peak_db:.0f} dB out={s.output_peak_db:.0f} dB)")
+                return
+            await self._open("sustained voice over bot")
+        except asyncio.CancelledError:
+            pass
+
+    async def _cancel_confirm(self):
+        if self._confirm_task and not self._confirm_task.done():
+            self._confirm_task.cancel()
+        self._confirm_task = None
+
     async def _open(self, why: str):
         self._pending = False
         logger.info(f"turn start: {why}")
         await self.report_user_turn_started()
+
+    async def cleanup(self):
+        await self._cancel_confirm()
+        await super().cleanup()
+
+
+class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
+    """Flux's end of turn (with eager speculation), held open a little longer when
+    the caller is giving something people say in pieces."""
+
+    def __init__(self, state: CallState, base_hold_s: float = 0.35, unfinished_hold_s: float = 0.9, **kwargs):
+        super().__init__(**kwargs)
+        self._state = state
+        self._base_hold_s = base_hold_s
+        self._unfinished_hold_s = unfinished_hold_s
+        self._hold_task: asyncio.Task | None = None
+        self._turn_text = ""
+
+    async def handle_user_turn_started(self):
+        self._turn_text = ""
+        await self._cancel_hold()
+        await super().handle_user_turn_started()
+
+    async def process_frame(self, frame: Frame):
+        if isinstance(frame, TranscriptionFrame):
+            self._turn_text = f"{self._turn_text} {frame.text}".strip()
+        elif isinstance(frame, (ProposedUserStartedSpeakingFrame, VADUserStartedSpeakingFrame)) and self._hold_task:
+            # They kept going: the turn stays open and Flux's next end of turn decides.
+            if not self._hold_task.done():
+                self._state.held_turns += 1
+                logger.info("turn held open: caller continued")
+            await self._cancel_hold()
+        await super().process_frame(frame)
+
+    async def report_user_turn_stopped(self, *, enable_user_speaking_frames=None, confirms_speculation: bool = False):
+        wait = hold_open_s(self._turn_text, self._state.expects, self._base_hold_s, self._unfinished_hold_s)
+        if wait <= 0:
+            await super().report_user_turn_stopped(
+                enable_user_speaking_frames=enable_user_speaking_frames, confirms_speculation=confirms_speculation
+            )
+            return
+        await self._cancel_hold()
+        self._hold_task = self.create_task(self._hold_then_stop(wait, enable_user_speaking_frames, confirms_speculation))
+
+    async def _hold_then_stop(self, wait: float, enable_user_speaking_frames, confirms_speculation: bool):
+        try:
+            await asyncio.sleep(wait)
+            self._hold_task = None
+            await EagerUserTurnStopStrategy.report_user_turn_stopped(
+                self, enable_user_speaking_frames=enable_user_speaking_frames, confirms_speculation=confirms_speculation
+            )
+        except asyncio.CancelledError:
+            pass
+
+    async def _cancel_hold(self):
+        task, self._hold_task = self._hold_task, None
+        if task and not task.done():
+            task.cancel()
+
+    async def cleanup(self):
+        await self._cancel_hold()
+        await super().cleanup()

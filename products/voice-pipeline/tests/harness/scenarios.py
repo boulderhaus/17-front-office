@@ -19,6 +19,26 @@ SCENARIOS = {
     ],
 }
 
+SCENARIOS["noise"] = list(SCENARIOS["routine"])
+SCENARIOS["cough"] = [
+    ("cough", ("into_bot", 0.8)),
+    ("leak", "after_bot"),
+    ("cough", ("into_bot", 0.6)),
+    ("tomorrow", "after_bot"),
+]
+SCENARIOS["echo"] = list(SCENARIOS["interrupt"])
+
+# Per-scenario line conditions: steady background noise, or the bot's own audio
+# coming back down the line (delayed, attenuated) as a phone with poor echo
+# cancelling would send it.
+OPTIONS = {
+    "noise": {"noise_db": -32.0},
+    "echo": {"echo_db": -24.0, "echo_delay_ms": 80},
+}
+
+# Lines that should cut the bot off; anything else that does is a false cut.
+CUT_LINES = {"cutin"}
+
 LINES = {
     "leak": "Hi, yeah, my kitchen sink is leaking under the cabinet.",
     "tomorrow": "Can somebody come out and look at it tomorrow?",

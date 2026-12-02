@@ -103,11 +103,16 @@ def build_stt(s: Settings):
 
 def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
     if choice.provider == "gemini":
-        from pipecat.services.google.llm import GoogleLLMService
+        from pipecat.services.google.llm import GoogleLLMService, GoogleThinkingConfig
 
+        thinking = (
+            GoogleThinkingConfig(thinking_level="minimal") if choice.model.startswith("gemini-3") else GoogleThinkingConfig(thinking_budget=0)
+        )
         return GoogleLLMService(
             api_key=s.gemini_api_key,
-            settings=GoogleLLMService.Settings(model=choice.model, system_instruction=system_prompt),
+            settings=GoogleLLMService.Settings(
+                model=choice.model, system_instruction=system_prompt, temperature=0.6, max_tokens=200, thinking=thinking
+            ),
         )
     from pipecat.services.openai.llm import OpenAILLMService
 

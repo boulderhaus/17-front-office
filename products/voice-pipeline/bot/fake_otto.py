@@ -69,6 +69,9 @@ class FakeOttoServer:
     token: str = ""
     call_access: str = "allowed"
     requests: list[dict] = field(default_factory=list)
+    # Test knobs: answer the next N starts with 503, force an utterance status.
+    start_busy: int = 0
+    utterance_status: int | None = None
 
     def reset(self, call_access: str = "allowed") -> None:
         self.requests.clear()
@@ -89,11 +92,16 @@ class FakeOttoServer:
         if not expected or auth != f"Bearer {expected}":
             return httpx.Response(401, json={"error": "unauthorized"})
         if path == "/pipeline/calls/start":
+            if self.start_busy > 0:
+                self.start_busy -= 1
+                return httpx.Response(503, json={"error": "Call start is still in progress"})
             return httpx.Response(200, json=self._start(body))
         started = any(r["path"] == "/pipeline/calls/start" and r["body"].get("call_id") == body.get("call_id") for r in self.requests)
         if path == "/pipeline/calls/utterance":
             if not started:
                 return httpx.Response(409, json={"error": "not a pipeline call"})
+            if self.utterance_status:
+                return httpx.Response(self.utterance_status, json={"error": "capture stopped"})
             return httpx.Response(200, json=self._utterance(body))
         if path == "/pipeline/calls/ended":
             # 200 on every repeat (the server finalizes once).

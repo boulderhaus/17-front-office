@@ -25,3 +25,21 @@ def test_room_tone_is_faint():
     tone = room_tone(8000, -52.0, [0.0], random.Random(1))
     peak = max(abs(s) for s in tone)
     assert 0 < peak < 400
+
+
+def test_level_meter_and_floor():
+    import array
+    import time
+
+    from bot.processors import level_db, smooth_db
+
+    loud = array.array("h", [8000, -8000] * 80).tobytes()
+    quiet = array.array("h", [30, -30] * 80).tobytes()
+    assert -15 < level_db(loud) < -10
+    assert level_db(quiet) < -60
+    assert smooth_db(-60, -10) + 60 > -10 - smooth_db(-10, -60)  # rises faster than it falls
+    s = CallState()
+    s.last_loud_mono = time.monotonic()
+    assert s.caller_voiced_now()
+    s.last_loud_mono = time.monotonic() - 0.5
+    assert not s.caller_voiced_now()

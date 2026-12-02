@@ -63,3 +63,29 @@ def test_transcript_message_shape():
     assert roles == ["assistant", "assistant", "tool"]
     assert json.loads(t.messages[1]["tool_calls"][0]["function"]["arguments"]) == {"issue": "leak"}
     assert t.messages[2]["tool_call_id"] == "tc1"
+
+
+async def test_start_retries_once_on_503(monkeypatch):
+    import bot.otto_api as mod
+
+    monkeypatch.setattr(mod, "START_RETRY_S", 0.01)
+    fake = FakeOttoServer(token=TOKEN, start_busy=1)
+    api = api_with(fake)
+    start = await api.start_call("v3:c", "+15550100222", "unknown", "2026-12-01T10:00:00Z")
+    assert start.tenant_id and [r["path"] for r in fake.requests].count("/pipeline/calls/start") == 2
+    fake.start_busy = 2
+    with pytest.raises(OttoApiError):
+        await api.start_call("v3:d", "+15550100222", "unknown", "2026-12-01T10:00:00Z")
+    await api.aclose()
+
+
+async def test_utterance_statuses():
+    fake = FakeOttoServer(token=TOKEN)
+    api = api_with(fake)
+    await api.start_call("v3:e", "+15550100222", "unknown", "2026-12-01T10:00:00Z")
+    for status in (402, 503):
+        fake.utterance_status = status
+        assert (await api.utterance("v3:e", "user", "hi", "2026-12-01T10:00:01Z")).capture_stopped
+    fake.utterance_status = None
+    assert (await api.utterance("v3:not-started", "user", "hi", "2026-12-01T10:00:01Z")).not_ours
+    await api.aclose()

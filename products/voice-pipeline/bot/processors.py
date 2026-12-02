@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 
 from loguru import logger
@@ -24,6 +25,7 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     Frame,
+    InputAudioRawFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
@@ -65,17 +67,56 @@ def ack_allowed(mode: str, state: CallState, has_clips: bool) -> bool:
     return not (state.emergency_active or state.ending or is_yes_no(text) or caller_asked_question(text))
 
 
+LOUD_OVER_FLOOR_DB = 10.0
+# Peak level over about the last 400 ms of 20 ms frames: speech has pauses
+# between words, so the echo guard compares peaks, not the level of one instant.
+PEAK_FRAMES = 20
+
+
+def level_db(pcm: bytes) -> float:
+    """RMS level of 16-bit PCM in dBFS."""
+    import array
+    import math
+
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if not samples:
+        return -90.0
+    rms = math.sqrt(sum(x * x for x in samples) / len(samples))
+    return 20 * math.log10(rms / 32768) if rms > 0 else -90.0
+
+
+def smooth_db(prev: float, new: float, attack: float = 0.5, release: float = 0.15) -> float:
+    """Fast to rise, slow to fall: a level that follows speech without flicker."""
+    k = attack if new > prev else release
+    return prev + k * (new - prev)
+
+
 class CallerTap(FrameProcessor):
     def __init__(self, state: CallState, on_user_line: Callable[[str], Awaitable[None]], **kwargs):
         super().__init__(**kwargs)
         self._state = state
         self._on_user_line = on_user_line
         self._swallow_stop = False
+        self._recent_in: deque[float] = deque(maxlen=PEAK_FRAMES)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame):
+            db = level_db(frame.audio)
+            s = self._state
+            s.input_db = smooth_db(s.input_db, db)
+            self._recent_in.append(db)
+            s.input_peak_db = max(self._recent_in)
+            # Floor follows quiet frames quickly and loud ones very slowly.
+            s.noise_floor_db += (0.2 if db < s.noise_floor_db else 0.002) * (db - s.noise_floor_db)
+            if db > max(-45.0, s.noise_floor_db + LOUD_OVER_FLOOR_DB):
+                s.last_loud_mono = time.monotonic()
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
             text = frame.text or ""
+            if not self._state.user_turn_open and self._state.echo_suspect:
+                logger.info("echo transcript dropped")
+                self._swallow_stop = True
+                return
             if not self._state.user_turn_open and is_backchannel(text):
                 # Said over the bot and never opened a turn: keep talking.
                 logger.info("backchannel ignored while bot speaking")
@@ -92,6 +133,10 @@ class CallerTap(FrameProcessor):
             self._state.caller_speaking = True
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, ProposedUserStoppedSpeakingFrame):
             self._state.caller_speaking = False
+            if self._state.echo_suspect and not self._state.user_turn_open:
+                self._state.echo_suspect = False
+                self._swallow_stop = False
+                return
             if self._swallow_stop:
                 self._swallow_stop = False
                 return
@@ -167,6 +212,7 @@ class VoiceOut(FrameProcessor):
         self._ack_mode = ack_mode
         self._ack_task: asyncio.Task | None = None
         self._used_clips: set[str] = set()
+        self._recent_out: deque[float] = deque(maxlen=PEAK_FRAMES)
         self.reply_audio_this_turn = False
         self.last_bot_stopped = 0.0
         self.last_bot_started = 0.0
@@ -226,10 +272,21 @@ class VoiceOut(FrameProcessor):
                 cb()
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
             self._cancel_ack()
+            if isinstance(frame, InterruptionFrame):
+                # The phone's buffer is flushed by the clear that goes with this.
+                self._state.playout_until_mono = now
             if isinstance(frame, InterruptionFrame) and self._state.bot_speaking and self._state.speech_onset_mono:
                 self._cm.barge_in(int((now - self._state.speech_onset_mono) * 1000))
                 self._state.speech_onset_mono = 0.0
-        elif isinstance(frame, TTSAudioRawFrame):
+        if isinstance(frame, OutputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
+            db = level_db(frame.audio)
+            self._state.output_db = smooth_db(self._state.output_db, db)
+            self._recent_out.append(db)
+            self._state.output_peak_db = max(self._recent_out)
+            self._state.last_output_audio_mono = now
+            seconds = len(frame.audio) / (2 * frame.sample_rate * max(1, frame.num_channels))
+            self._state.playout_until_mono = max(self._state.playout_until_mono, now) + seconds
+        if isinstance(frame, TTSAudioRawFrame):
             if not self.reply_audio_this_turn:
                 self.reply_audio_this_turn = True
                 self._cancel_ack()

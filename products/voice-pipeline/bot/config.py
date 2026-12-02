@@ -57,12 +57,17 @@ class Settings:
     ack_mode: str = "tools_only"  # off | tools_only | on
     ambient: str = "off"  # off | room
     ambient_level_db: float = -52.0
-    pause_jitter: bool = False
     comma_trim: bool = False
     tts_stability: float | None = None
     stall_timeout_s: float = 4.0
     # Voice this long over the bot cuts it off even before Flux has words (0 = off).
-    vad_barge_in_s: float = 0.4
+    vad_barge_in_s: float = 0.2
+    # ...and must still be voiced this much later (a cough or clunk is over by then).
+    barge_confirm_s: float = 0.15
+    # Extra end-of-turn wait when the server expects a name, number, address, time
+    # or free answer; longer when the transcript so far looks unfinished.
+    hold_open_s: float = 0.35
+    hold_open_unfinished_s: float = 0.9
     extra: dict = field(default_factory=dict)
 
     @property
@@ -96,9 +101,11 @@ class Settings:
             ack_mode=_choice("ACK_MODE", ("off", "tools_only", "on"), "tools_only"),
             ambient=_choice("AMBIENT", ("off", "room"), "off"),
             ambient_level_db=_float("AMBIENT_LEVEL_DB", -52.0),
-            pause_jitter=_flag("PAUSE_JITTER"),
             comma_trim=_flag("COMMA_TRIM"),
             tts_stability=float(_env("TTS_STABILITY")) if _env("TTS_STABILITY") else None,
             stall_timeout_s=_float("STALL_TIMEOUT_S", 4.0),
-            vad_barge_in_s=_float("VAD_BARGE_IN_S", 0.4),
+            vad_barge_in_s=_float("VAD_BARGE_IN_S", 0.2),
+            barge_confirm_s=_float("BARGE_CONFIRM_S", 0.15),
+            hold_open_s=_float("HOLD_OPEN_S", 0.35),
+            hold_open_unfinished_s=_float("HOLD_OPEN_UNFINISHED_S", 0.9),
         )

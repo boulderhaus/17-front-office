@@ -22,3 +22,38 @@ async def test_expects_recorded():
     s = session()
     await s.act_on(UtteranceAnswer(next_question='next, ask the caller: "Address?"', expects="address"))
     assert s.state.expects == "address"
+
+
+async def test_one_sec_recorded_before_tool_call():
+    s = session()
+    s.state.model_text_raw = "One sec, let me check."
+    s.before_tool()
+    s.transcript.add_tool_call("tc", "check_availability", "{}")
+    s.transcript.add_tool_result("tc", "{}")
+    s._utterances.put_nowait = lambda item: None  # no server in this test
+    await s.on_assistant_line("One sec, let me check. Tomorrow eight to ten works.", False)
+    roles = [(m["role"], m.get("content")) for m in s.transcript.messages]
+    assert roles[0] == ("assistant", "One sec, let me check.")
+    assert roles[1][0] == "assistant" and roles[2][0] == "tool"
+    assert roles[3] == ("assistant", "Tomorrow eight to ten works.")
+
+
+async def test_409_stops_utterance_posts():
+    s = session()
+    await s.act_on(UtteranceAnswer(not_ours=True))
+    assert s._utterances_stopped
+
+
+async def test_capture_stopped_wraps_up(monkeypatch):
+    s = session()
+    ended = {}
+
+    async def fake_end(reason, line):
+        ended["reason"], ended["line"] = reason, line
+
+    monkeypatch.setattr(s, "end_call", fake_end)
+    await s.act_on(UtteranceAnswer(capture_stopped=True))
+    import asyncio
+
+    await asyncio.sleep(0)
+    assert ended["reason"] == "capture_stopped" and "call you back" in ended["line"]

@@ -7,6 +7,7 @@ OTTO_API_BASE=fake swaps in the in-process fake server (bot/fake_otto.py).
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -15,6 +16,9 @@ import httpx
 from loguru import logger
 
 from .config import Settings
+
+
+START_RETRY_S = 0.6
 
 
 class OttoApiError(Exception):
@@ -84,6 +88,10 @@ class UtteranceAnswer:
     next_question: str | None = None
     expects: str | None = None
     hang_up: bool = False
+    # 402/503: the server stopped capturing this call (wrap up, hang up).
+    capture_stopped: bool = False
+    # 409: not this service's call any more (stop posting utterances).
+    not_ours: bool = False
 
     @classmethod
     def from_json(cls, data: dict | None) -> "UtteranceAnswer":
@@ -155,6 +163,13 @@ class OttoApi:
 
     async def start_call(self, call_id: str, to: str, from_: str, started_at: str) -> CallStart:
         body = {"call_id": call_id, "to": to, "from": from_ or "unknown", "started_at": started_at}
+        try:
+            return CallStart.from_json(await self._post("/pipeline/calls/start", body))
+        except OttoApiError as e:
+            if e.status != 503:
+                raise
+        # 503 "Call start is still in progress": a parallel start is slow. Once more.
+        await asyncio.sleep(START_RETRY_S)
         return CallStart.from_json(await self._post("/pipeline/calls/start", body))
 
     async def run_tool(self, path: str, call_id: str, arguments: dict) -> dict:
@@ -166,8 +181,15 @@ class OttoApi:
             data = await self._post(
                 "/pipeline/calls/utterance", {"call_id": call_id, "role": role, "text": text, "at": at}, timeout=4.0
             )
-        except (OttoApiError, httpx.HTTPError) as e:
-            # Optional in the first server PR: a 404 or a timeout must never stall the call.
+        except OttoApiError as e:
+            if e.status in (402, 503):
+                return UtteranceAnswer(capture_stopped=True)
+            if e.status == 409:
+                return UtteranceAnswer(not_ours=True)
+            logger.warning(f"otto_api utterance refused status={e.status}")
+            return UtteranceAnswer()
+        except httpx.HTTPError as e:
+            # A timeout must never stall the call.
             logger.warning(f"otto_api utterance unavailable: {type(e).__name__}")
             return UtteranceAnswer()
         return UtteranceAnswer.from_json(data)

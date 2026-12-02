@@ -23,13 +23,48 @@ from pathlib import Path
 import websockets
 from pipecat.audio import g711
 
-from .scenarios import SCENARIOS
+import array
+import math
+import random
+
+from .scenarios import CUT_LINES, OPTIONS, SCENARIOS
 
 RATE = 8000
 FRAME_MS = 20
 FRAME_SAMPLES = RATE * FRAME_MS // 1000
 SILENCE_PCM = b"\x00\x00" * FRAME_SAMPLES
 QUIET_AFTER_BOT_S = 2.0
+
+
+def cough_clip(seed: int = 7) -> bytes:
+    """A synthetic cough: a 0.35 s burst of low-passed noise, fast attack, quick decay."""
+    rng = random.Random(seed)
+    n = int(0.35 * RATE)
+    out = array.array("h", [0] * n)
+    prev = 0.0
+    for i in range(n):
+        prev = 0.6 * prev + 0.4 * rng.uniform(-1, 1)
+        t = i / RATE
+        env = min(1.0, t / 0.02) * math.exp(-t / 0.09)
+        out[i] = int(max(-32768, min(32767, prev * env * 32767 * 0.5)))
+    return out.tobytes()
+
+
+def noise_frame(level_db: float, state: list[float], rng: random.Random) -> bytes:
+    amp = 32767 * (10 ** (level_db / 20)) * 3.0
+    out = array.array("h", [0] * FRAME_SAMPLES)
+    prev = state[0]
+    for i in range(FRAME_SAMPLES):
+        prev = 0.97 * prev + 0.03 * rng.uniform(-1, 1)
+        out[i] = int(max(-32768, min(32767, prev * amp)))
+    state[0] = prev
+    return out.tobytes()
+
+
+def mix(a: bytes, b: bytes) -> bytes:
+    x = array.array("h", a)
+    y = array.array("h", b[: len(a)].ljust(len(a), b"\x00"))
+    return array.array("h", [max(-32768, min(32767, x[i] + y[i])) for i in range(len(x))]).tobytes()
 
 
 def read_wav(path: Path) -> bytes:
@@ -61,6 +96,23 @@ class Sim:
     last_line_end: float = 0.0
     closed_by_server: bool = False
     raw_media_frames: int = 0
+    clears_while_playing: list[float] = field(default_factory=list)
+    options: dict = field(default_factory=dict)
+    wall_t0: float = field(default_factory=time.time)
+
+    def bot_audio_at(self, t: float, n_bytes: int) -> bytes:
+        """What the phone is playing at time t (for the echo path)."""
+        out = bytearray(n_bytes)
+        for start, pcm in self.bot_segments:
+            end = start + len(pcm) / (2 * RATE)
+            if end <= t or start >= t + n_bytes / (2 * RATE):
+                continue
+            off = int((t - start) * RATE) * 2
+            for j in range(0, n_bytes, 2):
+                k = off + j
+                if 0 <= k < len(pcm) - 1:
+                    out[j : j + 2] = pcm[k : k + 2]
+        return bytes(out)
 
     def now(self) -> float:
         return time.monotonic() - self.t0
@@ -80,6 +132,8 @@ class Sim:
     def on_clear(self) -> None:
         now = self.now()
         self.clears.append(now)
+        if self.bot_playing():
+            self.clears_while_playing.append(now)
         kept = []
         for start, pcm in self.bot_segments:
             if start >= now:
@@ -96,12 +150,23 @@ async def sender(ws, sim: Sim, stream_id: str, stop: asyncio.Event) -> None:
     seq = 2
     chunk = 0
     next_t = time.monotonic()
+    rng = random.Random(3)
+    noise_state = [0.0]
+    noise_db = sim.options.get("noise_db")
+    echo_db = sim.options.get("echo_db")
+    echo_gain = 10 ** (echo_db / 20) if echo_db is not None else 0.0
+    echo_delay = sim.options.get("echo_delay_ms", 80) / 1000
     while not stop.is_set():
         if sim.speaking:
             pcm, sim.speaking = sim.speaking[: FRAME_SAMPLES * 2], sim.speaking[FRAME_SAMPLES * 2 :]
             pcm = pcm.ljust(FRAME_SAMPLES * 2, b"\x00")
         else:
             pcm = SILENCE_PCM
+        if noise_db is not None:
+            pcm = mix(pcm, noise_frame(noise_db, noise_state, rng))
+        if echo_gain:
+            back = array.array("h", sim.bot_audio_at(sim.now() - echo_delay, FRAME_SAMPLES * 2))
+            pcm = mix(pcm, array.array("h", [int(v * echo_gain) for v in back]).tobytes())
         payload = base64.b64encode(g711.pcm_to_ulaw(pcm)).decode()
         msg = {
             "event": "media",
@@ -164,8 +229,8 @@ async def wait_into_bot(sim: Sim, stop: asyncio.Event, seconds: float, timeout: 
 
 async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
     steps = SCENARIOS[scenario]
-    clips = {key: read_wav(audio_dir / f"{key}.wav") for key, _ in steps}
-    sim = Sim()
+    clips = {key: (cough_clip() if key == "cough" else read_wav(audio_dir / f"{key}.wav")) for key, _ in steps}
+    sim = Sim(options=OPTIONS.get(scenario, {}))
     stream_id = str(uuid.uuid4())
     call_id = f"v3:harness-{uuid.uuid4().hex[:12]}"
     stop = asyncio.Event()
@@ -188,6 +253,7 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
             )
         )
         sim.t0 = time.monotonic()
+        sim.wall_t0 = time.time()
         tasks = [asyncio.create_task(sender(ws, sim, stream_id, stop)), asyncio.create_task(receiver(ws, sim, stop))]
         for key, mode in steps:
             if stop.is_set():
@@ -243,8 +309,13 @@ def report(sim: Sim, scenario: str, call_id: str, out_dir: Path) -> dict:
         entry["start"] = round(entry["start"], 3)
         entry["end"] = round(entry["end"], 3)
         lines.append(entry)
+    cut_starts = [m["start"] for m in sim.line_marks if m["line"] in CUT_LINES]
+    false_cuts = [round(c, 3) for c in sim.clears_while_playing if not any(0 <= c - s0 <= 3 for s0 in cut_starts)]
     result = {
         "scenario": scenario,
+        "wall_t0": sim.wall_t0,
+        "options": sim.options,
+        "false_cuts": false_cuts,
         "call_id": call_id,
         "duration_s": round(total, 2),
         "first_bot_audio_s": round(starts[0], 3) if starts else None,

@@ -66,6 +66,52 @@ def openai_tools() -> list[dict]:
     return [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}} for t in FAKE_TOOLS]
 
 
+async def stream_completion(client: httpx.AsyncClient, url: str, headers: dict, body: dict) -> tuple[dict, int, int]:
+    """One streamed chat completion: the assembled message, ms to the first
+    content or tool-call delta, and ms to the end."""
+    started = time.monotonic()
+    ttft = None
+    content = ""
+    calls: dict[int, dict] = {}
+    async with client.stream("POST", url, headers=headers, json={**body, "stream": True}) as res:
+        if res.status_code >= 400:
+            await res.aread()
+            res.raise_for_status()
+        async for line in res.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            chunk = json.loads(data)
+            for choice in chunk.get("choices") or []:
+                delta = choice.get("delta") or {}
+                if (delta.get("content") or delta.get("tool_calls")) and ttft is None:
+                    ttft = int((time.monotonic() - started) * 1000)
+                content += delta.get("content") or ""
+                for i, tc in enumerate(delta.get("tool_calls") or []):
+                    slot = calls.setdefault(tc.get("index", i), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    slot["id"] = tc.get("id") or slot["id"]
+                    if tc.get("extra_content"):
+                        # Gemini 3 thought signatures must be echoed back with the call.
+                        slot["extra_content"] = tc["extra_content"]
+                    fn = tc.get("function") or {}
+                    slot["function"]["name"] += fn.get("name") or ""
+                    slot["function"]["arguments"] += fn.get("arguments") or ""
+    total = int((time.monotonic() - started) * 1000)
+    msg: dict = {"content": content}
+    if calls:
+        msg["tool_calls"] = [dict(c, id=c["id"] or f"call_{i}") for i, c in sorted(calls.items())]
+    return msg, ttft if ttft is not None else total, total
+
+
+def pct(values: list[int], q: float) -> int | None:
+    if not values:
+        return None
+    v = sorted(values)
+    return v[min(len(v) - 1, int(round(q * (len(v) - 1))))]
+
+
 async def run_script(client: httpx.AsyncClient, url: str, headers: dict, model: str, extra: dict, lines: list[str], idx: int) -> dict:
     fake = FakeOttoServer(token="x")
     messages: list[dict] = [{"role": "system", "content": FAKE_PROMPT}, {"role": "assistant", "content": "Maple Leaf Plumbing, this is Sam. What's going on?"}]
@@ -73,17 +119,16 @@ async def run_script(client: httpx.AsyncClient, url: str, headers: dict, model: 
     called: list[str] = []
     spoken: list[str] = []
     latencies: list[int] = []
+    first_token: list[int] = []
     for raw in lines:
         messages.append({"role": "user", "content": raw.format(name=f"Caller{idx}", n=idx)})
         long_ok = False
         for _hop in range(4):
-            started = time.monotonic()
-            res = await client.post(
-                url, headers=headers, json={"model": model, "messages": messages, "tools": openai_tools(), "max_tokens": 200, "temperature": 0.6, **extra}
+            msg, ttft, total = await stream_completion(
+                client, url, headers, {"model": model, "messages": messages, "tools": openai_tools(), "max_tokens": 200, "temperature": 0.6, **extra}
             )
-            latencies.append(int((time.monotonic() - started) * 1000))
-            res.raise_for_status()
-            msg = res.json()["choices"][0]["message"]
+            first_token.append(ttft)
+            latencies.append(total)
             text = msg.get("content") or ""
             shaper.start_turn(long_ok=long_ok)
             said = " ".join(shaper.feed(text + " ") + shaper.finish())
@@ -103,14 +148,16 @@ async def run_script(client: httpx.AsyncClient, url: str, headers: dict, model: 
                 answer = fake._tool(path, {})
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps({**answer, "note_for_assistant": RESULT_NOTE})})
             long_ok = True
-    return {"called": called, "spoken": spoken, "llm_ms": latencies}
+    return {"called": called, "spoken": spoken, "llm_ms": latencies, "first_token_ms": first_token}
 
 
 async def main(out_path: str) -> None:
     s = Settings.from_env()
     choice = pick_llm(s)
     if choice.provider == "gemini":
-        url, key, extra = f"{GEMINI_OPENAI_BASE}/chat/completions", s.gemini_api_key, {"reasoning_effort": "none"}
+        # Thinking off where the model allows it, else minimal.
+        effort = "none" if choice.model.startswith("gemini-2") else "minimal"
+        url, key, extra = f"{GEMINI_OPENAI_BASE}/chat/completions", s.gemini_api_key, {"reasoning_effort": effort}
     else:
         url, key, extra = f"{TELNYX_AI_BASE}/chat/completions", s.telnyx_api_key, {"reasoning_effort": "low"}
     headers = {"Authorization": f"Bearer {key}"}
@@ -123,7 +170,7 @@ async def main(out_path: str) -> None:
                 try:
                     r = await run_script(client, url, headers, choice.model, extra, lines, i + 1)
                 except httpx.HTTPError as e:
-                    r = {"called": [], "spoken": [], "llm_ms": [], "error": type(e).__name__}
+                    r = {"called": [], "spoken": [], "llm_ms": [], "error": f"{type(e).__name__} {getattr(getattr(e, 'response', None), 'status_code', '')}"}
             got = collapse(r["called"])
             results.append({"script": i + 1, "expected": expected, "called": r["called"], "correct": got == expected, **r})
 
@@ -131,12 +178,16 @@ async def main(out_path: str) -> None:
     results.sort(key=lambda r: r["script"])
     correct = sum(r["correct"] for r in results)
     ms = sorted(m for r in results for m in r["llm_ms"])
+    ft = [m for r in results for m in r.get("first_token_ms", [])]
     summary = {
         "model": f"{choice.provider}:{choice.model}",
         "calls": len(results),
         "tool_sequence_correct": correct,
         "accuracy": round(correct / len(results), 3),
         "llm_round_trip_ms_median": ms[len(ms) // 2] if ms else None,
+        "first_token_ms_median": pct(ft, 0.5),
+        "first_token_ms_p90": pct(ft, 0.9),
+        "requests": len(ft),
         "wrong": [{"script": r["script"], "expected": r["expected"], "called": r["called"]} for r in results if not r["correct"]],
     }
     with open(out_path, "w") as f:

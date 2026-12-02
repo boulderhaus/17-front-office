@@ -35,7 +35,6 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.runner.utils import parse_telephony_websocket
 from pipecat.serializers.telnyx import TelnyxFrameSerializer
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
-from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
@@ -47,10 +46,10 @@ from .metrics import CallMetrics
 from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
 from .processors import CallerTap, StyleEnforcer, VoiceOut
 from .state import CallState
-from .style import caller_reports_danger
+from .style import caller_reports_danger, clean_text
 from .telnyx_call import CallControl
 from .tools import register_tools, tools_schema
-from .turns import BackchannelAwareStartStrategy
+from .turns import BackchannelAwareStartStrategy, OttoTurnStopStrategy
 
 FORWARDING_CHECK_LINE = "Forwarding check complete. Goodbye."
 BLOCKED_LINE = "Sorry, this line can't take another call from your number today. Please call the shop directly. Bye now."
@@ -58,6 +57,7 @@ REPROMPT_LINE = "You still there?"
 SILENCE_GOODBYE = "Okay, I'll let you go. Call back anytime. Bye now."
 LIMIT_GOODBYE = "I've got to let you go now. The shop has your details. Bye now."
 SERVER_GOODBYE = "Thanks for calling. Bye now."
+CAPTURE_STOPPED_LINE = "I've got to let you go now. Someone from the shop will call you back. Bye now."
 STALL_HOLD_LINE = "Sorry, one sec."
 STALL_FALLBACK_LINE = "I'll have the owner call you right back. Bye now."
 WRAP_UP_NOTE = "Time is nearly up. Confirm the next step in one short line, then say goodbye."
@@ -112,6 +112,8 @@ class CallSession:
     _stall_task: asyncio.Task | None = None
     _stalled_once: bool = False
     _endpointing: tuple | None = None
+    _prerecorded: list[str] = field(default_factory=list)
+    _utterances_stopped: bool = False
 
     # -- lines from either side --------------------------------------------------
 
@@ -124,8 +126,19 @@ class CallSession:
             self._tasks.append(asyncio.create_task(self._safety_backstop()))
         await self._utterances.put(("user", text, _iso()))
 
+    def before_tool(self) -> None:
+        """Record what the model said before a tool call ("one sec") ahead of the
+        tool call itself, so the transcript reads in the order the caller heard it."""
+        said = clean_text(self.state.model_text_raw)
+        if said:
+            self.transcript.add("assistant", said)
+            self._prerecorded.append(said)
+
     async def on_assistant_line(self, text: str, interrupted: bool) -> None:
         if not text.strip():
+            return
+        text = self._drop_prerecorded(text)
+        if not text:
             return
         self.transcript.add("assistant", text)
         await self._utterances.put(("assistant", text, _iso()))
@@ -134,9 +147,22 @@ class CallSession:
         elif not interrupted and _says_goodbye(text) and not self.state.ending:
             self._goodbye_task = asyncio.create_task(self._hang_up_after_goodbye())
 
+    def _drop_prerecorded(self, text: str) -> str:
+        """The assistant turn repeats lines already recorded before a tool call: drop them."""
+        for said in list(self._prerecorded):
+            words = said.split()
+            head = " ".join(words[: min(3, len(words))]).lower().strip(".,!?")
+            if text.lower().startswith(head):
+                self._prerecorded.remove(said)
+                rest = text.split()[len(words):]
+                text = " ".join(rest)
+        return text.strip()
+
     async def _utterance_worker(self) -> None:
         while True:
             role, text, at = await self._utterances.get()
+            if self._utterances_stopped:
+                continue
             answer = await self.api.utterance(self.call_id, role, text, at)
             await self.act_on(answer)
 
@@ -164,6 +190,14 @@ class CallSession:
             await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=True))
 
     async def act_on(self, answer: UtteranceAnswer) -> None:
+        if answer.not_ours:
+            logger.warning("utterance 409: no more utterance posts for this call")
+            self._utterances_stopped = True
+            return
+        if answer.capture_stopped:
+            logger.warning("utterance 402/503: server stopped capturing, wrapping up")
+            asyncio.create_task(self.end_call("capture_stopped", CAPTURE_STOPPED_LINE))
+            return
         if answer.emergency_instruction:
             await self.raise_emergency(answer.emergency_severity, answer.emergency_instruction)
             return
@@ -354,8 +388,6 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     tts_choice = providers.pick_tts(settings)
     llm_choice = providers.pick_llm(settings)
     providers.log_choices(tts_choice, llm_choice)
-    if settings.pause_jitter:
-        logger.warning("PAUSE_JITTER is set but not implemented in this build; ignored")
 
     serializer = TelnyxFrameSerializer(
         stream_id=call_data["stream_id"],
@@ -395,7 +427,10 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     user_agg, assistant_agg = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
-            user_turn_strategies=UserTurnStrategies(start=[BackchannelAwareStartStrategy(state)], stop=[ExternalUserTurnStopStrategy()]),
+            user_turn_strategies=UserTurnStrategies(
+                start=[BackchannelAwareStartStrategy(state, confirm_s=settings.barge_confirm_s)],
+                stop=[OttoTurnStopStrategy(state, base_hold_s=settings.hold_open_s, unfinished_hold_s=settings.hold_open_unfinished_s)],
+            ),
             user_idle_timeout=settings.silence_reprompt_s,
             vad_analyzer=_vad(settings),
         ),
@@ -420,12 +455,16 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         # Counted where the model pushes, not downstream, so "one sec" never races its own words.
         if isinstance(frame, LLMFullResponseStartFrame):
             state.model_text_this_response = False
-        elif isinstance(frame, LLMTextFrame) and frame.text.strip():
-            state.model_text_this_response = True
+            state.model_text_raw = ""
+        elif isinstance(frame, LLMTextFrame):
+            state.model_text_raw += frame.text
+            if frame.text.strip():
+                state.model_text_this_response = True
 
     @llm.event_handler("on_function_calls_started")
     async def _on_tools_started(_llm, _calls):
         state.tool_running = True
+        session.before_tool()
         await session.voice_out.play_hold()
 
     @user_agg.event_handler("on_user_turn_idle")
