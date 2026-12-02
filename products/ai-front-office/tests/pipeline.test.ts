@@ -1,0 +1,575 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { afterEach, describe, expect, it } from "vitest";
+import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
+import { loadEnvironment } from "../src/config/environment.js";
+import { createDemoConfig } from "../src/domain/config.js";
+import type { BusinessConfig, CallRecord } from "../src/domain/models.js";
+import { createRequestHandler } from "../src/http/app.js";
+import { CallLengthGuard } from "../src/application/call-length.js";
+import { CallRecovery } from "../src/application/call-recovery.js";
+import { CallService } from "../src/application/call-service.js";
+import { PIPELINE_CALL_FLAG } from "../src/domain/pipeline-call.js";
+import { PIPELINE_FALLBACK_GREETING, PIPELINE_FALLBACK_REASON } from "../src/application/grace-line.js";
+import { PIPELINE_BACKSTOP_SECONDS, PipelineTimeBackstop } from "../src/application/pipeline-backstop.js";
+import { buildPipelinePrompt, buildPipelineTools, PIPELINE_PROMPT_TARGET_CHARS } from "../src/voice/pipeline-prompt.js";
+import { buildTelnyxTools } from "../src/voice/system-prompt.js";
+
+const now = new Date("2026-12-01T15:00:00.000Z");
+const TOKEN = "pipeline-token-abcdefghijklmnopqrstuvwxyz-0123";
+const SHOP_NUMBER = "+13125550123";
+const CALLER = "+13125550188";
+
+let server: Server | null = null;
+afterEach(async () => {
+  if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+  server = null;
+});
+
+async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string } = {}) {
+  const keys = generateKeyPairSync("ed25519");
+  const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
+  const env = loadEnvironment({
+    NODE_ENV: "production", DEMO_MODE: "false", PROVIDER_TEST_MODE: "false", LIVE_PROVIDER_PROOF_AT: "2026-11-01T00:00:00Z", PUBLIC_DEMO_TENANT_ID: "shop", PUBLIC_BASE_URL: "https://front-office.example",
+    ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", SESSION_SIGNING_KEY: "session-signing-key-abcdefghijklmnopqrstuvwxyz",
+    DATABASE_URL: "postgresql://synthetic", DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+    TELNYX_PUBLIC_KEY: rawPublicKey, TELNYX_ASSISTANT_ID: "shop-assistant",
+    ...(options.token === null ? {} : { PIPELINE_TOKEN: options.token ?? TOKEN }),
+    PIPELINE_TENANT_IDS: options.tenants ?? "other-shop, shop",
+  });
+  const store = new InMemoryStore();
+  await store.saveConfig({ ...createDemoConfig("shop"), paused: false, ...options.config });
+  await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", SHOP_NUMBER);
+  await store.saveProviderRoute({ provider: "telnyx", externalId: "shop-assistant", tenantId: "shop", createdAt: now.toISOString(), updatedAt: now.toISOString() });
+  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no address");
+  const base = `http://127.0.0.1:${address.port}`;
+  const post = (path: string, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${TOKEN}` }) =>
+    fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const signed = (path: string, body: unknown) => {
+    const text = JSON.stringify(body);
+    const timestamp = String(Math.floor(now.getTime() / 1_000));
+    return fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", "telnyx-timestamp": timestamp, "telnyx-signature-ed25519": sign(null, Buffer.from(`${timestamp}|${text}`), keys.privateKey).toString("base64") }, body: text });
+  };
+  const signedForm = (path: string, form: Record<string, string>) => {
+    const text = new URLSearchParams(form).toString();
+    const timestamp = String(Math.floor(now.getTime() / 1_000));
+    return fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "telnyx-timestamp": timestamp, "telnyx-signature-ed25519": sign(null, Buffer.from(`${timestamp}|${text}`), keys.privateKey).toString("base64") }, body: text });
+  };
+  return { store, base, post, signed, signedForm };
+}
+
+async function startCall(post: Awaited<ReturnType<typeof start>>["post"], callId = `v3:${randomUUID()}`) {
+  const response = await post("/pipeline/calls/start", { call_id: callId, to: SHOP_NUMBER, from: CALLER, started_at: now.toISOString() });
+  return { callId, response };
+}
+
+describe("pipeline routes are off without PIPELINE_TOKEN", () => {
+  it("answers 404 exactly like any unknown path", async () => {
+    const { post, base } = await start({ token: null });
+    for (const path of ["/pipeline/calls/start", "/pipeline/calls/ended", "/pipeline/calls/utterance"]) {
+      const response = await post(path, { call_id: "x" });
+      expect(response.status).toBe(404);
+      expect(((await response.json()) as { error: string }).error).toBe("Not found");
+    }
+    const unknown = await fetch(`${base}/nowhere`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    expect(unknown.status).toBe(404);
+  });
+
+  it("keeps the Telnyx assistant.initialization answer unchanged", async () => {
+    const off = await start({ token: null });
+    const callId = `v3:${randomUUID()}`;
+    const body = { data: { record_type: "event", event_type: "assistant.initialization", id: `evt-${randomUUID()}`, occurred_at: now.toISOString(), payload: { telnyx_end_user_target: CALLER, call_control_id: callId, assistant_id: "shop-assistant" } } };
+    const response = await off.signed("/webhooks/telnyx", body);
+    expect(response.status).toBe(200);
+    const json = await response.json() as { dynamic_variables: Record<string, unknown> };
+    expect(json.dynamic_variables).toMatchObject({ tenant_id: "shop", call_access: "allowed", caller_phone: CALLER, call_direction: "inbound", owner_transfer_targets: [] });
+    const call = await off.store.getCallByProviderId(callId);
+    expect(call?.qualityFlags).toEqual([]);
+  });
+
+  it("rejects a token that is too short or reused", () => {
+    const base = { NODE_ENV: "development", DEMO_MODE: "true", ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz-01234" };
+    expect(() => loadEnvironment({ ...base, PIPELINE_TOKEN: "short" })).toThrow();
+    expect(() => loadEnvironment({ ...base, PIPELINE_TOKEN: base.TOOL_TOKEN })).toThrow(/distinct/);
+    expect(loadEnvironment({ ...base, PIPELINE_TOKEN: "" }).PIPELINE_TOKEN).toBeUndefined();
+  });
+});
+
+describe("pipeline auth", () => {
+  it("refuses a missing or wrong token with 401", async () => {
+    const { post } = await start();
+    expect((await post("/pipeline/calls/start", { call_id: "a", to: SHOP_NUMBER, from: CALLER }, {})).status).toBe(401);
+    expect((await post("/pipeline/calls/start", { call_id: "a", to: SHOP_NUMBER, from: CALLER }, { authorization: `Bearer ${TOKEN}x` })).status).toBe(401);
+    expect((await post("/pipeline/calls/start", { call_id: "a", to: SHOP_NUMBER, from: CALLER }, { authorization: TOKEN })).status).toBe(401);
+  });
+
+  it("never accepts the pipeline token on webhook, admin, owner or billing routes", async () => {
+    const { post, base } = await start();
+    const auth = { authorization: `Bearer ${TOKEN}` };
+    expect((await post("/webhooks/telnyx", { data: { event_type: "assistant.initialization", id: "e", payload: {} } }, auth)).status).toBe(401);
+    expect((await post("/webhooks/stripe", {}, auth)).status).not.toBe(200);
+    expect((await post("/texml/voicemail/recording", {}, auth)).status).not.toBe(200);
+    const admin = await fetch(`${base}/admin/config`, { headers: auth, redirect: "manual" });
+    expect(admin.status).not.toBe(200);
+    const owner = await fetch(`${base}/app/api/calls`, { headers: auth, redirect: "manual" });
+    expect(owner.status).not.toBe(200);
+    expect((await post("/pipeline/calls/nope", {}, auth)).status).toBe(404);
+  });
+});
+
+describe("POST /pipeline/calls/start", () => {
+  it("finds the shop by the called number, makes the record once and returns the documented shape", async () => {
+    const { post, store } = await start();
+    const { callId, response } = await startCall(post);
+    expect(response.status).toBe(200);
+    const json = await response.json() as Record<string, unknown>;
+    expect(Object.keys(json).sort()).toEqual(["business_name", "call_access", "caller_phone", "greeting", "limits", "local_date", "local_time", "prompt", "questions", "tenant_id", "timezone", "tools"]);
+    expect(json).toMatchObject({ tenant_id: "shop", call_access: "allowed", caller_phone: CALLER, limits: { max_call_seconds: 420, wrap_up_after_seconds: 300 } });
+    expect(String(json.prompt)).not.toContain("{{");
+    const tools = json.tools as Array<{ name: string; path: string; parameters: { type: string } }>;
+    expect(tools.map((tool) => tool.name)).not.toContain("hangup");
+    expect(tools.every((tool) => tool.path.startsWith("/tools/") && tool.parameters.type === "object")).toBe(true);
+    const call = await store.getCallByProviderId(callId);
+    expect(call?.qualityFlags).toEqual([PIPELINE_CALL_FLAG]);
+    const again = await startCall(post, callId);
+    expect(again.response.status).toBe(200);
+    expect(((await again.response.json()) as { call_access: string }).call_access).toBe("allowed");
+    expect((await store.listCalls("shop", 10)).filter((item) => item.providerCallId === callId)).toHaveLength(1);
+  });
+
+  it("only takes shops on PIPELINE_TENANT_IDS (the rollout switch); unset means none", async () => {
+    for (const tenants of ["other-shop", "", " , "]) {
+      const { post, store } = await start({ tenants });
+      const { callId, response } = await startCall(post);
+      expect(response.status).toBe(404);
+      expect(((await response.json()) as { error: string }).error).toBe("Unknown number");
+      expect(await store.getCallByProviderId(callId)).toBeNull();
+      await new Promise<void>((resolve) => server!.close(() => resolve())); server = null;
+    }
+  });
+
+  it("ignores a started_at far from the server's clock", async () => {
+    const { post, store } = await start();
+    const callId = `v3:${randomUUID()}`;
+    await post("/pipeline/calls/start", { call_id: callId, to: SHOP_NUMBER, from: CALLER, started_at: "2026-11-30T15:00:00.000Z" });
+    expect((await store.getCallByProviderId(callId))?.startedAt).toBe(now.toISOString());
+    const near = `v3:${randomUUID()}`;
+    const recent = new Date(now.getTime() - 60_000).toISOString();
+    await post("/pipeline/calls/start", { call_id: near, to: SHOP_NUMBER, from: CALLER, started_at: recent });
+    expect((await store.getCallByProviderId(near))?.startedAt).toBe(recent);
+  });
+
+  it("gives two concurrent starts for one call the same answer and one record", async () => {
+    const { post, store } = await start();
+    const callId = `v3:${randomUUID()}`;
+    const [first, second] = await Promise.all([startCall(post, callId), startCall(post, callId)]);
+    expect(first.response.status).toBe(200);
+    expect(second.response.status).toBe(200);
+    const accesses = await Promise.all([first.response.json(), second.response.json()]) as Array<{ call_access: string }>;
+    expect(accesses.map((item) => item.call_access)).toEqual(["allowed", "allowed"]);
+    expect((await store.listCalls("shop", 10)).filter((item) => item.providerCallId === callId)).toHaveLength(1);
+  });
+
+  it("answers 404 for a number no shop has", async () => {
+    const { post } = await start();
+    const response = await post("/pipeline/calls/start", { call_id: "v3:x", to: "+13125550999", from: CALLER });
+    expect(response.status).toBe(404);
+  });
+
+  it("refuses a shop that may not take calls", async () => {
+    const { post, store } = await start({ config: { paused: true } });
+    const { callId, response } = await startCall(post);
+    expect(response.status).toBe(503);
+    expect(await store.getCallByProviderId(callId)).toBeNull();
+  });
+
+  it("never takes over a call id the Telnyx assistant already has", async () => {
+    const { post, signed, store } = await start();
+    const callId = `v3:${randomUUID()}`;
+    await signed("/webhooks/telnyx", { data: { record_type: "event", event_type: "assistant.initialization", id: `evt-${randomUUID()}`, occurred_at: now.toISOString(), payload: { telnyx_end_user_target: CALLER, call_control_id: callId, assistant_id: "shop-assistant" } } });
+    expect((await startCall(post, callId)).response.status).toBe(409);
+    expect((await store.getCallByProviderId(callId))?.qualityFlags).toEqual([]);
+  });
+});
+
+describe("tools with the pipeline token", () => {
+  const intake = (callId: string, extra: Record<string, unknown> = {}) => ({ provider_call_id: callId, problem_description: "Kitchen faucet is dripping.", caller_name: "Jamie Rivers", ...extra });
+
+  it("works with a matching x-otto-call-id and answers with the plan's next question", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    const response = await post("/tools/save-intake", intake(callId), { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId });
+    const json = await response.json() as Record<string, unknown>;
+    expect(response.status).toBe(200);
+    expect(json.status).toBe("saved");
+    expect(typeof json.next_question === "string" || typeof json.next_step === "string").toBe(true);
+    expect(json).toHaveProperty("wrap_up", false);
+    // A1: the next question says what it waits for, from the plan step (the callback number check after the name).
+    expect(json.next_question).toEqual(expect.stringContaining("best callback number"));
+    expect(json.expects).toBe("yes_no");
+    expect((await store.getCallByProviderId(callId))?.fields.callerName).toBe("Jamie Rivers");
+  });
+
+  it("refuses a mismatched header, a missing header and a call the pipeline did not start", async () => {
+    const { post, store, signed } = await start();
+    const { callId } = await startCall(post);
+    const other = await startCall(post);
+    for (const headers of [{ authorization: `Bearer ${TOKEN}`, "x-otto-call-id": other.callId }, { authorization: `Bearer ${TOKEN}` }]) {
+      const json = await (await post("/tools/save-intake", intake(callId), headers)).json() as Record<string, unknown>;
+      expect(json.ok).toBe(false);
+    }
+    expect((await store.getCallByProviderId(callId))?.fields.callerName ?? null).toBeNull();
+    const telnyxCall = `v3:${randomUUID()}`;
+    await signed("/webhooks/telnyx", { data: { record_type: "event", event_type: "assistant.initialization", id: `evt-${randomUUID()}`, occurred_at: now.toISOString(), payload: { telnyx_end_user_target: CALLER, call_control_id: telnyxCall, assistant_id: "shop-assistant" } } });
+    const json = await (await post("/tools/save-intake", intake(telnyxCall), { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": telnyxCall })).json() as Record<string, unknown>;
+    expect(json.ok).toBe(false);
+    expect((await store.getCallByProviderId(telnyxCall))?.fields.callerName ?? null).toBeNull();
+  });
+
+  it("expects always names the step the next question quotes (triage with a name it has not saved)", async () => {
+    const { post } = await start();
+    const { callId } = await startCall(post);
+    const json = await (await post("/tools/triage", { provider_call_id: callId, caller_name: "Jamie Rivers", problem_description: "Kitchen faucet is dripping." }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId })).json() as Record<string, unknown>;
+    expect(typeof json.next_question).toBe("string");
+    expect(json.expects).toBe(String(json.next_question).includes("best callback number") ? "yes_no" : String(json.next_question).includes("name") ? "name" : json.expects);
+    expect(["yes_no", "name"]).toContain(json.expects);
+  });
+
+  it("refuses a wrong token on a tool", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    const json = await (await post("/tools/save-intake", intake(callId), { authorization: "Bearer wrong-token-abcdefghijklmnopqrstuvwxyz-0", "x-otto-call-id": callId })).json() as Record<string, unknown>;
+    expect(json.ok).toBe(false);
+    expect((await store.getCallByProviderId(callId))?.fields.callerName ?? null).toBeNull();
+  });
+});
+
+describe("POST /pipeline/calls/ended", () => {
+  it("finalizes once from the pipeline's history, and a repeat is harmless", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    const ended = {
+      call_id: callId, ended_at: new Date(now.getTime() + 90_000).toISOString(), duration_sec: 90, from: CALLER, reason: "caller_hangup",
+      messages: [
+        { role: "assistant", content: "Thanks for calling, how can I help?" },
+        { role: "user", content: "My kitchen faucet keeps dripping." },
+        { role: "assistant", content: "", tool_calls: [{ function: { name: "save_intake", arguments: JSON.stringify({ caller_name: "Jamie Rivers", problem_description: "Dripping kitchen faucet" }) } }] },
+        { role: "assistant", content: "Thanks for calling. The owner will call you back soon. Bye!" },
+      ],
+    };
+    const first = await post("/pipeline/calls/ended", ended);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ ok: true });
+    const call = await store.getCallByProviderId(callId) as CallRecord;
+    expect(call.endedAt).not.toBeNull();
+    expect(call.fields.callerName).toBe("Jamie Rivers");
+    expect(call.transcript).toContain("Caller: My kitchen faucet keeps dripping.");
+    expect(call.qualityFlags).toContain(PIPELINE_CALL_FLAG);
+    const tasks = await store.listCallbackTasks("shop", 100);
+    const notifications = (await store.listNotifications(call.id)).length;
+    const second = await post("/pipeline/calls/ended", ended);
+    expect(second.status).toBe(200);
+    expect((await store.listCallbackTasks("shop", 100)).length).toBe(tasks.length);
+    expect((await store.listNotifications(call.id)).length).toBe(notifications);
+  });
+
+  it("a retried start keeps the answer the call was first given", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    for (let index = 0; index < 12; index += 1) {
+      await store.saveCall({ ...(await store.getCallByProviderId(callId))!, id: randomUUID(), providerCallId: `v3:other-${index}` });
+    }
+    const again = await startCall(post, callId);
+    expect(((await again.response.json()) as { call_access: string }).call_access).toBe("allowed");
+  });
+
+  it("answers 409 without a pipeline call record", async () => {
+    const { post } = await start();
+    const response = await post("/pipeline/calls/ended", { call_id: "v3:none", ended_at: now.toISOString(), duration_sec: 5, from: CALLER, reason: "x", messages: [] });
+    expect(response.status).toBe(409);
+  });
+});
+
+describe("POST /pipeline/calls/utterance", () => {
+  const say = (post: Awaited<ReturnType<typeof start>>["post"], callId: string, role: "user" | "assistant", text: string) =>
+    post("/pipeline/calls/utterance", { call_id: callId, role, text, at: now.toISOString() }).then(async (response) => ({ status: response.status, json: await response.json() as Record<string, unknown> }));
+
+  it("queues the owner's emergency alert once, the moment danger is described", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    const danger = await say(post, callId, "user", "I smell gas in the kitchen.");
+    expect(danger.status).toBe(200);
+    expect(danger.json.emergency).toMatchObject({ severity: "life_safety" });
+    expect(String((danger.json.emergency as { instruction: string }).instruction)).toMatch(/911/);
+    const call = await store.getCallByProviderId(callId) as CallRecord;
+    const alerts = () => store.listNotifications(call.id).then((items) => items.filter((item) => item.priority === "high" && item.channel === "sms"));
+    expect((await alerts()).length).toBe(1);
+    const more = await say(post, callId, "user", "The gas smell is really strong now.");
+    expect(more.json.emergency).toBeUndefined();
+    expect((await alerts()).length).toBe(1);
+  });
+
+  it("captures the name and address from the caller's own words, and the heard address wins over a later tool save", async () => {
+    const { post, store } = await start({ config: { customQuestions: [] } });
+    const { callId } = await startCall(post);
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await say(post, callId, "user", "My kitchen faucet keeps dripping.");
+    await say(post, callId, "assistant", "Oh no. Can I get your name?");
+    const named = await say(post, callId, "user", "Jamie Rivers.");
+    expect(named.status).toBe(200);
+    expect(typeof named.json.next_question).toBe("string");
+    expect(String(named.json.next_question)).not.toMatch(/^OFFICE/);
+    expect(named.json.expects).toBe("yes_no");
+    expect((await store.getCallByProviderId(callId))?.fields.callerName).toBe("Jamie Rivers");
+    await say(post, callId, "assistant", "What's the address where you need the service?");
+    await say(post, callId, "user", "100 Main Street, Springfield IL.");
+    expect((await store.getCallByProviderId(callId))?.fields.address).toMatch(/^100 Main Street/);
+    await post("/tools/save-intake", { provider_call_id: callId, problem_description: "Dripping kitchen faucet", service_address: "1100 Main Street, Springfield IL" }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId });
+    expect((await store.getCallByProviderId(callId))?.fields.address).toMatch(/^100 Main Street/);
+  });
+
+  it("refuses a call that was not let in, stops when the shop stops taking calls, and answers a deleted call with 409", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    for (let index = 0; index < 12; index += 1) {
+      await store.saveCall({ ...(await store.getCallByProviderId(callId))!, id: randomUUID(), providerCallId: `v3:other-${index}` });
+    }
+    const blocked = await startCall(post);
+    expect(((await blocked.response.json()) as { call_access: string }).call_access).toBe("blocked_daily_limit");
+    expect((await say(post, blocked.callId, "user", "I smell gas in the kitchen.")).status).toBe(409);
+    expect((await store.listNotifications((await store.getCallByProviderId(blocked.callId))!.id)).length).toBe(0);
+    const tool = await (await post("/tools/save-intake", { provider_call_id: blocked.callId, problem_description: "x", caller_name: "Jamie Rivers" }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": blocked.callId })).json() as Record<string, unknown>;
+    expect(tool.ok).toBe(false);
+    // Paused mid-call: no captures, no alerts.
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await store.saveConfig({ ...(await store.getConfig("shop")), paused: true });
+    expect((await say(post, callId, "user", "I smell gas in the kitchen.")).status).toBe(503);
+    const call = await store.getCallByProviderId(callId) as CallRecord;
+    expect(call.emergency).toBeNull();
+    expect((await store.listNotifications(call.id)).length).toBe(0);
+    await store.saveConfig({ ...(await store.getConfig("shop")), paused: false });
+    await store.deleteCall("shop", call.id);
+    expect((await say(post, callId, "user", "hello there")).status).toBe(409);
+    expect((await post("/pipeline/calls/ended", { call_id: callId, ended_at: now.toISOString(), duration_sec: 5, from: CALLER, reason: "x", messages: [] })).status).toBe(409);
+  });
+
+  it("says hang up once the caller is leaving, and is refused for an unknown call", async () => {
+    const { post } = await start();
+    const { callId } = await startCall(post);
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await say(post, callId, "user", "My water heater is leaking a little.");
+    const leaving = await say(post, callId, "user", "Actually I gotta go, bye.");
+    expect(leaving.json.hang_up).toBe(true);
+    expect((await say(post, "v3:unknown", "user", "hello")).status).toBe(409);
+  });
+});
+
+describe("POST /texml/pipeline-fallback", () => {
+  it("is off without PIPELINE_TOKEN, and treats the signature as /texml/voicemail does", async () => {
+    const off = await start({ token: null });
+    expect((await off.signedForm("/texml/pipeline-fallback", { CallSid: "v3:a", To: SHOP_NUMBER, From: CALLER })).status).toBe(404);
+    await new Promise<void>((resolve) => server!.close(() => resolve())); server = null;
+    const on = await start();
+    const form = new URLSearchParams({ CallSid: "v3:a", To: SHOP_NUMBER, From: CALLER }).toString();
+    // No signature: the same TeXML as voicemail gives, and nothing is written.
+    const unsigned = await fetch(`${on.base}/texml/pipeline-fallback`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
+    expect(unsigned.status).toBe(200);
+    expect(await unsigned.text()).toContain(PIPELINE_FALLBACK_GREETING);
+    expect(await on.store.getCallByProviderId("voicemail:v3:a")).toBeNull();
+    const voicemail = await fetch(`${on.base}/texml/voicemail`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
+    expect(voicemail.status).toBe(200);
+    // A signature that does not verify is refused on both.
+    for (const path of ["/texml/pipeline-fallback", "/texml/voicemail"]) {
+      const bad = await fetch(`${on.base}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "telnyx-timestamp": String(Math.floor(now.getTime() / 1000)), "telnyx-signature-ed25519": Buffer.alloc(64).toString("base64") }, body: form });
+      expect(bad.status).toBe(401);
+    }
+    // An unknown number hangs up, as voicemail does.
+    expect(await (await on.signedForm("/texml/pipeline-fallback", { CallSid: "v3:b", To: "+13125550999", From: CALLER })).text()).toContain("<Hangup/>");
+  });
+
+  it("tells the caller the owner will call back, takes a message and leaves the owner a follow-up", async () => {
+    const { signedForm, store } = await start();
+    const response = await signedForm("/texml/pipeline-fallback", { CallSid: "v3:dropped", To: SHOP_NUMBER, From: CALLER });
+    expect(response.status).toBe(200);
+    const xml = await response.text();
+    expect(xml).toContain(PIPELINE_FALLBACK_GREETING);
+    expect(xml).toMatch(/<Record [^>]*recordingStatusCallback="https:\/\/front-office\.example\/texml\/voicemail\/recording\?t=shop&amp;s=[^"]+&amp;k=fallback"/);
+    const call = await store.getCallByProviderId("voicemail:v3:dropped") as CallRecord;
+    expect(call.fields.callbackNumber).toBe(CALLER);
+    const task = await store.getCallbackTaskForCall(call.id);
+    expect(task).toMatchObject({ status: "open", reason: PIPELINE_FALLBACK_REASON });
+  });
+
+  it("takes over a live pipeline call: one follow-up, and its later end report adds no second task or caller text", async () => {
+    const { post, signedForm, store } = await start({ config: { customerSmsEnabled: true } });
+    const { callId } = await startCall(post);
+    for (let index = 0; index < 2; index += 1) expect((await signedForm("/texml/pipeline-fallback", { CallSid: callId, To: SHOP_NUMBER, From: CALLER })).status).toBe(200);
+    const pipelineRecord = await store.getCallByProviderId(callId) as CallRecord;
+    expect(pipelineRecord.endedAt).not.toBeNull();
+    const ended = await post("/pipeline/calls/ended", { call_id: callId, ended_at: now.toISOString(), duration_sec: 40, from: CALLER, reason: "stream_lost", messages: [{ role: "user", content: "My kitchen faucet keeps dripping." }] });
+    expect(ended.status).toBe(200);
+    const tasks = (await store.listCallbackTasks("shop", 100));
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]!.reason).toBe(PIPELINE_FALLBACK_REASON);
+    const callerTexts = [...store.notifications.values()].filter((item) => item.destinationRef.startsWith("tel:"));
+    expect(callerTexts).toHaveLength(0);
+    expect((await store.getCallByProviderId(callId))?.transcript).toContain("kitchen faucet");
+  });
+
+  it("leaves the message but no second follow-up when the pipeline call already ended with its own", async () => {
+    const { post, signedForm, store } = await start();
+    const { callId } = await startCall(post);
+    await post("/pipeline/calls/ended", { call_id: callId, ended_at: now.toISOString(), duration_sec: 40, from: CALLER, reason: "x", messages: [{ role: "user", content: "My kitchen faucet keeps dripping." }] });
+    expect(await store.listCallbackTasks("shop", 100)).toHaveLength(1);
+    await signedForm("/texml/pipeline-fallback", { CallSid: callId, To: SHOP_NUMBER, From: CALLER });
+    expect(await store.listCallbackTasks("shop", 100)).toHaveLength(1);
+    expect(await store.getCallByProviderId(`voicemail:${callId}`)).not.toBeNull();
+  });
+});
+
+describe("CallService.finalizeReported", () => {
+  it("finishes on a retry after a failure part-way, and a repeat after success changes nothing", async () => {
+    class FlakyStore extends InMemoryStore {
+      failures = 1;
+      override async saveCallbackTask(...args: Parameters<InMemoryStore["saveCallbackTask"]>) {
+        if (this.failures-- > 0) throw new Error("synthetic outage");
+        return super.saveCallbackTask(...args);
+      }
+    }
+    const store = new FlakyStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    const clock = { now: () => now };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:f1", tenantId: "shop", providerCallId: "f1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    const input = { webhookEventId: "pipeline-ended:f1", tenantId: "shop", providerCallId: "f1", fromNumber: CALLER, startedAt: now.toISOString(), endedAt: new Date(now.getTime() + 60_000).toISOString(), durationSeconds: 60, fields: { ...(await store.getCallByProviderId("f1"))!.fields, problemDescription: "Dripping faucet", callerName: "Jamie Rivers" }, transcript: "Caller: Dripping faucet", recordingUrl: null, consentState: "unknown" as const };
+    await expect(service.finalizeReported(input)).rejects.toThrow("synthetic outage");
+    expect((await store.getCallByProviderId("f1"))?.endedAt).toBeNull();
+    const done = await service.finalizeReported(input);
+    expect(done?.endedAt).not.toBeNull();
+    expect(await store.getCallbackTaskForCall(done!.id)).not.toBeNull();
+    expect(await service.finalizeReported(input)).toBeNull();
+  });
+
+  it("repairs a call that was closed blind before its end report came", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    const later = { now: () => new Date(now.getTime() + 60 * 60_000) };
+    const service = new CallService(store, new InMemoryCalendar(), later, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:b1", tenantId: "shop", providerCallId: "b1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    await service.recoverStaleCalls("shop", 0);
+    const fields = (await store.getCallByProviderId("b1"))!.fields;
+    const repaired = await service.finalizeReported({ webhookEventId: "pipeline-ended:b1", tenantId: "shop", providerCallId: "b1", fromNumber: CALLER, startedAt: now.toISOString(), endedAt: new Date(now.getTime() + 60_000).toISOString(), durationSeconds: 60, fields: { ...fields, problemDescription: "Dripping faucet" }, transcript: "Caller: Dripping faucet", recordingUrl: null, consentState: "unknown" });
+    expect(repaired?.transcript).toBe("Caller: Dripping faucet");
+    expect(repaired?.qualityFlags).toContain(PIPELINE_CALL_FLAG);
+  });
+});
+
+describe("summaries and the time backstop", () => {
+  it("two concurrent end reports pay for one summary and finalize once", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    let summaries = 0;
+    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example", {
+      summarizeCall: async () => { summaries += 1; await new Promise((resolve) => setTimeout(resolve, 50)); return "Dripping faucet; call back."; },
+    });
+    await service.recordStarted({ eventId: "pipeline-start:c1", tenantId: "shop", providerCallId: "c1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    const fields = (await store.getCallByProviderId("c1"))!.fields;
+    const input = { webhookEventId: "pipeline-ended:c1", tenantId: "shop", providerCallId: "c1", fromNumber: CALLER, startedAt: now.toISOString(), endedAt: new Date(now.getTime() + 60_000).toISOString(), durationSeconds: 60, fields: { ...fields, problemDescription: "Dripping faucet" }, transcript: "Caller: Dripping faucet", recordingUrl: null, consentState: "unknown" as const };
+    const results = await Promise.all([service.finalizeReported(input), service.finalizeReported(input)]);
+    expect(summaries).toBe(1);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await store.listCallbackTasks("shop", 100)).toHaveLength(1);
+  });
+
+  it("hangs up a pipeline call still open past its limit through Call Control and finishes it from the record", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    let clockNow = now;
+    const clock = { now: () => clockNow };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:t1", tenantId: "shop", providerCallId: "t1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    await service.recordStarted({ eventId: "telnyx:t2", tenantId: "shop", providerCallId: "t2", fromNumber: CALLER, startedAt: now.toISOString() });
+    await service.saveIntake({ tenantId: "shop", providerCallId: "t1", fromNumber: CALLER, fields: { problemDescription: "Dripping faucet", callerName: "Jamie Rivers" } });
+    const hungUp: string[] = [];
+    const backstop = new PipelineTimeBackstop(store, service, async (id) => { hungUp.push(id); return "sent"; }, clock, () => undefined);
+    clockNow = new Date(now.getTime() + (PIPELINE_BACKSTOP_SECONDS - 5) * 1000);
+    expect(await backstop.runOnce()).toEqual({ closed: 0, failed: 0 });
+    clockNow = new Date(now.getTime() + (PIPELINE_BACKSTOP_SECONDS + 1) * 1000);
+    expect(await backstop.runOnce()).toEqual({ closed: 1, failed: 0 });
+    expect(hungUp).toEqual(["t1"]);
+    const call = await store.getCallByProviderId("t1") as CallRecord;
+    expect(call.endedAt).not.toBeNull();
+    expect(call.fields.callerName).toBe("Jamie Rivers");
+    expect(await store.getCallbackTaskForCall(call.id)).not.toBeNull();
+    expect((await store.getCallByProviderId("t2"))?.endedAt).toBeNull();
+    expect(await backstop.runOnce()).toEqual({ closed: 0, failed: 0 });
+  });
+
+  it("retries a hang-up that failed, and never finalizes before it", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    const clock = { now: () => new Date(now.getTime() + (PIPELINE_BACKSTOP_SECONDS + 1) * 1000) };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:t3", tenantId: "shop", providerCallId: "t3", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    let fail = true;
+    const backstop = new PipelineTimeBackstop(store, service, async () => { if (fail) throw new Error("Telnyx hangup failed with HTTP 503"); return "call_ended"; }, clock, () => undefined);
+    expect(await backstop.runOnce()).toEqual({ closed: 0, failed: 1 });
+    expect((await store.getCallByProviderId("t3"))?.endedAt).toBeNull();
+    fail = false;
+    expect(await backstop.runOnce()).toEqual({ closed: 1, failed: 0 });
+  });
+});
+
+describe("jobs leave pipeline calls alone", () => {
+  it("the call-length guard sends nothing and recovery never asks Telnyx about them", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    const clock = { now: () => new Date(now.getTime() + 5 * 60_000) };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:p1", tenantId: "shop", providerCallId: "p1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    const sent: string[] = [];
+    const guard = new CallLengthGuard(store, { addSystemMessage: async (id) => { sent.push(id); return "sent"; } }, clock, () => undefined);
+    expect(await guard.runOnce()).toEqual({ sent: 0, ended: 0, failed: 0 });
+    expect(sent).toEqual([]);
+    const asked: string[] = [];
+    const history = { callState: async (id: string) => { asked.push(id); return { status: "ended" as const, durationSeconds: 1, endedAt: now.toISOString() }; }, summary: async () => { asked.push("summary"); return null; } };
+    const later = { now: () => new Date(now.getTime() + 60 * 60_000) };
+    const recovery = new CallRecovery(store, service, history, later, { publicBaseUrl: "https://front-office.example", recordings: null, log: () => undefined });
+    expect(await recovery.runOnce()).toEqual({ recovered: 0, waiting: 0, failed: 0 });
+    const call = await store.getCallByProviderId("p1") as CallRecord;
+    expect(await recovery.lastChance(call)).toBe(false);
+    expect(asked).toEqual([]);
+    // Long silent (35 minutes and more): only then is it closed blind, and it stays a pipeline call.
+    const stale = new CallService(store, new InMemoryCalendar(), later, "https://front-office.example");
+    expect(await stale.recoverStaleCalls("shop", 35 * 60_000, (item) => recovery.lastChance(item))).toBe(1);
+    expect((await store.getCallByProviderId("p1"))?.qualityFlags).toContain(PIPELINE_CALL_FLAG);
+  });
+});
+
+describe("buildPipelinePrompt and buildPipelineTools", () => {
+  const context = { callAccess: "allowed" as const, callerPhone: CALLER, localDate: "Tuesday, December 1, 2026", localTime: "9:00 AM CST", timezone: "America/Chicago" };
+
+  it("fills real values, carries the speaking contract and stays compact for a default shop", () => {
+    const prompt = buildPipelinePrompt(createDemoConfig("shop"), context);
+    expect(prompt).not.toContain("{{");
+    expect(prompt).toContain("Tuesday, December 1, 2026");
+    expect(prompt).toContain("4 to 18 words");
+    expect(prompt).toContain("certainly");
+    expect(prompt).toMatch(/virtual assistant/);
+    expect(prompt).toMatch(/911/);
+    expect(prompt.length).toBeLessThanOrEqual(PIPELINE_PROMPT_TARGET_CHARS);
+  });
+
+  it("derives its tools from the Telnyx assistant's, without hang-up or transfer", () => {
+    const config = createDemoConfig("shop");
+    const telnyx = buildTelnyxTools(config, "https://x.example").filter((tool) => tool.type === "webhook").map((tool) => (tool.webhook as { name: string }).name);
+    const tools = buildPipelineTools(config);
+    expect(tools.map((tool) => tool.name)).toEqual(telnyx);
+    expect(tools.find((tool) => tool.name === "save_intake")?.path).toBe("/tools/save-intake");
+    expect(tools.map((tool) => tool.name)).not.toEqual(expect.arrayContaining(["hangup"]));
+  });
+});

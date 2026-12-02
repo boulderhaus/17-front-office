@@ -15,8 +15,10 @@ import { evaluateServiceArea, isInServiceArea, slotWithinBookableHours } from ".
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { triageEmergency } from "../domain/triage.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "../domain/call-transcript.js";
+import { isPipelineCall, PIPELINE_CALL_FLAG, PIPELINE_FALLBACK_FLAG } from "../domain/pipeline-call.js";
+import { claimOnce } from "./claim-once.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
-import { buildCallPlan, EMERGENCY_GOODBYE_LINE, nextStepFromFacts, type PlanStep } from "../domain/call-plan.js";
+import { buildCallPlan, EMERGENCY_GOODBYE_LINE, expectsForLine, nextStepFromFacts, type PlanExpects, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
@@ -178,6 +180,11 @@ export function firstMissingAsk(config: Pick<BusinessConfig, "callSteps" | "cust
 const HEARD_ADDRESS = new Map<string, string>();
 const HEARD_ADDRESS_MAX = 500;
 
+/** A call that ended without its real end (closed blind, or taken over by the pipeline fallback): a later report repairs it. */
+function isRepairable(call: Pick<CallRecord, "qualityFlags">): boolean {
+  return call.qualityFlags.includes(BLIND_CLOSURE_FLAG) || call.qualityFlags.includes(PIPELINE_FALLBACK_FLAG);
+}
+
 /** "100 Main Street, Lakeview Springs" and "1100 Main St Lakeview Springs": same street, other house number. */
 export function sameStreetOtherNumber(heard: string, incoming: string): boolean {
   const split = (address: string) => {
@@ -231,6 +238,14 @@ export class CallService {
     this.#usageAlerts = new UsageAlertService(store, clock, publicBaseUrl, options.ownerEmailAvailable === true);
   }
 
+  /**
+   * This call's tool answers follow the call plan: its shop is on the speech-to-speech voice, or the call came in
+   * through the custom voice pipeline (PIPELINE_CALL_FLAG), whose answers work the same way.
+   */
+  #followsPlan(call: Pick<CallRecord, "tenantId" | "qualityFlags">): boolean {
+    return this.#speechToSpeech(call.tenantId) || isPipelineCall(call);
+  }
+
   async recordStarted(input: {
     eventId: string;
     tenantId: string;
@@ -240,6 +255,8 @@ export class CallService {
     startedAt: string;
     /** "disclosed" only when the server itself supplied the greeting that contains the recording notice. */
     consentState?: CallRecord["consentState"];
+    /** Answered by the custom voice pipeline: the new record carries PIPELINE_CALL_FLAG. */
+    pipeline?: boolean;
   }): Promise<CallRecord> {
     const claimed = await this.store.claimWebhook(input.eventId);
     if (!claimed) {
@@ -251,7 +268,7 @@ export class CallService {
       if (await this.store.isProviderCallDeleted(input.providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
       const existing = await this.store.getCallByProviderId(input.providerCallId);
       if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
-      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown");
+      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown", input.pipeline === true);
     });
   }
 
@@ -422,7 +439,7 @@ export class CallService {
     // speech-to-speech voice the callback number counts once the caller confirmed one (a "yes, this number" saves the
     // caller ID), never because the call came with a caller ID: its plan asks for it right after the name. The
     // standard voice's prompt takes the caller ID as the number, as it always has.
-    const speechToSpeech = this.#speechToSpeech(call.tenantId);
+    const speechToSpeech = this.#followsPlan(call);
     const callback = speechToSpeech ? fields.callbackNumber ?? "" : fields.callbackNumber ?? call.fromNumber;
     await this.checkpoint(call, "call.intake", this.clock.now(), {
       problem: fields.problemDescription.trim().length > 0,
@@ -469,16 +486,75 @@ export class CallService {
    * speech-to-speech shop's call (see nextQuestionForCall).
    */
   async planNextQuestion(call: CallRecord, config: BusinessConfig, toolEvents?: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">>): Promise<string | undefined> {
-    const events = toolEvents ?? await this.store.listToolEvents(call.id).catch(() => []);
-    const booked = Boolean(await this.store.getBookingForCall(call.id).catch(() => null));
+    const step = await this.planNextStep(call, config, toolEvents);
     const emergency = call.emergency?.emergency === true;
-    const step = nextStepFromFacts(config, askedQuestions(call.fields, config), {
-      fields: call.fields, toolEvents: events, emergency, lifeSafety: call.emergency?.severity === "life_safety", booked,
-    });
     // Walk 12 lab call (Dec 1): an emergency with its name, number and place taken got no next step from triage_call,
     // and the voice went back to its normal script ("Do you have pets?"). Name the goodbye instead.
     if (!step && emergency) return `Everything for the emergency is taken. Say next, word for word: "${EMERGENCY_GOODBYE_LINE}"`;
     return nextQuestionLine(step);
+  }
+
+  /** The plan's next step for this call as its record stands (what planNextQuestion words). */
+  async planNextStep(call: CallRecord, config: BusinessConfig, toolEvents?: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">>): Promise<PlanStep | null> {
+    const events = toolEvents ?? await this.store.listToolEvents(call.id).catch(() => []);
+    const booked = Boolean(await this.store.getBookingForCall(call.id).catch(() => null));
+    return nextStepFromFacts(config, askedQuestions(call.fields, config), {
+      fields: call.fields, toolEvents: events, emergency: call.emergency?.emergency === true, lifeSafety: call.emergency?.severity === "life_safety", booked,
+    });
+  }
+
+  /** What a pipeline call's next_question waits for: the plan step that line quotes (expectsForLine). */
+  async expectsForLine(providerCallId: string, line: string): Promise<PlanExpects> {
+    const call = await this.store.getCallByProviderId(providerCallId).catch(() => null);
+    if (!call) return "free";
+    const config = await this.store.getConfig(call.tenantId);
+    return expectsForLine(line, config, askedQuestions(call.fields, config));
+  }
+
+  /**
+   * Finalizes a call whose end was reported by the custom voice pipeline. Idempotent without a webhook claim: under
+   * the call's lock it runs only while the call has no end, so a retry after a failure part-way finishes the job, and
+   * a repeat after success changes nothing, and one after a blind closure repairs the record. Null when the call is
+   * unknown or already ended.
+   */
+  async finalizeReported(input: CallSummaryInput): Promise<CallRecord | null> {
+    const before = await this.store.getCallByProviderId(input.providerCallId);
+    if (!before || before.tenantId !== input.tenantId) return null;
+    // Closed blind, or taken over by the fallback, before this report came: the record is only repaired from it
+    // (nobody is alerted or texted twice, and no second follow-up is made).
+    if (before.endedAt !== null) return isRepairable(before) ? this.finalizeFromProviderHistory(input, { mode: "repair" }) : null;
+    // Two reports at once pay for one summary: the second waits for the first's (or goes without it).
+    const summary = await claimOnce(this.store, this.clock, {
+      providerCallId: input.providerCallId, key: "pipeline:summary", staleMs: 30_000, waitMs: this.#summaryTimeoutMs + 1_000,
+      run: () => this.callSummary(input), fallback: async () => null,
+    });
+    const call = await this.store.withLock(`call:${input.providerCallId}`, async () => {
+      const current = await this.store.getCallByProviderId(input.providerCallId);
+      if (!current || current.tenantId !== input.tenantId || current.endedAt !== null) return null;
+      return this.finalizeClaimed(input, null, true, summary);
+    });
+    if (call) await this.#usageAlerts.check(call.tenantId);
+    return call;
+  }
+
+  /**
+   * The pipeline's stream dropped and the TeXML fallback took the call: a live pipeline call is closed now with no
+   * follow-up of its own (the fallback's record holds it) and PIPELINE_FALLBACK_FLAG, so its later end report only
+   * repairs the record. "has_follow_up" when the call already ended with its own callback task (the fallback then makes
+   * none), "closed" when this closed it, "none" when there is no such call.
+   */
+  async takeOverForFallback(tenantId: string, providerCallId: string): Promise<"closed" | "has_follow_up" | "ended" | "none"> {
+    return this.store.withLock(`call:${providerCallId}`, async () => {
+      const current = await this.store.getCallByProviderId(providerCallId);
+      if (!current || current.tenantId !== tenantId || !isPipelineCall(current)) return "none";
+      if (current.endedAt !== null || current.outcome !== "in_progress") {
+        if (current.qualityFlags.includes(PIPELINE_FALLBACK_FLAG)) return "closed";
+        return await this.store.getCallbackTaskForCall(current.id) ? "has_follow_up" : "ended";
+      }
+      const now = this.clock.now().toISOString();
+      await this.store.saveCall({ ...current, endedAt: now, outcome: "handoff_queued", qualityFlags: [...new Set([...current.qualityFlags, PIPELINE_FALLBACK_FLAG])], updatedAt: now });
+      return "closed";
+    });
   }
 
   /**
@@ -487,7 +563,7 @@ export class CallService {
    */
   async nextQuestionForCall(providerCallId: string): Promise<string | undefined> {
     const call = await this.store.getCallByProviderId(providerCallId).catch(() => null);
-    if (!call || !this.#speechToSpeech(call.tenantId)) return undefined;
+    if (!call || !this.#followsPlan(call)) return undefined;
     return this.planNextQuestion(call, await this.store.getConfig(call.tenantId));
   }
 
@@ -592,7 +668,7 @@ export class CallService {
       booked: Boolean(await this.store.getBookingForCall(call.id)), toolEvents: await this.store.listToolEvents(call.id).catch(() => []),
     });
     await this.audit(call, "coverage.check", started, "success", { status: result.status, matched: Boolean(result.matchedTerm) }, null);
-    const speechToSpeech = this.#speechToSpeech(call.tenantId);
+    const speechToSpeech = this.#followsPlan(call);
     // Speech-to-speech: what comes next is the plan's next step (the shop's own questions before any time, "Ask every
     // caller"). The standard voice: a covered address names the first of the shop's questions still unanswered
     // instead of pushing open times past it.
@@ -643,7 +719,7 @@ export class CallService {
     // speech-to-speech voice it is the plan's (in an emergency: the name, number and where they are, after the safety
     // words in the instruction); the standard voice gets the name on a routine call, as it always has.
     const known = triaged?.tenantId === input.tenantId ? triaged : null;
-    const nextQuestion = !known ? undefined : this.#speechToSpeech(known.tenantId)
+    const nextQuestion = !known ? undefined : this.#followsPlan(known)
       ? await this.planNextQuestion({
         ...known,
         fields: { ...known.fields, callerName: known.fields.callerName?.trim() ? known.fields.callerName : input.callerName?.trim() || null },
@@ -893,7 +969,7 @@ export class CallService {
         // emergency too. The standard voice takes the caller ID as the number, as it always has.
         callbackNumber: isAllowedCustomerNumber(existing.fields.callbackNumber ?? "")
           ? existing.fields.callbackNumber
-          : !this.#speechToSpeech(existing.tenantId) && isAllowedCustomerNumber(input.fromNumber) ? input.fromNumber : null,
+          : !this.#followsPlan(existing) && isAllowedCustomerNumber(input.fromNumber) ? input.fromNumber : null,
         problemDescription: input.problemDescription ?? existing.fields.problemDescription,
         humanRequested: true,
       },
@@ -983,7 +1059,7 @@ export class CallService {
     const call = await this.store.withLock(`call:${input.providerCallId}`, async () => {
       const current = await this.store.getCallByProviderId(input.providerCallId);
       if (!current || current.tenantId !== input.tenantId) return null;
-      const needsIt = options.mode === "recover" ? current.endedAt === null : current.qualityFlags.includes(BLIND_CLOSURE_FLAG);
+      const needsIt = options.mode === "recover" ? current.endedAt === null : isRepairable(current);
       // A backfill repairs days-old records: it never alerts anyone, not even about an emergency it uncovers.
       return needsIt ? this.finalizeClaimed(input, PROVIDER_HISTORY_FLAG, options.mode === "recover", summary) : null;
     });
@@ -1047,12 +1123,17 @@ export class CallService {
     if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
     const config = await this.store.getConfig(input.tenantId);
     // Already closed blind: the owner was alerted and the caller texted then. This pass only repairs the record.
-    const repair = existing?.qualityFlags.some((flag) => flag === BLIND_CLOSURE_FLAG || flag === REPAIRED_BLIND_FLAG) === true;
+    // Taken over by the pipeline fallback: the same, and the fallback's record holds the one follow-up.
+    const takenOver = existing?.qualityFlags.includes(PIPELINE_FALLBACK_FLAG) === true;
+    const repair = takenOver || existing?.qualityFlags.some((flag) => flag === BLIND_CLOSURE_FLAG || flag === REPAIRED_BLIND_FLAG) === true;
     // Where the record came from survives a later pass: a late real callback keeps the proof recovery ran.
     const provenanceFlags = [...new Set([
       ...(provenance ? [provenance] : []),
       ...(existing?.qualityFlags.includes(PROVIDER_HISTORY_FLAG) ? [PROVIDER_HISTORY_FLAG] : []),
-      ...(repair ? [REPAIRED_BLIND_FLAG] : []),
+      ...(repair && !takenOver ? [REPAIRED_BLIND_FLAG] : []),
+      // A pipeline call stays one after it ends.
+      ...(isPipelineCall(existing) ? [PIPELINE_CALL_FLAG] : []),
+      ...(takenOver ? [PIPELINE_FALLBACK_FLAG] : []),
     ])];
     let call = existing ?? await this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, false);
     // Until the callback task and owner alerts are queued, the stored call keeps its old end and flags: a pass that
@@ -1201,7 +1282,9 @@ export class CallService {
     // Where the record came from is kept on the call only: it is not a gap the owner has to resolve.
     call = { ...call, outcome, qualityFlags: [...qualityFlags, ...provenanceFlags], updatedAt: this.clock.now().toISOString() };
     await saveUnfinished(call);
-    if (outcome !== "booked") {
+    if (takenOver) {
+      // No follow-up here: the fallback's record has it.
+    } else if (outcome !== "booked") {
       await this.ensureCallbackTask(
         call,
         config,
@@ -1232,7 +1315,8 @@ export class CallService {
     let recovered = 0;
     for (const candidate of candidates) {
       // One more look at the provider's history first: a call it still has is finished properly, never closed blind.
-      if (lastChance && await lastChance(candidate).catch(() => false)) continue;
+      // Not for a pipeline call: Telnyx keeps no assistant conversation for it.
+      if (lastChance && !isPipelineCall(candidate) && await lastChance(candidate).catch(() => false)) continue;
       await this.store.withLock(`call:${candidate.providerCallId}`, async () => {
         const current = await this.store.getCall(candidate.id);
         if (!current || current.outcome !== "in_progress") return;
@@ -1244,7 +1328,7 @@ export class CallService {
           emergency,
           outcome: "handoff_queued",
           billingDisposition: "not_billable",
-          qualityFlags: [BLIND_CLOSURE_FLAG],
+          qualityFlags: [BLIND_CLOSURE_FLAG, ...(isPipelineCall(current) ? [PIPELINE_CALL_FLAG] : [])],
           updatedAt: now,
         };
         await this.store.saveCall(call);
@@ -1500,7 +1584,7 @@ export class CallService {
     });
   }
 
-  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown"): Promise<CallRecord> {
+  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown", pipeline = false): Promise<CallRecord> {
     const now = this.clock.now().toISOString();
     // "Ask every caller": the questions as they are now stay with the call, so its answers (sent by position) are
     // paired with the questions that were asked even if the owner edits the list before the call is finished. A
@@ -1522,7 +1606,7 @@ export class CallService {
       recordingUrl: null,
       consentState,
       billingDisposition: "not_billable",
-      qualityFlags: [],
+      qualityFlags: pipeline ? [PIPELINE_CALL_FLAG] : [],
       createdAt: now,
       updatedAt: now,
     };
