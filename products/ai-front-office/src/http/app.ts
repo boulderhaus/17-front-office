@@ -5089,7 +5089,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const initialization = asTelnyxInitialization(envelope);
       const tenantId = await tenantForAssistant(initialization.data.payload.assistant_id);
       const callerPhone = initialization.data.payload.telnyx_end_user_target ?? "unknown";
+      // LAB ONLY: a call the lab assistant takes for the voice lab shop (null when LAB_S2S_ASSISTANT is unset).
+      const labCall = await labTenantFor(initialization.data.payload.assistant_id) === tenantId;
       const admitted = await admitCall({
+        labS2s: labCall,
         tenantId,
         callerPhone,
         callControlId: initialization.data.payload.call_control_id,
@@ -5109,7 +5112,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // LAB ONLY (LAB_S2S_ASSISTANT): the lab's speech-to-speech assistant gets its whole prompt here, with the open
       // times fetched now and the shop's towns. No other assistant reaches this.
       // Only for that assistant AND only when it routed to the voice lab shop; anything unexpected: no prompt.
-      const labPrompt = await labTenantFor(initialization.data.payload.assistant_id) === tenantId
+      const labPrompt = labCall
         ? await labS2sPrompt(config, admitted.access, callerPhone, localContext, initialization.data.payload.call_control_id, LAB_S2S_BUDGET_MS - (performance.now() - initReceived))
         : null;
       // The speech-to-speech voice speaks the greeting as written and reads ASCII only (voiceAscii).
@@ -5252,7 +5255,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * pipeline's /pipeline/calls/start): the shop must take calls, our own forwarding check is confirmed and never
    * recorded, one number gets at most REPEAT_CALLER_DAILY_LIMIT calls a day, and the call record is made once.
    */
-  async function admitCall(input: { tenantId: string; callerPhone: string; callControlId: string; occurredAt: string | null; eventId: string; fromNumberVerified: boolean; pipeline?: boolean }): Promise<
+  async function admitCall(input: { tenantId: string; callerPhone: string; callControlId: string; occurredAt: string | null; eventId: string; fromNumberVerified: boolean; pipeline?: boolean; labS2s?: boolean }): Promise<
     | { access: "forwarding_check"; config: BusinessConfig }
     | { access: "allowed" | "blocked_daily_limit"; config: BusinessConfig; call: CallRecord; local: { date: string; time: string } }
   > {
@@ -5265,8 +5268,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ? await dependencies.store.countCallsFromNumberSince(config.tenantId, input.callerPhone, new Date(dependencies.clock.now().getTime() - 24 * 60 * 60_000).toISOString()) - already
       : 0;
     // A fixed safeguard, not an owner setting: one number can't use up the shop's calls in a day.
-    // The lab's own test numbers skip the limit, only on pipeline calls to an allow-listed shop (PIPELINE_TEST_CALLERS).
-    const testCaller = Boolean(input.pipeline) && dependencies.env.PIPELINE_TENANT_IDS.includes(input.tenantId)
+    // The lab's own test numbers skip the limit, only on pipeline calls to an allow-listed shop (PIPELINE_TEST_CALLERS),
+    // and on calls the lab speech-to-speech assistant takes for the voice lab shop (labTenantFor).
+    const testCaller = ((Boolean(input.pipeline) && dependencies.env.PIPELINE_TENANT_IDS.includes(input.tenantId)) || input.labS2s === true)
       && dependencies.env.PIPELINE_TEST_CALLERS.includes(input.callerPhone);
     const access = !testCaller && recentCalls >= REPEAT_CALLER_DAILY_LIMIT ? "blocked_daily_limit" : "allowed";
     const call = await service.recordStarted({

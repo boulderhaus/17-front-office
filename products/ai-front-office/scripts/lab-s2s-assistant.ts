@@ -4,15 +4,23 @@
  * hang-up from its tools, and takes its whole prompt per call from the server ({{otto_prompt}}). It never writes to the
  * source assistant or any number. The new assistant's own TeXML app gets our call-end callback.
  *
- *   TELNYX_API_KEY=... node --import tsx scripts/lab-s2s-assistant.ts <source assistant id> <state file>
+ *   TELNYX_API_KEY=... node --import tsx scripts/lab-s2s-assistant.ts <source assistant id> <state file> [--model M] [--voice V]
  *
- * The state file (JSON, merged) gets s2sAssistantId and s2sAppId; a second run updates that assistant in place.
- * Prints ids only, never a key.
+ * The state file (JSON, merged) gets s2sAssistantId and s2sAppId; a second run updates that assistant in place and
+ * keeps the model, voice (and its key reference) and delegation the lab assistant has now, as they may have been set
+ * by hand; --model and --voice replace those two. Prints ids only, never a key.
  */
 import fs from "node:fs";
 import { LAB_S2S_FALLBACK_PROMPT, LAB_S2S_INSTRUCTIONS, LAB_S2S_TOOLS } from "../src/voice/lab-s2s.js";
 
-const [sourceId, stateFile] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const option = (name: string): string | undefined => {
+  const at = args.indexOf(`--${name}`);
+  return at >= 0 ? args.splice(at, 2)[1] : undefined;
+};
+const modelOption = option("model");
+const voiceOption = option("voice");
+const [sourceId, stateFile] = args;
 const key = process.env.TELNYX_API_KEY;
 if (!sourceId || !stateFile || !key) {
   console.error("usage: TELNYX_API_KEY=... node --import tsx scripts/lab-s2s-assistant.ts <source assistant id> <state file>");
@@ -34,7 +42,6 @@ async function telnyx(method: string, path: string, body?: unknown): Promise<Rec
 
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) as Record<string, string> : {};
 const source = await telnyx("GET", `/ai/assistants/${encodeURIComponent(sourceId)}`);
-if (source.model !== "openai/gpt-live-1") console.warn(`note: the source assistant's model is ${String(source.model)}`);
 
 // The source's book_slot, triage_call and hang-up, as configured for this shop (Telnyx's own ids left out).
 const tools = (source.tools as Array<Record<string, unknown>> ?? [])
@@ -50,8 +57,19 @@ const copied = Object.fromEntries(
 );
 const telephony = { ...(source.telephony_settings as Record<string, unknown> ?? {}) };
 delete telephony.default_texml_app_id;
+// A rebuild keeps what the lab assistant runs on now (set by hand: model, voice, delegation).
+const current = state.s2sAssistantId ? await telnyx("GET", `/ai/assistants/${encodeURIComponent(state.s2sAssistantId)}`) : null;
+const kept = current
+  ? Object.fromEntries(["model", "voice_settings", "llm_api_key_ref", "delegation_settings"].filter((field) => current[field] !== undefined).map((field) => [field, current[field]]))
+  : {};
+const chosen = {
+  ...(modelOption ? { model: modelOption } : {}),
+  ...(voiceOption ? { voice_settings: { ...((kept.voice_settings ?? copied.voice_settings) as Record<string, unknown> ?? {}), voice: voiceOption } } : {}),
+};
 const payload = {
   ...copied,
+  ...kept,
+  ...chosen,
   name: "Call Otto · LAB speech-to-speech (not a shop)",
   description: "Lab only: GPT-Live with the open times and towns in the prompt (LAB_S2S_ASSISTANT).",
   instructions: LAB_S2S_INSTRUCTIONS,
@@ -72,4 +90,4 @@ if (!appId) throw new Error(`assistant ${assistantId} has no TeXML app; enable t
 // The new assistant's own app reports call ends to us, as every shop's does (the transcript becomes the intake).
 await telnyx("PATCH", `/texml_applications/${encodeURIComponent(appId)}`, { status_callback: CALL_END_CALLBACK, status_callback_method: "post", call_cost_in_webhooks: true });
 fs.writeFileSync(stateFile, JSON.stringify({ ...state, s2sAssistantId: assistantId, s2sAppId: appId }));
-console.log(JSON.stringify({ s2sAssistantId: assistantId, s2sAppId: appId, tools: names }));
+console.log(JSON.stringify({ s2sAssistantId: assistantId, s2sAppId: appId, tools: names, model: payload.model, voice: (payload.voice_settings as { voice?: string } | undefined)?.voice }));
