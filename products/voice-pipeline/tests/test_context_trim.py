@@ -81,6 +81,9 @@ def test_a_fast_path_line_is_an_assistant_turn_right_after_its_tool_result():
 def test_one_fresh_state_note_goes_last():
     msgs = convo(3)
     out = shape_context(msgs, {}, lambda earlier: f"{STATE_MARK} one")
+    assert out[-1]["content"].endswith("one")
     out = shape_context(out + [{"role": "user", "content": "next"}], {}, lambda earlier: f"{STATE_MARK} two")
     states = [m for m in out if str(m.get("content", "")).startswith(STATE_MARK)]
-    assert len(states) == 1 and states[0]["content"].endswith("two") and out[-1] is states[0]
+    assert len(states) == 1 and states[0]["content"].endswith("two")
+    # The caller's newest words stay last; the note sits just before them.
+    assert out[-1] == {"role": "user", "content": "next"} and out[-2] is states[0]

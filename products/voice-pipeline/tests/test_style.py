@@ -421,3 +421,15 @@ def test_no_one_sec_after_the_result_is_in():
     out = shape_reply("One sec while I check openings. Which window works for you?", long_ok=True)
     assert out == "Which window works for you?"
     assert shape_reply("One sec, let me check.") == "One sec, let me check."
+
+
+def test_a_second_pass_never_starts_over_with_the_same_words():
+    from bot.style import PhraseLedger
+
+    ledger = PhraseLedger()
+    shaper = TurnShaper(ledger=ledger)
+    shaper.start_turn()
+    stream(shaper, "Sam Carter, got it.")
+    shaper.start_turn()
+    out = stream(shaper, "Sam Carter, got it. And is this number the best one?")
+    assert " ".join(out) == "And is this number the best one?" and shaper.rules.get("repeat_dropped") == 1

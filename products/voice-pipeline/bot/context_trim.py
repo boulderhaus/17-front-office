@@ -12,7 +12,8 @@ glances at her notes, she doesn't re-read the call. So before each model request
 - system notes already acted on go; the newest NOTES_KEPT stay;
 - a line the service spoke itself after a tool answered (the fast path) sits as
   an assistant turn right after that tool's result, in the order it was heard;
-- one fresh STATE note (goals, what's known, what's been said) goes last.
+- one fresh STATE note (goals, what's known, what's been said) goes last, or just
+  before the caller's newest line when that is the last message.
 
 The prompt itself is the service's system instruction and is never touched.
 Messages in a service's own format (Gemini thought signatures) travel with the
@@ -122,5 +123,8 @@ def shape_context(
     out = trim_messages(placed, keep_turns)
     text = note(earlier)
     if text:
-        out.append({"role": "system", "content": text})
+        # Just before the caller's newest words when they are last (Gemini reads a
+        # trailing note as the caller speaking), else last.
+        at = len(out) - 1 if out and _role(out[-1]) == "user" else len(out)
+        out.insert(at, {"role": "system", "content": text})
     return out

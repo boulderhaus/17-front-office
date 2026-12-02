@@ -8,7 +8,7 @@ TURN_KEYS = {
     "enforcer_rules", "fast_say", "audible_gap_ms", "eager_eot_after_speech_ms", "final_eot_after_speech_ms",
     "release_after_speech_ms", "content_overlap",
 }
-CALL_KEYS = {"duration_s", "turns", "tool_calls", "chars_spoken", "stt_seconds", "llm_tokens_in", "llm_tokens_out"}
+CALL_KEYS = {"duration_s", "turns", "tool_calls", "chars_spoken", "stt_seconds", "llm_tokens_in", "llm_tokens_out", "level_dbfs"}
 
 
 def test_turn_line_schema_and_timings():

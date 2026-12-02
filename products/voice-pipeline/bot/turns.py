@@ -70,6 +70,9 @@ _STREET = re.compile(
     re.I,
 )
 RELAXED_EXPECTS = {"address", "phone", "time", "name", "free"}
+# A free statement this long gets STATEMENT_HOLD_S before the reply (short answers none).
+LONG_STATEMENT_WORDS = 8
+STATEMENT_HOLD_S = 0.35
 
 
 def looks_unfinished(text: str, expects: str | None) -> bool:
@@ -96,9 +99,28 @@ def hold_open_s(text: str, expects: str | None, base_s: float, unfinished_s: flo
     people say in pieces AND this one looks unfinished. A complete-looking answer
     waits base_s (0 by default since voice v3: a flat extra wait on every turn was
     about 350 ms of the gap callers heard)."""
+    if expects in (None, "free") and word_count(text) >= LONG_STATEMENT_WORDS:
+        # A caller telling their story pauses mid-thought (a 0.9 s pause got the
+        # reply started over them on the harness): a short beat before answering.
+        return max(base_s, STATEMENT_HOLD_S) if not looks_unfinished(text, expects) else unfinished_s
     if expects not in RELAXED_EXPECTS:
         return 0.0
     return unfinished_s if looks_unfinished(text, expects) else base_s
+
+
+# How much real silence ends a complete-looking turn, by what the caller is answering.
+# A free statement gets the most room: people pause mid-sentence for up to a second
+# (a 0.5 s fallback cut a slow caller off mid-statement on the harness).
+SILENCE_COMMIT_BY_EXPECTS = {"yes_no": 0.45, "name": 0.6}
+SILENCE_COMMIT_SLOW_S = 1.0
+
+
+def silence_commit_for(expects: str | None, base_s: float) -> float:
+    """base_s for a yes/no-like answer, scaled for the rest (0 = the fallback is off)."""
+    if base_s <= 0:
+        return 0.0
+    quick = SILENCE_COMMIT_BY_EXPECTS.get(expects or "")
+    return base_s * (quick / 0.45) if quick else base_s * (SILENCE_COMMIT_SLOW_S / 0.45)
 
 
 def early_commit_ok(text: str, expects: str | None) -> bool:
@@ -274,7 +296,7 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                 if self._turn_text or self._hold_task is not None:
                     continue  # Flux already ended it (or our hold is deciding)
                 quiet = time.monotonic() - max(s.last_loud_mono, s.turn_open_mono)
-                if quiet < self._silence_commit_s or not early_commit_ok(self._partial, s.expects):
+                if quiet < silence_commit_for(s.expects, self._silence_commit_s) or not early_commit_ok(self._partial, s.expects):
                     continue
                 text = self._partial
                 logger.info(f"turn end on silence: {int(quiet * 1000)} ms quiet, transcript complete")

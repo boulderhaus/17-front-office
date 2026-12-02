@@ -582,6 +582,7 @@ class PhraseLedger:
     acks: list[str] = field(default_factory=list)
     openings: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
+    last_reply: str = ""
 
     def opening_ack(self, text: str) -> tuple[str | None, str]:
         m = _ACK_OPEN.match(text)
@@ -595,6 +596,12 @@ class PhraseLedger:
             frame = " ".join(words)
             if frame not in self.openings:
                 self.openings.append(frame)
+
+    def repeats_last_reply(self, chunk: str) -> bool:
+        """The first piece of a reply says again what the last reply opened with
+        (a second pass after a reply that made no move started over)."""
+        a, b = _norm_phrase(chunk).split(), _norm_phrase(self.last_reply).split()
+        return len(a) >= 2 and a == b[: len(a)]
 
     def note_line(self, text: str) -> None:
         """A whole line said word for word (a fast-path result, a clip): not again."""
@@ -763,6 +770,8 @@ class TurnShaper:
             out.extend(self._emit(self._held_bye))
         self.prev_turn_ended_with_question = self._asked or (bool(self._emitted) and self._emitted[-1].rstrip().endswith("?"))
         self._done = True
+        if self.ledger is not None and self._emitted:
+            self.ledger.last_reply = self.spoken
         return out
 
     def interrupt(self) -> None:
@@ -819,6 +828,9 @@ class TurnShaper:
             if stripped != text:
                 self._count("leading_ack_dropped")
             text = stripped
+        if not self._emitted and self.ledger is not None and self.ledger.repeats_last_reply(text):
+            self._count("repeat_dropped")
+            return []
         if not self._emitted and self.ledger is not None:
             ack, rest = self.ledger.opening_ack(text)
             if ack and ack in self.ledger.acks:

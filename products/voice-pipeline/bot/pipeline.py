@@ -268,7 +268,8 @@ class CallSession:
             if answer.next_question and self.tap is not None:
                 self.state.hang_up_after_reply = True
                 said = self.callback_said
-                next_step = "" if said else f" say what happens next and why, like \"{closing_callback(self.owner)}\","
+                who = self.owner or "the owner"
+                next_step = "" if said else f" say in your own words what happens next and why ({who} gets the details now and will call),"
                 note = {
                     "role": "system",
                     "content": (
@@ -534,8 +535,16 @@ class CallSession:
     async def _hang_up_backstop(self) -> None:
         """hang_up: if the model never says the goodbye, end the call anyway."""
         await asyncio.sleep(10)
-        if self._goodbye_task is not None or self.state.ending:
-            return  # the model's goodbye is playing or done; that path hangs up
+        # A long goodbye can still be playing at 10 s: never a second one over it.
+        for _ in range(100):
+            if self._goodbye_task is not None or self.state.ending:
+                return  # the model's goodbye is playing or done; that path hangs up
+            if not (self.state.bot_playing() or self.state.bot_speaking or self.state.reply_text_started):
+                break
+            await asyncio.sleep(0.1)
+        if self.state.goodbye_said:
+            await self.end_call("server_hang_up", None)
+            return
         await self.end_call("server_hang_up", server_goodbye(self.owner))
 
     async def end_call(self, reason: str, line: str | None, line_timeout: float = 12.0) -> None:

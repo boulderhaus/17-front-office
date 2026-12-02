@@ -161,3 +161,29 @@ async def test_calendar_gets_a_long_stall_and_a_second_different_one_when_slow()
     assert await vo2.play_hold(["check_service_area"], second_after_s=0)
     assert played2[0].decode()[: played2[0].decode().index(".") + 1] in HOLD_CLASSES["hold_short"]
     assert all(len(set(v)) >= 6 for v in HOLD_CLASSES.values())
+
+
+def test_long_silences_inside_the_voice_are_cut_to_a_beat():
+    import array
+
+    from bot.processors import LEAD_SILENCE_S, MAX_PAUSE_S, squeeze_silence
+
+    rate = 8000
+
+    def tone(s):
+        return array.array("h", [3000 if i % 2 else -3000 for i in range(int(rate * s))]).tobytes()
+
+    def quiet(s):
+        return b"\x00\x00" * int(rate * s)
+
+    held: list[bytes] = []
+    # 0.14 s of leading silence, speech, a 0.45 s gap, speech, 0.3 s of trailing silence.
+    out, voiced = squeeze_silence(quiet(0.14) + tone(0.2) + quiet(0.45) + tone(0.2) + quiet(0.3), rate, held, False)
+    secs = len(out) / (2 * rate)
+    assert voiced and abs(secs - (LEAD_SILENCE_S + 0.2 + MAX_PAUSE_S + 0.2)) < 0.011
+    # The trailing silence is held, not sent (it goes when the reply ends).
+    assert len(held) == 30
+    # A natural comma pause is left as it is.
+    held.clear()
+    out, _ = squeeze_silence(tone(0.1) + quiet(0.15) + tone(0.1), rate, held, True)
+    assert len(out) == len(tone(0.1) + quiet(0.15) + tone(0.1))

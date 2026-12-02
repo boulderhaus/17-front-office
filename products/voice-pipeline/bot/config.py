@@ -109,8 +109,10 @@ class Settings:
     hold_open_s: float = 0.0
     hold_open_unfinished_s: float = 0.9
     # Silence fallback (voice v3, step A): end the turn after this much real silence
-    # when the transcript reads complete and Flux hasn't decided (0 = off).
-    silence_commit_s: float = 0.5
+    # (after a yes/no question; longer for a name, longest for a free statement,
+    # address or time: turns.silence_commit_for) when the transcript reads complete
+    # and Flux hasn't decided. 0 = off.
+    silence_commit_s: float = 0.45
     # Sampling for the spoken model (None = the provider's default).
     llm_temperature: float | None = 0.65
     llm_top_p: float | None = None
@@ -168,7 +170,7 @@ class Settings:
             barge_confirm_s=_float("BARGE_CONFIRM_S", 0.15),
             hold_open_s=_float("HOLD_OPEN_S", 0.0),
             hold_open_unfinished_s=_float("HOLD_OPEN_UNFINISHED_S", 0.9),
-            silence_commit_s=_float("SILENCE_COMMIT_S", 0.5),
+            silence_commit_s=_float("SILENCE_COMMIT_S", 0.45),
             llm_temperature=_opt_float("LLM_TEMPERATURE", 0.65),
             llm_top_p=_opt_float("LLM_TOP_P", None),
             llm_frequency_penalty=_opt_float("LLM_FREQUENCY_PENALTY", None),

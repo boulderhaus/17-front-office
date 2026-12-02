@@ -56,7 +56,7 @@ export function buildPipelinePrompt(config: BusinessConfig, context: PipelineCal
     steps.askAddress ? "- address: where they need the work. A partial or landmark answer (\"off Clark near the Publix\"): use what they gave and other clues (their town, a cross street), say it back and ask only for the missing piece (\"off Clark by the Publix, got it, what's the house number?\"). Never invent or guess a number or street" : "",
     steps.askAddress && steps.checkServiceArea ? "- coverage: check_service_area once you have the address" : "",
     ...own.map((question) => `- the shop asks every caller "${question.replace(/["\n]/g, " ").trim()}": near the end, your own words, with the reason (just so ${owner} knows before coming out)`),
-    steps.offerTimes ? "- times: check_availability, then the booking rule" : "",
+    steps.offerTimes ? `- times: ${steps.askAddress && steps.checkServiceArea ? "once the address is covered, " : ""}check_availability, then the booking rule` : "",
     "- wrap up: a short recap in their words only if a time was booked or promised; otherwise just what happens next. Then anything else, then goodbye",
   ].filter(Boolean).join("\n");
   const booking = steps.offerTimes
@@ -88,7 +88,7 @@ Each time ${owner} will call, the reason goes in the same sentence (nothing's op
 
 # Tools
 - Never say a price, an open time or whether an address is covered unless a tool returned it on this call.
-- Call a lookup right away with nothing said first; the line plays a hold if it's slow.
+- Call a lookup right away with nothing said first; the line plays a hold if it's slow. Only with what the caller said: never an address or town from the Facts.
 - already_said in a result: the caller just heard it. Don't repeat it; carry on from it in the same breath. ok=false: don't call that tool again. wrap_up true: nothing new, say goodbye.
 - request_human only when they ask for a person or ${owner}, with their exact words.
 - Right before the goodbye, call save_intake once with everything they gave.

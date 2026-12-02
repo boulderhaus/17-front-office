@@ -57,6 +57,38 @@ HOLD_TOOLS = frozenset({"check_service_area", "check_availability", "get_approve
 HOLD_CLASS = {"check_availability": "hold_long", "book_slot": "hold_long"}
 # A lookup still running this long after its first stall gets a second, different one.
 SECOND_HOLD_S = 2.5
+# Step B: silence inside the voice's audio. Sentences of one reply came out as islands
+# 0.3-0.5 s apart (each piece of text carries its own leading and trailing silence),
+# and each reply started with ~0.14 s of silence. Runs of silence are cut to a beat
+# between sentences and to a few ms at the start of a reply; trailing silence at the
+# end of a reply is dropped. Speech is never touched.
+SILENT_LEVEL = 300  # peak amplitude of a 10 ms block below which it is silence
+MAX_PAUSE_S = 0.22
+LEAD_SILENCE_S = 0.03
+
+
+def squeeze_silence(pcm: bytes, sample_rate: int, held: list[bytes], voiced: bool) -> tuple[bytes, bool]:
+    """Audio out of `pcm`, with silent 10 ms blocks held in `held` until speech
+    resumes (then at most MAX_PAUSE_S of them go out, LEAD_SILENCE_S before the first
+    speech of a reply). Returns (audio to send now, voiced so far)."""
+    import array
+
+    block = max(2, sample_rate // 100) * 2
+    out = bytearray()
+    for i in range(0, len(pcm), block):
+        chunk = pcm[i : i + block]
+        samples = array.array("h", chunk[: len(chunk) - len(chunk) % 2])
+        if not samples or max(abs(x) for x in samples) < SILENT_LEVEL:
+            held.append(chunk)
+            continue
+        keep_s = MAX_PAUSE_S if voiced else LEAD_SILENCE_S
+        keep = int(keep_s * 100)
+        if held:
+            out += b"".join(held[-keep:]) if keep else b""
+            held.clear()
+        out += chunk
+        voiced = True
+    return bytes(out), voiced
 
 # An acknowledgement is suppressed when the real reply is ready within this (A4).
 ACK_SUPPRESS_S = 0.35
@@ -321,6 +353,9 @@ class VoiceOut(FrameProcessor):
         self.last_bot_stopped = 0.0
         self.last_bot_started = 0.0
         self._interrupted_at = 0.0
+        self.squeeze = True
+        self._held_silence: list[bytes] = []
+        self._voiced = False
         self.turn_end_listeners: list[Callable[[], None]] = []
         self.reply_audio_listeners: list[Callable[[], None]] = []
 
@@ -388,6 +423,7 @@ class VoiceOut(FrameProcessor):
         now = time.monotonic()
         self._cm.ack(now)
         self._cm.audio_out(now)
+        self._cm.level("clip", picked[1])
         await self.push_frame(OutputAudioRawFrame(audio=picked[1], sample_rate=SAMPLE_RATE, num_channels=1))
         return True
 
@@ -396,6 +432,16 @@ class VoiceOut(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         now = time.monotonic()
+        if isinstance(frame, (UserStoppedSpeakingFrame, InterruptionFrame, TTSStoppedFrame)):
+            # A reply ends or is cut: its trailing silence never goes out.
+            self._held_silence.clear()
+            if not isinstance(frame, TTSStoppedFrame):
+                self._voiced = False
+        if self.squeeze and isinstance(frame, TTSAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
+            audio, self._voiced = squeeze_silence(frame.audio, frame.sample_rate, self._held_silence, self._voiced)
+            if not audio:
+                return
+            frame.audio = audio
         if isinstance(frame, UserStoppedSpeakingFrame):
             s = self._state
             self._cm.turn_ended(
@@ -438,6 +484,7 @@ class VoiceOut(FrameProcessor):
             seconds = len(frame.audio) / (2 * frame.sample_rate * max(1, frame.num_channels))
             self._state.add_playout(now, seconds, db)
         if isinstance(frame, TTSAudioRawFrame):
+            self._cm.level("voice", frame.audio)
             self._state.voice_pending_since = now
             self._state.voice_audio_since_pending = True
             self._state.voice_error = False

@@ -283,6 +283,9 @@ class FakeOttoServer:
         call_id = str(body.get("provider_call_id"))
         c = self._call(call_id)
         if path == "/tools/check-service-area":
+            if not re.search(r"\d", str(body.get("address", ""))):
+                # As the server does: no house number, no check (the model must ask).
+                return {"status": "incomplete", "message": "That is not a full address. Ask for the house number and street.", "wrap_up": False, **self.goals(call_id)}
             c.done.update({"area", "address"})
             c.known["coverage"] = "covered"
             if body.get("address"):

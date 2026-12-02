@@ -87,6 +87,24 @@ class CallMetrics:
     stt_audio_seconds: float = 0.0
     tool_calls: int = 0
     logged: list[dict] = field(default_factory=list)
+    # Step B: loudness per source (sum of squares, samples) of what went out.
+    levels: dict = field(default_factory=dict)
+
+    def level(self, source: str, pcm: bytes) -> None:
+        import array
+
+        samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+        loud = [x for x in samples if abs(x) > 300]  # speech, not the gaps between words
+        if not loud:
+            return
+        acc = self.levels.setdefault(source, [0.0, 0])
+        acc[0] += sum(x * x for x in loud)
+        acc[1] += len(loud)
+
+    def level_dbfs(self) -> dict:
+        import math
+
+        return {k: round(20 * math.log10(math.sqrt(v[0] / v[1]) / 32768), 1) for k, v in self.levels.items() if v[1]}
 
     def turn_ended(
         self,
@@ -194,6 +212,7 @@ class CallMetrics:
             "stt_seconds": round(self.stt_audio_seconds, 1),
             "llm_tokens_in": self.llm_tokens_in,
             "llm_tokens_out": self.llm_tokens_out,
+            "level_dbfs": self.level_dbfs(),
         }
 
     def log_totals(self, duration_sec: float) -> dict:
