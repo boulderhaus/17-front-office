@@ -1,0 +1,197 @@
+"""Speech, model and voice services chosen by env, so voices and models can be
+A/B tested without code changes:
+
+    TTS_PROVIDER=telnyx|elevenlabs|cartesia   TTS_VOICE=<provider voice id>
+    LLM_PROVIDER=telnyx|gemini                LLM_MODEL=<model id>
+
+A provider whose key is missing falls back to the Telnyx default, with a log
+line that says so. The choice is decided once, in pick_*(), which is pure and
+unit-tested; build_*() only constructs services.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import httpx
+from loguru import logger
+
+from .acks import Renderer
+from .config import DEFAULT_LLM_MODEL, DEFAULT_TELNYX_VOICE, TELNYX_AI_BASE, Settings
+
+TTS_SAMPLE_RATE = 16000
+
+
+@dataclass(frozen=True)
+class TTSChoice:
+    provider: str
+    voice: str
+    fallback_reason: str | None = None
+
+    @property
+    def key(self) -> str:
+        return f"{self.provider}:{self.voice}"
+
+
+@dataclass(frozen=True)
+class LLMChoice:
+    provider: str
+    model: str
+    fallback_reason: str | None = None
+
+
+def pick_tts(s: Settings) -> TTSChoice:
+    want = s.tts_provider or "telnyx"
+    if want == "elevenlabs":
+        if s.elevenlabs_api_key and s.tts_voice:
+            return TTSChoice("elevenlabs", s.tts_voice)
+        reason = "ELEVENLABS_API_KEY missing" if not s.elevenlabs_api_key else "TTS_VOICE missing"
+        return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"elevenlabs requested but {reason}")
+    if want == "cartesia":
+        if s.cartesia_api_key and s.tts_voice:
+            return TTSChoice("cartesia", s.tts_voice)
+        reason = "CARTESIA_API_KEY missing" if not s.cartesia_api_key else "TTS_VOICE missing"
+        return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"cartesia requested but {reason}")
+    if want != "telnyx":
+        return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"unknown TTS_PROVIDER {want!r}")
+    return TTSChoice("telnyx", s.tts_voice or DEFAULT_TELNYX_VOICE)
+
+
+def pick_llm(s: Settings) -> LLMChoice:
+    want = s.llm_provider or "telnyx"
+    if want == "gemini":
+        if s.gemini_api_key:
+            return LLMChoice("gemini", s.llm_model or "gemini-3.6-flash")
+        return LLMChoice("telnyx", DEFAULT_LLM_MODEL, "gemini requested but GEMINI_API_KEY missing")
+    if want != "telnyx":
+        return LLMChoice("telnyx", DEFAULT_LLM_MODEL, f"unknown LLM_PROVIDER {want!r}")
+    return LLMChoice("telnyx", s.llm_model or DEFAULT_LLM_MODEL)
+
+
+def log_choices(tts: TTSChoice, llm: LLMChoice) -> None:
+    if tts.fallback_reason:
+        logger.warning(f"TTS fallback to telnyx voice: {tts.fallback_reason}")
+    if llm.fallback_reason:
+        logger.warning(f"LLM fallback to telnyx model: {llm.fallback_reason}")
+    logger.info(f"voice={tts.key} llm={llm.provider}:{llm.model}")
+
+
+def build_stt(s: Settings):
+    if s.deepgram_api_key:
+        from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+
+        logger.info("stt=deepgram flux (direct)")
+        return DeepgramFluxSTTService(
+            api_key=s.deepgram_api_key,
+            settings=DeepgramFluxSTTService.Settings(
+                eot_threshold=s.flux_eot_threshold,
+                eot_timeout_ms=s.flux_eot_timeout_ms,
+                eager_eot_threshold=s.flux_eager_eot_threshold,
+            ),
+            enable_eager_end_of_turn=s.flux_eager_eot_threshold is not None,
+        )
+    from .telnyx_stt import TelnyxSTTService
+
+    logger.info("stt=deepgram flux via telnyx")
+    return TelnyxSTTService(
+        api_key=s.telnyx_api_key,
+        eot_threshold=s.flux_eot_threshold,
+        eot_timeout_ms=s.flux_eot_timeout_ms,
+        eager_eot_threshold=s.flux_eager_eot_threshold,
+    )
+
+
+def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
+    if choice.provider == "gemini":
+        from pipecat.services.google.llm import GoogleLLMService
+
+        return GoogleLLMService(
+            api_key=s.gemini_api_key,
+            settings=GoogleLLMService.Settings(model=choice.model, system_instruction=system_prompt),
+        )
+    from pipecat.services.openai.llm import OpenAILLMService
+
+    return OpenAILLMService(
+        api_key=s.telnyx_api_key,
+        base_url=TELNYX_AI_BASE,
+        settings=OpenAILLMService.Settings(
+            model=choice.model,
+            system_instruction=system_prompt,
+            temperature=0.6,
+            max_tokens=200,
+            extra={"reasoning_effort": "low"},  # no thinking before it speaks
+        ),
+    )
+
+
+def build_tts(s: Settings, choice: TTSChoice):
+    if choice.provider == "elevenlabs":
+        from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+
+        return ElevenLabsTTSService(
+            api_key=s.elevenlabs_api_key,
+            sample_rate=TTS_SAMPLE_RATE,
+            settings=ElevenLabsTTSService.Settings(voice=choice.voice, **({"stability": s.tts_stability} if s.tts_stability is not None else {})),
+        )
+    if choice.provider == "cartesia":
+        from pipecat.services.cartesia.tts import CartesiaTTSService
+
+        return CartesiaTTSService(
+            api_key=s.cartesia_api_key,
+            sample_rate=TTS_SAMPLE_RATE,
+            settings=CartesiaTTSService.Settings(voice=choice.voice),
+        )
+    from .telnyx_tts import TelnyxTTSService
+
+    return TelnyxTTSService(api_key=s.telnyx_api_key, voice=choice.voice, sample_rate=TTS_SAMPLE_RATE)
+
+
+def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
+    """Renders a short line in the call's voice, at TTS_SAMPLE_RATE, downsampled to 8 kHz."""
+    from pipecat.audio.utils import create_file_resampler
+
+    resampler = create_file_resampler()
+
+    async def to_8k(pcm: bytes) -> bytes:
+        return await resampler.resample(pcm, TTS_SAMPLE_RATE, 8000)
+
+    if choice.provider == "elevenlabs":
+
+        async def render(text: str) -> bytes:
+            async with httpx.AsyncClient(timeout=10) as client:
+                res = await client.post(
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{choice.voice}",
+                    params={"output_format": f"pcm_{TTS_SAMPLE_RATE}"},
+                    headers={"xi-api-key": s.elevenlabs_api_key},
+                    json={"text": text},
+                )
+                res.raise_for_status()
+                return await to_8k(res.content)
+
+        return render
+    if choice.provider == "cartesia":
+
+        async def render(text: str) -> bytes:
+            async with httpx.AsyncClient(timeout=10) as client:
+                res = await client.post(
+                    "https://api.cartesia.ai/tts/bytes",
+                    headers={"X-API-Key": s.cartesia_api_key, "Cartesia-Version": "2025-04-16"},
+                    json={
+                        "model_id": "sonic-3.6",
+                        "transcript": text,
+                        "voice": {"mode": "id", "id": choice.voice},
+                        "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": TTS_SAMPLE_RATE},
+                    },
+                )
+                res.raise_for_status()
+                return await to_8k(res.content)
+
+        return render
+    if not s.telnyx_api_key:
+        return None
+    from .telnyx_tts import render_clip
+
+    async def render(text: str) -> bytes:
+        return await to_8k(await render_clip(api_key=s.telnyx_api_key, voice=choice.voice, text=text, sample_rate=TTS_SAMPLE_RATE))
+
+    return render

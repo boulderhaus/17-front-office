@@ -1,0 +1,95 @@
+"""FastAPI app: POST /texml, WS /ws, GET /health.
+
+    uvicorn bot.server:app --host 0.0.0.0 --port $PORT
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from html import escape
+
+import asyncio
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response, WebSocket
+from loguru import logger
+
+from . import providers
+from .acks import library_for
+from .config import Settings
+from .pipeline import ACTIVE_CALLS, run_call
+
+logger.remove()
+logger.add(sys.stderr, level=os.getenv("LOG_LEVEL", "INFO"))
+
+settings = Settings.from_env()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Render the acknowledgement clips once, before the first call needs them.
+    tts = providers.pick_tts(settings)
+    lib = library_for(tts.key, providers.ack_renderer(settings, tts), settings.ack_cache_dir)
+    task = asyncio.create_task(lib.ensure())
+    yield
+    # SIGTERM: uvicorn stops accepting new connections and waits for open calls
+    # (--timeout-graceful-shutdown, set to the longest call in the Dockerfile).
+    logger.info(f"shutting down: {len(ACTIVE_CALLS)} active calls drained")
+    task.cancel()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+def texml_for(host: str, otto_base: str) -> str:
+    """Connect the call's audio to /ws. If the stream drops, Telnyx moves on to the
+    <Redirect>: the server's fallback (owner calls back, takes a message), so a
+    dropped stream never leaves the caller in dead air (contract A7)."""
+    stream_url = escape(f"wss://{host}/ws", quote=True)
+    fallback = escape(f"{otto_base}/texml/pipeline-fallback", quote=False)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<Response><Connect>"
+        f'<Stream url="{stream_url}" bidirectionalMode="rtp" bidirectionalCodec="PCMU"/>'
+        "</Connect>"
+        f'<Redirect method="POST">{fallback}</Redirect>'
+        "</Response>"
+    )
+
+
+@app.get("/health")
+async def health():
+    return {
+        "ok": True,
+        "pipeline_token": bool(settings.pipeline_token),
+        "fake_server": settings.fake_server,
+        "active_calls": len(ACTIVE_CALLS),
+    }
+
+
+@app.api_route("/texml", methods=["GET", "POST"])
+async def texml(request: Request):
+    host = settings.voice_public_host or request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    otto_base = "https://callotto.co" if settings.fake_server else settings.otto_api_base
+    return Response(content=texml_for(host, otto_base), media_type="application/xml")
+
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket):
+    await websocket.accept()
+    await run_call(websocket, settings)
+
+
+if settings.fake_server:
+    from .fake_otto import FAKE_SERVER
+
+    @app.get("/debug/fake-otto")
+    async def fake_otto_requests():
+        return {"requests": FAKE_SERVER.requests}
+
+    @app.post("/debug/fake-otto/reset")
+    async def fake_otto_reset(request: Request):
+        body = await request.json() if (await request.body()) else {}
+        FAKE_SERVER.reset(body.get("call_access", "allowed"))
+        return {"ok": True}

@@ -1,0 +1,458 @@
+"""One phone call: Telnyx media stream in, the Otto conversation, audio out.
+
+On stream start: /pipeline/calls/start, then the greeting and the conversation
+with the server's prompt and tools. Each caller and agent line goes to
+/pipeline/calls/utterance; its answer steers the next turn (A1: next_question as
+a hint, expects for end-of-turn timing), raises the safety line first, or hangs
+up. A local danger-phrase check backs the server up (A5). If the model goes
+quiet for 4 s the caller hears a holding line, then a fallback and a hang-up
+(A7). On disconnect: /pipeline/calls/ended with the transcript.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+
+from fastapi import WebSocket
+from loguru import logger
+from pipecat.frames.frames import (
+    EndFrame,
+    LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
+    LLMTextFrame,
+    STTUpdateSettingsFrame,
+    TTSSpeakFrame,
+)
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
+from pipecat.runner.utils import parse_telephony_websocket
+from pipecat.serializers.telnyx import TelnyxFrameSerializer
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
+from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.workers.runner import WorkerRunner
+
+from . import providers
+from .acks import library_for
+from .config import Settings
+from .endpointing import endpointing_for
+from .metrics import CallMetrics
+from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
+from .processors import CallerTap, StyleEnforcer, VoiceOut
+from .state import CallState
+from .style import caller_reports_danger
+from .telnyx_call import CallControl
+from .tools import register_tools, tools_schema
+from .turns import BackchannelAwareStartStrategy
+
+FORWARDING_CHECK_LINE = "Forwarding check complete. Goodbye."
+BLOCKED_LINE = "Sorry, this line can't take another call from your number today. Please call the shop directly. Bye now."
+REPROMPT_LINE = "You still there?"
+SILENCE_GOODBYE = "Okay, I'll let you go. Call back anytime. Bye now."
+LIMIT_GOODBYE = "I've got to let you go now. The shop has your details. Bye now."
+SERVER_GOODBYE = "Thanks for calling. Bye now."
+STALL_HOLD_LINE = "Sorry, one sec."
+STALL_FALLBACK_LINE = "I'll have the owner call you right back. Bye now."
+WRAP_UP_NOTE = "Time is nearly up. Confirm the next step in one short line, then say goodbye."
+# The local backstop's instruction when the server's answer is late (A5).
+LOCAL_SAFETY_INSTRUCTION = (
+    "Tell them to get everyone out of the house now and call 911 from outside, "
+    "and that you're letting the shop know right away."
+)
+SAFETY_BACKSTOP_S = 0.6
+GOODBYE_HANGUP_DELAY_S = 2.5
+
+
+def _vad(settings: Settings):
+    if settings.vad_barge_in_s <= 0:
+        return None
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.audio.vad.vad_analyzer import VADParams
+
+    return SileroVADAnalyzer(params=VADParams(start_secs=settings.vad_barge_in_s, stop_secs=0.3))
+
+
+def _iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+
+
+def _says_goodbye(text: str) -> bool:
+    t = text.lower()
+    return any(w in t for w in ("bye", "take care", "have a good one", "have a great day"))
+
+
+@dataclass(eq=False)
+class CallSession:
+    settings: Settings
+    api: OttoApi
+    control: CallControl
+    call_id: str
+    from_number: str
+    to_number: str
+    state: CallState = field(default_factory=CallState)
+    transcript: Transcript = field(default_factory=Transcript)
+    metrics: CallMetrics = field(default_factory=CallMetrics)
+    start: CallStart | None = None
+    worker: PipelineWorker | None = None
+    voice_out: VoiceOut | None = None
+    tap: CallerTap | None = None
+    stt: object | None = None
+    _finished: bool = False
+    _utterances: asyncio.Queue = field(default_factory=asyncio.Queue)
+    _tasks: list[asyncio.Task] = field(default_factory=list)
+    _idle_count: int = 0
+    _goodbye_task: asyncio.Task | None = None
+    _stall_task: asyncio.Task | None = None
+    _stalled_once: bool = False
+    _endpointing: tuple | None = None
+
+    # -- lines from either side --------------------------------------------------
+
+    async def on_user_line(self, text: str) -> None:
+        self.transcript.add("user", text)
+        self._idle_count = 0
+        if self._goodbye_task and not self._goodbye_task.done():
+            self._goodbye_task.cancel()
+        if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
+            self._tasks.append(asyncio.create_task(self._safety_backstop()))
+        await self._utterances.put(("user", text, _iso()))
+
+    async def on_assistant_line(self, text: str, interrupted: bool) -> None:
+        if not text.strip():
+            return
+        self.transcript.add("assistant", text)
+        await self._utterances.put(("assistant", text, _iso()))
+        if self.state.hang_up_after_reply and not self.state.ending:
+            self._goodbye_task = asyncio.create_task(self._hang_up_after_goodbye(quiet_s=0.4, reason="server_hang_up"))
+        elif not interrupted and _says_goodbye(text) and not self.state.ending:
+            self._goodbye_task = asyncio.create_task(self._hang_up_after_goodbye())
+
+    async def _utterance_worker(self) -> None:
+        while True:
+            role, text, at = await self._utterances.get()
+            answer = await self.api.utterance(self.call_id, role, text, at)
+            await self.act_on(answer)
+
+    async def _safety_backstop(self) -> None:
+        """A5: the caller said gas, smoke, CO or fire. If the server hasn't raised the
+        emergency within SAFETY_BACKSTOP_S, raise it here. The server still owns the alert."""
+        await asyncio.sleep(SAFETY_BACKSTOP_S)
+        if self.state.emergency_level not in ("life_safety", "local_backstop"):
+            logger.info("safety backstop: server answer late, speaking the safety line")
+            await self.raise_emergency("local_backstop", LOCAL_SAFETY_INSTRUCTION)
+
+    async def raise_emergency(self, severity: str | None, instruction: str) -> None:
+        # Once per level: an urgent answer may be followed by life_safety, never the reverse.
+        rank = {"urgent": 1, "local_backstop": 2, "life_safety": 3}
+        if self.state.emergency_active and rank.get(severity or "", 0) <= rank.get(self.state.emergency_level or "", 0):
+            return
+        self.state.emergency_level = severity
+        self.state.emergency_active = True
+        self.state.emergency_instruction = instruction
+        self.state.emergency_reply_exempt = True
+        logger.info(f"emergency severity={severity}: interrupting to speak the safety line first")
+        note = {"role": "system", "content": f"EMERGENCY. Say this first, plainly and briefly: {instruction}"}
+        if self.tap is not None:
+            await self.tap.broadcast_interruption()
+            await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=True))
+
+    async def act_on(self, answer: UtteranceAnswer) -> None:
+        if answer.emergency_instruction:
+            await self.raise_emergency(answer.emergency_severity, answer.emergency_instruction)
+            return
+        if answer.hang_up:
+            # The goodbye is in next_question: the model says it, then the call ends.
+            if answer.next_question and self.tap is not None:
+                self.state.hang_up_after_reply = True
+                note = {"role": "system", "content": f"The call is ending. {answer.next_question}. One short line, nothing else."}
+                await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=True))
+                asyncio.create_task(self._hang_up_backstop())
+            else:
+                await self.end_call("server_hang_up", SERVER_GOODBYE)
+            return
+        await self.steer(answer.next_question, answer.expects)
+
+    async def steer(self, next_question: str | None, expects: str | None) -> None:
+        """A1: the server's next step is a hint for the model, never read out as is;
+        expects sets the end-of-turn timing (A3)."""
+        if next_question and self.tap is not None:
+            note = {"role": "system", "content": f"Next step (say it in your own words, when it fits): {next_question}"}
+            await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=False))
+        if expects:
+            await self.set_expects(expects)
+
+    async def set_expects(self, expects: str) -> None:
+        self.state.expects = expects
+        ep = endpointing_for(expects)
+        key = (ep.eot_threshold, ep.eot_timeout_ms)
+        if key == self._endpointing or self.worker is None or self.stt is None:
+            return
+        self._endpointing = key
+        delta = type(self.stt).Settings(eot_threshold=ep.eot_threshold, eot_timeout_ms=ep.eot_timeout_ms)
+        await self.worker.queue_frame(STTUpdateSettingsFrame(delta=delta))
+        logger.info(f"endpointing expects={expects} eot_threshold={ep.eot_threshold} eot_timeout_ms={ep.eot_timeout_ms}")
+
+    async def on_tool_result(self, name: str, result: dict, ms: int) -> None:
+        self.metrics.tool(name, ms)
+        self.state.tool_result_pending_reply = True
+        self.state.tool_running = False
+        await self.steer(result.get("next_question"), result.get("expects"))
+
+    # -- stall watchdog (A7) -------------------------------------------------------
+
+    def on_turn_end(self) -> None:
+        if self._stall_task and not self._stall_task.done():
+            self._stall_task.cancel()
+        if not self.state.ending:
+            self._stall_task = asyncio.create_task(self._stall_watch())
+
+    async def _stall_watch(self) -> None:
+        limit = self.settings.stall_timeout_s
+        try:
+            for stage in ("hold", "fallback"):
+                waited = 0.0
+                while waited < limit:
+                    await asyncio.sleep(0.1)
+                    if self.state.reply_text_started or self.state.ending or self.state.user_turn_open:
+                        return
+                    if not self.state.tool_running:
+                        waited += 0.1
+                if stage == "hold" and not self._stalled_once:
+                    self._stalled_once = True
+                    logger.warning("stall: model silent, holding line")
+                    assert self.worker is not None
+                    await self.worker.queue_frames([TTSSpeakFrame(STALL_HOLD_LINE)])
+                else:
+                    logger.error("stall: model still silent, fallback and hang up")
+                    await self.end_call("model_stall", STALL_FALLBACK_LINE)
+                    return
+        except asyncio.CancelledError:
+            pass
+
+    # -- ending --------------------------------------------------------------------
+
+    async def _hang_up_after_goodbye(self, quiet_s: float = GOODBYE_HANGUP_DELAY_S, reason: str = "agent_goodbye") -> None:
+        try:
+            assert self.voice_out is not None
+            await self.voice_out.wait_quiet(since=0.0, quiet_s=quiet_s, timeout=20)
+            if reason == "server_hang_up" or not self.state.user_turn_open:
+                await self.end_call(reason, None)
+        except asyncio.CancelledError:
+            pass
+
+    async def _hang_up_backstop(self) -> None:
+        """hang_up: if the model never says the goodbye, end the call anyway."""
+        await asyncio.sleep(10)
+        await self.end_call("server_hang_up", SERVER_GOODBYE)
+
+    async def end_call(self, reason: str, line: str | None) -> None:
+        """Say `line` (if any), wait until it has played, hang up, stop the pipeline."""
+        if self.state.ending:
+            return
+        self.state.ending = True
+        self.state.end_reason = reason
+        logger.info(f"ending call reason={reason}")
+        assert self.worker is not None and self.voice_out is not None
+        if line:
+            queued = time.monotonic()
+            await self.worker.queue_frames([TTSSpeakFrame(line)])
+            await self.voice_out.wait_quiet(since=queued, quiet_s=0.3, timeout=12)
+        await self.control.hang_up(self.call_id)
+        await self.worker.queue_frame(EndFrame())
+
+    async def on_idle(self) -> None:
+        if self.state.ending:
+            return
+        self._idle_count += 1
+        if self._idle_count == 1:
+            logger.info("caller silent: one re-prompt")
+            assert self.worker is not None
+            await self.worker.queue_frames([TTSSpeakFrame(REPROMPT_LINE)])
+        else:
+            await self.end_call("silence", SILENCE_GOODBYE)
+
+    async def _limits(self) -> None:
+        assert self.start is not None
+        wrap = max(0, self.start.wrap_up_after_seconds)
+        hard = max(wrap, self.start.max_call_seconds)
+        await asyncio.sleep(wrap)
+        if not self.state.ending and self.tap is not None:
+            logger.info("call limit: wrap-up note")
+            await self.tap.push_frame(LLMMessagesAppendFrame(messages=[{"role": "system", "content": WRAP_UP_NOTE}], run_llm=False))
+        await asyncio.sleep(hard - wrap)
+        await self.end_call("max_duration", LIMIT_GOODBYE)
+
+    async def finish(self) -> None:
+        """Once, after the stream closes: totals and /pipeline/calls/ended."""
+        if self._finished:
+            return
+        self._finished = True
+        for t in self._tasks + [self._stall_task, self._goodbye_task]:
+            if t is not None:
+                t.cancel()
+        duration = self.state.elapsed()
+        self.metrics.log_totals(duration)
+        if self.start is not None:
+            await self.api.end_call(
+                self.call_id, _iso(), duration, self.from_number, self.state.end_reason or "caller_hangup", self.transcript.messages
+            )
+
+
+ACTIVE_CALLS: set[CallSession] = set()
+
+
+async def run_call(websocket: WebSocket, settings: Settings) -> None:
+    transport_type, call_data = await parse_telephony_websocket(websocket)
+    if transport_type != "telnyx":
+        logger.warning(f"ws: not a Telnyx stream ({transport_type}); closing")
+        await websocket.close()
+        return
+    call_id = call_data["call_id"] or ""
+    from_number = call_data.get("from") or "unknown"
+    to_number = call_data.get("to") or ""
+    api = OttoApi(settings)
+    control = CallControl(settings)
+    session = CallSession(settings=settings, api=api, control=control, call_id=call_id, from_number=from_number, to_number=to_number)
+    session.state.call_id = call_id
+    logger.info("call stream started")
+    if not await control.is_live_call(call_id):
+        await websocket.close()
+        await api.aclose()
+        return
+    ACTIVE_CALLS.add(session)
+    try:
+        try:
+            session.start = await api.start_call(call_id, to_number, from_number, _iso())
+        except Exception as e:  # noqa: BLE001 - any failure: no conversation
+            status = getattr(e, "status", None)
+            logger.error(f"calls/start failed: {type(e).__name__} {status or ''}")
+            if status == 409:
+                # The call belongs to the Telnyx assistant: hang up without speaking.
+                await control.hang_up(call_id)
+            # Otherwise closing the stream lets the TeXML <Redirect> take the caller to the fallback.
+            await websocket.close()
+            return
+        await _run_pipeline(websocket, settings, session, call_data)
+    finally:
+        ACTIVE_CALLS.discard(session)
+        await session.finish()
+        await api.aclose()
+
+
+async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallSession, call_data) -> None:
+    start = session.start
+    assert start is not None
+    state = session.state
+
+    tts_choice = providers.pick_tts(settings)
+    llm_choice = providers.pick_llm(settings)
+    providers.log_choices(tts_choice, llm_choice)
+    if settings.pause_jitter:
+        logger.warning("PAUSE_JITTER is set but not implemented in this build; ignored")
+
+    serializer = TelnyxFrameSerializer(
+        stream_id=call_data["stream_id"],
+        outbound_encoding=call_data.get("outbound_encoding") or "PCMU",
+        inbound_encoding="PCMU",
+        call_control_id=session.call_id,
+        api_key=settings.telnyx_api_key or None,
+        # Hang-ups go through CallControl after the goodbye has played.
+        params=TelnyxFrameSerializer.InputParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, auto_hang_up=False),
+    )
+    mixer = None
+    if settings.ambient == "room":
+        from .ambient import RoomToneMixer
+
+        mixer = RoomToneMixer(level_db=settings.ambient_level_db)
+    transport = FastAPIWebsocketTransport(
+        websocket=websocket,
+        params=FastAPIWebsocketParams(
+            audio_in_enabled=True, audio_out_enabled=True, add_wav_header=False, serializer=serializer, audio_out_mixer=mixer
+        ),
+    )
+
+    acks = None
+    if settings.ack_mode != "off":
+        acks = library_for(tts_choice.key, providers.ack_renderer(settings, tts_choice), settings.ack_cache_dir)
+        try:
+            await asyncio.wait_for(asyncio.shield(acks.ensure()), timeout=1.5)
+        except TimeoutError:
+            logger.warning("clips not ready in time; call continues without them")
+
+    stt = providers.build_stt(settings)
+    session.stt = stt
+    llm = providers.build_llm(settings, llm_choice, start.prompt)
+    tts = providers.build_tts(settings, tts_choice)
+
+    context = LLMContext(tools=tools_schema(start.tools)) if start.tools else LLMContext()
+    user_agg, assistant_agg = LLMContextAggregatorPair(
+        context,
+        user_params=LLMUserAggregatorParams(
+            user_turn_strategies=UserTurnStrategies(start=[BackchannelAwareStartStrategy(state)], stop=[ExternalUserTurnStopStrategy()]),
+            user_idle_timeout=settings.silence_reprompt_s,
+            vad_analyzer=_vad(settings),
+        ),
+    )
+
+    session.tap = CallerTap(state, session.on_user_line)
+    style = StyleEnforcer(state, session.metrics, llm=llm, comma_trim=settings.comma_trim)
+    session.voice_out = VoiceOut(state, acks, session.metrics, ack_mode=settings.ack_mode)
+    session.voice_out.turn_end_listeners.append(session.on_turn_end)
+
+    pipeline = Pipeline([transport.input(), stt, session.tap, user_agg, llm, style, tts, session.voice_out, transport.output(), assistant_agg])
+    worker = PipelineWorker(
+        pipeline,
+        params=PipelineParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, enable_metrics=True, enable_usage_metrics=True),
+    )
+    session.worker = worker
+
+    register_tools(llm, session.api, start.tools, session.call_id, session.transcript, session.on_tool_result)
+
+    @llm.event_handler("on_after_push_frame")
+    async def _on_llm_push(_llm, frame):
+        # Counted where the model pushes, not downstream, so "one sec" never races its own words.
+        if isinstance(frame, LLMFullResponseStartFrame):
+            state.model_text_this_response = False
+        elif isinstance(frame, LLMTextFrame) and frame.text.strip():
+            state.model_text_this_response = True
+
+    @llm.event_handler("on_function_calls_started")
+    async def _on_tools_started(_llm, _calls):
+        state.tool_running = True
+        await session.voice_out.play_hold()
+
+    @user_agg.event_handler("on_user_turn_idle")
+    async def _on_idle(_agg, *args):
+        await session.on_idle()
+
+    @assistant_agg.event_handler("on_assistant_turn_stopped")
+    async def _on_assistant(_agg, message):
+        await session.on_assistant_line(message.content or "", bool(message.interrupted))
+
+    @transport.event_handler("on_client_connected")
+    async def _on_connected(_transport, _client):
+        session._tasks.append(asyncio.create_task(session._utterance_worker()))
+        if start.call_access == "forwarding_check":
+            session._tasks.append(asyncio.create_task(session.end_call("forwarding_check", start.greeting or FORWARDING_CHECK_LINE)))
+            return
+        if start.call_access == "blocked_daily_limit":
+            session._tasks.append(asyncio.create_task(session.end_call("blocked_daily_limit", start.greeting or BLOCKED_LINE)))
+            return
+        session._tasks.append(asyncio.create_task(session._limits()))
+        await worker.queue_frames([TTSSpeakFrame(start.greeting)])
+
+    @transport.event_handler("on_client_disconnected")
+    async def _on_disconnected(_transport, _client):
+        logger.info("call stream closed")
+        await runner.cancel()
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    await runner.run()
