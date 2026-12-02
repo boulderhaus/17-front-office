@@ -87,12 +87,12 @@ FAKE_TOOLS = [
 
 # Voice v3: the server's goals (ai-front-office src/voice/pipeline-goal.ts), mirrored for the harness.
 _WHY = {
-    "name": ("their name (a first name is fine)", "so Dale knows who to ask for", "name", None),
-    "callback": ("whether the number they're calling from is the best one to reach them", "so Dale can reach them", "yes_no", "Never read the number out loud."),
-    "address": ("the address where they need the work", "so Dale knows where the job is", "address", "Only a street: ask the city too."),
-    "area": ("whether the shop goes out to that address: call check_service_area", "the shop only covers its own area", "free", "A lookup: never guess coverage."),
+    "name": ("their name", "so Dale knows who to ask for", "name", None),
+    "callback": ("best callback number (is the one they're calling from good?)", "so Dale can reach them", "yes_no", "Never read the number out loud."),
+    "address": ("where the job is", "so Dale knows where the job is", "address", "Only a street: ask the city too."),
+    "area": ("coverage: call check_service_area with what they said", "the shop only covers its own area", "free", "A lookup: never guess coverage."),
     "times": (
-        "getting them on the schedule",
+        "a time for the visit",
         "so Dale can come out",
         "time",
         'Call check_availability. Two or more open: offer exactly two, as a choice. One: offer it. None: say so with the reason and Dale\'s name, then ask what day is best, so Dale knows. Never a bare "what day and time suits you?".',

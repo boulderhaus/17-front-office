@@ -439,3 +439,15 @@ def test_the_state_note_is_never_read_out():
     out = shape_reply('STATE (for you only; never read out): Known: problem="drip" Open: name. What\'s your name?')
     assert out == "" or "STATE" not in out
     assert "Known:" not in shape_reply("Known: name Sam. Goal: address.")
+
+
+def test_no_dispatch_claims_and_an_emergency_goodbye():
+    from bot.style import FactBook
+
+    shaper = TurnShaper(facts=FactBook(), owner="Dale")
+    shaper.start_turn()
+    assert stream(shaper, "Dale's on his way. Stay outside, okay?") == ["Stay outside, okay?"]
+    shaper.emergency = True
+    shaper.start_turn(closing=True)
+    out = " ".join(stream(shaper, "Stay safe."))
+    assert "Dale has been alerted and will call you right back." in out and "set it up" not in out

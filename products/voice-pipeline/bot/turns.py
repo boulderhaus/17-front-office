@@ -334,7 +334,11 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         await super().process_frame(frame)
 
     async def report_user_turn_stopped(self, *, enable_user_speaking_frames=None, confirms_speculation: bool = False):
-        wait = hold_open_s(self._turn_text, self._state.expects, self._base_hold_s, self._unfinished_hold_s)
+        # The stop can be decided on the eager transcript, before the final one arrives.
+        text = self._turn_text or self._partial
+        wait = hold_open_s(text, self._state.expects, self._base_hold_s, self._unfinished_hold_s)
+        if wait > 0:
+            logger.info(f"turn end held {int(wait * 1000)} ms (expects={self._state.expects}, {len(text.split())} words)")
         if wait <= 0:
             await super().report_user_turn_stopped(
                 enable_user_speaking_frames=enable_user_speaking_frames, confirms_speculation=confirms_speculation

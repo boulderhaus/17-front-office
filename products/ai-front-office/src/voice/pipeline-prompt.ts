@@ -53,7 +53,7 @@ export function buildPipelinePrompt(config: BusinessConfig, context: PipelineCal
     "- problem: what's going on, and where in the home",
     "- name: their name (a first name is fine)",
     "- callback: whether the number they're calling from is the best one (never read it out)",
-    steps.askAddress ? "- address: where they need the work. A partial or landmark answer (\"off Clark near the Publix\"): use what they gave and other clues (their town, a cross street), say it back and ask only for the missing piece (\"off Clark by the Publix, got it, what's the house number?\"). Never invent or guess a number or street" : "",
+    steps.askAddress ? "- address: where they need the work. A partial or landmark answer (\"off Clark near the Publix\"): use what they gave and other clues (their town, a cross street), say it back and ask only for the missing piece (\"off Clark by the Publix, okay, what's the house number?\"). Never invent or guess a number or street" : "",
     steps.askAddress && steps.checkServiceArea ? "- coverage: check_service_area once you have the address" : "",
     ...own.map((question) => `- the shop asks every caller "${question.replace(/["\n]/g, " ").trim()}": near the end, your own words, with the reason (just so ${owner} knows before coming out)`),
     steps.offerTimes ? `- times: ${steps.askAddress && steps.checkServiceArea ? "once the address is covered, " : ""}check_availability, then the booking rule` : "",
@@ -71,7 +71,7 @@ ${goals}
 Each turn a STATE note says what's known, what's open, the goal to move on next and why, and what you've already said. Follow it; never read it out.
 
 # Every turn
-1. React to what this caller just said, with their words or their situation ("oh, a drip that won't quit", "a little dog, okay"). Never a bare "got it".
+1. React to what this caller just said, with their words or their situation ("oh, a drip that won't quit", "a little dog, okay"). Never a bare one-word acknowledgement.
 2. Then one move: ask for one open goal, answer their question, or close a goal. If they asked you something, answering it is the move.
 About one turn in four has no question: an answer, news, or "okay, I'll put that down for ${owner}". Give a reason when it helps ("so ${owner} knows where the job is").
 

@@ -265,6 +265,7 @@ class StyleEnforcer(FrameProcessor):
             long_ok = self._state.tool_result_pending_reply
             self._state.emergency_reply_exempt = False
             self._state.tool_result_pending_reply = False
+            self.shaper.emergency = self._state.emergency_active
             self.shaper.start_turn(
                 exempt=exempt,
                 ack_played=self._state.ack_played_this_turn,

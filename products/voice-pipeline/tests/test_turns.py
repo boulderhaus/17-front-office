@@ -75,3 +75,16 @@ def test_spurt_guard():
     s = CallState()
     s.add_playout(time.monotonic(), 1.0, -20.0)
     assert s.in_spurt_guard()
+
+
+async def test_hold_uses_the_eager_words_when_the_final_has_not_arrived():
+    """The stop is decided on the eager transcript; a long opening statement still gets its beat."""
+    from bot.state import CallState
+    from bot.turns import OttoTurnStopStrategy
+
+    st = OttoTurnStopStrategy(CallState())
+    st._partial = "Hi, um, my kitchen faucet has got this slow drip."
+    created = []
+    st.create_task = lambda coro, *a, **k: created.append(coro) or coro.close()
+    await st.report_user_turn_stopped()
+    assert created  # a hold task, not an immediate stop

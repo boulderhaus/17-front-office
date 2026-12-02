@@ -85,13 +85,25 @@ _STYLE_WORDS = {
 }
 
 
+# This call's habit words: a person leans on a few of their own, and they differ
+# from call to call (without them a model opens almost every turn with "got it").
+HABIT_WORDS = [
+    "okay", "alright", "gotcha", "sure", "oh, okay", "mm, okay", "right", "perfect", "sounds good",
+    "oh nice", "yep", "okay, cool", "ah, gotcha", "good deal", "no problem", "great",
+]
+
+
 def pick_style(seed: int | None = None) -> dict[str, str]:
     rng = random.Random(seed)
-    return {axis: rng.choice(values) for axis, values in STYLE_AXES.items()}
+    style = {axis: rng.choice(values) for axis, values in STYLE_AXES.items()}
+    style["habit_words"] = ", ".join(f'"{w}"' for w in rng.sample(HABIT_WORDS, 3))
+    return style
 
 
 def style_block(style: dict[str, str]) -> str:
-    parts = [_STYLE_WORDS.get((axis, value), value) for axis, value in style.items()]
+    parts = [_STYLE_WORDS.get((axis, value), value) for axis, value in style.items() if axis != "habit_words"]
+    if style.get("habit_words"):
+        parts.append(f"your little words this call are {style['habit_words']} (open with one of them or with their words)")
     return (
         "\n\n# This call's style\nHeld all call; style only, never the rules: "
         + "; ".join(parts)

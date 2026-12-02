@@ -402,6 +402,11 @@ LAUGHTER = "[laughter]"
 _BRACKET_CUE = re.compile(r"\[[a-z ]{2,20}\]", re.I)
 
 
+def emergency_callback(owner: str | None = None) -> str:
+    who = (owner or "").strip() or "the owner"
+    return f"{who[0].upper()}{who[1:]} has been alerted and will call you right back."
+
+
 def closing_callback(owner: str | None = None) -> str:
     """The goodbye's callback promise: who calls, and why (the details are with them
     and the visit gets set up), with the owner's first name when there is one."""
@@ -507,6 +512,8 @@ _DAY_OFFER = re.compile(
     rf"\b(?:i've got|i have|i can do|we can do|we have|there's|how about|opening|openings|open|available|can (?:come|get someone)|come out|get (?:someone|dale|him|her) out|send (?:someone|a tech))\b[^.?!]{{0,40}}\b({_DAYS})\b",
     re.I,
 )
+# Never a dispatch the server didn't make ("Dale's on his way").
+_DISPATCH = re.compile(r"\b(?:on (?:his|her|their|the|my) way|heading (?:over|out) (?:now|right now)|will be there (?:soon|shortly|in))\b", re.I)
 _COVERAGE = re.compile(r"\b(?:we (?:do )?cover|in our (?:service )?area|we (?:go|get) out (?:there|that way)|we service|we serve|we come out to)\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|n't|might be outside|outside|can't confirm|isn't one)\b", re.I)
 
@@ -556,6 +563,8 @@ class FactBook:
             return "fact_day"
         if _COVERAGE.search(text) and not _NEGATED.search(text) and not self.covered:
             return "fact_coverage"
+        if _DISPATCH.search(text):
+            return "fact_dispatch"
         return None
 
 
@@ -672,6 +681,8 @@ class TurnShaper:
     ledger: PhraseLedger | None = None
     # The callback promise was said on this call already (it is said once).
     callback_said: bool = False
+    # The call is an emergency: the goodbye's callback is the emergency one.
+    emergency: bool = False
 
     _buf: str = ""
     _words: int = 0
@@ -794,7 +805,7 @@ class TurnShaper:
         # see you tomorrow at one") gets no callback promise on top of it.
         if not _CALLBACK.search(said) and not self.callback_said and word_count(said) < 10:
             self._count("goodbye_callback_added")
-            parts.append(closing_callback(self.owner))
+            parts.append(emergency_callback(self.owner) if self.emergency else closing_callback(self.owner))
         if self._held_bye:
             parts.append(self._held_bye)
             self._held_bye = None

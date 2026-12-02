@@ -33,7 +33,7 @@ CONVO = [
     {"role": "user", "content": "Yeah, this number's good."},
 ]
 GOAL = {
-    "goal": {"id": "address", "about": "the address where they need the work", "why": "so Dale knows where the job is", "expects": "address", "policy": "A partial or landmark answer: say back what they gave and ask only for the missing piece."},
+    "goal": {"id": "address", "about": "where the job is", "why": "so Dale knows where the job is", "expects": "address", "policy": "A partial or landmark answer: say back what they gave and ask only for the missing piece."},
     "open_goals": ["address", "area", "times", "question_1", "recap"],
     "known": {"problem": "slow drip at the kitchen faucet, not urgent", "name": "Sam Carter", "callback": "taken (never read it out)"},
 }

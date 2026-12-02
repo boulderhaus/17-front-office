@@ -50,17 +50,17 @@ function goalFor(step: PlanStep, owner: string, questionIndex: number): Pipeline
     case "safety":
       return { id: "safety", about: "get them out of the building and calling 911 or the gas utility from outside", why: "their safety comes before anything", expects, policy: "First, before any other goal." };
     case "name":
-      return { id: "name", about: "their name (a first name is fine)", why: `so ${owner} knows who to ask for`, expects };
+      return { id: "name", about: "their name", why: `so ${owner} knows who to ask for`, expects };
     case "callback":
-      return { id: "callback", about: "whether the number they're calling from is the best one to reach them", why: `so ${owner} can reach them`, expects, policy: "Never read the number out loud." };
+      return { id: "callback", about: "best callback number (is the one they're calling from good?)", why: `so ${owner} can reach them`, expects, policy: "Never read the number out loud." };
     case "address":
-      return { id: "address", about: "the address where they need the work", why: `so ${owner} knows where the job is`, expects, policy: "A partial or landmark answer: say back what they gave and ask only for the missing piece (number, street or city). Never invent or guess any part." };
+      return { id: "address", about: "where the job is", why: `so ${owner} knows where the job is`, expects, policy: "A partial or landmark answer: say back what they gave and ask only for the missing piece (number, street or city). Never invent or guess any part." };
     case "area":
-      return { id: "area", about: "whether the shop goes out to that address: call check_service_area", why: "the shop only covers its own area", expects, policy: "A lookup: never guess coverage." };
+      return { id: "area", about: "coverage: call check_service_area with what they said", why: "the shop only covers its own area", expects, policy: "A lookup: never guess coverage." };
     case "times":
-      return { id: "times", about: "getting them on the schedule", why: `so ${owner} can come out`, expects, policy: bookingPolicy(owner) };
+      return { id: "times", about: "a time for the visit", why: `so ${owner} can come out`, expects, policy: bookingPolicy(owner) };
     case "problem":
-      return { id: "problem", about: "what it's about, in their words", why: `so ${owner} knows what the call back is for`, expects };
+      return { id: "problem", about: "what it's about", why: `so ${owner} knows what the call back is for`, expects };
     case "recap":
       return { id: "recap", about: "wrapping up: a short recap in their own words only if a time was booked or promised, otherwise just what happens next; then whether there's anything else", why: "so nothing's missed", expects, policy: "One turn. The callback is said once a call: leave it out here if it was said already." };
     default:
