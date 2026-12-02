@@ -479,3 +479,48 @@ def test_call_metrics_carry_the_first_audio_median():
     m.close()
     out = m.first_audio_summary()
     assert out["timed_turns"] == 3 and 1150 <= out["model_first_audio_median_ms"] <= 1250
+
+
+def test_closing_lines_count_as_goodbyes():
+    for line in ("Thanks for calling, have a wonderful day.", "Have a great rest of your day, bye now.", "Thanks for calling North Star.", "Take care!"):
+        assert s2s.GOODBYE.search(line), line
+    assert not s2s.GOODBYE.search("I'll take care of that for you.")
+    assert s2s.guard_violation("Just wanted to make sure you're all set.", False) is None
+    assert s2s.guard_violation("Okay, you're all set for today around 3.", False) == "false_booking"
+
+
+def test_no_check_in_after_the_goodbye():
+    async def go():
+        call = _call()
+        call.settings.silence_reprompt_s = 0.3
+        ended = []
+
+        async def end_call(reason, line):
+            ended.append(reason)
+            call.ending = True
+
+        call.end_call = end_call
+        call.post = lambda role, text: None
+        call.replies_started = 1
+        await call.on_assistant_line("Thanks for calling, have a wonderful day.")
+        call._hangup.cancel()
+        call.reply_ended_at = call.bot_stopped_at = time.monotonic() - 5
+        call.metrics.started = time.monotonic() - 10
+        await asyncio.wait_for(call.idle_watch(), 3)
+        assert ended == ["agent_goodbye"] and call.idle_count == 0
+
+    asyncio.run(go())
+
+
+def test_tool_answer_carries_what_this_reply_already_said():
+    async def go():
+        call = _call()
+        call.api = _Api({"status": "pending"})
+        call.responding = True
+        call.reply_text = "I've put in the request for today around 4, do you have any pets?"
+        spec = baseline.ToolSpec(name="book_slot", description="", parameters={}, path="/tools/book")
+        p = _Params({"slot_start": "x"})
+        await call.handler(spec)(p)
+        assert p.result["already_said_this_turn"].startswith("I've put in the request") and "Never repeat" in p.result["note"]
+
+    asyncio.run(go())
