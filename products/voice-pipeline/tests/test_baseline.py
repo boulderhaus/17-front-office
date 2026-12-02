@@ -129,6 +129,7 @@ def test_callback_promise_is_noticed_and_questions_are_not():
 
     call = BaselineCall.__new__(BaselineCall)
     call.callback_said, call.ending, call._hangup = False, False, None
+    call.promise_nudged, call.tool_since_user, call.worker = False, False, None
     call.transcript = type("T", (), {"add": lambda *a: None})()
     call.post = lambda *a: None
     asyncio.run(call.on_assistant_line("Is this the best number to call you back on?"))
@@ -169,3 +170,40 @@ def test_tts_mode_switch(monkeypatch):
     monkeypatch.setenv("BASELINE_TTS_TOKENS", "0")
     tts = build_tts(Settings.from_env(), choice)
     assert str(tts._text_aggregation_mode) == "sentence" and tts._max_buffer_delay_ms == 0
+
+
+def test_examples_line_edits_and_no_times():
+    from bot.baseline import EXAMPLES, NO_TIMES
+
+    server = PROMPT.replace("# How you talk\n", "# How you talk\n- Numbers, times and addresses the way people say them. No lists.\n- Length follows the moment: a reaction can be three words.\n")
+    p = baseline_prompt(server)
+    assert EXAMPLES in p and p.index(EXAMPLES) < p.index("# Facts")
+    assert "never digit by digit" in p and "under about 15 words" in p and "Never say the same sentence twice" in p
+    assert "Numbers, times and addresses the way people say them" not in p
+    none = baseline_prompt(PROMPT, NO_TIMES)
+    assert none.rstrip().endswith(NO_TIMES) and "book_slot only after" not in none and "check_availability once" not in none
+
+
+def test_a_promised_lookup_with_no_tool_is_caught_once():
+    from bot.baseline import BaselineCall
+
+    call = BaselineCall.__new__(BaselineCall)
+    call.ending, call.promise_nudged, call.tool_since_user = False, False, False
+    assert call.promised_without_tool("Got it, let me see what's open for you.")
+    assert not call.promised_without_tool("I'll let the owner know, and what's your name?")
+    call.tool_since_user = True
+    assert not call.promised_without_tool("Let me check that.")
+    call.tool_since_user, call.promise_nudged = False, True
+    assert not call.promised_without_tool("Let me check that.")
+
+
+def test_numerals_and_gate_flags(monkeypatch):
+    from bot.baseline import backchannel_gate_on, numerals_on, user_params
+    from bot.config import Settings
+
+    monkeypatch.delenv("BASELINE_NUMERALS", raising=False)
+    monkeypatch.delenv("BASELINE_BACKCHANNEL_GATE", raising=False)
+    assert not numerals_on() and backchannel_gate_on()
+    assert user_params(Settings.from_env()).user_turn_strategies is not None
+    monkeypatch.setenv("BASELINE_BACKCHANNEL_GATE", "off")
+    assert user_params(Settings.from_env()).user_turn_strategies is None

@@ -121,8 +121,6 @@ def build_stt(s: Settings):
                 eot_threshold=s.flux_eot_threshold,
                 eot_timeout_ms=s.flux_eot_timeout_ms,
                 eager_eot_threshold=s.flux_eager_eot_threshold,
-                # Digits for spoken numbers ("forty two Birch Lane" -> "42 Birch Lane"): addresses read as streets.
-                numerals=True,
             ),
             enable_eager_end_of_turn=s.flux_eager_eot_threshold is not None,
         )

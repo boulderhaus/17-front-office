@@ -84,6 +84,9 @@ STOPPED_LINE = "I've got to let you go now. Someone from the shop will call you 
 NOT_LET_IN_LINE = "Sorry, this line can't take this call right now. Please call the shop directly. Bye now."
 # Otto telling the caller the owner will call them (the gate's own pattern, plus "reach out" and "be in touch").
 CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a (?:quick )?call|get back to you|reach out|be in touch|call to (?:confirm|set|lock))\b", re.I)
+# A line that promises a lookup ("let me see what's open") with no tool behind it (real call 12: 8 s of silence).
+PROMISE = re.compile(r"\b(?:let me|lemme|i'll|i will|i'm going to|gonna)\s+(?:just\s+|quickly\s+)?(?:check|see|look|pull up|find out|take a look)\b", re.I)
+PROMISE_NOTE = "(You said you'd check, but no lookup ran. If a tool does it, call it now; if not, say in one short line what happens next.)"
 GOODBYE = re.compile(r"\b(?:good)?bye\b|\bhave a (?:good|great|nice) (?:one|day|night|evening|afternoon)\b|\btake care\b(?!\s+of)", re.I)
 TOOLS = ("check_service_area", "check_availability", "save_intake", "book_slot")
 # What the model sees of a tool's answer: the facts, never the server's steering (goals, next question, say lines).
@@ -118,10 +121,48 @@ SAVE_INTAKE = ToolSpec(
 TURN_RULES = """# Turn rules
 1. One or two sentences per turn.
 2. At most one question per turn, at the end.
-3. One flowing sentence: a few words reacting to what they said, joined to your next move with a comma or "and" ("Oh, a drip under the sink, and what's the address there?"). Never a short sentence on its own like "Thanks, Sam." Never a bare one-word turn.
-4. The recap is one line.
-5. Call check_service_area, check_availability or book_slot straight away, with no words before the call; speak once the result is back. Call save_intake only in the same turn as your goodbye line.
-6. If your last line was cut off, say what you meant in full, in new words. Never repeat a cut-off fragment."""
+3. One flowing sentence: a few words reacting to what they said, joined to your next move with a comma or "and", as in the examples. Never a short sentence on its own like "Thanks, Sam." Never a bare one-word turn.
+4. The recap is one line: what, where and when. It never repeats the callback, and never says "you're all set" or "booked" unless book_slot came back confirmed.
+5. Call check_service_area, check_availability or book_slot straight away, with no words before the call; speak once the result is back. Never say you'll check something without calling the tool in the same turn. Call save_intake only in the same turn as your goodbye line.
+6. If your last line was cut off, say what you meant in full, in new words. Never repeat a cut-off fragment.
+7. The caller's words come through speech recognition and can be slightly off. Go with the likely meaning; if a name, number or street really doesn't make sense, ask about just that piece once ("sorry, was that 318?"). Never mention a transcript or audio.
+8. Asked what it costs: say plainly you can't give a number, the owner goes over pricing with them, and carry on with the call in the same turn. Never guess a range or a fee.
+9. If the caller's whole turn is just "okay", "yeah" or "mm-hmm", carry on with what comes next; don't ask "anything else?" and don't repeat yourself."""
+
+# Research 1202 section 1: three made-up calls that show rhythm only (static, so they stay in the cached prefix).
+EXAMPLES = """# How it sounds (made-up calls that show rhythm only; never reuse their lines, details or order)
+<example>
+Caller: Hi, um, my water heater's leaking, there's water all over the garage.
+Otto: Oh no, okay, is it still pouring out, or more of a slow drip now?
+Caller: Kind of a slow drip from the bottom.
+Otto: Gotcha, a drip from the bottom of the tank, and who am I talking with?
+Caller: Dana.
+Otto: Thanks, Dana, can the owner reach you on this number?
+Caller: Yeah, that's my cell.
+Otto: Perfect, and what's the address there, with the town?
+Caller: 1420 Ridge Road in Bellville.
+(Otto calls check_service_area: covered. Otto offers two of the open times.)
+</example>
+<example>
+Caller: Yeah, how much do you guys charge to come look at a furnace?
+Otto: I can't give you a number on the phone, the owner goes over pricing with you, so what's the furnace doing?
+Caller: Blowing cold air. It's like fifty-five in here.
+Otto: Oof, okay, cold air and fifty-five inside, how long's it been like that?
+Caller: Since last night. Is it gonna be expensive?
+Otto: Hmm, honestly I can't say till the owner sees it, I'd hate to guess wrong, and what's your name?
+</example>
+<example>
+(Later in a call; Otto already has the name and number.)
+Caller: So the kitchen sink's backed up, now the dishwasher won't drain either, and I've got people coming Saturday.
+Otto: Ah, bad timing, the sink and the dishwasher both, what's the address there?
+Caller: It's on Clark, near the Publix, in Oakdale.
+Otto: Okay, Clark near the Publix in Oakdale, and what's the house number?
+Caller: 318.
+(Otto calls check_service_area: covered, but nothing is open this week.)
+Otto: You're in our area, but nothing's open this week, so the owner will call you to see what can move. Anything else I should pass along?
+Caller: Nope, that's it.
+Otto: Alright, thanks for calling, bye now.
+</example>"""
 
 SAFETY = """# Safety
 Gas or smoke smell, a carbon monoxide alarm or fire: your next turn is only the warning: tell them to leave the building now and call 911 or the gas utility from outside, in one or two sentences, with no other question. On the turn after, once they're out, get only their name, number and where they are, then say goodbye: the owner has been alerted and will call them back."""
@@ -137,11 +178,29 @@ TOOL_LINES_PREFETCHED = [
     "- book_slot only after they pick one of those times, with its exact slot_start and the exact address check_service_area ran on.",
     "- save_intake once, together with your goodbye line. Never mention saving.",
 ]
+# No calendar, or nothing open (real call 12: "let me see what's open" and 8 s of silence): nothing to look up or book.
+TOOL_LINES_NO_TIMES = [
+    "- check_service_area once you have the full address with the town.",
+    "- No times can be offered on this call (see Open times below): there is nothing to check or book.",
+    "- save_intake once, together with your goodbye line. Never mention saving.",
+]
+NO_TIMES = "None can be offered on this call. Once the address is covered, ask what day and time suits them, and say the owner will call to confirm it."
+
+# Research 1202 section 2, edits B, C, G, H, I and item 4: whole lines of the server's prompt, matched by their start.
+LINE_EDITS = [
+    ("- problem: what's going on, and where in the home", "- problem: what's going on, and where in the home if they haven't said; never ask for a detail they already gave"),
+    ("- Don't open two turns the same way", '- Don\'t open two turns the same way. Never say the same sentence twice in a call. "Oh", "so" and "okay" at most once every few turns, and their name at most twice a call.'),
+    ("- A front-desk person talking off the top of their head:", '- A front-desk person talking off the top of their head: contractions, everyday words, short clauses joined with commas. Now and then, not every turn, a small "um" or "hmm," before a thought; never inside a name, number or address, and never when the caller is upset or it\'s an emergency.'),
+    ("- Numbers, times and addresses the way people say them", '- Write numbers the normal way (318 Clark Street, 2:30 PM), never digit by digit; say days the way people do ("tomorrow afternoon", "Thursday morning"), never a year, a date like 12/03 or a time zone. No lists.'),
+    ("About one turn in four has no question", 'When there\'s nothing left to ask, don\'t make up a question: give the news or the answer and stop. Give a reason only when it helps ("so the owner knows where the job is").'),
+    ("- Length follows the moment:", "- Most turns are one breath, under about 15 words; the recap can run to 30. Never pad, never chop a thought."),
+]
 
 
 def baseline_prompt(prompt: str, open_times: str | None = None) -> str:
-    """The server's pipeline prompt minus the STATE note and the office-lookup lines, plus the turn rules and the split
-    safety turn. Lines the server stops sending are simply not found."""
+    """The server's pipeline prompt minus the STATE note and the office-lookup lines, with the research's line edits,
+    plus the turn rules, the examples and the split safety turn. Lines the server stops sending are simply not found.
+    open_times: the prefetched times text, NO_TIMES when there are none to offer, None when unknown (the tool stays)."""
     out = []
     for line in prompt.splitlines():
         if re.match(r"\s*Each turn a STATE note\b", line):
@@ -153,20 +212,26 @@ def baseline_prompt(prompt: str, open_times: str | None = None) -> str:
         line = line.replace(" or reuse what the STATE note says you've said", "")
         # No get_approved_answer on this bot: its labels would only invite a call to a tool it doesn't have.
         line = re.sub(r"\s*(?:Price labels|Answer topics) for get_approved_answer: [^.]*\.", "", line)
+        for start, replacement in LINE_EDITS:
+            if line.strip().startswith(start):
+                line = replacement
+                break
         out.append(line)
         if line.strip() == "# Tools":
-            out.extend(TOOL_LINES_PREFETCHED if open_times else TOOL_LINES)
+            out.extend(TOOL_LINES_NO_TIMES if open_times == NO_TIMES else TOOL_LINES_PREFETCHED if open_times else TOOL_LINES)
     text = "\n".join(out)
     # The safety section becomes the split turn: the warning alone, then the intake.
     text, n = re.subn(r"# Safety\n.*?(?=\n# |\Z)", lambda _m: SAFETY + "\n", text, flags=re.S)
     if not n:
         text += "\n\n" + SAFETY
-    # The turn rules go before the Facts (the per-call part stays last).
+    # The turn rules and the examples go before the Facts (the per-call part stays last).
     if "\n# Facts" in text:
-        text = text.replace("\n# Facts", "\n" + TURN_RULES + "\n\n# Facts", 1)
+        text = text.replace("\n# Facts", "\n" + TURN_RULES + "\n\n" + EXAMPLES + "\n\n# Facts", 1)
     else:
-        text += "\n\n" + TURN_RULES
-    if open_times:
+        text += "\n\n" + TURN_RULES + "\n\n" + EXAMPLES
+    if open_times == NO_TIMES:
+        text += "\n\n# Open times\n" + NO_TIMES
+    elif open_times:
         # Last: it is per call, so the cached prefix ahead of it stays the same across calls.
         text += "\n\n# Open times (already checked this call; offer two as a choice once the address is covered)\n" + open_times
     return text
@@ -180,7 +245,7 @@ def open_times_text(result: dict) -> str | None:
         return None
     starts = "; ".join(str(s["start"]) for s in slots)
     summary = str(result.get("spokenSummary") or "").strip()
-    return (f"{summary}\n" if summary else "") + f"slot_start values for book_slot: {starts}"
+    return (f"{summary}\n" if summary else "") + f"slot_start values for book_slot only (never say these): {starts}"
 
 
 # ---------------------------------------------------------------------------- tools
@@ -353,6 +418,73 @@ class Metrics:
         )
 
 
+# Research 1202 section 3: "mm-hmm" and "okay" over Otto, or between the caller's turn and Otto's reply, take no turn.
+BACKCHANNEL = {
+    "ok", "okay", "k", "yeah", "yep", "yup", "uh-huh", "uhhuh", "uh", "huh", "mm-hmm", "mmhmm", "mhmm", "mhm", "mm", "hmm", "hm",
+    "right", "sure", "gotcha", "got", "it", "alright", "all", "cool", "great", "perfect", "thanks", "thank", "you", "bye", "goodbye", "too",
+}
+STOP_WORDS = {"wait", "stop", "no", "nope", "hold", "hang", "actually", "sorry", "hello"}
+
+
+def backchannel_gate_on() -> bool:
+    return os.getenv("BASELINE_BACKCHANNEL_GATE", "on").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _backchannel_gate():
+    from pipecat.frames.frames import TranscriptionFrame
+    from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
+
+    class BackchannelGate(MinWordsUserTurnStartStrategy):
+        """While Otto talks, or in the few seconds between the caller's turn and Otto's reply, acknowledgements alone
+        start nothing; "wait", "no", "hold on" start a turn at once; anything else needs 2 words while Otto talks, 1
+        otherwise. Runs beside Flux's own start (start_mode ALL): a turn needs both."""
+
+        def __init__(self, min_words: int = 2, hold_s: float = 4.0):
+            super().__init__(min_words=min_words)
+            self._hold_s = hold_s
+            self._awaiting_since: float | None = None
+
+        async def handle_user_turn_stopped(self):
+            self._awaiting_since = time.monotonic()
+
+        async def process_frame(self, frame):
+            if isinstance(frame, BotStartedSpeakingFrame):
+                self._awaiting_since = None
+            return await super().process_frame(frame)
+
+        async def _handle_transcription(self, frame):  # private in pipecat 1.17.0 (pinned in uv.lock)
+            words = [w.strip(".,!?").lower() for w in frame.text.split()]
+            awaiting = self._awaiting_since is not None and time.monotonic() - self._awaiting_since < self._hold_s
+            if self._bot_speaking and any(w in STOP_WORDS for w in words):
+                await self.report_user_turn_started()
+                return
+            if (self._bot_speaking or awaiting) and words and all(w in BACKCHANNEL for w in words):
+                if isinstance(frame, TranscriptionFrame):
+                    logger.info(f"backchannel kept the floor ({len(words)} words)")
+                await self.trigger_reset_aggregation()
+                return
+            await super()._handle_transcription(frame)
+
+    return BackchannelGate()
+
+
+def user_params(settings: Settings) -> LLMUserAggregatorParams:
+    if not backchannel_gate_on():
+        return LLMUserAggregatorParams(user_idle_timeout=settings.silence_reprompt_s)
+    from pipecat.turns.user_stop import EagerUserTurnStopStrategy
+    from pipecat.turns.user_turn_strategies import MergeMode, StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
+
+    return LLMUserAggregatorParams(
+        user_idle_timeout=settings.silence_reprompt_s,
+        user_turn_strategies=UserTurnStrategies(start=[_backchannel_gate()], stop=[EagerUserTurnStopStrategy()]),
+        user_turn_strategies_params=UserTurnStrategiesParams(
+            start_merge_mode=MergeMode.EXTEND,  # keep Flux's StartOfTurn starter, add the gate
+            stop_merge_mode=MergeMode.REPLACE,  # the eager stop Flux recommends, without loading Smart Turn
+            start_mode=StrategyMode.ALL,  # a turn needs Flux's StartOfTurn and the gate
+        ),
+    )
+
+
 class LlmTap(FrameProcessor):
     """Between the model and the voice: the model's first words of each turn, and whether a response spoke at all."""
 
@@ -418,6 +550,9 @@ class BaselineCall:
         self.end_reason: str | None = None
         self.idle_count = 0
         self.callback_said = False
+        # Whether a tool ran since the caller's last line, and whether this turn's empty promise was already nudged.
+        self.tool_since_user = False
+        self.promise_nudged = False
         self.flux_events: dict[str, float] = {}
         self._posts: asyncio.Queue = asyncio.Queue()
         self._stopped_posting = False
@@ -450,6 +585,7 @@ class BaselineCall:
 
     def handler(self, spec: ToolSpec):
         async def run(params) -> None:
+            self.tool_since_user = True
             args = {k: v for k, v in dict(params.arguments or {}).items() if k != "provider_call_id"}
             if spec.name == "book_slot":
                 args["diagnostic_fee_accepted"] = False
@@ -494,9 +630,19 @@ class BaselineCall:
 
     async def on_user_line(self, text: str) -> None:
         self.idle_count = 0
+        self.tool_since_user = False
+        self.promise_nudged = False
         self.metrics.turn_ended(self.flux_events)
         self.transcript.add("user", text)
         self.post("user", text)
+
+    def promised_without_tool(self, text: str) -> bool:
+        """The line ends on a promise to check something and no tool ran since the caller spoke (once a turn)."""
+        if self.ending or self.promise_nudged or self.tool_since_user:
+            return False
+        sentences = [x for x in re.split(r"(?<=[.!?])\s+", text.strip()) if x]
+        last = sentences[-1] if sentences else ""
+        return bool(PROMISE.search(last)) and not last.rstrip().endswith("?")
 
     def forget_cut_fragment(self, text: str) -> bool:
         """A reply the caller cut off mid-sentence ("I've got two") leaves the model's context: kept there, the model
@@ -523,6 +669,11 @@ class BaselineCall:
             return
         self.transcript.add("assistant", text)
         self.post("assistant", text)
+        if self.promised_without_tool(text) and self.worker is not None:
+            # Straight away, never at the 6 s check-in: the model looks it up or says what happens next.
+            self.promise_nudged = True
+            logger.info("lookup promised with no tool call: the model is asked again now")
+            await self.worker.queue_frame(LLMMessagesAppendFrame(messages=[{"role": "system", "content": PROMISE_NOTE}], run_llm=True))
         if not self.callback_said and any(CALLBACK.search(s) and not s.rstrip().endswith("?") for s in re.split(r"(?<=[.!?])\s+", text)):
             self.callback_said = True
         if GOODBYE.search(text) and not self.ending and (self._hangup is None or self._hangup.done()):
@@ -659,8 +810,11 @@ async def prefetch_times(call: "BaselineCall", tools: list[ToolSpec]) -> str | N
         logger.info(f"open times prefetch skipped: {type(e).__name__}")
         return None
     text = open_times_text(got)
+    if text is None and got.get("status") == "pending":
+        # No calendar, nothing open this week or times switched off: nothing to look up or book on this call.
+        text = NO_TIMES
     logger.info(f"open times prefetch: status={got.get('status', '-')} slots={len(got.get('slots') or [])} ms={int((time.monotonic() - started) * 1000)}")
-    if text:
+    if text and text != NO_TIMES:
         call.transcript.add_tool_call("prefetch_times", "check_availability", json.dumps(args))
         call.transcript.add_tool_result("prefetch_times", json.dumps(model_view("check_availability", got)))
     return text
@@ -695,6 +849,10 @@ async def warm_llm(settings: Settings, llm, prompt: str, tools) -> None:
         logger.info(f"llm warm-up skipped: {type(e).__name__}")
 
 
+def numerals_on() -> bool:
+    return os.getenv("BASELINE_NUMERALS", "off").strip().lower() in ("1", "on", "true", "yes")
+
+
 def eot_timeout_ms() -> int:
     try:
         value = int(float(os.getenv("BASELINE_EOT_TIMEOUT_MS", "1000")))
@@ -710,7 +868,8 @@ def build_stt(settings: Settings, events: dict | None = None):
     logger.info(f"stt=deepgram flux (baseline: eot_threshold {EOT_THRESHOLD}, eot_timeout_ms {timeout}, eager {EAGER_EOT_THRESHOLD}, drafts only)")
     stt = DeepgramFluxSTTService(
         api_key=settings.deepgram_api_key,
-        settings=DeepgramFluxSTTService.Settings(eot_threshold=EOT_THRESHOLD, eot_timeout_ms=timeout, eager_eot_threshold=EAGER_EOT_THRESHOLD, numerals=True),
+        # BASELINE_NUMERALS (default off): real call 12 heard "100 Main Street" as 1100 with numerals on.
+        settings=DeepgramFluxSTTService.Settings(eot_threshold=EOT_THRESHOLD, eot_timeout_ms=timeout, eager_eot_threshold=EAGER_EOT_THRESHOLD, numerals=numerals_on()),
         enable_eager_end_of_turn=True,
     )
     # Flux's own turn events, timed (Grok B11): caller audio end -> Flux EOT -> commit -> first audio can be split.
@@ -818,7 +977,9 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
     tools = baseline_tools(start)
     times = await prefetch_times(call, tools)
     if times:
-        tools = [t for t in tools if t.name != "check_availability"]
+        # Times in hand: no lookup. None to offer: nothing to look up or book either.
+        dropped = ("check_availability", "book_slot") if times == NO_TIMES else ("check_availability",)
+        tools = [t for t in tools if t.name not in dropped]
     prompt = baseline_prompt(start.prompt, times)
     llm = build_llm(settings, model, prompt)
     for spec in tools:
@@ -826,7 +987,8 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
         llm.register_function(spec.name, call.handler(spec), cancel_on_interruption=False, timeout_secs=15)
     tts = build_tts(settings, tts_choice)
     context = LLMContext(tools=schema_for(tools))
-    user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(user_idle_timeout=settings.silence_reprompt_s))
+    user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=user_params(settings))
+    logger.info(f"backchannel gate {'on' if backchannel_gate_on() else 'off'}")
     pipeline = Pipeline([transport.input(), stt, user_agg, llm, LlmTap(call), tts, transport.output(), OutTap(call), assistant_agg])
     worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, enable_metrics=True, enable_usage_metrics=True))
     call.worker = worker
