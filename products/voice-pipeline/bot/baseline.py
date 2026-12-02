@@ -68,8 +68,16 @@ from .telnyx_call import CallControl
 from .warmup import keyterms, send_keyterms, warm_cartesia
 
 DEFAULT_MODEL = "anthropic/claude-haiku-4-5"
-EOT_THRESHOLD = 0.7
-EAGER_EOT_THRESHOLD = 0.5
+def _env_float(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        return max(lo, min(hi, float(os.getenv(name, str(default)))))
+    except ValueError:
+        return default
+
+
+# Flux's documented ranges (Grok B11): eot_threshold 0.5-1.0, eager 0.3-0.9 and never above it. Try 0.6 / 0.4 / 800.
+EOT_THRESHOLD = _env_float("BASELINE_EOT_THRESHOLD", 0.7, 0.5, 1.0)
+EAGER_EOT_THRESHOLD = min(_env_float("BASELINE_EAGER_EOT_THRESHOLD", 0.5, 0.3, 0.9), EOT_THRESHOLD)
 MAX_TOKENS = 250
 LIMIT_LINE = "I've got to let you go now. The shop has all your details. Bye now."
 STOPPED_LINE = "I've got to let you go now. Someone from the shop will call you back. Bye now."
@@ -79,13 +87,14 @@ CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give yo
 GOODBYE = re.compile(r"\b(?:good)?bye\b|\bhave a (?:good|great|nice) (?:one|day|night|evening|afternoon)\b|\btake care\b(?!\s+of)", re.I)
 TOOLS = ("check_service_area", "check_availability", "save_intake", "book_slot")
 # What the model sees of a tool's answer: the facts, never the server's steering (goals, next question, say lines).
-RESULT_KEYS = ("ok", "status", "message", "slots", "spokenSummary", "timezone", "wrap_up", "missing", "emergency", "instruction")
+# Not "missing": a list of server fields (service_category among them) read as "ask for these again" (Grok B6).
+RESULT_KEYS = ("ok", "status", "message", "slots", "spokenSummary", "timezone", "wrap_up", "emergency", "instruction")
 
 SAVE_INTAKE = ToolSpec(
     name="save_intake",
     description=(
-        "Save what the caller told you for the owner, in their own words. Call it with no preamble once you have their "
-        "name, number, address and problem, and again whenever they add or correct something."
+        "Save what the caller told you for the owner, in their own words. Call it once, in the same turn as your goodbye "
+        "line, with everything you have."
     ),
     parameters={
         "type": "object",
@@ -109,9 +118,10 @@ SAVE_INTAKE = ToolSpec(
 TURN_RULES = """# Turn rules
 1. One or two sentences per turn.
 2. At most one question per turn, at the end.
-3. Join a brief affirmation and your next move in one sentence ("Thanks, Sam, and is this the best number for you?"). Never a short sentence on its own, and never a bare one-word turn ("Okay." on its own).
-4. The recap is one line, and it repeats nothing you already said: once you have told them the owner will call, never say it again, not in the recap or the goodbye.
-5. Before check_service_area, check_availability or book_slot, say one short line first ("Let me check that."), then call it. save_intake needs no preamble."""
+3. One flowing sentence: a few words reacting to what they said, joined to your next move with a comma or "and" ("Oh, a drip under the sink, and what's the address there?"). Never a short sentence on its own like "Thanks, Sam." Never a bare one-word turn.
+4. The recap is one line.
+5. Call check_service_area, check_availability or book_slot straight away, with no words before the call; speak once the result is back. Call save_intake only in the same turn as your goodbye line.
+6. If your last line was cut off, say what you meant in full, in new words. Never repeat a cut-off fragment."""
 
 SAFETY = """# Safety
 Gas or smoke smell, a carbon monoxide alarm or fire: your next turn is only the warning: tell them to leave the building now and call 911 or the gas utility from outside, in one or two sentences, with no other question. On the turn after, once they're out, get only their name, number and where they are, then say goodbye: the owner has been alerted and will call them back."""
@@ -119,11 +129,17 @@ Gas or smoke smell, a carbon monoxide alarm or fire: your next turn is only the 
 TOOL_LINES = [
     "- check_service_area once you have the full address with the town; check_availability once it's covered (from now to a week out). Offer only times it returned.",
     "- book_slot only after they pick one of the offered times, with the exact address check_service_area ran on.",
-    "- save_intake once you have their name, number, address and problem, and again when they add or correct something. Never mention saving.",
+    "- save_intake once, together with your goodbye line. Never mention saving.",
+]
+# The open times were fetched at call start (P-A): no lookup on the times turn.
+TOOL_LINES_PREFETCHED = [
+    "- check_service_area once you have the full address with the town. Once it's covered, offer the open times below; offer only those.",
+    "- book_slot only after they pick one of those times, with its exact slot_start and the exact address check_service_area ran on.",
+    "- save_intake once, together with your goodbye line. Never mention saving.",
 ]
 
 
-def baseline_prompt(prompt: str) -> str:
+def baseline_prompt(prompt: str, open_times: str | None = None) -> str:
     """The server's pipeline prompt minus the STATE note and the office-lookup lines, plus the turn rules and the split
     safety turn. Lines the server stops sending are simply not found."""
     out = []
@@ -139,7 +155,7 @@ def baseline_prompt(prompt: str) -> str:
         line = re.sub(r"\s*(?:Price labels|Answer topics) for get_approved_answer: [^.]*\.", "", line)
         out.append(line)
         if line.strip() == "# Tools":
-            out.extend(TOOL_LINES)
+            out.extend(TOOL_LINES_PREFETCHED if open_times else TOOL_LINES)
     text = "\n".join(out)
     # The safety section becomes the split turn: the warning alone, then the intake.
     text, n = re.subn(r"# Safety\n.*?(?=\n# |\Z)", lambda _m: SAFETY + "\n", text, flags=re.S)
@@ -150,7 +166,21 @@ def baseline_prompt(prompt: str) -> str:
         text = text.replace("\n# Facts", "\n" + TURN_RULES + "\n\n# Facts", 1)
     else:
         text += "\n\n" + TURN_RULES
+    if open_times:
+        # Last: it is per call, so the cached prefix ahead of it stays the same across calls.
+        text += "\n\n# Open times (already checked this call; offer two as a choice once the address is covered)\n" + open_times
     return text
+
+
+def open_times_text(result: dict) -> str | None:
+    """The prefetched open times as the prompt states them: the spoken summary, then each slot's exact start for
+    book_slot (it books only a start the latest check returned)."""
+    slots = [s for s in result.get("slots") or [] if isinstance(s, dict) and s.get("start")]
+    if result.get("status") != "available" or not slots:
+        return None
+    starts = "; ".join(str(s["start"]) for s in slots)
+    summary = str(result.get("spokenSummary") or "").strip()
+    return (f"{summary}\n" if summary else "") + f"slot_start values for book_slot: {starts}"
 
 
 # ---------------------------------------------------------------------------- tools
@@ -171,7 +201,13 @@ def model_view(name: str, result: dict) -> dict:
     """The tool answer as the model sees it: facts only. The area check's message loses the plan's next step."""
     view = {k: result[k] for k in RESULT_KEYS if k in result}
     if name == "check_service_area" and isinstance(view.get("message"), str):
-        view["message"] = view["message"].split(" Next,", 1)[0].strip()
+        view["message"] = view["message"].split(" Next,", 1)[0].replace(" Continue intake.", "").strip()
+    if name == "book_slot" and view.get("status") == "pending":
+        # One callback, said here (Grok B7): the server's reason ("No owner-approved diagnostic fee ...") is not for the caller.
+        view["message"] = (
+            "Not booked: it's a request. In this one turn, say the owner will call to confirm the time. "
+            "That is the callback; never mention a call back again, including in the goodbye."
+        )
     return view
 
 
@@ -213,6 +249,8 @@ class Turn:
     tool_name: str | None = None
     tool_ms: int | None = None
     chars: int = 0
+    flux_eager: float | None = None
+    flux_eot: float | None = None
 
     def summary(self) -> dict:
         ms = lambda a, b: int(round((b - a) * 1000)) if a is not None and b is not None else None  # noqa: E731
@@ -226,6 +264,9 @@ class Turn:
             "tool_name": self.tool_name,
             "tool_ms": self.tool_ms,
             "chars_spoken": self.chars,
+            # Flux's eager and final end of turn, before Pipecat's commit (B11).
+            "flux_eager_before_commit_ms": ms(self.flux_eager, self.eot),
+            "flux_eot_before_commit_ms": ms(self.flux_eot, self.eot),
         }
 
 
@@ -242,9 +283,15 @@ class Metrics:
     stt_seconds: float = 0.0
     tool_calls: int = 0
 
-    def turn_ended(self) -> None:
+    def turn_ended(self, flux: dict | None = None) -> None:
         self.close()
-        self.current = Turn(n=len(self.turns) + 1, eot=time.monotonic(), call_start=self.started)
+        now = time.monotonic()
+        recent = lambda t: t if t is not None and now - 5.0 <= t <= now else None  # noqa: E731
+        flux = flux or {}
+        self.current = Turn(
+            n=len(self.turns) + 1, eot=now, call_start=self.started,
+            flux_eager=recent(flux.get("on_eager_end_of_turn")), flux_eot=recent(flux.get("on_end_of_turn")),
+        )
 
     def close(self) -> None:
         if self.current is not None:
@@ -304,68 +351,6 @@ class Metrics:
                 }
             )
         )
-
-
-class ShortSentenceHold:
-    """The voice's sentence splitter, holding a short sentence (under MIN_WORDS) until the next one is complete, so the
-    two go to Cartesia as one input on the turn's context ("Thanks, Sam." alone played as a clip, then a pause).
-    The end of the reply flushes whatever is held."""
-
-    MIN_WORDS = 6
-
-    def __init__(self, inner):
-        self._inner = inner
-        self._held = ""
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-    @property
-    def text(self):
-        agg = self._inner.text
-        if self._held:
-            agg.text = f"{self._held} {agg.text}".strip()
-        return agg
-
-    async def aggregate(self, text: str):
-        async for agg in self._inner.aggregate(text):
-            if agg.type != "sentence":
-                yield agg
-                continue
-            joined = f"{self._held} {agg.text}".strip() if self._held else agg.text
-            if len(joined.split()) < self.MIN_WORDS:
-                self._held = joined
-                continue
-            self._held = ""
-            agg.text = joined
-            yield agg
-
-    async def flush(self):
-        rest = await self._inner.flush()
-        held, self._held = self._held, ""
-        if held and rest is not None:
-            rest.text = f"{held} {rest.text}".strip()
-            return rest
-        if held:
-            from pipecat.utils.text.base_text_aggregator import Aggregation
-
-            return Aggregation(text=held, type="sentence")
-        return rest
-
-    async def handle_interruption(self):
-        self._held = ""
-        await self._inner.handle_interruption()
-
-    async def reset(self):
-        self._held = ""
-        await self._inner.reset()
-
-
-def hold_short_sentences(tts) -> None:
-    """Wraps the voice's own sentence splitter (Pipecat's SimpleTextAggregator, sentence mode)."""
-    inner = getattr(tts, "_text_aggregator", None)
-    if inner is not None and getattr(inner, "_aggregation_type", None) == "sentence":
-        tts._text_aggregator = ShortSentenceHold(inner)
 
 
 class LlmTap(FrameProcessor):
@@ -433,6 +418,7 @@ class BaselineCall:
         self.end_reason: str | None = None
         self.idle_count = 0
         self.callback_said = False
+        self.flux_events: dict[str, float] = {}
         self._posts: asyncio.Queue = asyncio.Queue()
         self._stopped_posting = False
         self._tasks: list[asyncio.Task] = []
@@ -493,6 +479,8 @@ class BaselineCall:
             logger.info(f"tool={spec.name} ms={ms} status={result.get('status', '-')}")
             self.transcript.add_tool_result(params.tool_call_id, json.dumps(result))
             # A save behind a reply that already spoke needs no second model pass; anything else gets one.
+            # save_intake goes with the goodbye (rule 5), so it starts no model pass of its own (Grok B2) -- unless the
+            # model sent it with no words at all, when a pass is what keeps the caller from silence.
             follow = not (spec.name == "save_intake" and self.spoke_this_response and not result.get("emergency"))
             await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=follow))
 
@@ -506,7 +494,7 @@ class BaselineCall:
 
     async def on_user_line(self, text: str) -> None:
         self.idle_count = 0
-        self.metrics.turn_ended()
+        self.metrics.turn_ended(self.flux_events)
         self.transcript.add("user", text)
         self.post("user", text)
 
@@ -563,10 +551,18 @@ class BaselineCall:
         note = (
             "(The caller has gone quiet for a few seconds. In a few words, check they're still there, or ask your last question again.)"
             if self.idle_count == 1
-            else "(The caller is still quiet. Say a short goodbye: the owner will call them back.)"
+            else "(The caller is still quiet. Say a short goodbye in a few words; don't repeat anything you've already told them.)"
         )
         if self.idle_count <= 2 and self.worker is not None:
             await self.worker.queue_frame(LLMMessagesAppendFrame(messages=[{"role": "system", "content": note}], run_llm=True))
+
+    async def wait_spoken(self, quiet_s: float, timeout: float) -> None:
+        """A line was just queued: wait for it to start playing, then for quiet after it (Grok B9)."""
+        queued = time.monotonic()
+        deadline = queued + timeout
+        while time.monotonic() < deadline and not self.bot_speaking and self.bot_stopped_at < queued:
+            await asyncio.sleep(0.05)
+        await self.wait_quiet(quiet_s, timeout=max(0.0, deadline - time.monotonic()))
 
     async def wait_quiet(self, quiet_s: float, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -585,7 +581,7 @@ class BaselineCall:
         if line:
             # Through the voice like any reply: the assistant aggregator records and posts it.
             await self.worker.queue_frame(TTSSpeakFrame(line))
-            await self.wait_quiet(0.3, timeout=12)
+            await self.wait_spoken(0.3, timeout=12)
         await self.control.hang_up(self.call_id)
         await self.worker.queue_frame(EndFrame())
 
@@ -612,6 +608,62 @@ class BaselineCall:
 
 
 # ---------------------------------------------------------------------------- services
+
+
+def tts_tokens() -> bool:
+    return os.getenv("BASELINE_TTS_TOKENS", "1").strip() not in ("0", "off", "false", "no")
+
+
+def build_tts(settings: Settings, tts_choice):
+    """Cartesia straight at the phone's 8 kHz (Grok B5). BASELINE_TTS_TOKENS=1 (default): stream tokens and let
+    Cartesia's own buffer decide when to speak (its recommended mode; Pipecat leaves max_buffer_delay_ms unset then).
+    0: Pipecat's sentence mode (sent per sentence, max_buffer_delay_ms 0), the A/B arm."""
+    if tts_choice.provider != "cartesia":
+        return providers.build_tts(settings, tts_choice)
+    from pipecat.services.cartesia.tts import CartesiaTTSService, GenerationConfig
+    from pipecat.services.tts_service import TextAggregationMode
+
+    from .config import DEFAULT_CARTESIA_MODEL
+
+    tokens = tts_tokens()
+    gen = providers.generation_config(settings)
+    logger.info(f"baseline voice: cartesia 8000 Hz, {'token' if tokens else 'sentence'} mode")
+    return CartesiaTTSService(
+        api_key=settings.cartesia_api_key,
+        sample_rate=8000,
+        text_aggregation_mode=TextAggregationMode.TOKEN if tokens else TextAggregationMode.SENTENCE,
+        settings=CartesiaTTSService.Settings(
+            voice=tts_choice.voice,
+            model=tts_choice.model or DEFAULT_CARTESIA_MODEL,
+            **({"generation_config": GenerationConfig(**gen)} if gen else {}),
+        ),
+    )
+
+
+PREFETCH_WAIT_S = 1.0
+
+
+async def prefetch_times(call: "BaselineCall", tools: list[ToolSpec]) -> str | None:
+    """P-A: the open times for the next week, fetched once at call start (the greeting is playing), so the times turn
+    needs no lookup. The server records the look, so book_slot accepts its slots. Slow or empty: the tool stays."""
+    avail = next((t for t in tools if t.name == "check_availability"), None)
+    if avail is None:
+        return None
+    now = time.time()
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    args = {"window_start": iso(now + 60), "window_end": iso(now + 7 * 86400)}
+    started = time.monotonic()
+    try:
+        got = await asyncio.wait_for(call.api.run_tool(avail.path, call.call_id, args), PREFETCH_WAIT_S)
+    except Exception as e:  # noqa: BLE001 - no prefetch: the tool stays
+        logger.info(f"open times prefetch skipped: {type(e).__name__}")
+        return None
+    text = open_times_text(got)
+    logger.info(f"open times prefetch: status={got.get('status', '-')} slots={len(got.get('slots') or [])} ms={int((time.monotonic() - started) * 1000)}")
+    if text:
+        call.transcript.add_tool_call("prefetch_times", "check_availability", json.dumps(args))
+        call.transcript.add_tool_result("prefetch_times", json.dumps(model_view("check_availability", got)))
+    return text
 
 
 def llm_extra(model: str) -> dict:
@@ -648,19 +700,32 @@ def eot_timeout_ms() -> int:
         value = int(float(os.getenv("BASELINE_EOT_TIMEOUT_MS", "1000")))
     except ValueError:
         value = 1000
-    return max(1000, min(1200, value))
+    return max(500, min(1200, value))
 
 
-def build_stt(settings: Settings):
+def build_stt(settings: Settings, events: dict | None = None):
     from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 
     timeout = eot_timeout_ms()
-    logger.info(f"stt=deepgram flux (baseline: eot_threshold {EOT_THRESHOLD}, eot_timeout_ms {timeout}, eager end of turn drafts only)")
-    return DeepgramFluxSTTService(
+    logger.info(f"stt=deepgram flux (baseline: eot_threshold {EOT_THRESHOLD}, eot_timeout_ms {timeout}, eager {EAGER_EOT_THRESHOLD}, drafts only)")
+    stt = DeepgramFluxSTTService(
         api_key=settings.deepgram_api_key,
         settings=DeepgramFluxSTTService.Settings(eot_threshold=EOT_THRESHOLD, eot_timeout_ms=timeout, eager_eot_threshold=EAGER_EOT_THRESHOLD, numerals=True),
         enable_eager_end_of_turn=True,
     )
+    # Flux's own turn events, timed (Grok B11): caller audio end -> Flux EOT -> commit -> first audio can be split.
+    for event in ("on_start_of_turn", "on_eager_end_of_turn", "on_end_of_turn", "on_turn_resumed"):
+        stt.event_handler(event)(_flux_logger(event, events if events is not None else {}))
+    return stt
+
+
+def _flux_logger(event: str, events: dict):
+    async def log(_service, *args):
+        now = time.monotonic()
+        events[event] = now
+        logger.info(f"flux {event.removeprefix('on_')} mono={now:.3f}")
+
+    return log
 
 
 async def run_call(websocket: WebSocket, settings: Settings) -> None:
@@ -687,7 +752,7 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
     greeting = EarlyGreeting(websocket.send_text, stream_started) if settings.early_greeting else None
     pumped = PumpedWebSocket(websocket, greeting, encoding=call_data.get("outbound_encoding") or "PCMU")
     pumped.start()
-    stt = build_stt(settings)
+    stt = build_stt(settings, call.flux_events)
     if settings.stt_preconnect:
         call._tasks.append(asyncio.create_task(preconnect_stt(stt, stream_started)))
     greeting_job: asyncio.Task | None = None
@@ -751,12 +816,15 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
         params=FastAPIWebsocketParams(audio_in_enabled=True, audio_out_enabled=True, add_wav_header=False, serializer=serializer, audio_out_10ms_chunks=2),
     )
     tools = baseline_tools(start)
-    prompt = baseline_prompt(start.prompt)
+    times = await prefetch_times(call, tools)
+    if times:
+        tools = [t for t in tools if t.name != "check_availability"]
+    prompt = baseline_prompt(start.prompt, times)
     llm = build_llm(settings, model, prompt)
     for spec in tools:
-        llm.register_function(spec.name, call.handler(spec), timeout_secs=15)
-    tts = providers.build_tts(settings, tts_choice)
-    hold_short_sentences(tts)
+        # A caller's "okay" over the lookup doesn't throw its answer away (Grok B3).
+        llm.register_function(spec.name, call.handler(spec), cancel_on_interruption=False, timeout_secs=15)
+    tts = build_tts(settings, tts_choice)
     context = LLMContext(tools=schema_for(tools))
     user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(user_idle_timeout=settings.silence_reprompt_s))
     pipeline = Pipeline([transport.input(), stt, user_agg, llm, LlmTap(call), tts, transport.output(), OutTap(call), assistant_agg])

@@ -39,7 +39,8 @@ def test_prompt_drops_steering_and_office_lines_and_adds_the_rules():
     assert "STATE" not in p
     assert "The office" not in p and "already_said" not in p and "request_human" not in p and "get_approved_answer" not in p
     assert "Don't open two turns the same way." in p
-    assert "- book_slot only after they pick" in p and "- save_intake once you have" in p
+    assert "- book_slot only after they pick" in p and "- save_intake once, together with your goodbye line" in p
+    assert "no words before the call" in p and "Never repeat a cut-off fragment" in p
     assert SAFETY in p and "first tell them to leave. Then" not in p
     assert TURN_RULES in p and p.index(TURN_RULES) < p.index("# Facts")
     assert p.rstrip().endswith("Today is Wednesday.")
@@ -76,7 +77,7 @@ def test_the_model_sees_facts_not_the_servers_steering():
         "wrap_up": False,
     }
     view = model_view("check_service_area", raw)
-    assert view == {"status": "covered", "message": "The address is inside the owner-configured service area. Continue intake.", "wrap_up": False}
+    assert view == {"status": "covered", "message": "The address is inside the owner-configured service area.", "wrap_up": False}
     slots = model_view("check_availability", {"status": "available", "slots": [{"start": "2026-12-03T14:00:00Z"}], "spokenSummary": "tomorrow at 8 AM", "goal": {}})
     assert set(slots) == {"status", "slots", "spokenSummary"}
 
@@ -89,35 +90,12 @@ def test_llm_extra_and_eot_timeout(monkeypatch):
     assert llm_extra("openai/gpt-4.1") == {"extra_body": {"api_key_ref": "openai"}}
     monkeypatch.setenv("BASELINE_EOT_TIMEOUT_MS", "5000")
     assert eot_timeout_ms() == 1200
-    monkeypatch.setenv("BASELINE_EOT_TIMEOUT_MS", "900")
-    assert eot_timeout_ms() == 1000
+    monkeypatch.setenv("BASELINE_EOT_TIMEOUT_MS", "800")
+    assert eot_timeout_ms() == 800
+    monkeypatch.setenv("BASELINE_EOT_TIMEOUT_MS", "100")
+    assert eot_timeout_ms() == 500
     monkeypatch.delenv("BASELINE_EOT_TIMEOUT_MS")
     assert eot_timeout_ms() == 1000
-
-
-def test_short_first_sentence_waits_for_the_next():
-    import asyncio
-
-    from pipecat.services.cartesia.tts import CartesiaTTSService
-
-    from bot.baseline import ShortSentenceHold, hold_short_sentences
-
-    tts = CartesiaTTSService(api_key="k", settings=CartesiaTTSService.Settings(voice="v", model="sonic-3.6"))
-    hold_short_sentences(tts)
-    agg = tts._text_aggregator
-    assert isinstance(agg, ShortSentenceHold)
-
-    async def run(tokens):
-        out = []
-        for t in tokens:
-            async for a in agg.aggregate(t):
-                out.append(a.text)
-        rest = await agg.flush()
-        return out + ([rest.text] if rest else [])
-
-    assert asyncio.run(run(["Thanks", ", Sam", ".", " And is this the best", " number for you", "?"])) == ["Thanks, Sam. And is this the best number for you?"]
-    assert asyncio.run(run(["We have two openings today at one and four.", " Which works?"])) == ["We have two openings today at one and four.", "Which works?"]
-    assert asyncio.run(run(["Bye, Sam!"])) == ["Bye, Sam!"]
 
 
 def test_cut_off_fragment_leaves_the_context_but_not_a_whole_sentence():
@@ -157,3 +135,37 @@ def test_callback_promise_is_noticed_and_questions_are_not():
     assert not call.callback_said
     asyncio.run(call.on_assistant_line("I've put in the request, and the owner will call you back to confirm."))
     assert call.callback_said
+
+
+def test_open_times_go_in_the_prompt_with_their_exact_starts():
+    from bot.baseline import open_times_text
+
+    got = {"status": "available", "spokenSummary": "Tomorrow at 8 AM or 1 PM.", "slots": [{"start": "2026-12-03T14:00:00.000Z", "end": "x"}, {"start": "2026-12-03T19:00:00.000Z", "end": "y"}]}
+    text = open_times_text(got)
+    assert text.startswith("Tomorrow at 8 AM or 1 PM.") and "2026-12-03T14:00:00.000Z; 2026-12-03T19:00:00.000Z" in text
+    assert open_times_text({"status": "pending", "slots": []}) is None
+    p = baseline_prompt(PROMPT, text)
+    assert p.rstrip().endswith("2026-12-03T19:00:00.000Z") and "offer the open times below" in p and "check_availability once" not in p
+
+
+def test_pending_booking_and_save_answers_carry_no_steering():
+    pending = model_view("book_slot", {"status": "pending", "message": "No owner-approved diagnostic fee is configured. Queue owner confirmation instead of booking."})
+    assert "diagnostic fee" not in pending["message"] and "never mention a call back again" in pending["message"]
+    saved = model_view("save_intake", {"status": "saved", "missing": ["service_category"], "next_question": "x"})
+    assert saved == {"status": "saved"}
+    area = model_view("check_service_area", {"status": "covered", "message": "The address is inside the owner-configured service area. Continue intake."})
+    assert area["message"] == "The address is inside the owner-configured service area."
+
+
+def test_tts_mode_switch(monkeypatch):
+    from bot import providers
+    from bot.baseline import build_tts
+    from bot.config import Settings
+
+    choice = providers.TTSChoice("cartesia", "v", model="sonic-3.6")
+    monkeypatch.delenv("BASELINE_TTS_TOKENS", raising=False)
+    tts = build_tts(Settings.from_env(), choice)
+    assert str(tts._text_aggregation_mode) == "token" and tts._init_sample_rate == 8000 and tts._max_buffer_delay_ms is None
+    monkeypatch.setenv("BASELINE_TTS_TOKENS", "0")
+    tts = build_tts(Settings.from_env(), choice)
+    assert str(tts._text_aggregation_mode) == "sentence" and tts._max_buffer_delay_ms == 0
