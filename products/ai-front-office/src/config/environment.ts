@@ -240,6 +240,10 @@ export function loadEnvironment(values: NodeJS.ProcessEnv): Environment {
   if (parsed.SESSION_SIGNING_KEY && (parsed.SESSION_SIGNING_KEY === parsed.ADMIN_TOKEN || parsed.SESSION_SIGNING_KEY === parsed.TOOL_TOKEN)) {
     throw new Error("SESSION_SIGNING_KEY must be distinct from ADMIN_TOKEN and TOOL_TOKEN");
   }
+  // LAB ONLY: the lab assistant is never a production or default assistant (it would take that line's calls).
+  if (parsed.LAB_S2S_ASSISTANT && parsed.LAB_S2S_ASSISTANT === parsed.TELNYX_ASSISTANT_ID) {
+    throw new Error("LAB_S2S_ASSISTANT must not be TELNYX_ASSISTANT_ID");
+  }
   if (parsed.PIPELINE_TOKEN && [parsed.ADMIN_TOKEN, parsed.TOOL_TOKEN, parsed.SESSION_SIGNING_KEY].includes(parsed.PIPELINE_TOKEN)) {
     throw new Error("PIPELINE_TOKEN must be distinct from ADMIN_TOKEN, TOOL_TOKEN and SESSION_SIGNING_KEY");
   }

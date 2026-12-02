@@ -18,7 +18,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(lab: string | undefined) {
+async function start(lab: string | undefined, options: { labLine?: boolean; routeLabTo?: string; calendar?: InMemoryCalendar } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -32,10 +32,11 @@ async function start(lab: string | undefined) {
   await store.saveConfig({ ...createDemoConfig("lab-shop"), paused: false, serviceAreaTerms: ["Lakeview IL", "62701"] });
   await store.saveConfig({ ...createDemoConfig("shop"), paused: false });
   // The lab shop answers as the complimentary voice lab line does in production.
-  await store.saveIntegrationSecret(PLATFORM_TENANT_ID, VOICE_LAB_PROVIDER, VOICE_LAB_LINE_KEY, JSON.stringify({ tenantId: "lab-shop", phoneNumber: "+13125550508", numberId: "n1", assistantId: "assistant-lab-own", previous: { connectionId: null, holderTenantId: null, holderKeys: [] }, createdAt: now.toISOString() }));
+  if (options.labLine !== false) await store.saveIntegrationSecret(PLATFORM_TENANT_ID, VOICE_LAB_PROVIDER, VOICE_LAB_LINE_KEY, JSON.stringify({ tenantId: "lab-shop", phoneNumber: "+13125550508", numberId: "n1", assistantId: "assistant-lab-own", previous: { connectionId: null, holderTenantId: null, holderKeys: [] }, createdAt: now.toISOString() }));
   await store.saveSubscription({ tenantId: "lab-shop", providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "comp", currentPeriodEnd: "2027-01-01T00:00:00.000Z", providerEventCreatedAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString() } as never);
   await store.saveProviderRoute({ provider: "telnyx", externalId: "shop-assistant", tenantId: "shop", createdAt: now.toISOString(), updatedAt: now.toISOString() });
-  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
+  if (options.routeLabTo) await store.saveProviderRoute({ provider: "telnyx", externalId: LAB, tenantId: options.routeLabTo, createdAt: now.toISOString(), updatedAt: now.toISOString() });
+  server = createServer(createRequestHandler({ env, store, calendar: options.calendar ?? new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no address");
@@ -86,4 +87,37 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
   it("takes only an assistant id", () => {
     expect(() => loadEnvironment({ NODE_ENV: "development", DEMO_MODE: "true", ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz-01234", LAB_S2S_ASSISTANT: "nope" })).toThrow();
   });
+
+  it("fails closed: a shop's stored route for the lab id wins and gets no prompt", async () => {
+    const { init } = await start(LAB, { routeLabTo: "shop" });
+    const res = await init(LAB);
+    expect(res.status).toBe(200);
+    expect(res.json.dynamic_variables?.tenant_id).toBe("shop");
+    expect(res.json.dynamic_variables).not.toHaveProperty("otto_prompt");
+  });
+
+  it("fails closed: with no voice lab line recorded the lab assistant is refused like any unknown one", async () => {
+    const { init } = await start(LAB, { labLine: false });
+    expect((await init(LAB)).status).toBe(403);
+  });
+
+  it("refuses to start when the lab id is the default assistant's", () => {
+    expect(() => loadEnvironment({ NODE_ENV: "development", DEMO_MODE: "true", ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz-01234", TELNYX_ASSISTANT_ID: LAB, LAB_S2S_ASSISTANT: LAB })).toThrow(/must not be TELNYX_ASSISTANT_ID/);
+  });
+
+  it("a slow calendar that ignores cancellation: the call start answers within the budget, without times", async () => {
+    class Stuck extends InMemoryCalendar {
+      override async listAvailableSlots(): Promise<never> {
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+        return [] as never;
+      }
+    }
+    const { init } = await start(LAB, { calendar: new Stuck() });
+    const began = performance.now();
+    const res = await init(LAB);
+    const took = performance.now() - began;
+    expect(res.status).toBe(200);
+    expect(took).toBeLessThan(1_700);
+    expect(String(res.json.dynamic_variables?.otto_prompt)).toContain("# Open times\nNone can be offered on this call.");
+  }, 10_000);
 });
