@@ -163,6 +163,14 @@ const AREA_HEARD: Readonly<Record<string, string>> = {
 /** The steps whose answers the server saves itself. */
 /** The voice asking who it is talking to without the word "name" (pipeline calls). */
 const PIPELINE_NAME_ASK = /\b(?:who (?:should i say|am i (?:speaking|talking) (?:with|to)|do i have|is (?:this|calling))|who'?s calling|and you are)\b/i;
+/** Pipeline calls: a question for each intake goal, in any wording the voice uses (audit B4). */
+const PIPELINE_GOAL_ASKS: ReadonlyArray<readonly [PlanStepId, RegExp]> = [
+  ["name", PIPELINE_NAME_ASK],
+  ["callback", /\b(?:(?:best|good|right) (?:way|number) to (?:reach|call)|reach you (?:on|at)|this number you(?:'re| are) on|number you(?:'re| are) (?:calling|on)|call(?:ing)? you back on|good (?:number|one) for (?:a |the )?call ?back)\b/i],
+  ["address", /\b(?:what(?:'s| is) the address|where(?:'s| is) the (?:house|home|place|property|job)|where (?:would|should|do) (?:we|they|the owner|he|she) (?:come|go|be coming)|coming out to|(?:what|which) (?:town|city|street)|where are you located|where do you live)\b/i],
+];
+/** A caller giving their number unasked ("this number's the best one to call back"). */
+const VOLUNTEERED_NUMBER = /\b(?:this|my) (?:number|one|cell)(?:'s| is)? (?:the )?(?:best|good|fine)\b|\bcall (?:me )?back (?:at|on) (?:this|my)\b|\b\d{3}[\s.-]?\d{3}[\s.-]?\d{4}\b/i;
 const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "problem", "address", "question_1", "question_2", "question_3"]);
 
 /**
@@ -430,6 +438,20 @@ export class CallConductor {
         void this.#record("name", (recorder) => recorder.saveIntake({ fields: { callerName: name } }));
       }
     }
+    // Audit B4 / gate (Dec 2): a number or a street address given before it was asked is captured too, and its
+    // step done, so it is never asked for again.
+    for (const step of ["callback", "address"] as const) {
+      if (asked === step || this.tracker.done.has(step) || !this.tracker.plan.some((item) => item.id === step)) continue;
+      const given = step === "callback" ? VOLUNTEERED_NUMBER.test(text) : /\d/.test(answerForStep("address", text)?.address ?? "");
+      if (!given) continue;
+      this.tracker.done.add(step);
+      void this.#record(step, async (recorder) => {
+        const answer = answerForStep(step, text, { callerId: await recorder.callerId() });
+        // Nothing usable after all ("my cell's fine" from a withheld number): the step stays to ask.
+        if (!answer || answer.callbackDeclined || !(answer.callbackNumber || answer.address)) { this.tracker.done.delete(step); return; }
+        await this.#capture(step, text);
+      });
+    }
     if (!this.#visitTimeAsked || isNonAnswer(text)) return;
     // A question back is a preference when it names a time ("Could you do Friday?"); any other question waits.
     if (/\?\s*$/.test(text) && !namesDayOrTime(text)) return;
@@ -528,9 +550,17 @@ export class CallConductor {
     let asked = this.tracker.onAssistant(text);
     // Pipeline calls (voice v8, real call 11): the voice words its own questions, and "Who should I say is calling?"
     // has no "name" in it, so the caller's "This is Sam Carter." was never taken as the answer.
-    if (this.input.pipeline && !asked && PIPELINE_NAME_ASK.test(text) && this.tracker.plan.some((step) => step.id === "name") && !this.tracker.done.has("name")) {
-      this.tracker.asked = "name";
-      asked = "name";
+    if (this.input.pipeline && !asked) {
+      // Audit B4 / gate (Dec 2): a pipeline call's question is counted by the goal it asks for, whatever words the
+      // voice used ("Who should I say is calling?", "Best way to reach you, this number you're on?", "Where's the
+      // place we'd be coming out to?").
+      for (const [step, pattern] of PIPELINE_GOAL_ASKS) {
+        if (pattern.test(text) && this.tracker.plan.some((item) => item.id === step) && !this.tracker.done.has(step)) {
+          this.tracker.asked = step;
+          asked = step;
+          break;
+        }
+      }
     }
     if (this.#phase === "intake") {
       // Held a moment: a lookup right behind these words means the voice is still talking (see STEER_HOLD_MS).

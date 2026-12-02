@@ -101,4 +101,39 @@ describe("voice v5 review fixes", () => {
     conductor.onItem({ role: "user", text: "It's Dana Reyes." }); await settle();
     expect(saves.some((save) => (save.fields as { callerName?: string }).callerName === "Dana Reyes")).toBe(true);
   });
+
+  it("v8 gate (audit B4): a number and address given unasked are captured, and a question for them counts by its goal", async () => {
+    const { CallConductor: C } = await import("../src/application/call-conductor.js");
+    const saves: Array<Record<string, unknown>> = [];
+    const conductor = new C({
+      callControlId: "v8:volunteer", tenantId: "shop_script", config: { ...(await import("../src/domain/config.js")).createDemoConfig("shop_script"), customQuestions: [] },
+      messenger: { addSystemMessage: async () => "sent", addCallerNote: async () => "sent", hangUp: async () => "sent" },
+      scheduler: { set: () => ({}), clear: () => undefined, clock: () => 0 },
+      recorder: { saveIntake: async (input: Record<string, unknown>) => { saves.push(input); }, triage: async () => ({ emergency: false, severity: "routine" }), checkServiceArea: async () => ({ status: "covered" }), callerId: async () => "+15555550100", raiseSafetyAlert: async () => true },
+      loadFacts: async () => ({ call: null, toolEvents: [], booked: false }),
+      pipeline: {},
+    } as never);
+    const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+    conductor.onItem({ role: "assistant", text: "Thanks for calling, how can I help?" }); await settle();
+    conductor.onItem({ role: "user", text: "Hi, this is Jordan Ellis, I'm at 42 Birch Lane in Lakeview, my faucet drips, and this number's the best one to call back." }); await settle();
+    const fields = saves.map((save) => save.fields as Record<string, string>);
+    expect(fields.some((f) => f.callerName === "Jordan Ellis")).toBe(true);
+    expect(fields.some((f) => f.callbackNumber === "+15555550100")).toBe(true);
+    expect(fields.some((f) => /42 Birch Lane/.test(f.address ?? ""))).toBe(true);
+    // A number question asked without "callback" or "number you're calling": answered by "yeah, this one's good".
+    const before = saves.length;
+    const c2 = new C({
+      callControlId: "v8:goal-ask", tenantId: "shop_script", config: { ...(await import("../src/domain/config.js")).createDemoConfig("shop_script"), customQuestions: [] },
+      messenger: { addSystemMessage: async () => "sent", addCallerNote: async () => "sent", hangUp: async () => "sent" },
+      scheduler: { set: () => ({}), clear: () => undefined, clock: () => 0 },
+      recorder: { saveIntake: async (input: Record<string, unknown>) => { saves.push(input); }, triage: async () => ({ emergency: false, severity: "routine" }), checkServiceArea: async () => ({ status: "covered" }), callerId: async () => "+15555550100", raiseSafetyAlert: async () => true },
+      loadFacts: async () => ({ call: null, toolEvents: [], booked: false }),
+      pipeline: {},
+    } as never);
+    c2.onItem({ role: "assistant", text: "Thanks for calling, how can I help?" }); await settle();
+    c2.onItem({ role: "user", text: "My kitchen faucet has a slow drip." }); await settle();
+    c2.onItem({ role: "assistant", text: "Got it. Best way to reach you, this number you're on?" }); await settle();
+    c2.onItem({ role: "user", text: "Yeah, this one's good." }); await settle();
+    expect(saves.slice(before).some((save) => (save.fields as { callbackNumber?: string }).callbackNumber === "+15555550100")).toBe(true);
+  });
 });
