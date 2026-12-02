@@ -8,6 +8,7 @@ import {
   FORCED_WRAP_UP_AFTER_SECONDS,
   WRAP_UP_NUDGE_AFTER_SECONDS,
 } from "../voice/system-prompt.js";
+import { isPipelineCall } from "../domain/pipeline-call.js";
 import { redactError } from "./retry.js";
 
 /** Sends one system message to the assistant on a live call. */
@@ -56,6 +57,8 @@ export class CallLengthGuard {
     const totals = { sent: 0, ended: 0, failed: 0 };
     const startedAfter = new Date(now.getTime() - CALL_TIME_LIMIT_SECONDS * 1000).toISOString();
     for (const call of await this.store.listInProgressCalls(startedAfter, MAX_ACTIVE_CALLS)) {
+      // A pipeline call has no Telnyx assistant to message: the voice pipeline keeps its own time limit.
+      if (isPipelineCall(call)) continue;
       const startedAt = Date.parse(call.startedAt);
       if (!Number.isFinite(startedAt)) continue;
       const stage = dueCallLengthStage((now.getTime() - startedAt) / 1000);

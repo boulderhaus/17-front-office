@@ -3,6 +3,7 @@ import { lastClosedBillingPeriod, MIN_BILLABLE_CALL_SECONDS, usageClass } from "
 import type { Clock, Store } from "../ports.js";
 import { CALL_TIME_LIMIT_SECONDS } from "../voice/system-prompt.js";
 import { BLIND_CLOSURE_FLAG, type CallService } from "./call-service.js";
+import { isPipelineCall } from "../domain/pipeline-call.js";
 import { redactError } from "./retry.js";
 
 /** What the voice provider can still tell us about a call whose end-of-call payload never arrived. */
@@ -80,6 +81,9 @@ export class CallRecovery {
     const result: CallRecoveryResult = { recovered: 0, waiting: 0, failed: 0 };
     const startedAfter = new Date(now.getTime() - RECOVERY_WINDOW_MS).toISOString();
     for (const call of await this.store.listUnfinishedCalls(startedAfter, MAX_CALLS_PER_CYCLE)) {
+      // A pipeline call has no Telnyx assistant conversation to rebuild it from: the pipeline reports its own end,
+      // and only the blind closure (CallService.recoverStaleCalls) is left for one that never does.
+      if (isPipelineCall(call)) continue;
       try {
         const outcome = await this.recover(call, now);
         if (outcome) result[outcome] += 1;
@@ -114,6 +118,7 @@ export class CallRecovery {
    * True when the provider still had the conversation and the call was finished from it.
    */
   async lastChance(call: CallRecord): Promise<boolean> {
+    if (isPipelineCall(call)) return false;
     return this.finalizeFromHistory(call, { durationSeconds: null, endedAt: null }, this.clock.now(), true);
   }
 
@@ -199,7 +204,7 @@ export async function backfillBlindClosures(input: {
   const report: BackfillChange[] = [];
   for (const tenantId of (await input.store.listTenantIds()).sort()) {
     const calls = (await input.store.listCallsStartedBetween(tenantId, from, new Date(now.getTime() + 60_000).toISOString(), 5_000))
-      .filter((call) => call.qualityFlags.includes(BLIND_CLOSURE_FLAG));
+      .filter((call) => call.qualityFlags.includes(BLIND_CLOSURE_FLAG) && !isPipelineCall(call));
     const subscription = calls.length > 0 ? await input.store.getSubscription(tenantId) : null;
     const closed = lastClosedBillingPeriod(now, subscription?.currentPeriodEnd);
     for (const call of calls) {
