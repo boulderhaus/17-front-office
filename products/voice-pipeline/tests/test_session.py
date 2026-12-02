@@ -1,0 +1,59 @@
+from bot.config import Settings
+from bot.otto_api import UtteranceAnswer
+from bot.pipeline import CallSession
+
+
+def session() -> CallSession:
+    return CallSession(settings=Settings(), api=None, control=None, call_id="v3:c", from_number="unknown", to_number="+15550100222")  # type: ignore[arg-type]
+
+
+async def test_emergency_once_per_level_and_escalates():
+    s = session()
+    await s.act_on(UtteranceAnswer(emergency_severity="urgent", emergency_instruction="shut the main valve"))
+    assert s.state.emergency_level == "urgent" and s.state.emergency_reply_exempt
+    s.state.emergency_reply_exempt = False
+    await s.act_on(UtteranceAnswer(emergency_severity="urgent", emergency_instruction="again"))
+    assert not s.state.emergency_reply_exempt
+    await s.act_on(UtteranceAnswer(emergency_severity="life_safety", emergency_instruction="get out, call 911"))
+    assert s.state.emergency_level == "life_safety" and s.state.emergency_reply_exempt
+
+
+async def test_expects_recorded():
+    s = session()
+    await s.act_on(UtteranceAnswer(next_question='next, ask the caller: "Address?"', expects="address"))
+    assert s.state.expects == "address"
+
+
+async def test_one_sec_recorded_before_tool_call():
+    s = session()
+    s.state.model_text_raw = "One sec, let me check."
+    s.before_tool()
+    s.transcript.add_tool_call("tc", "check_availability", "{}")
+    s.transcript.add_tool_result("tc", "{}")
+    s._utterances.put_nowait = lambda item: None  # no server in this test
+    await s.on_assistant_line("One sec, let me check. Tomorrow eight to ten works.", False)
+    roles = [(m["role"], m.get("content")) for m in s.transcript.messages]
+    assert roles[0] == ("assistant", "One sec, let me check.")
+    assert roles[1][0] == "assistant" and roles[2][0] == "tool"
+    assert roles[3] == ("assistant", "Tomorrow eight to ten works.")
+
+
+async def test_409_stops_utterance_posts():
+    s = session()
+    await s.act_on(UtteranceAnswer(not_ours=True))
+    assert s._utterances_stopped
+
+
+async def test_capture_stopped_wraps_up(monkeypatch):
+    s = session()
+    ended = {}
+
+    async def fake_end(reason, line):
+        ended["reason"], ended["line"] = reason, line
+
+    monkeypatch.setattr(s, "end_call", fake_end)
+    await s.act_on(UtteranceAnswer(capture_stopped=True))
+    import asyncio
+
+    await asyncio.sleep(0)
+    assert ended["reason"] == "capture_stopped" and "call you back" in ended["line"]

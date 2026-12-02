@@ -1,0 +1,165 @@
+"""Instant acknowledgements: short clips in the call's own voice, cached at 8 kHz.
+
+Played 150-400 ms after the caller stops when the real reply isn't ready yet,
+and "one sec" the moment a tool call starts. Rendered once per voice (startup or
+first use) and kept on disk, so a call never waits on them.
+"""
+
+from __future__ import annotations
+
+import array
+import asyncio
+import hashlib
+import random
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from loguru import logger
+
+SAMPLE_RATE = 8000
+
+# At least 20 variants (contract A4), none repeated within a call.
+ACK_LINES = [
+    "Mm-hm.", "Okay.", "Yeah.", "Got it.", "Okay, yeah.", "Right.", "Sure.", "Oh, okay.",
+    "Alright.", "Mhm, okay.", "Gotcha.", "Okay, got it.", "Yep.", "Ah, okay.", "Right, okay.",
+    "Yeah, okay.", "Uh-huh.", "Okay, sure.", "Alright, yeah.", "Oh, got it.", "Mm, okay.", "Yeah, got it.",
+]
+HOLD_LINES = ["One sec.", "Okay, one sec.", "Let me look.", "Give me one sec.", "Let me check.", "Hang on one sec."]
+# Rendered in the same voice to measure its loudness, so clips match the live voice.
+REFERENCE_LINE = "Okay, I can get someone out to take a look at that for you."
+
+Renderer = Callable[[str], Awaitable[bytes]]
+
+
+def trim_silence(pcm: bytes, threshold: int = 300, pad_ms: int = 20, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Cut leading and trailing quiet so the clip starts the instant it's played."""
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if not samples:
+        return b""
+    loud = [i for i, s in enumerate(samples) if abs(s) > threshold]
+    if not loud:
+        return b""
+    pad = sample_rate * pad_ms // 1000
+    start, end = max(0, loud[0] - pad), min(len(samples), loud[-1] + pad)
+    clip = samples[start:end]
+    # 10 ms fade in and out: no click at the edges.
+    fade = min(len(clip) // 2, sample_rate // 100)
+    for i in range(fade):
+        gain = i / fade
+        clip[i] = int(clip[i] * gain)
+        clip[-1 - i] = int(clip[-1 - i] * gain)
+    return clip.tobytes()
+
+
+def rms(pcm: bytes) -> float:
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if not samples:
+        return 0.0
+    return (sum(s * s for s in samples) / len(samples)) ** 0.5
+
+
+def match_loudness(pcm: bytes, target_rms: float, max_gain: float = 4.0) -> bytes:
+    """Scale a clip to the live voice's RMS, so an ack is never louder or quieter than the reply."""
+    current = rms(pcm)
+    if current <= 0 or target_rms <= 0:
+        return pcm
+    gain = min(max_gain, target_rms / current)
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    for i, s in enumerate(samples):
+        samples[i] = max(-32768, min(32767, int(s * gain)))
+    return samples.tobytes()
+
+
+def duration_ms(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> int:
+    return len(pcm) * 1000 // (2 * sample_rate)
+
+
+@dataclass
+class AckLibrary:
+    voice_key: str  # provider + voice: one cache per voice
+    renderer: Renderer | None
+    cache_dir: Path
+    clips: dict[str, bytes] = field(default_factory=dict)
+    _last: dict[str, str] = field(default_factory=dict)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _ready: bool = False
+    _reference: bytes | None = None
+    _render_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(3))
+
+    def _path(self, text: str) -> Path:
+        digest = hashlib.sha1(f"{self.voice_key}|{SAMPLE_RATE}|{text}".encode()).hexdigest()[:16]
+        return self.cache_dir / f"{digest}.pcm"
+
+    async def ensure(self, kinds: tuple[str, ...] = ("ack", "hold")) -> None:
+        """Render (or load) the clips of `kinds`: 'hold' alone for ACK_MODE=tools_only,
+        so a paid voice isn't spent on acknowledgements that will never play."""
+        wanted = [REFERENCE_LINE] + (ACK_LINES if "ack" in kinds else []) + (HOLD_LINES if "hold" in kinds else [])
+        if self._ready and all(t in self.clips for t in wanted if t != REFERENCE_LINE):
+            return
+        async with self._lock:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            missing = []
+            for text in wanted:
+                if text in self.clips:
+                    continue
+                path = self._path(text)
+                if path.exists() and path.stat().st_size > 0:
+                    self.clips[text] = path.read_bytes()
+                else:
+                    missing.append(text)
+            if missing and self.renderer is not None:
+                results = await asyncio.gather(*(self._render(t) for t in missing), return_exceptions=True)
+                for text, pcm in zip(missing, results):
+                    if isinstance(pcm, BaseException) or not pcm:
+                        logger.warning(f"ack clip render failed ({type(pcm).__name__ if isinstance(pcm, BaseException) else 'empty'})")
+                        continue
+                    self.clips[text] = pcm
+                    self._path(text).write_bytes(pcm)
+            ref = self.clips.pop(REFERENCE_LINE, None)
+            if ref:
+                target = rms(ref)
+                self.clips = {t: match_loudness(p, target) for t, p in self.clips.items()}
+                self._reference = ref
+            logger.info(f"ack clips ready: {len(self.clips)} of {len(ACK_LINES) + len(HOLD_LINES)}")
+            self._ready = True
+
+    async def _render(self, text: str) -> bytes:
+        assert self.renderer is not None
+        async with self._render_slots:  # paid voices cap concurrent requests
+            return trim_silence(await self.renderer(text))
+
+    def pick(self, kind: str, used: set[str] | None = None) -> tuple[str, bytes] | None:
+        """A clip of `kind` ('ack' or 'hold'): none from `used` (this call's), never
+        the same one twice running. When a call has used them all, hold lines may
+        repeat (not back to back); ack clips stop."""
+        lines = ACK_LINES if kind == "ack" else HOLD_LINES
+        available = [t for t in lines if t in self.clips]
+        if used is not None:
+            fresh = [t for t in available if t not in used]
+            if not fresh and kind == "ack":
+                return None
+            available = fresh or available
+        if not available:
+            return None
+        choices = [t for t in available if t != self._last.get(kind)] or available
+        text = random.choice(choices)
+        self._last[kind] = text
+        if used is not None:
+            used.add(text)
+        return text, self.clips[text]
+
+
+def clip_kinds(ack_mode: str) -> tuple[str, ...]:
+    return ("ack", "hold") if ack_mode == "on" else ("hold",)
+
+
+_LIBRARIES: dict[str, AckLibrary] = {}
+
+
+def library_for(voice_key: str, renderer: Renderer | None, cache_dir: str) -> AckLibrary:
+    lib = _LIBRARIES.get(voice_key)
+    if lib is None:
+        lib = AckLibrary(voice_key=voice_key, renderer=renderer, cache_dir=Path(cache_dir))
+        _LIBRARIES[voice_key] = lib
+    return lib

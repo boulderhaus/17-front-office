@@ -1,0 +1,19 @@
+[project]
+name = "otto-voice-pipeline"
+version = "0.1.0"
+description = "Call Otto voice service: Pipecat on Telnyx media streaming"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "pipecat-ai[websocket,openai,deepgram,silero,elevenlabs,cartesia,google]==1.17.0",
+  "fastapi==0.115.12",
+  "uvicorn[standard]==0.34.2",
+  "httpx==0.28.1",
+]
+
+[dependency-groups]
+dev = ["pytest==8.3.5", "pytest-asyncio==0.26.0"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

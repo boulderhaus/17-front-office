@@ -1,0 +1,155 @@
+"""Per-turn timing and per-call totals (contract A8). JSON log lines with no
+transcript text and no phone numbers.
+
+Turn line: turn, expects, caller_stop_ms (since call start), and, measured from
+the caller stopping: ack_start_ms, llm_first_token_ms, first_audio_ms (first
+real reply audio). tts_first_byte_ms is the voice's own time to first byte;
+tool_ms the tool round trip; barge_in_cut_ms the caller's speech onset to the
+cut. Call line: duration_s, turns, tool_calls, chars_spoken, stt_seconds,
+llm_tokens_in, llm_tokens_out.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+
+from loguru import logger
+
+
+def _ms(start: float | None, end: float | None) -> int | None:
+    if start is None or end is None:
+        return None
+    return int(round((end - start) * 1000))
+
+
+@dataclass
+class TurnRecord:
+    n: int
+    eot: float
+    call_start: float
+    expects: str | None = None
+    ack_at: float | None = None
+    llm_first_token: float | None = None
+    reply_audio: float | None = None
+    tts_ttfb_ms: int | None = None
+    tool_name: str | None = None
+    tool_ms: int | None = None
+    barge_in_cut_ms: int | None = None
+    words: int = 0
+    chars: int = 0
+    rules: dict = field(default_factory=dict)
+
+    def summary(self) -> dict:
+        return {
+            "turn": self.n,
+            "expects": self.expects,
+            "caller_stop_ms": _ms(self.call_start, self.eot),
+            "ack_start_ms": _ms(self.eot, self.ack_at),
+            "llm_first_token_ms": _ms(self.eot, self.llm_first_token),
+            "first_audio_ms": _ms(self.eot, self.reply_audio),
+            "tts_first_byte_ms": self.tts_ttfb_ms,
+            "tool_name": self.tool_name,
+            "tool_ms": self.tool_ms,
+            "barge_in_cut_ms": self.barge_in_cut_ms,
+            "words_spoken": self.words,
+            "chars_spoken": self.chars,
+            "enforcer_rules": dict(self.rules),
+        }
+
+
+@dataclass
+class CallMetrics:
+    started: float = field(default_factory=time.monotonic)
+    turns: list[TurnRecord] = field(default_factory=list)
+    current: TurnRecord | None = None
+    tts_chars: int = 0
+    llm_tokens_in: int = 0
+    llm_tokens_out: int = 0
+    stt_audio_seconds: float = 0.0
+    tool_calls: int = 0
+    logged: list[dict] = field(default_factory=list)
+
+    def turn_ended(self, now: float | None = None, expects: str | None = None) -> TurnRecord:
+        self.close_turn()
+        self.current = TurnRecord(n=len(self.turns) + 1, eot=now or time.monotonic(), call_start=self.started, expects=expects)
+        return self.current
+
+    def close_turn(self) -> None:
+        if self.current is not None:
+            self.turns.append(self.current)
+            line = self.current.summary()
+            self.logged.append(line)
+            logger.info("turn_metrics " + json.dumps(line))
+            self.current = None
+
+    def reply_audio(self, now: float) -> None:
+        if self.current is not None and self.current.reply_audio is None:
+            self.current.reply_audio = now
+
+    def first_token(self, now: float) -> None:
+        if self.current is not None and self.current.llm_first_token is None:
+            self.current.llm_first_token = now
+
+    def ack(self, now: float) -> None:
+        if self.current is not None and self.current.ack_at is None:
+            self.current.ack_at = now
+
+    def tool(self, name: str, ms: int) -> None:
+        self.tool_calls += 1
+        if self.current is not None:
+            self.current.tool_name = name
+            self.current.tool_ms = ms
+
+    def barge_in(self, cut_ms: int | None) -> None:
+        if self.current is not None:
+            self.current.barge_in_cut_ms = cut_ms
+        logger.info("barge_in " + json.dumps({"barge_in_cut_ms": cut_ms}))
+
+    def spoken(self, words: int, rules: dict) -> None:
+        if self.current is not None:
+            self.current.words += words
+            for k, v in rules.items():
+                self.current.rules[k] = self.current.rules.get(k, 0) + v
+
+    def add(self, data: list) -> None:
+        """MetricsFrame data from the services (pipecat metrics classes)."""
+        from pipecat.metrics.metrics import (
+            LLMUsageMetricsData,
+            STTUsageMetricsData,
+            TTFBMetricsData,
+            TTSUsageMetricsData,
+        )
+
+        for d in data:
+            name = (d.processor or "").lower()
+            if isinstance(d, TTFBMetricsData) and d.value:
+                if self.current is not None and "tts" in name and self.current.tts_ttfb_ms is None:
+                    self.current.tts_ttfb_ms = int(round(d.value * 1000))
+            elif isinstance(d, TTSUsageMetricsData):
+                self.tts_chars += int(d.value)
+                if self.current is not None:
+                    self.current.chars += int(d.value)
+            elif isinstance(d, LLMUsageMetricsData):
+                self.llm_tokens_in += int(d.value.prompt_tokens or 0)
+                self.llm_tokens_out += int(d.value.completion_tokens or 0)
+            elif isinstance(d, STTUsageMetricsData):
+                self.stt_audio_seconds += float(d.value.audio_seconds or 0)
+
+    def totals(self, duration_sec: float) -> dict:
+        self.close_turn()
+        return {
+            "duration_s": round(duration_sec, 1),
+            "turns": len(self.turns),
+            "tool_calls": self.tool_calls,
+            "chars_spoken": self.tts_chars,
+            "stt_seconds": round(self.stt_audio_seconds, 1),
+            "llm_tokens_in": self.llm_tokens_in,
+            "llm_tokens_out": self.llm_tokens_out,
+        }
+
+    def log_totals(self, duration_sec: float) -> dict:
+        out = self.totals(duration_sec)
+        logger.info("call_metrics " + json.dumps(out))
+        return out

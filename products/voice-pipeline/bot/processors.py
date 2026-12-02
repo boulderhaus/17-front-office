@@ -1,0 +1,351 @@
+"""The call's own frame processors.
+
+    transport.input -> stt -> CallerTap -> user aggregator -> llm
+        -> StyleEnforcer -> tts -> VoiceOut -> transport.output -> assistant aggregator
+
+CallerTap      caller's final lines: drops a backchannel said over the bot, hands
+               each real line to the session (utterance post, transcript).
+StyleEnforcer  the model's tokens through style.TurnShaper, clause by clause to the
+               voice; at the cap it drops the rest and stops the model (contract A2).
+VoiceOut       cached clips ("one sec" on tools; acknowledgements when ACK_MODE=on),
+               speaking state, the stall watchdog's clock, per-turn timing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+
+from loguru import logger
+from pipecat.frames.frames import (
+    AggregatedTextFrame,
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    InputAudioRawFrame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+    MetricsFrame,
+    OutputAudioRawFrame,
+    ProposedUserStartedSpeakingFrame,
+    ProposedUserStoppedSpeakingFrame,
+    TranscriptionFrame,
+    TTSAudioRawFrame,
+    TTSStoppedFrame,
+    TTSTextFrame,
+    UserBackchannelFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.utils.text.base_text_aggregator import TextType
+
+from .acks import SAMPLE_RATE, AckLibrary
+from .metrics import CallMetrics
+from .state import CallState
+from .style import TurnShaper, is_backchannel, is_yes_no
+
+# An acknowledgement is suppressed when the real reply is ready within this (A4).
+ACK_SUPPRESS_S = 0.35
+_QUESTION_START = re.compile(r"^(?:who|what|when|where|why|how|which|can|could|do|does|did|is|are|will|would|should)\b", re.I)
+
+
+def caller_asked_question(text: str) -> bool:
+    t = text.strip()
+    return t.endswith("?") or bool(_QUESTION_START.match(t))
+
+
+def ack_allowed(mode: str, state: CallState, has_clips: bool) -> bool:
+    """Contract A4: acknowledgements only in ACK_MODE=on, and never after a
+    question, a yes or no, in an emergency, or while ending."""
+    if mode != "on" or not has_clips:
+        return False
+    text = state.last_user_text
+    return not (state.emergency_active or state.ending or is_yes_no(text) or caller_asked_question(text))
+
+
+LOUD_OVER_FLOOR_DB = 10.0
+# Peak level over about the last 400 ms of 20 ms frames: speech has pauses
+# between words, so the echo guard compares peaks, not the level of one instant.
+PEAK_FRAMES = 20
+LOUD_WINDOW_FRAMES = 40  # ~0.8 s
+ECHO_MARGIN_DB = 12.0
+
+
+def level_db(pcm: bytes) -> float:
+    """RMS level of 16-bit PCM in dBFS."""
+    import array
+    import math
+
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if not samples:
+        return -90.0
+    rms = math.sqrt(sum(x * x for x in samples) / len(samples))
+    return 20 * math.log10(rms / 32768) if rms > 0 else -90.0
+
+
+def smooth_db(prev: float, new: float, attack: float = 0.5, release: float = 0.15) -> float:
+    """Fast to rise, slow to fall: a level that follows speech without flicker."""
+    k = attack if new > prev else release
+    return prev + k * (new - prev)
+
+
+class CallerTap(FrameProcessor):
+    def __init__(self, state: CallState, on_user_line: Callable[[str], Awaitable[None]], **kwargs):
+        super().__init__(**kwargs)
+        self._state = state
+        self._on_user_line = on_user_line
+        self._swallow_stop = False
+        self._recent_in: deque[float] = deque(maxlen=PEAK_FRAMES)
+        self._loud_window: deque[float] = deque(maxlen=LOUD_WINDOW_FRAMES)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame):
+            db = level_db(frame.audio)
+            s = self._state
+            s.input_db = smooth_db(s.input_db, db)
+            self._recent_in.append(db)
+            s.input_peak_db = max(self._recent_in)
+            s.utterance_peak_db = max(s.utterance_peak_db, db)
+            frame_s = len(frame.audio) / (2 * frame.sample_rate)
+            over_echo = db > s.bot_level_recent() - ECHO_MARGIN_DB and db > max(-45.0, s.noise_floor_db + LOUD_OVER_FLOOR_DB)
+            self._loud_window.append(frame_s if over_echo else 0.0)
+            s.loud_recent_s = sum(self._loud_window)
+            s.utterance_loud_s = max(s.utterance_loud_s, s.loud_recent_s)
+            # Floor follows quiet frames quickly and loud ones very slowly.
+            s.noise_floor_db += (0.2 if db < s.noise_floor_db else 0.002) * (db - s.noise_floor_db)
+            if db > max(-45.0, s.noise_floor_db + LOUD_OVER_FLOOR_DB):
+                s.last_loud_mono = time.monotonic()
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
+            text = frame.text or ""
+            if not self._state.user_turn_open and (self._state.echo_suspect or not self._state.caller_over_echo()):
+                logger.info("echo transcript dropped")
+                self._swallow_stop = True
+                return
+            if not self._state.user_turn_open and is_backchannel(text):
+                # Said over the bot and never opened a turn: keep talking.
+                logger.info("backchannel ignored while bot speaking")
+                self._swallow_stop = True
+                await self.push_frame(UserBackchannelFrame(text=text, user_id=frame.user_id, timestamp=frame.timestamp), direction)
+                return
+            self._state.last_user_text = text
+            self._state.last_user_final_mono = time.monotonic()
+            await self.push_frame(frame, direction)
+            if text.strip():
+                await self._on_user_line(text)
+            return
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, ProposedUserStartedSpeakingFrame):
+            self._state.caller_speaking = True
+            # Flux proposes a little after the sound began: seed with the recent peak.
+            self._state.utterance_peak_db = self._state.input_peak_db
+            self._state.utterance_loud_s = self._state.loud_recent_s
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, ProposedUserStoppedSpeakingFrame):
+            self._state.caller_speaking = False
+            if self._state.echo_suspect and not self._state.user_turn_open:
+                self._state.echo_suspect = False
+                self._swallow_stop = False
+                return
+            if self._swallow_stop:
+                self._swallow_stop = False
+                return
+        await self.push_frame(frame, direction)
+
+
+class StyleEnforcer(FrameProcessor):
+    def __init__(self, state: CallState, metrics: CallMetrics, llm: FrameProcessor | None = None, comma_trim: bool = False, **kwargs):
+        super().__init__(**kwargs)
+        self._state = state
+        self._cm = metrics
+        self._llm = llm
+        self.shaper = TurnShaper(comma_trim=comma_trim)
+        self._closed = True  # the current response already ended (cap reached or end seen)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, LLMFullResponseStartFrame):
+            exempt = self._state.emergency_reply_exempt
+            long_ok = self._state.tool_result_pending_reply
+            self._state.emergency_reply_exempt = False
+            self._state.tool_result_pending_reply = False
+            self.shaper.start_turn(exempt=exempt, ack_played=self._state.ack_played_this_turn, long_ok=long_ok)
+            self._closed = False
+            await self.push_frame(frame, direction)
+        elif isinstance(frame, LLMTextFrame):
+            if self._closed:
+                return
+            self._cm.first_token(time.monotonic())
+            for chunk in self.shaper.feed(frame.text):
+                await self._speak(chunk)
+            if self.shaper.done:
+                await self._close(stop_model=True)
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            if not self._closed:
+                await self._close(stop_model=False, end_frame=frame)
+        elif isinstance(frame, InterruptionFrame):
+            self.shaper.interrupt()
+            self._closed = True
+            await self.push_frame(frame, direction)
+        else:
+            await self.push_frame(frame, direction)
+
+    async def _close(self, *, stop_model: bool, end_frame: LLMFullResponseEndFrame | None = None):
+        for chunk in self.shaper.finish():
+            await self._speak(chunk)
+        self._closed = True
+        self._cm.spoken(self.shaper.words_spoken, self.shaper.rules)
+        if self.shaper.rules:
+            logger.info(f"enforcer rules={self.shaper.rules}")
+        await self.push_frame(end_frame or LLMFullResponseEndFrame())
+        if stop_model and self._llm is not None:
+            # Cap reached: stop paying for tokens nobody will hear.
+            try:
+                await self._llm._start_interruption()
+                logger.info("enforcer: cap reached, model generation stopped")
+            except Exception as e:  # noqa: BLE001 - never fail the call over this
+                logger.warning(f"enforcer: could not stop generation: {type(e).__name__}")
+
+    async def _speak(self, chunk: str):
+        self._state.reply_text_started = True
+        out = AggregatedTextFrame(text=chunk, text_type=TextType.SENTENCE)
+        out.append_to_context = True
+        await self.push_frame(out)
+
+
+class VoiceOut(FrameProcessor):
+    def __init__(self, state: CallState, acks: AckLibrary | None, metrics: CallMetrics, ack_mode: str = "tools_only", **kwargs):
+        super().__init__(**kwargs)
+        self._state = state
+        self._acks = acks
+        self._cm = metrics
+        self._ack_mode = ack_mode
+        self._ack_task: asyncio.Task | None = None
+        self._used_clips: set[str] = set()
+        self._recent_out: deque[float] = deque(maxlen=PEAK_FRAMES)
+        self.reply_audio_this_turn = False
+        self.last_bot_stopped = 0.0
+        self.last_bot_started = 0.0
+        self.turn_end_listeners: list[Callable[[], None]] = []
+        self.reply_audio_listeners: list[Callable[[], None]] = []
+
+    # -- clips ---------------------------------------------------------------------
+
+    async def _ack_after_delay(self):
+        try:
+            await asyncio.sleep(ACK_SUPPRESS_S)
+            if self.reply_audio_this_turn or self._state.user_turn_open:
+                return
+            picked = self._acks.pick("ack", self._used_clips) if self._acks else None
+            if not picked:
+                return
+            self._state.ack_played_this_turn = True
+            self._cm.ack(time.monotonic())
+            await self.push_frame(OutputAudioRawFrame(audio=picked[1], sample_rate=SAMPLE_RATE, num_channels=1))
+        except asyncio.CancelledError:
+            pass
+
+    def _cancel_ack(self):
+        if self._ack_task and not self._ack_task.done():
+            self._ack_task.cancel()
+        self._ack_task = None
+
+    async def play_hold(self) -> bool:
+        """'One sec' the moment a tool call starts, unless the model already said something."""
+        s = self._state
+        if self._ack_mode == "off" or s.reply_text_started or s.model_text_this_response or s.hold_played_this_response or s.ending or not self._acks:
+            return False
+        picked = self._acks.pick("hold", self._used_clips)
+        if not picked:
+            return False
+        self._cancel_ack()
+        s.hold_played_this_response = True
+        self._cm.ack(time.monotonic())
+        await self.push_frame(OutputAudioRawFrame(audio=picked[1], sample_rate=SAMPLE_RATE, num_channels=1))
+        return True
+
+    # -- frames --------------------------------------------------------------------
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        now = time.monotonic()
+        if isinstance(frame, UserStoppedSpeakingFrame):
+            self._cm.turn_ended(now, expects=self._state.expects)
+            self._state.ack_played_this_turn = False
+            self._state.reply_text_started = False
+            self._state.hold_played_this_response = False
+            self.reply_audio_this_turn = False
+            self._cancel_ack()
+            if ack_allowed(self._ack_mode, self._state, bool(self._acks and self._acks.clips)):
+                self._ack_task = self.create_task(self._ack_after_delay())
+            for cb in self.turn_end_listeners:
+                cb()
+        elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
+            self._cancel_ack()
+            if isinstance(frame, InterruptionFrame):
+                # The phone's buffer is flushed by the clear that goes with this,
+                # and nothing still owed by the voice is wanted any more.
+                self._state.playout_until_mono = now
+                self._state.voice_pending.clear()
+                self._state.voice_error = False
+            if isinstance(frame, InterruptionFrame) and self._state.bot_speaking and self._state.speech_onset_mono:
+                self._cm.barge_in(int((now - self._state.speech_onset_mono) * 1000))
+                self._state.speech_onset_mono = 0.0
+        if isinstance(frame, OutputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
+            db = level_db(frame.audio)
+            self._state.output_db = smooth_db(self._state.output_db, db)
+            self._recent_out.append(db)
+            self._state.output_peak_db = max(self._recent_out)
+            self._state.last_output_audio_mono = now
+            seconds = len(frame.audio) / (2 * frame.sample_rate * max(1, frame.num_channels))
+            self._state.add_playout(now, seconds, db)
+        if isinstance(frame, TTSAudioRawFrame):
+            self._state.voice_pending_since = now
+            self._state.voice_audio_since_pending = True
+            self._state.voice_error = False
+            if not self.reply_audio_this_turn:
+                self.reply_audio_this_turn = True
+                self._cancel_ack()
+                for cb in self.reply_audio_listeners:
+                    cb()
+            self._cm.reply_audio(now)
+        elif isinstance(frame, TTSTextFrame) and direction == FrameDirection.DOWNSTREAM:
+            # The voice reports each line as it speaks it: that line is no longer owed.
+            if self._state.voice_pending:
+                self._state.voice_pending.pop(0)
+        elif isinstance(frame, TTSStoppedFrame) and direction == FrameDirection.DOWNSTREAM:
+            # The voice finished a stretch: what it was given has been spoken,
+            # unless it produced nothing at all (the watchdog's case).
+            if self._state.voice_audio_since_pending:
+                self._state.voice_pending.clear()
+        elif isinstance(frame, MetricsFrame):
+            self._cm.add(frame.data)
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            self._state.bot_speaking = True
+            self.last_bot_started = now
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._state.bot_speaking = False
+            self.last_bot_stopped = now
+        await self.push_frame(frame, direction)
+
+    async def wait_quiet(self, since: float, quiet_s: float = 0.4, timeout: float = 15.0) -> None:
+        """Wait until the bot has spoken after `since` and then been quiet for quiet_s."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if (
+                not self._state.bot_speaking
+                and self.last_bot_started > since
+                and self.last_bot_stopped > self.last_bot_started
+                and time.monotonic() - self.last_bot_stopped >= quiet_s
+            ):
+                return
+            await asyncio.sleep(0.05)
+        logger.warning("wait_quiet timed out")
+
+    async def cleanup(self):
+        self._cancel_ack()
+        await super().cleanup()
