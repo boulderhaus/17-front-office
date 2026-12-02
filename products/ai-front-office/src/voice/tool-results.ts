@@ -15,7 +15,8 @@ export type VoiceToolName =
   | "triage_call"
   | "book_slot"
   | "request_human"
-  | "mark_spam_call";
+  | "mark_spam_call"
+  | "find_address";
 
 /** Route path under /tools/ to the tool name the assistant knows. */
 export const TOOL_ROUTES: Readonly<Record<string, VoiceToolName>> = {
@@ -27,6 +28,14 @@ export const TOOL_ROUTES: Readonly<Record<string, VoiceToolName>> = {
   book: "book_slot",
   "request-human": "request_human",
   "mark-spam": "mark_spam_call",
+};
+
+/**
+ * Tools only the lean voice and the lab assistant have (voice/find-address.ts), routed like the others. Kept out of
+ * TOOL_ROUTES so the standard stack's tool set and its pinned answers (old-stack-main.json) are exactly as before.
+ */
+export const LEAN_TOOL_ROUTES: Readonly<Record<string, VoiceToolName>> = {
+  "find-address": "find_address",
 };
 
 /**
@@ -43,6 +52,8 @@ export const TOOL_CALL_LIMITS: Readonly<Record<VoiceToolName, number>> = {
   book_slot: 2,
   request_human: 2,
   mark_spam_call: 2,
+  // A place, and once more if the caller says it wasn't that one. The Places key also has a daily cap (about 100).
+  find_address: 2,
 };
 
 /** Answer before the provider's 5 s webhook timeout so the model never gets an empty result. */
@@ -71,6 +82,7 @@ const LEGACY_FAILURE_SAY: Readonly<Record<VoiceToolName, string>> = {
   request_human: "I'll pass this to the owner for a call back.",
   mark_spam_call: "Sorry about that. How can we help today?",
   save_intake: "Got it.",
+  find_address: "What's the street address there, with the town?",
 };
 const LEGACY_LIMIT_SAY = "Let me have the owner follow up on that; the owner will get back to you.";
 const LEGACY_LIMIT_INSTRUCTION = (tool: VoiceToolName) =>
@@ -111,6 +123,8 @@ function fallback(tool: VoiceToolName, owner: string | null | undefined): { say:
       return { say: "Sorry about that. How can we help today?", instruction: "The call was not marked as spam. Do not hang up; continue the normal intake." };
     case "save_intake":
       return { say: "Got it.", instruction: "Saving failed; do not retry save_intake right now. Keep going and finish the call normally." };
+    case "find_address":
+      return { say: "What's the street address there, with the town?", instruction: "Do not call find_address again. Never guess or make up an address: ask the caller for the street address with the town." };
   }
 }
 

@@ -153,6 +153,8 @@ const schema = z.object({
   GOOGLE_CLIENT_SECRET_NEXT: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   GOOGLE_OAUTH_NEW_CONNECTIONS: z.enum(["legacy", "next"]).default("legacy"),
   GOOGLE_REFRESH_TOKEN: z.string().optional(),
+  /** find_address (lean voice and lab assistant): Google Places API (New) Text Search, Places only, with a daily cap. Unset: "not found". */
+  GOOGLE_PLACES_API_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().min(10).optional()),
   /** "Continue with Microsoft" on sign-in and sign-up (Entra app, redirect URI PUBLIC_BASE_URL/auth/microsoft/callback). Unset hides the button. */
   MICROSOFT_CLIENT_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).optional()),
   MICROSOFT_CLIENT_SECRET: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).optional()),

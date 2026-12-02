@@ -36,8 +36,8 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(tools).toEqual(expect.arrayContaining(["book_slot", "triage_call", "save_intake", "hangup"]));
     expect(tools).not.toContain("check_service_area");
     expect(tools).not.toContain("check_availability");
-    // Every tool the shop has today, minus the two lookups.
-    expect(names(standard.tools).filter((name) => !["check_service_area", "check_availability"].includes(name)).sort()).toEqual([...tools].sort());
+    // Every tool the shop has today, minus the two lookups, plus find_address (the shop asks for an address).
+    expect([...names(standard.tools).filter((name) => !["check_service_area", "check_availability"].includes(name)), "find_address"].sort()).toEqual([...tools].sort());
     expect((lean.dynamic_variables as Record<string, unknown>).opening_greeting).toBe((standard.dynamic_variables as Record<string, unknown>).opening_greeting);
   });
 

@@ -1,16 +1,20 @@
 /**
  * LAB ONLY: create (or update) the separate speech-to-speech lab assistant (voice/lab-s2s.ts). It copies the lab shop's
  * own assistant's model, voice, transcription and webhook settings (read only), keeps book_slot, triage_call and
- * hang-up from its tools, and takes its whole prompt per call from the server ({{otto_prompt}}). It never writes to the
- * source assistant or any number. The new assistant's own TeXML app gets our call-end callback.
+ * hang-up from its tools, adds find_address (voice/find-address.ts: the source's own when it has one, else built on the
+ * same server as its book_slot), and takes its whole prompt per call from the server ({{otto_prompt}}). It never writes
+ * to the source assistant or any number. The new assistant's own TeXML app gets our call-end callback.
  *
- *   TELNYX_API_KEY=... node --import tsx scripts/lab-s2s-assistant.ts <source assistant id> <state file> [--model M] [--voice V]
+ *   TELNYX_API_KEY=... node --import tsx scripts/lab-s2s-assistant.ts <source assistant id> <state file> [--model M] [--voice V] [--no-find-address]
+ *
+ * --no-find-address: for a lab shop with "Ask for the address" off (the server never mentions the tool to it anyway).
  *
  * The state file (JSON, merged) gets s2sAssistantId and s2sAppId; a second run updates that assistant in place and
  * keeps the model, voice (and its key reference) and delegation the lab assistant has now, as they may have been set
  * by hand; --model and --voice replace those two. Prints ids only, never a key.
  */
 import fs from "node:fs";
+import { FIND_ADDRESS_TOOL, findAddressTool } from "../src/voice/find-address.js";
 import { LAB_S2S_FALLBACK_PROMPT, LAB_S2S_INSTRUCTIONS, LAB_S2S_TOOLS } from "../src/voice/lab-s2s.js";
 
 const args = process.argv.slice(2);
@@ -20,6 +24,9 @@ const option = (name: string): string | undefined => {
 };
 const modelOption = option("model");
 const voiceOption = option("voice");
+const flagAt = args.indexOf("--no-find-address");
+const withFindAddress = flagAt < 0;
+if (flagAt >= 0) args.splice(flagAt, 1);
 const [sourceId, stateFile] = args;
 const key = process.env.TELNYX_API_KEY;
 if (!sourceId || !stateFile || !key) {
@@ -44,11 +51,17 @@ const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "
 const source = await telnyx("GET", `/ai/assistants/${encodeURIComponent(sourceId)}`);
 
 // The source's book_slot, triage_call and hang-up, as configured for this shop (Telnyx's own ids left out).
-const tools = (source.tools as Array<Record<string, unknown>> ?? [])
-  .filter((tool) => tool.type === "hangup" || (tool.type === "webhook" && (LAB_S2S_TOOLS as readonly string[]).includes(String((tool.webhook as { name?: string })?.name))))
-  .map(({ tool_id: _id, shared: _shared, ...rest }) => rest);
-const names = tools.map((tool) => tool.type === "hangup" ? "hangup" : String((tool.webhook as { name?: string }).name));
-for (const want of [...LAB_S2S_TOOLS, "hangup"]) if (!names.includes(want)) throw new Error(`the source assistant has no ${want} tool`);
+const webhookName = (tool: Record<string, unknown>): string => String((tool.webhook as { name?: string } | undefined)?.name);
+const sourceTools = (source.tools as Array<Record<string, unknown>> ?? []).map(({ tool_id: _id, shared: _shared, ...rest }) => rest);
+const tools = sourceTools.filter((tool) => tool.type === "hangup" || (tool.type === "webhook" && (LAB_S2S_TOOLS as readonly string[]).includes(webhookName(tool))));
+for (const want of [...LAB_S2S_TOOLS, "hangup"]) if (!tools.some((tool) => (tool.type === "hangup" ? "hangup" : webhookName(tool)) === want)) throw new Error(`the source assistant has no ${want} tool`);
+if (withFindAddress) {
+  // The source's own find_address (a lean shop's assistant has one), else one on the server its book_slot calls.
+  const bookUrl = String((tools.find((tool) => webhookName(tool) === "book_slot")!.webhook as { url?: string }).url);
+  const findAddress = sourceTools.find((tool) => tool.type === "webhook" && webhookName(tool) === FIND_ADDRESS_TOOL) ?? findAddressTool(bookUrl.endsWith("/tools/book") ? bookUrl.slice(0, -"/tools/book".length) : new URL(bookUrl).origin);
+  tools.splice(tools.findIndex((tool) => tool.type === "hangup"), 0, findAddress);
+}
+const names = tools.map((tool) => tool.type === "hangup" ? "hangup" : webhookName(tool));
 
 const copied = Object.fromEntries(
   ["model", "voice_settings", "transcription", "llm_api_key_ref", "enabled_features", "insight_settings", "privacy_settings", "dynamic_variables_webhook_url", "greeting"]

@@ -67,9 +67,11 @@ import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting,
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
-import { buildLabS2sPrompt, LAB_S2S_TOOLS, type LabS2sFacts } from "../voice/lab-s2s.js";
+import { buildLabS2sPrompt, labS2sToolNames, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
 import { isOttoVoice, ottoVoiceKeyFor } from "../voice/otto-voices.js";
+import { FIND_ADDRESS_NOT_FOUND, FIND_ADDRESS_OFF, FIND_ADDRESS_PATH, findAddressAnswer, placesQuery } from "../voice/find-address.js";
+import { searchPlacesText } from "../adapters/google-places.js";
 
 /** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
 const LAB_S2S_BUDGET_MS = 1_200;
@@ -81,7 +83,7 @@ import { claimOnce } from "../application/claim-once.js";
 import { conductorQuestions } from "../application/call-conductor.js";
 import { isPipelineCall } from "../domain/pipeline-call.js";
 import { isVoiceLabTenant, readVoiceLabLine } from "../application/voice-lab.js";
-import { FAILED_TOOL_STATUSES, failureVariants, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, withNextQuestion, withNextQuestionHint, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
+import { FAILED_TOOL_STATUSES, failureVariants, LEAN_TOOL_ROUTES, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, withNextQuestion, withNextQuestionHint, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
 import { callScreeningSetting, ensureCallEndCallback, ensureInboundCallScreening, NumberUnavailableError, TelnyxProvisioner } from "../adapters/telnyx-provisioning.js";
 import { AMD_ENDED_EVENT, FORWARDING_CHECK_SPEECH, forwardingCheckState, GREETING_ENDED_EVENT, SCREENING_DETECTED_EVENT, TelnyxForwardingClient } from "../adapters/telnyx-forwarding.js";
 import { SETUP_CALL_TIME_LIMIT_SECS, SETUP_CALLS_PER_DAY, SETUP_HELP_TOOL_NAMES, SETUP_HELP_TOOL_PREFIX, setupHelpState, setupSorrySpeech, TelnyxSetupCaller, type SetupCallFacts, type SetupHelpToolName, type SetupTestSummary } from "../adapters/telnyx-setup-call.js";
@@ -360,6 +362,10 @@ const availabilitySchema = baseToolSchema.extend({
 });
 const serviceAreaSchema = baseToolSchema.extend({
   address: z.string().min(3).max(500),
+});
+const findAddressSchema = baseToolSchema.extend({
+  place: z.string().trim().min(2).max(200),
+  town: lenient(z.string().trim().max(80)),
 });
 const triageSchema = baseToolSchema.extend({
   from_number: providerFromNumber,
@@ -1567,6 +1573,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return { ...answer, wrap_up: await service.wrapUp(input.provider_call_id), ...(next ? { next_question: next } : {}) };
     }
     if (pathname === "/tools/check-service-area") return handleServiceArea(tool);
+    if (pathname === FIND_ADDRESS_PATH) return handleFindAddress(tool);
     if (pathname === "/tools/check-availability") return handleAvailability(tool);
     if (pathname === "/tools/triage") return handleTriage(tool);
     if (pathname === "/tools/book") return handleBooking(tool);
@@ -5122,7 +5129,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // call-start prompt, with its own facts and the tools its lean assistant keeps.
       const leanCall = !labCall && isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId);
       const labPrompt = labCall || leanCall
-        ? await labS2sPrompt(config, admitted.access, callerPhone, localContext, initialization.data.payload.call_control_id, LAB_S2S_BUDGET_MS - (performance.now() - initReceived), labCall ? LAB_S2S_TOOLS : leanToolNames(config, dependencies.env.PUBLIC_BASE_URL))
+        ? await labS2sPrompt(config, admitted.access, callerPhone, localContext, initialization.data.payload.call_control_id, LAB_S2S_BUDGET_MS - (performance.now() - initReceived), labCall ? labS2sToolNames(config) : leanToolNames(config, dependencies.env.PUBLIC_BASE_URL))
         : null;
       // The speech-to-speech voice speaks the greeting as written and reads ASCII only (voiceAscii).
       const spoken = isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId) ? voiceAscii : (text: string) => text;
@@ -5535,6 +5542,38 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       address: input.address,
     });
     return { ...result, wrap_up: await service.wrapUp(input.provider_call_id) };
+  }
+
+  /**
+   * find_address (lean voice and lab assistant only): the caller's place to real addresses, by one Google Places Text
+   * Search biased to the shop's area, with a 1.5 s timeout. Anything that goes wrong is "not found" and the caller is
+   * asked for the street address. The log keeps the outcome only, never the caller's words or an address.
+   */
+  async function handleFindAddress(tool: ToolRequest): Promise<unknown> {
+    const input = parseTool(tool, findAddressSchema);
+    requireToolCallId(tool, input.provider_call_id);
+    const tenantId = await tenantForCall(input.provider_call_id);
+    await requireOperational(tenantId);
+    const config = await dependencies.store.getConfig(tenantId);
+    if (!callSteps(config).askAddress) {
+      log({ level: "warn", event: "tool_switched_off", tenantId, tool: tool.name, step: "askAddress" });
+      return FIND_ADDRESS_OFF;
+    }
+    const apiKey = dependencies.env.GOOGLE_PLACES_API_KEY;
+    if (!apiKey) {
+      log({ level: "warn", event: "find_address", tenantId, status: "not_found", reason: "unconfigured" });
+      return FIND_ADDRESS_NOT_FOUND;
+    }
+    const started = performance.now();
+    const result = await searchPlacesText({ apiKey, textQuery: placesQuery(input.place, input.town, config), fetcher: dependencies.fetcher ?? globalThis.fetch, signal: tool.signal });
+    const answer = findAddressAnswer(result, config);
+    log({
+      level: result.ok ? "info" : "warn", event: "find_address", tenantId, status: answer.status,
+      latencyMs: Math.round(performance.now() - started),
+      ...(result.ok ? {} : { reason: result.reason }),
+      ...(answer.status === "found" ? { candidates: answer.candidates.length, inArea: answer.candidates.map((candidate) => candidate.in_area ?? null) } : {}),
+    });
+    return answer;
   }
 
   async function handleTriage(tool: ToolRequest): Promise<unknown> {
@@ -6147,7 +6186,7 @@ const ASSISTANT_TAKEN = "That Telnyx assistant is already assigned to another te
 const OWNER_SETUP_STUCK = "We couldn’t finish setting up your line. We’ve been alerted and will fix it. Your setup is saved.";
 
 function toolForPath(pathname: string): VoiceToolName | null {
-  return pathname.startsWith("/tools/") ? TOOL_ROUTES[pathname.slice(7)] ?? null : null;
+  return pathname.startsWith("/tools/") ? TOOL_ROUTES[pathname.slice(7)] ?? LEAN_TOOL_ROUTES[pathname.slice(7)] ?? null : null;
 }
 
 /**
