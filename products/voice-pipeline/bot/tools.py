@@ -29,7 +29,8 @@ RESULT_NOTE = "This is the answer. Tell the caller now, briefly, then make your 
 SAID_NOTE = (
     "The caller is hearing already_said right now. Don't repeat it or any part of it. Carry straight on from it "
     "in the same breath: the move the STATE note asks for (offering the two times as a choice, the next goal, or the "
-    "wrap-up and goodbye if wrap_up or a limit says so), in your own words."
+    "wrap-up and goodbye if wrap_up or a limit says so), in your own words. After two times were offered, the only "
+    "follow-on is the choice question; never pick one for them or say a time works for you."
 )
 
 

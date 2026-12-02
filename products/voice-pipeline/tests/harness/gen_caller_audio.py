@@ -31,6 +31,16 @@ async def _render(s: Settings, text: str) -> bytes:
 
         return await render_clip(api_key=s.telnyx_api_key, voice=CALLER_VOICE, text=text, sample_rate=16000)
     async with httpx.AsyncClient(timeout=20) as client:
+        if s.tts_provider == "deepgram" and s.deepgram_api_key:
+            # Aura "Orion": a man's voice, unlike the bot's.
+            res = await client.post(
+                "https://api.deepgram.com/v1/speak",
+                params={"model": "aura-2-orion-en", "encoding": "linear16", "sample_rate": 16000, "container": "none"},
+                headers={"Authorization": f"Token {s.deepgram_api_key}"},
+                json={"text": text},
+            )
+            res.raise_for_status()
+            return res.content
         res = await client.post(
             "https://api.cartesia.ai/tts/bytes",
             headers={"X-API-Key": s.cartesia_api_key, "Cartesia-Version": "2025-04-16"},
@@ -47,8 +57,8 @@ async def _render(s: Settings, text: str) -> bytes:
 
 async def main(out_dir: Path) -> None:
     s = Settings.from_env()
-    if not (s.telnyx_api_key or s.cartesia_api_key):
-        raise SystemExit("TELNYX_API_KEY or CARTESIA_API_KEY missing")
+    if not (s.telnyx_api_key or s.cartesia_api_key or s.deepgram_api_key):
+        raise SystemExit("TELNYX_API_KEY, CARTESIA_API_KEY or DEEPGRAM_API_KEY missing")
     out_dir.mkdir(parents=True, exist_ok=True)
     resampler = create_file_resampler()
     for key, text in all_lines().items():

@@ -91,10 +91,13 @@ ANSWERS = {
     ],
 }
 FALLBACK_ANSWER = "okay"
+ANSWERS["slowname"] = [(p, "name_slow" if k == "name" else k) for p, k in ANSWERS["slow"]]
 SCENARIOS["drip"] = [("drip", "after_bot")] + [("@answer", "after_bot")] * 9
 SCENARIOS["notimes"] = [("drip", "after_bot")] + [("@answer", "after_bot")] * 9
 SCENARIOS["gas"] = [("gas", "after_bot")] + [("@answer", "after_bot")] * 6
 SCENARIOS["slow"] = [("drip_slow", "after_bot")] + [("@answer", "after_bot")] * 9
+# A name with a pause in it ("My name is John... Smith") and the slow address.
+SCENARIOS["slowname"] = [("drip", "after_bot")] + [("@answer", "after_bot")] * 9
 # The fake server's calendar per scenario (POST /debug/fake-otto/reset).
 FAKE_SETUP = {"notimes": {"availability": "none"}}
 
@@ -133,6 +136,7 @@ LINES = {
     "gas": "Hi, um, I think I smell gas in my kitchen. It's pretty strong.",
     "outside": "Okay, we're outside now.",
     "okay": "Okay.",
+    "name_slow": "My name is John,+Smith.",
 }
 
 
