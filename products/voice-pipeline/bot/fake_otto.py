@@ -110,7 +110,7 @@ _ASKS = [
     ("times", re.compile(r"\b(which (?:one|works)|what day|or \w+ at|morning|afternoon|works better|better for you|day is best)\b", re.I)),
     ("recap", re.compile(r"\b(anything else)\b", re.I)),
 ]
-_ADDRESS = re.compile(r"\b\d{1,5}\s+\w+\s+(?:street|st|lane|ln|avenue|ave|road|rd|drive|dr|court|way)\b", re.I)
+_ADDRESS = re.compile(r"\b(?:\d{1,5}|(?:[a-z]+[\s-]){1,3})\s*\w+\s+(?:street|st|lane|ln|avenue|ave|road|rd|drive|dr|court|way)\b", re.I)
 _DONE = re.compile(r"\b(that's it|that's all|nope|no,? that's|all set|nothing else)\b", re.I)
 
 
@@ -283,7 +283,7 @@ class FakeOttoServer:
         call_id = str(body.get("provider_call_id"))
         c = self._call(call_id)
         if path == "/tools/check-service-area":
-            if not re.search(r"\d", str(body.get("address", ""))):
+            if not re.search(r"\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|hundred)\b", str(body.get("address", "")), re.I):
                 # As the server does: no house number, no check (the model must ask).
                 return {"status": "incomplete", "message": "That is not a full address. Ask for the house number and street.", "wrap_up": False, **self.goals(call_id)}
             c.done.update({"area", "address"})

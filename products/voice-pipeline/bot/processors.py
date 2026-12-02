@@ -169,7 +169,7 @@ class CallerTap(FrameProcessor):
             committed = self._state.committed_text
             if committed:
                 self._state.committed_text = ""
-                if not self._state.user_turn_open and _same_line(committed, text):
+                if _same_line(committed, text):
                     # Flux's own final for a line the silence fallback already committed.
                     logger.info("late final for a committed line dropped")
                     self._swallow_stop = True

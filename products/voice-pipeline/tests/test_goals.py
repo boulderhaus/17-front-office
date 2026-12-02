@@ -82,6 +82,12 @@ def test_silence_fallback_waits_longest_for_a_free_statement():
 
 
 def test_a_long_statement_gets_a_beat_short_answers_none():
-    assert hold_open_s("Hi, um, my kitchen faucet has got this slow drip.", "free", 0.0, 0.9) == 0.35
+    assert hold_open_s("Hi, um, my kitchen faucet has got this slow drip.", "free", 0.0, 0.9) == 0.55
     assert hold_open_s("The first one works.", "free", 0.0, 0.9) == 0.0
     assert hold_open_s("Yeah.", None, 0.0, 0.9) == 0.0
+
+
+def test_a_close_counts_as_the_move():
+    g = Goals()
+    g.update(GOAL)
+    assert not needs_move(False, False, "Just one small dog.", g, False, "A little dog, okay. Dale will see you tomorrow at one, have a good one!")

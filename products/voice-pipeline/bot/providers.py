@@ -27,6 +27,7 @@ from .config import (
 )
 
 TTS_SAMPLE_RATE = 16000
+DEFAULT_DEEPGRAM_VOICE = "aura-2-thalia-en"
 ELEVENLABS_DEFAULT_MODEL = "eleven_v4_turbo"
 
 
@@ -72,6 +73,11 @@ def pick_tts(s: Settings) -> TTSChoice:
             return TTSChoice("cartesia", s.tts_voice or DEFAULT_CARTESIA_VOICE, model=s.tts_model or DEFAULT_CARTESIA_MODEL)
         reason = "CARTESIA_API_KEY missing"
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"cartesia requested but {reason}")
+    if want == "deepgram":
+        # Aura through the Deepgram key the speech recognition already uses.
+        if s.deepgram_api_key:
+            return TTSChoice("deepgram", s.tts_voice or DEFAULT_DEEPGRAM_VOICE)
+        return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, "deepgram requested but DEEPGRAM_API_KEY missing")
     if want != "telnyx":
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"unknown TTS_PROVIDER {want!r}")
     return TTSChoice("telnyx", s.tts_voice or DEFAULT_TELNYX_VOICE)
@@ -219,6 +225,12 @@ def build_tts(s: Settings, choice: TTSChoice):
                 **({"stability": s.tts_stability} if s.tts_stability is not None else {}),
             ),
         )
+    if choice.provider == "deepgram":
+        from pipecat.services.deepgram.tts import DeepgramTTSService
+
+        return DeepgramTTSService(
+            api_key=s.deepgram_api_key, sample_rate=TTS_SAMPLE_RATE, settings=DeepgramTTSService.Settings(voice=choice.voice)
+        )
     if choice.provider == "cartesia":
         from pipecat.services.cartesia.tts import CartesiaTTSService, GenerationConfig
 
@@ -281,6 +293,20 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
                         headers={"xi-api-key": s.elevenlabs_api_key},
                         json={"text": text, **({"model_id": s.tts_model} if s.tts_model else {})},
                     )
+                res.raise_for_status()
+                return await to_8k(res.content)
+
+        return render
+    if choice.provider == "deepgram":
+
+        async def render(text: str) -> bytes:
+            async with httpx.AsyncClient(timeout=10) as client:
+                res = await client.post(
+                    "https://api.deepgram.com/v1/speak",
+                    params={"model": choice.voice, "encoding": "linear16", "sample_rate": TTS_SAMPLE_RATE, "container": "none"},
+                    headers={"Authorization": f"Token {s.deepgram_api_key}"},
+                    json={"text": text},
+                )
                 res.raise_for_status()
                 return await to_8k(res.content)
 

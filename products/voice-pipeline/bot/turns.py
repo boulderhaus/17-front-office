@@ -72,7 +72,7 @@ _STREET = re.compile(
 RELAXED_EXPECTS = {"address", "phone", "time", "name", "free"}
 # A free statement this long gets STATEMENT_HOLD_S before the reply (short answers none).
 LONG_STATEMENT_WORDS = 8
-STATEMENT_HOLD_S = 0.35
+STATEMENT_HOLD_S = 0.55
 
 
 def looks_unfinished(text: str, expects: str | None) -> bool:
@@ -293,7 +293,7 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                 await asyncio.sleep(0.05)
                 if not s.user_turn_open:
                     return
-                if self._turn_text or self._hold_task is not None:
+                if self._turn_text or self._hold_task is not None or s.final_eot_mono > s.turn_open_mono:
                     continue  # Flux already ended it (or our hold is deciding)
                 quiet = time.monotonic() - max(s.last_loud_mono, s.turn_open_mono)
                 if quiet < silence_commit_for(s.expects, self._silence_commit_s) or not early_commit_ok(self._partial, s.expects):

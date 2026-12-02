@@ -433,3 +433,9 @@ def test_a_second_pass_never_starts_over_with_the_same_words():
     shaper.start_turn()
     out = stream(shaper, "Sam Carter, got it. And is this number the best one?")
     assert " ".join(out) == "And is this number the best one?" and shaper.rules.get("repeat_dropped") == 1
+
+
+def test_the_state_note_is_never_read_out():
+    out = shape_reply('STATE (for you only; never read out): Known: problem="drip" Open: name. What\'s your name?')
+    assert out == "" or "STATE" not in out
+    assert "Known:" not in shape_reply("Known: name Sam. Goal: address.")

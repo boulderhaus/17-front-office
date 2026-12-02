@@ -415,7 +415,7 @@ class CallSession:
         s = self.state
         if spoken:
             self._asking_streak = self._asking_streak + 1 if asked else 0
-        if not needs_move(made_move, s.response_has_tool_call, s.last_user_text, self.goals, s.closing() or s.emergency_active):
+        if not needs_move(made_move, s.response_has_tool_call, s.last_user_text, self.goals, s.closing() or s.emergency_active, spoken):
             return
         if self._reprompts == 0 and self.tap is not None:
             self._reprompts = 1

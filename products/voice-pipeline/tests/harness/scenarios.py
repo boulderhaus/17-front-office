@@ -68,7 +68,7 @@ _ROUTINE_ANSWERS = [
     (r"\b(address|street|where(?:'s| is| are|abouts)|what city)\b", "address"),
     (r"\b(number|reach you)\b", "number_ok"),
     (r"\b(name|who am i|speaking with|who's this|who is this)\b", "name"),
-    (r"\b(which|or|better|works for you|day is best|what day)\b", "pick_first"),
+    (r"\b(which|either|or|better|works for you|day is best|what day|day works)\b", "pick_first"),
     (r"\b(anything else|all set|that it)\b", "thatsit"),
 ]
 ANSWERS = {

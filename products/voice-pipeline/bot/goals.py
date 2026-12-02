@@ -104,6 +104,8 @@ def style_block(style: dict[str, str]) -> str:
 # ---------------------------------------------------------------------------
 
 STATE_MARK = "STATE (for you only; never read out):"
+# The line after the mark: what the note is, in plain words, so it is acted on, not answered.
+STATE_LEAD = "Office notes for your next line. Act on them in your own words; never say them."
 
 
 def state_note(
@@ -113,7 +115,7 @@ def state_note(
     callback_said: bool,
     no_question_turns: int,
 ) -> str:
-    lines = [STATE_MARK]
+    lines = [STATE_MARK, STATE_LEAD]
     if summary:
         lines.append(f"Earlier in the call: {summary}")
     if goals.known:
@@ -163,10 +165,13 @@ def caller_asked(text: str) -> bool:
     return bool(_CALLER_QUESTION.search(text.strip()))
 
 
-def needs_move(made_move: bool, had_tool_call: bool, caller_text: str, goals: Goals, ending: bool) -> bool:
+_CLOSE = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|night|evening)|see you|take care|thanks for calling)\b", re.I)
+
+
+def needs_move(made_move: bool, had_tool_call: bool, caller_text: str, goals: Goals, ending: bool, spoken: str = "") -> bool:
     """The reply reacted but did not move the call on, and something is still open.
-    Answering the caller's own question counts as the move."""
-    if made_move or had_tool_call or ending:
+    Answering the caller's own question counts as the move, and so does a close."""
+    if made_move or had_tool_call or ending or _CLOSE.search(spoken):
         return False
     if caller_asked(caller_text):
         return False
@@ -202,6 +207,10 @@ def bank_question(goals: Goals, used: set[str]) -> str:
         q = (m.group(1) if m else "").strip()
         low = q[0].lower() + q[1:] if q else ""
         pool = [f"Oh, and one more thing, {low}", f"Just so we know before coming out, {low}"] if q else GENERIC
+    elif gid == "times" and goals.known.get("calendar", "").startswith("looked: times"):
+        pool = ["Which one works better for you?", "Does either of those work?"]
+    elif gid == "times" and goals.known.get("calendar", "").startswith("looked: nothing"):
+        pool = ["What day's best for you?", "Is there a day that works best?"]
     else:
         pool = BANK.get(gid, GENERIC)
     fresh = [p for p in pool if p not in used] or pool or GENERIC

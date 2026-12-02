@@ -393,7 +393,7 @@ def _find_boundary(buf: str, allow_comma: bool) -> int:
 _HOLD_PHRASE = re.compile(r"^(?:okay,? )?(?:one sec|just a sec|give me (?:one|a) sec|hang on|let me (?:check|look))\b[^.?!]*[.!]?$", re.I)
 _QUOTED = re.compile(r"[\"“]([^\"”]+)[\"”]")
 _CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a call|get back to you|reach out)\b", re.I)
-_BYE = re.compile(r"\b(bye|goodbye|take care)\b", re.I)
+_BYE = re.compile(r"\b(bye|goodbye|take care|have a (?:good|great|nice) (?:one|day|night|evening)|see you)\b", re.I)
 CLOSING_CALLBACK = "The owner will call you back soon."
 CLOSING_BYE = "Bye now."
 # A nonverbal the voice performs (Cartesia sonic-3): let through once a call, only
@@ -566,7 +566,12 @@ _ACK_OPEN = re.compile(
 )
 
 
-_GARBAGE = re.compile(r"\d{9,}|[^\s]{30,}")
+# Not speech: a long digit run or run-on token, or the model echoing its own notes
+# (a small model once read the STATE note out as its reply on the harness).
+_GARBAGE = re.compile(
+    r"\d{9,}|[^\s]{30,}|\bSTATE\b|for you only|never read (?:it )?out|office notes|\b(?:Known|Open|Goal|Still open|Already said|Move on next)\s*:",
+    re.I,
+)
 
 
 def _norm_phrase(text: str) -> str:
@@ -601,7 +606,8 @@ class PhraseLedger:
         """The first piece of a reply says again what the last reply opened with
         (a second pass after a reply that made no move started over)."""
         a, b = _norm_phrase(chunk).split(), _norm_phrase(self.last_reply).split()
-        return len(a) >= 2 and a == b[: len(a)]
+        n = min(3, len(a))
+        return n >= 2 and a[:n] == b[:n]
 
     def note_line(self, text: str) -> None:
         """A whole line said word for word (a fast-path result, a clip): not again."""
@@ -784,7 +790,9 @@ class TurnShaper:
     def _complete_goodbye(self) -> list[str]:
         said = f"{self.spoken} {self._held_bye or ''}"
         parts: list[str] = []
-        if not _CALLBACK.search(said) and not self.callback_said:
+        # A goodbye that already says what happens next in its own words ("Dale will
+        # see you tomorrow at one") gets no callback promise on top of it.
+        if not _CALLBACK.search(said) and not self.callback_said and word_count(said) < 10:
             self._count("goodbye_callback_added")
             parts.append(closing_callback(self.owner))
         if self._held_bye:
