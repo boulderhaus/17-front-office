@@ -93,3 +93,28 @@ def test_llm_extra_and_eot_timeout(monkeypatch):
     assert eot_timeout_ms() == 1000
     monkeypatch.delenv("BASELINE_EOT_TIMEOUT_MS")
     assert eot_timeout_ms() == 1000
+
+
+def test_short_first_sentence_waits_for_the_next():
+    import asyncio
+
+    from pipecat.services.cartesia.tts import CartesiaTTSService
+
+    from bot.baseline import ShortSentenceHold, hold_short_sentences
+
+    tts = CartesiaTTSService(api_key="k", settings=CartesiaTTSService.Settings(voice="v", model="sonic-3.6"))
+    hold_short_sentences(tts)
+    agg = tts._text_aggregator
+    assert isinstance(agg, ShortSentenceHold)
+
+    async def run(tokens):
+        out = []
+        for t in tokens:
+            async for a in agg.aggregate(t):
+                out.append(a.text)
+        rest = await agg.flush()
+        return out + ([rest.text] if rest else [])
+
+    assert asyncio.run(run(["Thanks", ", Sam", ".", " And is this the best", " number for you", "?"])) == ["Thanks, Sam. And is this the best number for you?"]
+    assert asyncio.run(run(["We have two openings today at one and four.", " Which works?"])) == ["We have two openings today at one and four.", "Which works?"]
+    assert asyncio.run(run(["Bye, Sam!"])) == ["Bye, Sam!"]

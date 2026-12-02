@@ -65,6 +65,7 @@ from .config import TELNYX_AI_BASE, Settings
 from .greeting import EarlyGreeting, PumpedWebSocket
 from .otto_api import CallStart, OttoApi, OttoApiError, ToolSpec, Transcript
 from .telnyx_call import CallControl
+from .warmup import keyterms, send_keyterms, warm_cartesia
 
 DEFAULT_MODEL = "anthropic/claude-haiku-4-5"
 EOT_THRESHOLD = 0.7
@@ -106,7 +107,7 @@ SAVE_INTAKE = ToolSpec(
 TURN_RULES = """# Turn rules
 1. One or two sentences per turn.
 2. At most one question per turn, at the end.
-3. Start with a brief affirmation of what they just said, then your next move. Never a bare one-word turn ("Okay." on its own).
+3. Join a brief affirmation and your next move in one sentence ("Thanks, Sam, and is this the best number for you?"). Never a short sentence on its own, and never a bare one-word turn ("Okay." on its own).
 4. The recap is one line.
 5. Before check_service_area, check_availability or book_slot, say one short line first ("Let me check that."), then call it. save_intake needs no preamble."""
 
@@ -293,6 +294,68 @@ class Metrics:
                 }
             )
         )
+
+
+class ShortSentenceHold:
+    """The voice's sentence splitter, holding a short sentence (under MIN_WORDS) until the next one is complete, so the
+    two go to Cartesia as one input on the turn's context ("Thanks, Sam." alone played as a clip, then a pause).
+    The end of the reply flushes whatever is held."""
+
+    MIN_WORDS = 6
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._held = ""
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    @property
+    def text(self):
+        agg = self._inner.text
+        if self._held:
+            agg.text = f"{self._held} {agg.text}".strip()
+        return agg
+
+    async def aggregate(self, text: str):
+        async for agg in self._inner.aggregate(text):
+            if agg.type != "sentence":
+                yield agg
+                continue
+            joined = f"{self._held} {agg.text}".strip() if self._held else agg.text
+            if len(joined.split()) < self.MIN_WORDS:
+                self._held = joined
+                continue
+            self._held = ""
+            agg.text = joined
+            yield agg
+
+    async def flush(self):
+        rest = await self._inner.flush()
+        held, self._held = self._held, ""
+        if held and rest is not None:
+            rest.text = f"{held} {rest.text}".strip()
+            return rest
+        if held:
+            from pipecat.utils.text.base_text_aggregator import Aggregation
+
+            return Aggregation(text=held, type="sentence")
+        return rest
+
+    async def handle_interruption(self):
+        self._held = ""
+        await self._inner.handle_interruption()
+
+    async def reset(self):
+        self._held = ""
+        await self._inner.reset()
+
+
+def hold_short_sentences(tts) -> None:
+    """Wraps the voice's own sentence splitter (Pipecat's SimpleTextAggregator, sentence mode)."""
+    inner = getattr(tts, "_text_aggregator", None)
+    if inner is not None and getattr(inner, "_aggregation_type", None) == "sentence":
+        tts._text_aggregator = ShortSentenceHold(inner)
 
 
 class LlmTap(FrameProcessor):
@@ -534,6 +597,13 @@ def build_llm(settings: Settings, model: str, prompt: str):
     )
 
 
+async def warm_llm(settings: Settings, llm, prompt: str, tools) -> None:
+    try:
+        await asyncio.wait_for(providers.warm_llm(settings, llm, prompt, tools if isinstance(tools, ToolsSchema) else None), timeout=6)
+    except Exception as e:  # noqa: BLE001 - a warm-up never matters to the call
+        logger.info(f"llm warm-up skipped: {type(e).__name__}")
+
+
 def eot_timeout_ms() -> int:
     try:
         value = int(float(os.getenv("BASELINE_EOT_TIMEOUT_MS", "1000")))
@@ -549,7 +619,7 @@ def build_stt(settings: Settings):
     logger.info(f"stt=deepgram flux (baseline: eot_threshold {EOT_THRESHOLD}, eot_timeout_ms {timeout}, eager end of turn drafts only)")
     return DeepgramFluxSTTService(
         api_key=settings.deepgram_api_key,
-        settings=DeepgramFluxSTTService.Settings(eot_threshold=EOT_THRESHOLD, eot_timeout_ms=timeout, eager_eot_threshold=EAGER_EOT_THRESHOLD),
+        settings=DeepgramFluxSTTService.Settings(eot_threshold=EOT_THRESHOLD, eot_timeout_ms=timeout, eager_eot_threshold=EAGER_EOT_THRESHOLD, numerals=True),
         enable_eager_end_of_turn=True,
     )
 
@@ -647,6 +717,7 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
     for spec in tools:
         llm.register_function(spec.name, call.handler(spec), timeout_secs=15)
     tts = providers.build_tts(settings, tts_choice)
+    hold_short_sentences(tts)
     context = LLMContext(tools=schema_for(tools))
     user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(user_idle_timeout=settings.silence_reprompt_s))
     pipeline = Pipeline([transport.input(), stt, user_agg, llm, LlmTap(call), tts, transport.output(), OutTap(call), assistant_agg])
@@ -699,6 +770,10 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
             call._tasks.append(asyncio.create_task(call.end_call(start.call_access, line)))
             return
         call._tasks.append(asyncio.create_task(call.limits()))
+        # While the greeting plays: the model's prefix (tools included), the voice's first generation, the shop's words.
+        call._tasks.append(asyncio.create_task(warm_llm(settings, llm, prompt, context.tools)))
+        call._tasks.append(asyncio.create_task(warm_cartesia(tts)))
+        call._tasks.append(asyncio.create_task(send_keyterms(worker, stt, keyterms(start.business_name, start.owner_name, start.prompt))))
         if greeting_job is not None:
             call._tasks.append(asyncio.create_task(greet_after_early()))
         else:
