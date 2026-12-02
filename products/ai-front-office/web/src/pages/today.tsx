@@ -24,6 +24,7 @@ import { callOrigin, JUMP } from "@/lib/nav"
 import { usageTile } from "@/lib/usage-tile"
 import { backLabel, laterChoices, laterHint, laterThen, ownerGetsTexts, quietWords } from "@/lib/waiting"
 import { useFreshDashboard } from "@/lib/fresh"
+import { EmergencyTimeline, emergencyFor, OpenEmergencies } from "@/components/app/emergency-followup"
 
 // One gate for every Done, Later and Undo on the page: one save at a time, and a double-click never reaches the next caller.
 const taskGate = createTaskGate()
@@ -197,6 +198,8 @@ export function TodayPage() {
             <AlertDescription>Synthetic calls only. Real owners can call back, check off, and snooze.</AlertDescription>
           </Alert>
         )}
+        {/* Emergencies nobody has said they've got: above everything, until someone does (backup for emergencies). */}
+        <OpenEmergencies dashboard={dashboard} calls={d.callsById} />
         {owner && <GuaranteeCard dashboard={dashboard} />}
         {owner && <SetupCard dashboard={dashboard} />}
         {/* Callers first: the line's state is one row under them, never a screen of setup above them. */}
@@ -639,6 +642,7 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
   }
   const badge = urgency(task, call, dashboard ? Date.parse(dashboard.now) : undefined)
   const spam = call.outcome === "ignored_spam"
+  const emergency = emergencyFor(dashboard, call.id)
   const facts: Array<[string, string]> = [
     phoneFact(call),
     ...addressFact(call, asksAddress),
@@ -669,6 +673,7 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
         </div>
       ) : <CallHeader call={call} tone={badge.tone} label={badge.label} />}
       <SafetyNote call={call} />
+      {emergency && <EmergencyTimeline emergency={emergency} tz={tz} />}
       {spam && <SpamNote />}
       {!spam && confirmingTime(call, task) && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart!, tz)} />}
       {/* Reach out, the call's details, then Done and Later: the same order as the call's own page (walk 12). */}

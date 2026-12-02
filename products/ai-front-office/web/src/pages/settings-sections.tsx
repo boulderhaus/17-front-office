@@ -25,13 +25,14 @@ import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVAC
 import { doneLine, forwardingOn } from "@/lib/line-status"
 import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
 import { ANYTIME_STEPS, AREA_NEEDED_HINT, callFlow, feeHint, hasSaved, type StepNeeds, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
-import type { ApiSettings } from "@/lib/types"
+import type { ApiBackup, ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
 import { joinPrice, offeringSample, priceTextFor, splitPrice } from "@/lib/offerings"
 import { addable, addAllRows, markRows, suggestionRows, withRows, type SuggestionRow, type WebsiteSuggestionsReply } from "@/lib/website-suggestions"
 import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
+import { backupSaveCalls, backupSaveLabel } from "@/lib/backup"
 
 const ZONES: Array<[string, string]> = [["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"], ["America/Phoenix", "Arizona"], ["America/Los_Angeles", "Pacific"], ["America/Anchorage", "Alaska"], ["Pacific/Honolulu", "Hawaii"]]
 /** Fields read easily (DESIGN): 17px, weight 500, dark ink on white, 48px tall, a solid ink focus edge. The arrow sits inside (see NativeSelect). */
@@ -1080,6 +1081,7 @@ export function AlertsSection() {
           </Link>
         )}
       </SettingsCard>
+      {settings.backup?.available && <BackupCard backup={settings.backup} onChange={(backup) => patchSettings((current) => ({ ...current, backup }))} />}
       <SettingsCard id="texts" title="Texts" action={textsSaved}>
         {/* The consent box: its words are carrier-reviewed and never change (see lib/sms-consent). */}
         <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
@@ -1133,6 +1135,99 @@ export function AlertsSection() {
         </Field>
       </SettingsCard>
     </>
+  )
+}
+
+/**
+ * Backup for emergencies: "If you don't answer an emergency, Otto goes to your backup." A first name, a mobile and a
+ * wait. Saving calls the backup once to agree (press 1); until then it says so and nobody is called.
+ */
+function BackupCard({ backup, onChange }: { backup: ApiBackup; onChange: (backup: ApiBackup) => void }) {
+  const person = backup.person
+  const [editing, setEditing] = useState(!person)
+  const [name, setName] = useState(person?.name ?? "")
+  const [phone, setPhone] = useState("")
+  const [wait, setWait] = useState(String(person?.waitMinutes ?? backup.defaultWait))
+  const [busy, setBusy] = useState<null | "save" | "remove" | "call">(null)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, flashSaved] = useSavedMark()
+  useEffect(() => { if (!person) setEditing(true) }, [person])
+  const run = async (kind: "save" | "remove" | "call", request: () => Promise<{ backup: ApiBackup }>, done: string) => {
+    setBusy(kind)
+    setError(null)
+    try {
+      const result = await request()
+      onChange(result.backup)
+      if (kind !== "call") setEditing(!result.backup.person)
+      if (kind === "remove") { setName(""); setPhone(""); setWait(String(backup.defaultWait)) }
+      if (kind === "save") setPhone("")
+      flashSaved()
+      toast.success(done)
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "That didn’t save. Try again.")
+      if (kind === "save") requestAnimationFrame(() => document.getElementById(phone || !person ? "backup-phone" : "backup-name")?.focus())
+    } finally {
+      setBusy(null)
+    }
+  }
+  const save = (event: React.FormEvent) => {
+    event.preventDefault()
+    // Same person (no new number typed): keep their number.
+    const typed = phone.trim()
+    if (!person && !typed) return setError("Enter your backup’s mobile number.")
+    const body = { name, phone: typed || person!.phone, waitMinutes: Number(wait) }
+    const fresh = backupSaveCalls(person, typed)
+    void run("save", () => api("/api/app/alerts/backup", { method: "POST", body }), fresh ? `Saved. Otto is calling ${name.trim() || "them"} to agree.` : "Saved.")
+  }
+  const remove = () => void run("remove", () => api("/api/app/alerts/backup", { method: "DELETE", body: {} }), "Backup removed.")
+  const callAgain = () => void run("call", () => api("/api/app/alerts/backup/call-again", { method: "POST", body: {} }), `Otto is calling ${person?.name ?? "them"} now.`)
+  const waitLabel = (minutes: number) => `${minutes} minutes`
+  return (
+    <SettingsCard id="backup" title="Backup for emergencies" description="If you don’t answer an emergency, Otto calls your backup." action={saved}>
+      {person && !editing ? (
+        <div className="grid gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="grid gap-0.5">
+              <strong className="text-[17px] font-semibold">{person.name}</strong>
+              <span className="tabular text-[15px]">{person.phone}</span>
+              <span className="text-sm text-muted-foreground">Otto waits {waitLabel(person.waitMinutes)}</span>
+            </div>
+            <Button type="button" size="tap" variant="outline" onClick={() => { setEditing(true); setPhone(person.phone); requestAnimationFrame(() => document.getElementById("backup-name")?.focus()) }}>Change</Button>
+          </div>
+          {person.agreed ? (
+            <p className="flex items-center gap-2 text-[15px] font-semibold text-emerald-800"><CheckCircle2 className="size-5 shrink-0" />{person.name} agreed to be your backup</p>
+          ) : (
+            <div role="status" className="grid gap-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-[15px] text-amber-950">
+              <strong className="font-semibold">Waiting for {person.name} to agree</strong>
+              <span className="text-sm">They press 1 on Otto’s call to agree. Until then, Otto won’t call them.</span>
+              <button type="button" className="inline-flex min-h-11 w-fit items-center text-sm font-semibold underline underline-offset-4 disabled:opacity-50" disabled={busy !== null} onClick={callAgain}>{busy === "call" ? "Calling…" : `Call ${person.name} again`}</button>
+            </div>
+          )}
+          <button type="button" className="inline-flex min-h-11 w-fit items-center text-sm font-semibold text-red-700 underline underline-offset-4 disabled:opacity-50" disabled={busy !== null} onClick={remove}>{busy === "remove" ? "Removing…" : "Remove backup"}</button>
+        </div>
+      ) : (
+        <form className="grid gap-4" onSubmit={save} noValidate>
+          {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}
+          <Pair>
+            <Field label="First name">
+              <Input id="backup-name" className={fieldClass} autoComplete="off" maxLength={30} placeholder="Dana" value={name} onChange={(event) => setName(event.target.value)} />
+            </Field>
+            <Field label="Mobile number" hint="Otto calls a new number once so they can agree.">
+              <Input id="backup-phone" type="tel" inputMode="tel" autoComplete="off" className={fieldClass} placeholder="(555) 555-0123" value={phone} onChange={(event) => setPhone(event.target.value)} />
+            </Field>
+          </Pair>
+          <Field label="Wait before calling them" className="sm:max-w-60">
+            <NativeSelect value={wait} onChange={(event) => setWait(event.target.value)}>
+              {backup.waitChoices.map((minutes) => <option key={minutes} value={minutes}>{waitLabel(minutes)}</option>)}
+            </NativeSelect>
+          </Field>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" size="tap" variant="brand" className={actionClass} disabled={busy !== null} aria-busy={busy === "save" || undefined}>{busy === "save" ? <Loader2 className="motion-safe:animate-spin" /> : null}{backupSaveLabel(person, phone)}</Button>
+            {person && <Button type="button" size="tap" variant="ghost" onClick={() => { setEditing(false); setError(null); setName(person.name); setPhone(""); setWait(String(person.waitMinutes)) }}>Cancel</Button>}
+          </div>
+        </form>
+      )}
+    </SettingsCard>
   )
 }
 

@@ -1,5 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { continueOwnerAlertCall, ownerAlertState, urgentOwnerCallsConfigured } from "../adapters/telnyx-owner-call.js";
+import { backupCallState, continueBackupCall } from "../adapters/telnyx-backup-call.js";
+import { EmergencyBackup, recordBackupAgreement } from "../application/emergency-backup.js";
+import { backupGotItWords } from "../domain/emergency-backup.js";
+import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from "./backup-routes.js";
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
@@ -678,6 +682,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // A speech-to-speech shop's tool answers follow its call plan; the standard voice's stay as they were.
     speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId),
     summarizeCall: dependencies.callSummarizer !== undefined ? dependencies.callSummarizer : defaultCallSummarizer(dependencies),
+  });
+  /** Backup for emergencies: each emergency's wait, the backup's calls and who has it (application/emergency-backup.ts). */
+  const emergencyBackup = new EmergencyBackup(dependencies.store, dependencies.clock, {
+    publicBaseUrl: dependencies.env.PUBLIC_BASE_URL,
+    emailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
+    pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
+    log: (entry) => log(entry),
   });
   /** Live custom-voice-pipeline calls' conductors (/pipeline/calls/utterance); only with PIPELINE_TOKEN set. */
   const pipelineConductors = new PipelineConductors({ store: dependencies.store, service, ...(dependencies.logger ? { log: dependencies.logger } : {}) });
@@ -1703,7 +1714,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     });
     // Opaque ids only, so the browser can identify the owner and group by shop without email or phone.
     const push = { publicKey: vapid?.publicKey ?? null, devices: vapid ? (await listPushSubscriptions(dependencies.store, account.tenantId)).length : 0 };
-    return telemetry.enabled ? { ...model, push, analytics: { distinctId: account.id, tenantId: account.tenantId } } : { ...model, push };
+    // Backup for emergencies: the listed calls' follow-ups (their timelines), plus any still open on an older call.
+    const followups = new Map((await dependencies.store.listEmergencyFollowupsForCalls(account.tenantId, model.calls.map((call) => call.id))).map((item) => [item.callId, item]));
+    for (const open of await dependencies.store.listOpenEmergencyFollowups(account.tenantId, 20)) followups.set(open.callId, open);
+    const emergencies = [...followups.values()].map(apiFollowup);
+    return telemetry.enabled ? { ...model, push, emergencies, analytics: { distinctId: account.id, tenantId: account.tenantId } } : { ...model, push, emergencies };
   }
   /**
    * Settings > Names and words, "Say it" (walk 11-26, SET-05). POST saves the owner's clip of one word and turns it
@@ -1806,6 +1821,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       && !maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status)) {
       throw new HttpError(402, PLAN_NEEDED);
     }
+    if (await backupApi(request, response, url, account, (limit) => readApiJson(request, session, limit), {
+      store: dependencies.store, clock: dependencies.clock, publicBaseUrl: dependencies.env.PUBLIC_BASE_URL,
+      callsAvailable: urgentOwnerCallsConfigured(dependencies.env), normalizePhone: normalizeUsPhone, planNeeded: PLAN_NEEDED,
+      maySend: async () => !stripeClient || maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status),
+      log: (entry) => log(entry),
+    })) return;
     if (url.pathname === "/api/app/team" || url.pathname.startsWith("/api/app/team/")) {
       if (method === "POST" && url.pathname === "/api/app/team/invite" && !limiter.allow(`invite:${account.id}`, 10, 60 * 60_000)) throw new HttpError(429, "Too many invitations. Please try again later.");
       if (method === "POST" && url.pathname === "/api/app/team/confirm-email" && !limiter.allow(`email-confirm:${account.id}`, 3, 60 * 60_000)) throw new HttpError(429, "We just sent one. Check your email, or try again in an hour.");
@@ -2283,6 +2304,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         // Changes on every save, from anywhere: a draft kept for a reload is used only while it still matches.
         version: revision ?? createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 24),
         urgentCalls: await urgentCallsState(account.tenantId),
+        backup: await backupSettings(dependencies.store, account.tenantId, urgentOwnerCallsConfigured(dependencies.env), owner),
         texts: await textsState(account.tenantId, owner),
         values: apiSettings(config, dependencies.clock.now()),
         // Names and words: the words the owner said ("Say it"), for the green check and Play.
@@ -2374,6 +2396,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const choice = taskChoice(body, action, dependencies.clock.now());
       if ("error" in choice) throw new HttpError(400, choice.error);
       const task = await ownerTaskAction(account, taskMatch[1], action, typeof body.minutes === "number" ? body.minutes : undefined, choice);
+      // Done or Later on an emergency shows someone at the shop has it: the backup isn't called.
+      if (action !== "reopen") await emergencyBackup.acknowledge(account.tenantId, task.callId, { how: "done", by: ackBy(account) });
       return sendJson(response, 200, { task: apiTask(task) });
     }
     const callMatch = /^\/api\/app\/calls\/([0-9a-f-]{36})$/i.exec(url.pathname);
@@ -2389,6 +2413,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (callMatch?.[1] && method === "GET") {
       const call = await dependencies.store.getCall(callMatch[1]);
       if (!call || call.tenantId !== account.tenantId) throw new HttpError(404, "Call not found");
+      // Opening the call (from the list or an alert's tap) shows someone has seen the emergency.
+      const followup = await acknowledgeOpened(dependencies.store, dependencies.clock, account, call.id);
       const [booking, task, notifications, events] = await Promise.all([
         dependencies.store.getBookingForCall(call.id),
         dependencies.store.getCallbackTaskForCall(call.id),
@@ -2407,7 +2433,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         canDelete: owner,
         path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
       };
-      return sendJson(response, 200, detail);
+      return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null });
     }
     const callPathMatch = /^\/api\/app\/calls\/([0-9a-f-]{36})\/path$/i.exec(url.pathname);
     if (callPathMatch?.[1] && method === "GET") {
@@ -4865,6 +4891,40 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       });
       return sendJson(response, 200, { received: true, forwardingCheck: true });
     }
+    const backupCall = backupCallState(envelope.data.payload.client_state);
+    if (backupCall) {
+      // Otto's call to a shop's backup person (confirmation or emergency). Never a customer call record.
+      const callControlId = envelope.data.payload.call_control_id;
+      if (typeof callControlId === "string" && dependencies.env.TELNYX_API_KEY) {
+        const digits = typeof envelope.data.payload.digits === "string" ? envelope.data.payload.digits : null;
+        const { tenantId, callId, attempt, stamp } = backupCall;
+        const ownerName = ownerFirstName((await dependencies.store.getOwnerAccountByTenant(tenantId))?.displayName);
+        await continueBackupCall({
+          apiKey: dependencies.env.TELNYX_API_KEY, eventType: envelope.data.event_type, eventId: envelope.data.id, callControlId, state: backupCall, digits,
+          handlers: {
+            ownerFirstName: ownerName,
+            agreed: async () => {
+              if (await recordBackupAgreement(dependencies.store, tenantId, { stamp, at: dependencies.clock.now().toISOString(), callControlId })) log({ level: "info", event: "emergency_backup_agreed", tenantId });
+            },
+            answered: async () => { if (callId) await emergencyBackup.backupAnswered(tenantId, callId, attempt, callControlId); },
+            seen: async () => { if (callId) await emergencyBackup.backupCallSeen(tenantId, callId, attempt, callControlId); },
+            hungUp: async () => { if (callId) await emergencyBackup.backupHungUp(tenantId, callId, attempt); },
+            noPress: async () => { if (callId) await emergencyBackup.backupNoPress(tenantId, callId, attempt); },
+            gotIt: async () => {
+              if (!callId) return backupGotItWords(ownerName, true);
+              const result = await emergencyBackup.backupGotIt(tenantId, callId);
+              return backupGotItWords(result.ownerFirstName, result.alreadyHandled);
+            },
+            stop: () => emergencyBackup.backupStopped(tenantId, { callId, stamp }),
+          },
+          ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}),
+        }).catch((error) => {
+          log({ level: "error", event: "backup_call_step_failed", step: envelope.data.event_type, error: safeError(error) });
+          throw new HttpError(502, "Backup call step failed");
+        });
+      }
+      return sendJson(response, 200, { received: true });
+    }
     const ownerAlert = ownerAlertState(envelope.data.payload.client_state);
     if (ownerAlert) {
       // Our urgent call to an owner: speak when answered, hang up when done. Never a customer call record.
@@ -4880,7 +4940,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const revoked = await revokeOwnerCallConsent(dependencies.store, ownerAlert.tenantId, { at: dependencies.clock.now().toISOString(), source: "keypad", ...(envelope.data.occurred_at ? { before: envelope.data.occurred_at } : {}) });
           if (revoked) log({ level: "info", event: "owner_calls_opted_out", tenantId: ownerAlert.tenantId, source: "keypad" });
         };
-        await continueOwnerAlertCall({ apiKey: dependencies.env.TELNYX_API_KEY, eventType: envelope.data.event_type, eventId: envelope.data.id, callControlId, state: ownerAlert, digits, onOptOut, ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}) })
+        // Backup for emergencies: "answered" is recorded when it happens (a hang-up's client_state can't be trusted to
+        // say so). A hang-up the owner never picked up (rang out, busy, rejected) calls the backup now; answered and
+        // hung up with no key is neither a yes nor a failure (it may be voicemail), so the wait runs on. Pressing 1
+        // ("If you've got it") means the owner has it.
+        const alertCallId = ownerAlert.callId;
+        if (alertCallId && envelope.data.event_type === "call.answered") await emergencyBackup.ownerCallAnswered(ownerAlert.tenantId, alertCallId);
+        if (alertCallId && envelope.data.event_type === "call.hangup") {
+          const cause = (envelope.data.payload as { hangup_cause?: unknown }).hangup_cause;
+          await emergencyBackup.ownerCallHungUp(ownerAlert.tenantId, alertCallId, typeof cause === "string" ? cause : null);
+        }
+        const onAck = alertCallId ? async () => { await emergencyBackup.acknowledge(ownerAlert.tenantId, alertCallId, { how: "alert_call", by: null }); } : undefined;
+        await continueOwnerAlertCall({ apiKey: dependencies.env.TELNYX_API_KEY, eventType: envelope.data.event_type, eventId: envelope.data.id, callControlId, state: ownerAlert, digits, onOptOut, ...(onAck ? { onAck } : {}), ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}) })
           .catch((error) => {
             log({ level: "error", event: "owner_alert_call_step_failed", step: envelope.data.event_type, error: safeError(error) });
             throw new HttpError(502, "Owner alert call step failed");

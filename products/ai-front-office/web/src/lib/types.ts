@@ -76,7 +76,27 @@ export interface ForwardingPlan {
   extras?: string[]
 }
 
+/** Backup for emergencies: one emergency's follow-up (src/http/backup-routes.ts on the server). */
+export interface ApiEmergency {
+  callId: string
+  state: "waiting" | "calling" | "got_it" | "nobody"
+  /** Nobody has said they've got it yet: "I've got it" shows. */
+  open: boolean
+  backupName: string
+  timeline: Array<{ at: string; text: string }>
+}
+
+/** Settings > Alerts, "Backup for emergencies". */
+export interface ApiBackup {
+  available: boolean
+  waitChoices: number[]
+  defaultWait: number
+  person: { name: string; phone: string; waitMinutes: number; agreed: boolean; agreedAt: string | null } | null
+}
+
 export interface ApiDashboard {
+  /** Backup for emergencies: the follow-ups of listed calls, plus any still open. Older servers leave it out. */
+  emergencies?: ApiEmergency[]
   /** Web push call alerts: the VAPID key (null: not offered yet) and how many phones have them on. */
   push?: { publicKey: string | null; devices: number }
   line: {
@@ -239,6 +259,8 @@ export interface ApiCallDetail {
   canDelete: boolean
   /** Otto's path through the call; null for calls from before paths were recorded, and in the demo. */
   path?: ApiCallPath | null
+  /** Backup for emergencies: this emergency's follow-up, or null. */
+  emergency?: ApiEmergency | null
 }
 
 export type ApiCallPathState = "done" | "waiting" | "flagged" | "partial" | "current" | "todo" | "skipped"
@@ -271,6 +293,8 @@ export interface ApiSettings {
   /** Automated emergency calls to the owner's mobile: offered, and on only with the owner's recorded consent. */
   /** held: the urgent number may send every call to Otto, so urgent calls to it are skipped (push and email still go). */
   urgentCalls?: { available: boolean; on: boolean; disclosure: string; held?: boolean }
+  /** Backup for emergencies. Older servers leave it out. */
+  backup?: ApiBackup
   /** Owner text alerts: live (approved), on (consent on file), and the saved mobile, masked. */
   texts?: { live: boolean; on: boolean; mobile: string | null }
   csrf: string

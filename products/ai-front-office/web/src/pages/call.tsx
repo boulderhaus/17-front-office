@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, confirmingTime, StatusBar, Transcript } from "@/components/app/call-parts"
 import { CallPathCard, useLiveCallPath } from "@/components/app/call-path"
+import { EmergencyTimeline } from "@/components/app/emergency-followup"
 import { useTaskTiles } from "./today"
 import { outcomeLabel, withOwnerBookings, type OwnerOutcome } from "@/lib/outcome"
 import { api, useApi } from "@/lib/api"
@@ -133,6 +134,7 @@ export function CallPage() {
       <Button variant="ghost" className="-ml-2 h-11 w-fit text-base max-lg:hidden" onClick={() => (back.history ? navigate(-1) : navigate(back.to, { replace: true }))}>← {back.label}</Button>
       <CallHeader page call={call} tone={badge.tone} label={badge.label} />
       <SafetyNote call={call} />
+      {detail.data.emergency && <EmergencyTimeline emergency={detail.data.emergency} tz={tz} onChange={(emergency) => detail.setData((current) => (current ? { ...current, emergency } : current))} />}
       {spam && <SpamNote />}
       {!spam && confirmingTime(call, task) && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart!, tz)} />}
       {/* Reach out first (Call, Text, Map), then the call's details, then Done and Later: read it, then file it. The
