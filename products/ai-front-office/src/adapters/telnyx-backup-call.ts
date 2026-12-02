@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { withTimeout } from "../application/retry.js";
-import {
-  BACKUP_AGREED_WORDS, BACKUP_CONFIRM_PROMPT, BACKUP_STOPPED_WORDS, backupAlertPrompt,
-  type BackupPerson,
-} from "../domain/emergency-backup.js";
+import { BACKUP_AGREED_WORDS, BACKUP_CONFIRM_PROMPT, BACKUP_STOPPED_WORDS, backupAlertPrompt } from "../domain/emergency-backup.js";
 import type { OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type Clock, type NotificationPort } from "../ports.js";
 
@@ -41,19 +38,28 @@ function parseDestination(reference: string): { kind: BackupCallKind; attempt: n
   return match ? { kind: match[1] as BackupCallKind, attempt: Number(match[2]), stamp: match[3]! } : null;
 }
 
+/** A dial's answer from the provider; never throws. */
+export type BackupDialOutcome = { kind: "placed"; callControlId: string } | { kind: "refused"; reason: string } | { kind: "unknown"; reason: string };
+export type BackupPlaceResult = { status: "placed"; callControlId: string } | { status: "skipped"; reason: string } | { status: "failed"; reason: string };
+
+/**
+ * Decides, right before the provider request and under the locks the owner's changes take, whether this call may
+ * still go out, and records it (see EmergencyBackup.placeAlertCall and placeBackupConfirmCall).
+ */
+export interface BackupDialGuard {
+  alert(input: { tenantId: string; callId: string; attempt: number; stamp: string }, dial: (phone: string) => Promise<BackupDialOutcome>): Promise<BackupPlaceResult>;
+  confirm(input: { tenantId: string; stamp: string; key: string }, dial: (phone: string) => Promise<BackupDialOutcome>): Promise<BackupPlaceResult>;
+}
+
 export interface BackupCallOptions {
   apiKey: string;
   connectionId: string;
   from: string;
   webhookUrl: string;
   clock: Clock;
-  readBackup: (tenantId: string) => Promise<BackupPerson | null>;
-  /** Durable once-only claim (Store.claimWebhook): each notification dials at most once, across retries and replicas. */
-  claimDial: (key: string) => Promise<boolean>;
+  guard: BackupDialGuard;
   /** Provider test mode: only these numbers may be called. */
   allowedDestinations?: ReadonlySet<string>;
-  /** An emergency call to the backup that never got placed: the follow-up moves on (one retry, then flagged). */
-  onDialFailed?: (tenantId: string, callId: string, attempt: number) => Promise<void>;
   fetcher?: typeof fetch;
 }
 
@@ -64,36 +70,44 @@ export class TelnyxBackupCallSender implements NotificationPort {
     if (!isBackupCallNotification(notification)) throw new Error("Backup calls only send backup voice notifications");
     const target = parseDestination(notification.destinationRef);
     if (!target) throw new NotificationHeldError("Unreadable backup call");
-    const failed = async (reason: string): Promise<never> => {
-      if (target.kind === "alert" && notification.callId) await this.options.onDialFailed?.(notification.tenantId, notification.callId, target.attempt).catch(() => undefined);
-      throw new NotificationHeldError(reason);
-    };
-    const person = await this.options.readBackup(notification.tenantId);
-    // Removed or replaced since this was queued: never ring the old number.
-    if (!person || person.addedAt !== target.stamp) return failed("Backup removed or changed; call skipped");
-    // Until they press 1 on the confirmation call, a backup is never called about an emergency.
-    if (target.kind === "alert" && !person.agreedAt) return failed("Backup has not agreed; call skipped");
-    if (!/^\+1[2-9]\d{9}$/.test(person.phone)) return failed("No backup mobile number to call");
-    if (this.options.allowedDestinations && !this.options.allowedDestinations.has(person.phone)) return failed("Provider test mode: backup number is not allowlisted");
-    if (!await this.options.claimDial(`backup-call-dial:${notification.idempotencyKey}`)) throw new NotificationHeldError("Backup call already dialed once");
-    // One attempt only: a timeout may still have created the call, so nothing here is retried by the outbox.
-    const response = await withTimeout((this.options.fetcher ?? fetch)("https://api.telnyx.com/v2/calls", {
-      method: "POST",
-      headers: { authorization: `Bearer ${this.options.apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        connection_id: this.options.connectionId,
-        to: person.phone,
-        from: this.options.from,
-        timeout_secs: 30,
-        time_limit_secs: 120,
-        webhook_url: this.options.webhookUrl,
-        client_state: backupCallClientState({ tenantId: notification.tenantId, callId: notification.callId, kind: target.kind, attempt: target.attempt, stamp: target.stamp, speech: notification.body, phase: "dial" }),
-      }),
-    }), 8_000).catch((error: unknown) => failed(`Backup call not confirmed, not retried: ${error instanceof Error ? error.message.slice(0, 120) : "request failed"}`));
+    const dial = (phone: string) => this.dial(notification, target, phone);
+    const result = target.kind === "alert" && notification.callId
+      ? await this.options.guard.alert({ tenantId: notification.tenantId, callId: notification.callId, attempt: target.attempt, stamp: target.stamp }, dial)
+      : target.kind === "confirm"
+        ? await this.options.guard.confirm({ tenantId: notification.tenantId, stamp: target.stamp, key: notification.idempotencyKey }, dial)
+        : { status: "skipped" as const, reason: "Backup call without its emergency" };
+    // Skipped or failed: held, never retried by the outbox (the follow-up decides what happens next).
+    if (result.status !== "placed") throw new NotificationHeldError(result.reason);
+    return { providerReceipt: `backup-call:${result.callControlId}` };
+  }
+
+  /** One provider request, never retried here: a timeout may still have created the call. */
+  private async dial(notification: OutboxNotification, target: { kind: BackupCallKind; attempt: number; stamp: string }, phone: string): Promise<BackupDialOutcome> {
+    if (!/^\+1[2-9]\d{9}$/.test(phone)) return { kind: "refused", reason: "No backup mobile number to call" };
+    if (this.options.allowedDestinations && !this.options.allowedDestinations.has(phone)) return { kind: "refused", reason: "Provider test mode: backup number is not allowlisted" };
+    let response: Response;
+    try {
+      response = await withTimeout((this.options.fetcher ?? fetch)("https://api.telnyx.com/v2/calls", {
+        method: "POST",
+        headers: { authorization: `Bearer ${this.options.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          connection_id: this.options.connectionId,
+          to: phone,
+          from: this.options.from,
+          timeout_secs: 30,
+          time_limit_secs: 120,
+          webhook_url: this.options.webhookUrl,
+          client_state: backupCallClientState({ tenantId: notification.tenantId, callId: notification.callId, kind: target.kind, attempt: target.attempt, stamp: target.stamp, speech: notification.body, phase: "dial" }),
+        }),
+      }), 8_000);
+    } catch (error) {
+      return { kind: "unknown", reason: `Backup call not confirmed, not retried: ${error instanceof Error ? error.message.slice(0, 120) : "request failed"}` };
+    }
     const payload = await response.json().catch(() => ({})) as { data?: { call_control_id?: unknown } };
     const callControlId = typeof payload.data?.call_control_id === "string" ? payload.data.call_control_id : null;
-    if (!response.ok || !callControlId) return failed(`Backup call failed with HTTP ${response.status}, not retried`);
-    return { providerReceipt: `backup-call:${callControlId}` };
+    if (response.ok && callControlId) return { kind: "placed", callControlId };
+    // A 5xx may or may not have created the call; a 4xx did not.
+    return response.status >= 500 || response.ok ? { kind: "unknown", reason: `Backup call unconfirmed (HTTP ${response.status}), not retried` } : { kind: "refused", reason: `Backup call refused with HTTP ${response.status}` };
   }
 }
 
@@ -136,10 +150,12 @@ export interface BackupCallHandlers {
   agreed: () => Promise<void>;
   /** Emergency call: picked up. */
   answered: () => Promise<void>;
-  /** Emergency call: rang out, busy or refused before anyone picked up. */
-  unanswered: () => Promise<void>;
+  /** Emergency call: the call hung up, in any phase (the follow-up knows whether it was answered). */
+  hungUp: () => Promise<void>;
   /** Emergency call: picked up but pressed nothing. */
   noPress: () => Promise<void>;
+  /** Emergency call: the provider has the call (any webhook), with its id. */
+  seen: () => Promise<void>;
   /** Emergency call: pressed 1. Returns the words to say back. */
   gotIt: () => Promise<string>;
   /** Emergency call: pressed 9. */
@@ -158,6 +174,15 @@ export async function continueBackupCall(input: { apiKey: string; eventType: str
   let action: string | null = null;
   let body: Record<string, unknown> = { command_id: input.eventId };
   const next = (phase: BackupCallState["phase"]) => backupCallClientState({ ...state, phase });
+  if (state.kind === "alert" && input.eventType === "call.initiated") {
+    await handlers.seen();
+    return;
+  }
+  if (input.eventType === "call.hangup") {
+    // Any phase: client_state on a hang-up can't be trusted to say whether they picked up; the follow-up can.
+    if (state.kind === "alert") await handlers.hungUp();
+    return;
+  }
   if (input.eventType === "call.answered" && state.phase === "dial") {
     if (state.kind === "alert") await handlers.answered();
     action = "gather_using_speak";
@@ -182,10 +207,6 @@ export async function continueBackupCall(input: { apiKey: string; eventType: str
       if (state.kind === "alert") await handlers.noPress();
       action = "hangup";
     }
-  } else if (input.eventType === "call.hangup" && state.phase === "dial") {
-    // Never picked up (busy, no answer, refused): nothing to hang up, only the follow-up to move on.
-    if (state.kind === "alert") await handlers.unanswered();
-    return;
   } else if (input.eventType === "call.speak.ended" && state.phase === "bye") {
     action = "hangup";
   }

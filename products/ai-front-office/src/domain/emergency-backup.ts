@@ -1,5 +1,5 @@
 import type { CallRecord } from "./models.js";
-import { callerFirstName } from "./owner-sms.js";
+import { callerFirstName, withoutPhoneNumbers } from "./owner-sms.js";
 
 /**
  * Backup for emergencies: "If you don't answer an emergency, Otto goes to your backup."
@@ -14,6 +14,13 @@ import { callerFirstName } from "./owner-sms.js";
 /** The waits the owner can pick, in minutes. */
 export const BACKUP_WAIT_CHOICES = [2, 3, 5, 10] as const;
 export const DEFAULT_BACKUP_WAIT_MINUTES = 3;
+/**
+ * A dial claimed but never confirmed by the provider (the process died between the claim and the request): after
+ * this long with no provider call id (no webhook either), it is tried once more. Never more than two claims.
+ */
+export const DIAL_STALE_MS = 30_000;
+/** How long the sweep waits on a claimed dial before checking it was placed. */
+export const DIAL_CHECK_MS = 45_000;
 /** One backup call per emergency, plus one retry this long after a call that didn't connect. */
 export const BACKUP_RETRY_MS = 60_000;
 export const BACKUP_MAX_ATTEMPTS = 2;
@@ -74,7 +81,7 @@ export type BackupCallState = "none" | "dialing" | "answered" | "failed";
 
 export type TimelineKind =
   | "alerted" | "owner_call_failed" | "backup_called" | "backup_no_answer" | "backup_got_it"
-  | "owner_got_it" | "backup_stopped" | "no_backup" | "nobody";
+  | "owner_got_it" | "backup_stopped" | "no_backup" | "nobody" | "backup_call_failed";
 
 export interface TimelineEntry {
   at: string;
@@ -84,6 +91,16 @@ export interface TimelineEntry {
   by?: string | null;
   /** backup_called: why now ("wait" passed, the owner's call "failed", or a "retry"). */
   reason?: "wait" | "failed" | "retry";
+}
+
+/** The backup call for one attempt: claimed before the provider request, and its provider call id once accepted. */
+export interface DialRecord {
+  attempt: number;
+  claimedAt: string;
+  /** The provider's call id; "unknown" when the request timed out (a call may exist, so it is never placed again). */
+  callControlId: string | null;
+  /** How many times this attempt was claimed (at most two: the claim, and one retry of a claim that never reached the provider). */
+  claims: number;
 }
 
 /** One emergency's follow-up. Only for shops with an agreed backup when the emergency came in. */
@@ -101,6 +118,12 @@ export interface EmergencyFollowup {
   backupCall: BackupCallState;
   handledBy: "owner" | "backup" | null;
   timeline: TimelineEntry[];
+  /** The current backup call's dial claim (see DialRecord). */
+  dial: DialRecord | null;
+  /** The owner picked up Otto's alert call: its hang-up is never a failure (they may have listened, or voicemail took it). */
+  ownerCallAnswered: boolean;
+  /** "Nobody picked this up": the owner's email is queued. Until then the row stays due, so a crash never loses it. */
+  nobodyEmailed: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -117,6 +140,7 @@ export function timelineLine(entry: TimelineEntry, backupName: string): string {
     case "owner_call_failed": return "Your alert call didn’t go through";
     case "backup_called": return entry.reason === "retry" ? `Otto called ${backupName} again` : entry.reason === "failed" ? `Otto called ${backupName}` : `No answer, Otto called ${backupName}`;
     case "backup_no_answer": return `${backupName} didn’t pick up`;
+    case "backup_call_failed": return `Otto couldn’t reach ${backupName}`;
     case "backup_got_it": return `${backupName}’s got it`;
     case "owner_got_it":
       if (entry.by) return entry.how === "opened" ? `${entry.by} opened it` : `${entry.by}’s got it`;
@@ -142,7 +166,13 @@ const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${tex
 
 /** Spoken names and words stay plain: no digits, links or symbols read out on a call. */
 function spoken(text: string, max: number): string {
-  return text.normalize("NFKC").replace(/https?:\/\/\S+/gi, " ").replace(/[^\p{L}\p{N}' ,.-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+  // A phone number is never read out: the scrubbed "(number)" is dropped, not spoken.
+  return withoutPhoneNumbers(text.normalize("NFKC")).replace(/\(number\)/g, " ").replace(/https?:\/\/\S+/gi, " ").replace(/[^\p{L}\p{N}' ,.-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+}
+
+/** Free text from a call (the problem, a name) as a push, an email line or a subject may carry it: never a phone number. */
+export function plainCallText(text: string | null | undefined, max: number): string {
+  return withoutPhoneNumbers((text ?? "").normalize("NFKC")).replace(/\s+/g, " ").trim().slice(0, max).trim();
 }
 
 /** "This is Otto, the virtual assistant for Palm Plumbing. Sam listed you as the backup for emergency calls." */

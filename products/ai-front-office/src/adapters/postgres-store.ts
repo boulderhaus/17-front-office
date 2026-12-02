@@ -420,13 +420,13 @@ export class PostgresStore implements Store {
     return [
       followup.callId, followup.tenantId, followup.status, followup.dueAt, followup.waitMinutes, followup.backupStamp,
       followup.backupAttempts, followup.backupCall, followup.handledBy,
-      this.cryptoBox.encrypt(JSON.stringify({ backupName: followup.backupName, timeline: followup.timeline })),
+      this.cryptoBox.encrypt(JSON.stringify({ backupName: followup.backupName, timeline: followup.timeline, dial: followup.dial, ownerCallAnswered: followup.ownerCallAnswered, nobodyEmailed: followup.nobodyEmailed })),
       followup.createdAt, followup.updatedAt,
     ];
   }
 
   #followupRow(row: Record<string, unknown>): EmergencyFollowup {
-    let detail: { backupName?: unknown; timeline?: unknown } = {};
+    let detail: { backupName?: unknown; timeline?: unknown; dial?: unknown; ownerCallAnswered?: unknown; nobodyEmailed?: unknown } = {};
     try { detail = JSON.parse(this.cryptoBox.decrypt(String(row.detail_ciphertext)) ?? "{}") as typeof detail; } catch { detail = {}; }
     const iso = (value: unknown): string | null => (value === null || value === undefined ? null : new Date(value as string).toISOString());
     return {
@@ -436,6 +436,9 @@ export class PostgresStore implements Store {
       handledBy: row.handled_by === null ? null : String(row.handled_by) as EmergencyFollowup["handledBy"],
       backupName: typeof detail.backupName === "string" ? detail.backupName : "your backup",
       timeline: Array.isArray(detail.timeline) ? detail.timeline as EmergencyFollowup["timeline"] : [],
+      dial: detail.dial && typeof detail.dial === "object" ? detail.dial as EmergencyFollowup["dial"] : null,
+      ownerCallAnswered: detail.ownerCallAnswered === true,
+      nobodyEmailed: detail.nobodyEmailed === true,
       createdAt: iso(row.created_at)!, updatedAt: iso(row.updated_at)!,
     };
   }

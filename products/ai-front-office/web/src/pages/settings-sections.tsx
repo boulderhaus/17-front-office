@@ -32,6 +32,7 @@ import { joinPrice, offeringSample, priceTextFor, splitPrice } from "@/lib/offer
 import { addable, addAllRows, markRows, suggestionRows, withRows, type SuggestionRow, type WebsiteSuggestionsReply } from "@/lib/website-suggestions"
 import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
+import { backupSaveCalls, backupSaveLabel } from "@/lib/backup"
 
 const ZONES: Array<[string, string]> = [["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"], ["America/Phoenix", "Arizona"], ["America/Los_Angeles", "Pacific"], ["America/Anchorage", "Alaska"], ["Pacific/Honolulu", "Hawaii"]]
 /** Fields read easily (DESIGN): 17px, weight 500, dark ink on white, 48px tall, a solid ink focus edge. The arrow sits inside (see NativeSelect). */
@@ -1175,7 +1176,7 @@ function BackupCard({ backup, onChange }: { backup: ApiBackup; onChange: (backup
     const typed = phone.trim()
     if (!person && !typed) return setError("Enter your backup’s mobile number.")
     const body = { name, phone: typed || person!.phone, waitMinutes: Number(wait) }
-    const fresh = Boolean(typed) && typed.replace(/\D/g, "").slice(-10) !== (person?.phone ?? "").replace(/\D/g, "").slice(-10)
+    const fresh = backupSaveCalls(person, typed)
     void run("save", () => api("/api/app/alerts/backup", { method: "POST", body }), fresh ? `Saved. Otto is calling ${name.trim() || "them"} to agree.` : "Saved.")
   }
   const remove = () => void run("remove", () => api("/api/app/alerts/backup", { method: "DELETE", body: {} }), "Backup removed.")
@@ -1221,7 +1222,7 @@ function BackupCard({ backup, onChange }: { backup: ApiBackup; onChange: (backup
             </NativeSelect>
           </Field>
           <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="tap" variant="brand" className={actionClass} disabled={busy !== null} aria-busy={busy === "save" || undefined}>{busy === "save" ? <Loader2 className="motion-safe:animate-spin" /> : null}{person ? "Save" : "Save and call them"}</Button>
+            <Button type="submit" size="tap" variant="brand" className={actionClass} disabled={busy !== null} aria-busy={busy === "save" || undefined}>{busy === "save" ? <Loader2 className="motion-safe:animate-spin" /> : null}{backupSaveLabel(person, phone)}</Button>
             {person && <Button type="button" size="tap" variant="ghost" onClick={() => { setEditing(false); setError(null); setName(person.name); setPhone(""); setWait(String(person.waitMinutes)) }}>Cancel</Button>}
           </div>
         </form>

@@ -12,7 +12,7 @@ import { hasOwnerCallConsent } from "./domain/owner-call-consent.js";
 import { TelnyxOwnerCallSender, urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
 import { dialsBackToOtto } from "./application/forwarding-loop.js";
 import { isBackupCallNotification, TelnyxBackupCallSender } from "./adapters/telnyx-backup-call.js";
-import { EmergencyBackup, readBackup } from "./application/emergency-backup.js";
+import { backupDialGuard, EmergencyBackup } from "./application/emergency-backup.js";
 import { UnavailableCalendar } from "./adapters/unavailable.js";
 import { founderEmailSender, parseOwnerDestinations, type Environment } from "./config/environment.js";
 import { createDemoConfig } from "./domain/config.js";
@@ -139,9 +139,8 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
     ? new TelnyxBackupCallSender({
         apiKey: env.TELNYX_API_KEY!, connectionId: env.TELNYX_CHECK_CONNECTION_ID!, from: env.TELNYX_FROM_NUMBER!, clock: systemClock,
         webhookUrl: `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx`,
-        readBackup: (tenantId) => readBackup(store, tenantId),
-        claimDial: (key) => store.claimWebhook(key),
-        onDialFailed: (tenantId, callId, attempt) => backup.backupCallFailed(tenantId, callId, attempt),
+        // Right before each dial, under the locks acknowledging and removing take: still needed, same backup, agreed.
+        guard: backupDialGuard(store, backup),
         ...(env.PROVIDER_TEST_MODE ? { allowedDestinations: new Set(Object.values(destinations)) } : {}),
       })
     : null;

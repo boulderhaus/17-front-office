@@ -4906,8 +4906,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
             agreed: async () => {
               if (await recordBackupAgreement(dependencies.store, tenantId, { stamp, at: dependencies.clock.now().toISOString(), callControlId })) log({ level: "info", event: "emergency_backup_agreed", tenantId });
             },
-            answered: async () => { if (callId) await emergencyBackup.backupAnswered(tenantId, callId, attempt); },
-            unanswered: async () => { if (callId) await emergencyBackup.backupCallFailed(tenantId, callId, attempt); },
+            answered: async () => { if (callId) await emergencyBackup.backupAnswered(tenantId, callId, attempt, callControlId); },
+            seen: async () => { if (callId) await emergencyBackup.backupCallSeen(tenantId, callId, attempt, callControlId); },
+            hungUp: async () => { if (callId) await emergencyBackup.backupHungUp(tenantId, callId, attempt); },
             noPress: async () => { if (callId) await emergencyBackup.backupNoPress(tenantId, callId, attempt); },
             gotIt: async () => {
               if (!callId) return backupGotItWords(ownerName, true);
@@ -4939,10 +4940,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const revoked = await revokeOwnerCallConsent(dependencies.store, ownerAlert.tenantId, { at: dependencies.clock.now().toISOString(), source: "keypad", ...(envelope.data.occurred_at ? { before: envelope.data.occurred_at } : {}) });
           if (revoked) log({ level: "info", event: "owner_calls_opted_out", tenantId: ownerAlert.tenantId, source: "keypad" });
         };
-        // Backup for emergencies: the alert call rang out unanswered (never left "dial"), so the backup is called now;
-        // pressing 1 ("If you've got it") means the owner has it.
+        // Backup for emergencies: "answered" is recorded when it happens (a hang-up's client_state can't be trusted to
+        // say so). A hang-up the owner never picked up (rang out, busy, rejected) calls the backup now; answered and
+        // hung up with no key is neither a yes nor a failure (it may be voicemail), so the wait runs on. Pressing 1
+        // ("If you've got it") means the owner has it.
         const alertCallId = ownerAlert.callId;
-        if (envelope.data.event_type === "call.hangup" && ownerAlert.phase === "dial" && alertCallId) await emergencyBackup.ownerCallFailed(ownerAlert.tenantId, alertCallId);
+        if (alertCallId && envelope.data.event_type === "call.answered") await emergencyBackup.ownerCallAnswered(ownerAlert.tenantId, alertCallId);
+        if (alertCallId && envelope.data.event_type === "call.hangup") {
+          const cause = (envelope.data.payload as { hangup_cause?: unknown }).hangup_cause;
+          await emergencyBackup.ownerCallHungUp(ownerAlert.tenantId, alertCallId, typeof cause === "string" ? cause : null);
+        }
         const onAck = alertCallId ? async () => { await emergencyBackup.acknowledge(ownerAlert.tenantId, alertCallId, { how: "alert_call", by: null }); } : undefined;
         await continueOwnerAlertCall({ apiKey: dependencies.env.TELNYX_API_KEY, eventType: envelope.data.event_type, eventId: envelope.data.id, callControlId, state: ownerAlert, digits, onOptOut, ...(onAck ? { onAck } : {}), ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}) })
           .catch((error) => {

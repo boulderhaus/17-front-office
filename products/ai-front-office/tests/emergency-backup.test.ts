@@ -5,7 +5,7 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { backupCallClientState, backupCallNotification, backupCallState, TelnyxBackupCallSender, type BackupCallState } from "../src/adapters/telnyx-backup-call.js";
 import { ownerAlertClientState, ownerAlertState, TelnyxOwnerCallSender, type OwnerAlertState } from "../src/adapters/telnyx-owner-call.js";
 import { CallService } from "../src/application/call-service.js";
-import { EmergencyBackup, readBackup, recordBackupAgreement, removeBackup, saveBackup } from "../src/application/emergency-backup.js";
+import { backupDialGuard, EmergencyBackup, readBackup, recordBackupAgreement, removeBackup, saveBackup } from "../src/application/emergency-backup.js";
 import { urgentOwnerCallNotification } from "../src/application/owner-alerts.js";
 import { loadEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -14,6 +14,7 @@ import type { CallRecord, CollectedCallFields } from "../src/domain/models.js";
 import { OWNER_CALL_CONSENT_KEY } from "../src/domain/owner-call-consent.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { NotificationHeldError } from "../src/ports.js";
+import { backupSaveLabel } from "../web/src/lib/backup.js";
 
 // Synthetic people and 555-01xx numbers only.
 const start = Date.parse("2026-12-02T19:14:00.000Z");
@@ -87,7 +88,7 @@ describe("backup for emergencies: the follow-up", () => {
     minutes(1);
     expect(await backup.runOnce()).toEqual({ calledBackup: 1, flagged: 0 });
     const [placed] = backupCalls(store);
-    expect(placed).toMatchObject({ idempotencyKey: `backup-call:${call.id}:1`, destinationRef: `emergency-backup:alert:1:${person.addedAt}`, priority: "high" });
+    expect(placed).toMatchObject({ idempotencyKey: `backup-call:${call.id}:1:${person.addedAt}`, destinationRef: `emergency-backup:alert:1:${person.addedAt}`, priority: "high" });
     expect(placed!.body).toBe("This is Otto, the virtual assistant for Sample Plumbing. An emergency call came in from Casey and Sam hasn't picked it up. Burst pipe flooding the kitchen, in Sampletown.");
     const followup = (await store.getEmergencyFollowup(call.id))!;
     expect(followup).toMatchObject({ status: "calling_backup", backupAttempts: 1, backupCall: "dialing" });
@@ -165,7 +166,7 @@ describe("backup for emergencies: the follow-up", () => {
     nowMs = start;
     const store = new InMemoryStore();
     const tenantId = await shop(store);
-    await agreed(store, tenantId);
+    const person = await agreed(store, tenantId);
     const call = emergencyCall(tenantId);
     await store.saveCall(call);
     // The owner's alert email for this call, as call-service queues it.
@@ -185,7 +186,7 @@ describe("backup for emergencies: the follow-up", () => {
     expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 0 });
     minutes(0.1);
     expect(await backup.runOnce()).toEqual({ calledBackup: 1, flagged: 0 });
-    expect(backupCalls(store).map((item) => item.idempotencyKey)).toEqual([`backup-call:${call.id}:1`, `backup-call:${call.id}:2`]);
+    expect(backupCalls(store).map((item) => item.idempotencyKey)).toEqual([`backup-call:${call.id}:1:${person.addedAt}`, `backup-call:${call.id}:2:${person.addedAt}`]);
     await backup.backupCallFailed(tenantId, call.id, 2);
     expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 1 });
     expect(backupCalls(store)).toHaveLength(2);
@@ -218,7 +219,9 @@ describe("backup for emergencies: the follow-up", () => {
     await backup.runOnce();
     await backup.backupAnswered(tenantId, call.id, 1);
     await backup.backupNoPress(tenantId, call.id, 1);
-    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 1 });
+    // At once, not on the next sweep.
+    expect(await store.getEmergencyFollowup(call.id)).toMatchObject({ status: "nobody", dueAt: null });
+    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 0 });
     // Answered calls are never retried.
     expect(backupCalls(store)).toHaveLength(1);
   });
@@ -292,6 +295,121 @@ describe("backup for emergencies: the follow-up", () => {
     expect(await store.getEmergencyFollowup(withBackup.id)).toMatchObject({ status: "waiting", waitMinutes: 3 });
   });
 
+  it("ignores a replaced backup's late \"stop\": the current backup and the emergency carry on", async () => {
+    nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
+    const dana = await agreed(store, tenantId);
+    const call = emergencyCall(tenantId);
+    await store.saveCall(call);
+    const backup = new EmergencyBackup(store, clock, { publicBaseUrl: "https://front-office.example", emailAvailable: true });
+    await backup.start(call);
+    minutes(1);
+    const robin = await saveBackup(store, tenantId, { name: "Robin", phone: "+15555550124", waitMinutes: 3, at: new Date(nowMs).toISOString() });
+    await recordBackupAgreement(store, tenantId, { stamp: robin.person.addedAt, at: new Date(nowMs).toISOString(), callControlId: null });
+    await backup.backupStopped(tenantId, { callId: call.id, stamp: dana.addedAt });
+    expect(await readBackup(store, tenantId)).toMatchObject({ name: "Robin" });
+    expect((await store.getEmergencyFollowup(call.id))!.timeline.map((entry) => entry.kind)).toEqual(["alerted"]);
+    expect([...store.notifications.values()].some((item) => item.idempotencyKey.startsWith("backup-stopped:"))).toBe(false);
+    minutes(2);
+    expect(await backup.runOnce()).toEqual({ calledBackup: 1, flagged: 0 });
+    expect(backupCalls(store)[0]!.destinationRef).toBe(`emergency-backup:alert:1:${robin.person.addedAt}`);
+  });
+
+  it("keeps a flagged emergency due until its email is queued, so a failure or crash never loses it", async () => {
+    nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
+    await agreed(store, tenantId);
+    const call = emergencyCall(tenantId);
+    await store.saveCall(call);
+    const backup = new EmergencyBackup(store, clock, { publicBaseUrl: "https://front-office.example", emailAvailable: true });
+    await backup.start(call);
+    await removeBackup(store, tenantId, { at: new Date(nowMs).toISOString(), source: "owner" });
+    const enqueue = store.enqueueNotification.bind(store);
+    let fail = true;
+    store.enqueueNotification = async (item) => {
+      if (fail && item.idempotencyKey.startsWith("emergency-nobody:")) { fail = false; throw new Error("database blip"); }
+      return enqueue(item);
+    };
+    minutes(3);
+    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 1 });
+    expect(await store.getEmergencyFollowup(call.id)).toMatchObject({ status: "nobody", nobodyEmailed: false });
+    expect((await store.getEmergencyFollowup(call.id))!.dueAt).not.toBeNull();
+    minutes(1);
+    await backup.runOnce();
+    expect(await store.getEmergencyFollowup(call.id)).toMatchObject({ status: "nobody", nobodyEmailed: true, dueAt: null });
+    expect([...store.notifications.values()].filter((item) => item.idempotencyKey.startsWith("emergency-nobody:"))).toHaveLength(1);
+    // A crash after saving "nobody" but before the email: the next sweep queues it, once.
+    const second = emergencyCall(tenantId);
+    await store.saveCall(second);
+    await store.insertEmergencyFollowup({ ...(await store.getEmergencyFollowup(call.id))!, callId: second.id, status: "nobody", nobodyEmailed: false, dueAt: new Date(nowMs).toISOString() });
+    await backup.runOnce();
+    await backup.runOnce();
+    expect([...store.notifications.values()].filter((item) => item.idempotencyKey === `emergency-nobody:${second.id}:email`)).toHaveLength(1);
+  });
+
+  it("never puts a caller's phone number in a push, an email subject or the backup's call", async () => {
+    nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
+    await agreed(store, tenantId);
+    await store.saveIntegrationSecret(tenantId, "push", "subscriptions", JSON.stringify([{ endpoint: "https://push.example/1", p256dh: "x", auth: "y" }]));
+    const call = { ...emergencyCall(tenantId), fields: { ...fields, callerName: "Casey 2025550123", problemDescription: "Burst pipe, call me back at 202-555-0123 asap" } };
+    await store.saveCall(call);
+    const backup = new EmergencyBackup(store, clock, { publicBaseUrl: "https://front-office.example", emailAvailable: true, pushAvailable: true });
+    await backup.start(call);
+    minutes(3);
+    await backup.runOnce();
+    const speech = backupCalls(store)[0]!.body;
+    expect(speech).not.toMatch(/\d{3}/);
+    expect(speech).toContain("Burst pipe, call me back at");
+    await backup.backupGotIt(tenantId, call.id);
+    const texts = [...store.notifications.values()].filter((item) => item.channel !== "voice").map((item) => item.body);
+    for (const body of texts) expect(body).not.toMatch(/555.?0123/);
+    // The owner-only email (no earlier alert email to resend) too.
+    const other = { ...call, id: randomUUID(), providerCallId: `x:${randomUUID()}` };
+    await store.saveCall(other);
+    await backup.start(other);
+    await removeBackup(store, tenantId, { at: new Date(nowMs).toISOString(), source: "owner" });
+    minutes(3);
+    await backup.runOnce();
+    const email = [...store.notifications.values()].find((item) => item.idempotencyKey === `emergency-nobody:${other.id}:email`)!;
+    expect(email.body.split("\n")[0]).toBe("Subject: Nobody picked this up: emergency from Casey");
+    expect(email.body).not.toMatch(/555.?0123/);
+  });
+
+  it("closes a follow-up quietly when its call is gone, with no email", async () => {
+    nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
+    await agreed(store, tenantId);
+    const call = emergencyCall(tenantId);
+    await store.saveCall(call);
+    const backup = new EmergencyBackup(store, clock, { publicBaseUrl: "https://front-office.example", emailAvailable: true });
+    await backup.start(call);
+    // The call record goes (deleted) while its follow-up is still waiting.
+    store.calls.delete(call.id);
+    minutes(3);
+    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 0 });
+    expect(await store.getEmergencyFollowup(call.id)).toBeNull();
+    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 0 });
+    expect(store.notifications.size).toBe(0);
+    // With the store's own delete, the follow-up goes with the call.
+    const second = emergencyCall(tenantId);
+    await store.saveCall(second);
+    await backup.start(second);
+    await store.deleteCall(tenantId, second.id);
+    expect(await store.getEmergencyFollowup(second.id)).toBeNull();
+  });
+
+  it("labels Save plainly unless saving places a call", () => {
+    expect(backupSaveLabel(null, "(555) 555-0123")).toBe("Save and call them");
+    expect(backupSaveLabel({ phone: "(555) 555-0123" }, "555-555-0123")).toBe("Save");
+    expect(backupSaveLabel({ phone: "(555) 555-0123" }, "(555) 555-0124")).toBe("Save and call them");
+    expect(backupSaveLabel({ phone: "(555) 555-0123" }, "")).toBe("Save");
+  });
+
   it("reads the town from an address", () => {
     expect(townOf("12 Test Lane, Sampletown, FL 34000")).toBe("Sampletown");
     expect(townOf("12 Test Lane, Sampletown, Florida")).toBe("Sampletown");
@@ -304,41 +422,148 @@ describe("backup for emergencies: the follow-up", () => {
 describe("backup for emergencies: the calls", () => {
   it("dials only an agreed, unchanged backup, once, on the owner-alert connection", async () => {
     nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
     const posted: Array<Record<string, unknown>> = [];
     const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
       posted.push(JSON.parse(String(init.body)));
       return new Response(JSON.stringify({ data: { call_control_id: `v3:backup-${posted.length}` } }), { status: 200 });
     }) as unknown as typeof fetch;
-    let person: BackupPerson | null = { name: "Dana", phone: BACKUP_MOBILE, waitMinutes: 3, addedAt: "2026-12-01T10:00:00.000Z", agreedAt: null, agreedHow: null };
-    const failures: Array<[string, string, number]> = [];
-    const claims = new InMemoryStore();
-    const options = {
-      apiKey: "KEY", connectionId: "check-connection", from: "+15555550199", webhookUrl: "https://front-office.example/webhooks/telnyx", clock, fetcher,
-      readBackup: async () => person, claimDial: (key: string) => claims.claimWebhook(key),
-      onDialFailed: async (tenantId: string, callId: string, attempt: number) => { failures.push([tenantId, callId, attempt]); },
-    };
+    const backup = new EmergencyBackup(store, clock);
+    const options = { apiKey: "KEY", connectionId: "check-connection", from: "+15555550199", webhookUrl: "https://front-office.example/webhooks/telnyx", clock, fetcher, guard: backupDialGuard(store, backup) };
     const sender = new TelnyxBackupCallSender(options);
-    const alert = (attempt: number, stamp = person!.addedAt) => backupCallNotification({ tenantId: "shop", callId: "call-1", kind: "alert", attempt, stamp, speech: "This is Otto.", now: new Date(nowMs).toISOString(), key: `backup-call:call-1:${attempt}` });
-    // Not agreed yet: never dialed, and the follow-up hears about it.
-    await expect(sender.send(alert(1))).rejects.toBeInstanceOf(NotificationHeldError);
-    expect(posted).toHaveLength(0);
-    expect(failures).toEqual([["shop", "call-1", 1]]);
-    // The confirmation call goes out before they agree.
-    const confirm = backupCallNotification({ tenantId: "shop", callId: null, kind: "confirm", attempt: 1, stamp: person.addedAt, speech: "This is Otto, the virtual assistant for Sample Plumbing.", now: new Date(nowMs).toISOString(), key: "backup-confirm:shop:1" });
+    // The confirmation call goes out before they agree, once per request.
+    const { person } = await saveBackup(store, tenantId, { name: "Dana", phone: BACKUP_MOBILE, waitMinutes: 3, at: new Date(nowMs).toISOString() });
+    const confirm = backupCallNotification({ tenantId, callId: null, kind: "confirm", attempt: 1, stamp: person.addedAt, speech: "This is Otto, the virtual assistant for Sample Plumbing.", now: new Date(nowMs).toISOString(), key: "backup-confirm:1" });
     await sender.send(confirm);
+    await expect(sender.send(confirm)).rejects.toThrow("already dialed");
     expect(posted[0]).toMatchObject({ connection_id: "check-connection", to: BACKUP_MOBILE, from: "+15555550199", webhook_url: "https://front-office.example/webhooks/telnyx" });
-    expect(backupCallState(posted[0]!.client_state)).toMatchObject({ tenantId: "shop", callId: null, kind: "confirm", stamp: person.addedAt, phase: "dial" });
-    person = { ...person, agreedAt: "2026-12-01T10:01:00.000Z" };
-    await sender.send(alert(2));
-    expect(backupCallState(posted[1]!.client_state)).toMatchObject({ callId: "call-1", kind: "alert", attempt: 2 });
-    await expect(sender.send(alert(2))).rejects.toThrow("already dialed");
-    // A backup replaced since the call was queued is never rung.
-    await expect(sender.send(alert(3, "2026-11-01T00:00:00.000Z"))).rejects.toThrow("removed or changed");
-    // A refused dial is held (never retried by the outbox) and reported.
-    const refused = new TelnyxBackupCallSender({ ...options, fetcher: (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch });
-    await expect(refused.send(alert(4))).rejects.toThrow("HTTP 500");
-    expect(failures.at(-1)).toEqual(["shop", "call-1", 4]);
+    expect(backupCallState(posted[0]!.client_state)).toMatchObject({ tenantId, callId: null, kind: "confirm", stamp: person.addedAt, phase: "dial" });
+    await recordBackupAgreement(store, tenantId, { stamp: person.addedAt, at: new Date(nowMs).toISOString(), callControlId: "v3:backup-1" });
+    // An emergency reaches the backup call: dialed once, with the call and attempt in its state.
+    const call = emergencyCall(tenantId);
+    await store.saveCall(call);
+    await backup.start(call);
+    minutes(3);
+    await backup.runOnce();
+    const queued = backupCalls(store)[0]!;
+    await sender.send(queued);
+    expect(backupCallState(posted[1]!.client_state)).toMatchObject({ callId: call.id, kind: "alert", attempt: 1 });
+    expect((await store.getEmergencyFollowup(call.id))!.dial).toMatchObject({ attempt: 1, callControlId: "v3:backup-2", claims: 1 });
+    await expect(sender.send(queued)).rejects.toThrow("already dialed");
     expect(posted).toHaveLength(2);
+  });
+
+  it("re-checks the backup and the emergency under the owner's locks right before dialing (removed, replaced, or acknowledged)", async () => {
+    nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
+    await agreed(store, tenantId);
+    const posted: string[] = [];
+    let duringDial: (() => Promise<unknown>) | null = null;
+    let finishedDuringDial = false;
+    const fetcher = (async (_url: string, init?: RequestInit) => {
+      posted.push(String(JSON.parse(String(init?.body)).to));
+      // The owner removes the backup while the request is in flight: that waits for the dial to finish.
+      if (duringDial) { const pending = duringDial(); await new Promise((resolve) => setTimeout(resolve, 20)); finishedDuringDial = await Promise.race([pending.then(() => true), Promise.resolve(false)]); }
+      return new Response(JSON.stringify({ data: { call_control_id: `v3:${posted.length}` } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const backup = new EmergencyBackup(store, clock, { publicBaseUrl: "https://front-office.example", emailAvailable: true });
+    const sender = new TelnyxBackupCallSender({ apiKey: "KEY", connectionId: "c", from: "+15555550199", webhookUrl: "https://front-office.example/webhooks/telnyx", clock, fetcher, guard: backupDialGuard(store, backup) });
+    const emergency = async () => { const call = emergencyCall(tenantId); await store.saveCall(call); await backup.start(call); minutes(3); await backup.runOnce(); return { call, queued: backupCalls(store).filter((item) => item.callId === call.id).at(-1)! }; };
+
+    // Removed after the call was queued, before it went out: never dialed, no "didn't pick up", no retry, back to the owner.
+    const first = await emergency();
+    await removeBackup(store, tenantId, { at: new Date(nowMs).toISOString(), source: "owner" });
+    await expect(sender.send(first.queued)).rejects.toThrow("removed or changed");
+    expect(posted).toHaveLength(0);
+    let followup = (await store.getEmergencyFollowup(first.call.id))!;
+    expect(followup).toMatchObject({ status: "waiting", backupAttempts: 0, backupCall: "none" });
+    expect(followup.timeline.map((entry) => entry.kind)).toEqual(["alerted"]);
+    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 1 });
+    followup = (await store.getEmergencyFollowup(first.call.id))!;
+    expect(followup.timeline.map((entry) => entry.kind)).toEqual(["alerted", "no_backup", "nobody"]);
+    expect(followup.nobodyEmailed).toBe(true);
+
+    // Replaced by another agreed backup before it went out: the old number is never rung; the new backup is.
+    await agreed(store, tenantId);
+    const second = await emergency();
+    minutes(0.01);
+    const robin = await saveBackup(store, tenantId, { name: "Robin", phone: "+15555550124", waitMinutes: 3, at: new Date(nowMs).toISOString() });
+    await recordBackupAgreement(store, tenantId, { stamp: robin.person.addedAt, at: new Date(nowMs).toISOString(), callControlId: null });
+    await expect(sender.send(second.queued)).rejects.toThrow("removed or changed");
+    expect(await backup.runOnce()).toEqual({ calledBackup: 1, flagged: 0 });
+    await sender.send(backupCalls(store).filter((item) => item.callId === second.call.id).at(-1)!);
+    expect(posted).toEqual(["+15555550124"]);
+
+    // Acknowledged while its notification was already claimed for sending: the sender's own check stops it.
+    const third = await emergency();
+    await store.saveNotification({ ...third.queued, state: "sending" });
+    await backup.acknowledge(tenantId, third.call.id, { how: "button", by: null });
+    await expect(sender.send(third.queued)).rejects.toThrow("handled or moved on");
+    expect(posted).toHaveLength(1);
+
+    // A removal that arrives mid-dial waits for the dial's record, so it never races the provider request.
+    const fourth = await emergency();
+    duringDial = () => removeBackup(store, tenantId, { at: new Date(nowMs).toISOString(), source: "owner" });
+    await sender.send(fourth.queued);
+    expect(finishedDuringDial).toBe(false);
+    expect(await readBackup(store, tenantId)).toBeNull();
+  });
+
+  it("retries a dial lost between its claim and the provider request once, after 30 s, and never twice", async () => {
+    nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
+    const person = await agreed(store, tenantId);
+    const posted: string[] = [];
+    const fetcher = (async (_url: string, init?: RequestInit) => {
+      posted.push(String(JSON.parse(String(init?.body)).to));
+      return new Response(JSON.stringify({ data: { call_control_id: `v3:${posted.length}` } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const backup = new EmergencyBackup(store, clock);
+    const call = emergencyCall(tenantId);
+    await store.saveCall(call);
+    await backup.start(call);
+    minutes(3);
+    await backup.runOnce();
+    // The process died right after saving the claim and before the request: the claim is there, no call id.
+    const claimed = (await store.getEmergencyFollowup(call.id))!;
+    await store.saveEmergencyFollowup({ ...claimed, dial: { attempt: 1, claimedAt: new Date(nowMs).toISOString(), callControlId: null, claims: 1 }, dueAt: new Date(nowMs + 45_000).toISOString() });
+    const next = new EmergencyBackup(store, clock);
+    const sender = new TelnyxBackupCallSender({ apiKey: "KEY", connectionId: "c", from: "+15555550199", webhookUrl: "https://x.example/w", clock, fetcher, guard: backupDialGuard(store, next) });
+    // The outbox redelivers within 30 s: not yet (it may still be in flight).
+    minutes(0.25);
+    await expect(sender.send(backupCalls(store)[0]!)).rejects.toThrow("moments ago");
+    // The sweep finds the claim stale with no provider call id: one more try of the same attempt.
+    minutes(0.5);
+    expect(await next.runOnce()).toEqual({ calledBackup: 1, flagged: 0 });
+    const again = backupCalls(store).find((item) => item.idempotencyKey === `backup-call:${call.id}:1:${person.addedAt}:again`)!;
+    await sender.send(again);
+    expect(posted).toEqual([BACKUP_MOBILE]);
+    // Never a third dial for this attempt, whatever is redelivered.
+    await expect(sender.send(again)).rejects.toThrow("already dialed");
+    await expect(sender.send(backupCalls(store)[0]!)).rejects.toThrow("already dialed");
+    expect(posted).toHaveLength(1);
+  });
+
+  it("never redials a claimed call the provider already reported (a webhook arrived)", async () => {
+    nowMs = start;
+    const store = new InMemoryStore();
+    const tenantId = await shop(store);
+    await agreed(store, tenantId);
+    const backup = new EmergencyBackup(store, clock);
+    const call = emergencyCall(tenantId);
+    await store.saveCall(call);
+    await backup.start(call);
+    minutes(3);
+    await backup.runOnce();
+    const followup = (await store.getEmergencyFollowup(call.id))!;
+    await store.saveEmergencyFollowup({ ...followup, dial: { attempt: 1, claimedAt: new Date(nowMs).toISOString(), callControlId: null, claims: 1 }, dueAt: new Date(nowMs + 45_000).toISOString() });
+    await backup.backupCallSeen(tenantId, call.id, 1, "v3:seen");
+    minutes(1);
+    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 0 });
+    expect(backupCalls(store).some((item) => item.idempotencyKey.endsWith(":again"))).toBe(false);
   });
 
   it("offers the owner \"press 1\" only while a backup is waiting on the emergency, and reports a failed dial", async () => {
@@ -408,9 +633,14 @@ describe("backup for emergencies: Settings, the call card and the webhooks", () 
     expect(confirm).toMatchObject({ channel: "voice", callId: null });
     expect(confirm.body).toBe("This is Otto, the virtual assistant for Sample Plumbing. The owner listed you as the backup for emergency calls.");
     const person = (await readBackup(store, tenantId))!;
+    // Not agreed yet, same number, a new name or wait: a plain save, no second call (the button says "Save").
+    const queuedBefore = store.notifications.size;
+    expect((await (await api("/api/app/alerts/backup", "POST", { name: "Dana R", phone: "(555) 555-0123", waitMinutes: 5 })).json() as Settings).backup.person).toMatchObject({ name: "Dana R", agreed: false });
+    expect(store.notifications.size).toBe(queuedBefore);
+    await api("/api/app/alerts/backup", "POST", { name: "Dana", phone: "(555) 555-0123", waitMinutes: 5 });
 
-    const post = (state: string, eventType: string, id: string, digits?: string) => {
-      const body = JSON.stringify({ data: { record_type: "event", event_type: eventType, id, occurred_at: new Date(nowMs).toISOString(), payload: { call_control_id: "v3:backup-1", client_state: state, ...(digits === undefined ? {} : { digits }) } } });
+    const post = (state: string, eventType: string, id: string, digits?: string, extra: Record<string, unknown> = {}) => {
+      const body = JSON.stringify({ data: { record_type: "event", event_type: eventType, id, occurred_at: new Date(nowMs).toISOString(), payload: { call_control_id: "v3:backup-1", client_state: state, ...(digits === undefined ? {} : { digits }), ...extra } } });
       const timestamp = String(Math.floor(nowMs / 1_000));
       return fetch(`${base}/webhooks/telnyx`, { method: "POST", headers: { "content-type": "application/json", "telnyx-timestamp": timestamp, "telnyx-signature-ed25519": sign(null, Buffer.from(`${timestamp}|${body}`), keys.privateKey).toString("base64") }, body });
     };
@@ -431,7 +661,8 @@ describe("backup for emergencies: Settings, the call card and the webhooks", () 
     expect((await (await api("/api/app/alerts/backup", "POST", { name: "Dana", phone: "5555550123", waitMinutes: 2 })).json() as Settings).backup.person).toMatchObject({ agreed: true, waitMinutes: 2 });
     expect(store.notifications.size).toBe(before);
 
-    // An emergency: the owner's alert call offers press 1 while the backup waits; ringing out sends it to the backup now.
+    // An emergency: the owner's alert call offers press 1 while the backup waits. The owner answers, listens and hangs
+    // up without a key (the hang-up still carries the "dial" state): not a yes and not a failure, the wait runs on.
     const call = emergencyCall(tenantId);
     await store.saveCall(call);
     const backup = new EmergencyBackup(store, clock);
@@ -441,6 +672,9 @@ describe("backup for emergencies: Settings, the call card and the webhooks", () 
     expect(String(actions.at(-1)!.body.payload)).toMatch(/If you've got it, press 1\. To stop these calls, press 9\.$/);
     expect(actions.at(-1)!.body.valid_digits).toBe("19");
     await post(ownerState("dial"), "call.hangup", "evt-owner-hangup");
+    expect(await backup.runOnce()).toEqual({ calledBackup: 0, flagged: 0 });
+    expect(await store.getEmergencyFollowup(call.id)).toMatchObject({ status: "waiting", ownerCallAnswered: true });
+    minutes(2);
     expect(await backup.runOnce()).toEqual({ calledBackup: 1, flagged: 0 });
     const alertBody = backupCalls(store)[0]!.body;
     const alertState = (phase: BackupCallState["phase"]) => backupState({ callId: call.id, kind: "alert", speech: alertBody, phase });
@@ -451,7 +685,22 @@ describe("backup for emergencies: Settings, the call card and the webhooks", () 
     // The call card's timeline and the dashboard.
     const dashboard = await (await fetch(`${base}/api/app/dashboard`, { headers: { cookie } })).json() as { emergencies: Array<{ callId: string; state: string; open: boolean; timeline: Array<{ text: string }> }> };
     expect(dashboard.emergencies.find((item) => item.callId === call.id)).toMatchObject({ state: "got_it", open: false });
-    expect(dashboard.emergencies.find((item) => item.callId === call.id)!.timeline.map((entry) => entry.text)).toEqual(["Otto alerted you", "Your alert call didn’t go through", "Otto called Dana", "Dana’s got it"]);
+    expect(dashboard.emergencies.find((item) => item.callId === call.id)!.timeline.map((entry) => entry.text)).toEqual(["Otto alerted you", "No answer, Otto called Dana", "Dana’s got it"]);
+
+    // The owner's alert call rings out unanswered: the backup is called now. The backup answers, then hangs up during
+    // the prompt without a key: "Nobody picked this up" at once, no retry.
+    const rangOut = emergencyCall(tenantId);
+    await store.saveCall(rangOut);
+    await backup.start(rangOut);
+    const rangOutOwner = ownerAlertClientState({ tenantId, speech: "Otto here: urgent call from Casey.", phase: "dial", callId: rangOut.id, offerAck: true });
+    await post(rangOutOwner, "call.hangup", "evt-rangout-hangup", undefined, { hangup_cause: "timeout" });
+    expect(await backup.runOnce()).toEqual({ calledBackup: 1, flagged: 0 });
+    const rangOutState = (phase: BackupCallState["phase"]) => backupState({ callId: rangOut.id, kind: "alert", speech: "This is Otto.", phase });
+    await post(rangOutState("dial"), "call.answered", "evt-rangout-backup-answered");
+    await post(rangOutState("gather"), "call.hangup", "evt-rangout-backup-hangup", undefined, { hangup_cause: "normal_clearing" });
+    expect(await store.getEmergencyFollowup(rangOut.id)).toMatchObject({ status: "nobody", backupAttempts: 1 });
+    expect((await store.getEmergencyFollowup(rangOut.id))!.timeline.map((entry) => entry.kind)).toEqual(["alerted", "owner_call_failed", "backup_called", "nobody"]);
+    await backup.acknowledge(tenantId, rangOut.id, { how: "button", by: null });
 
     // A second emergency: opening the call in the app is the owner having it.
     const opened = emergencyCall(tenantId);

@@ -275,7 +275,12 @@ export class InMemoryStore implements Store {
   }
 
   async saveEmergencyFollowup(followup: EmergencyFollowup): Promise<void> {
-    if (!this.calls.has(followup.callId)) return;
+    // Like the table's cascade: a follow-up whose call is gone is gone too.
+    if (!this.calls.has(followup.callId)) { this.emergencyFollowups.delete(followup.callId); return; }
+    // Like the table: one shop never writes over another's row.
+    if (this.calls.get(followup.callId)!.tenantId !== followup.tenantId) return;
+    const existing = this.emergencyFollowups.get(followup.callId);
+    if (existing && existing.tenantId !== followup.tenantId) return;
     this.emergencyFollowups.set(followup.callId, structuredClone(followup));
   }
 
