@@ -17,7 +17,14 @@ import httpx
 from loguru import logger
 
 from .acks import Renderer
-from .config import DEFAULT_LLM_MODEL, DEFAULT_TELNYX_VOICE, TELNYX_AI_BASE, Settings
+from .config import (
+    DEFAULT_CARTESIA_MODEL,
+    DEFAULT_CARTESIA_VOICE,
+    DEFAULT_LLM_MODEL,
+    DEFAULT_TELNYX_VOICE,
+    TELNYX_AI_BASE,
+    Settings,
+)
 
 TTS_SAMPLE_RATE = 16000
 ELEVENLABS_DEFAULT_MODEL = "eleven_v4_turbo"
@@ -49,16 +56,21 @@ class LLMChoice:
 
 
 def pick_tts(s: Settings) -> TTSChoice:
-    want = s.tts_provider or "telnyx"
+    want = s.tts_provider or "auto"
+    if want == "auto":
+        # Start with whatever keys exist: Cartesia if its key is set, else Telnyx.
+        if s.cartesia_api_key:
+            return TTSChoice("cartesia", s.tts_voice or DEFAULT_CARTESIA_VOICE, model=s.tts_model or DEFAULT_CARTESIA_MODEL)
+        return TTSChoice("telnyx", s.tts_voice or DEFAULT_TELNYX_VOICE)
     if want == "elevenlabs":
         if s.elevenlabs_api_key and s.tts_voice:
             return TTSChoice("elevenlabs", s.tts_voice, model=s.tts_model)
         reason = "ELEVENLABS_API_KEY missing" if not s.elevenlabs_api_key else "TTS_VOICE missing"
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"elevenlabs requested but {reason}")
     if want == "cartesia":
-        if s.cartesia_api_key and s.tts_voice:
-            return TTSChoice("cartesia", s.tts_voice, model=s.tts_model)
-        reason = "CARTESIA_API_KEY missing" if not s.cartesia_api_key else "TTS_VOICE missing"
+        if s.cartesia_api_key:
+            return TTSChoice("cartesia", s.tts_voice or DEFAULT_CARTESIA_VOICE, model=s.tts_model or DEFAULT_CARTESIA_MODEL)
+        reason = "CARTESIA_API_KEY missing"
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"cartesia requested but {reason}")
     if want != "telnyx":
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"unknown TTS_PROVIDER {want!r}")
@@ -74,6 +86,14 @@ def pick_llm(s: Settings) -> LLMChoice:
     if want != "telnyx":
         return LLMChoice("telnyx", DEFAULT_LLM_MODEL, f"unknown LLM_PROVIDER {want!r}")
     return LLMChoice("telnyx", s.llm_model or DEFAULT_LLM_MODEL)
+
+
+def backup_tts(s: Settings, primary: TTSChoice) -> TTSChoice:
+    """The voice a call falls back to when its own dies: Telnyx, the same voice
+    if Telnyx is already the primary (a fresh connection), else the default."""
+    if primary.provider == "telnyx":
+        return TTSChoice("telnyx", primary.voice)
+    return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE)
 
 
 def log_choices(tts: TTSChoice, llm: LLMChoice) -> None:
@@ -169,7 +189,7 @@ def build_tts(s: Settings, choice: TTSChoice):
         return CartesiaTTSService(
             api_key=s.cartesia_api_key,
             sample_rate=TTS_SAMPLE_RATE,
-            settings=CartesiaTTSService.Settings(voice=choice.voice, **({"model": s.tts_model} if s.tts_model else {})),
+            settings=CartesiaTTSService.Settings(voice=choice.voice, model=choice.model or DEFAULT_CARTESIA_MODEL),
         )
     from .telnyx_tts import TelnyxTTSService
 
@@ -215,7 +235,7 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
                     "https://api.cartesia.ai/tts/bytes",
                     headers={"X-API-Key": s.cartesia_api_key, "Cartesia-Version": "2025-04-16"},
                     json={
-                        "model_id": s.tts_model or "sonic-3.6",
+                        "model_id": choice.model or DEFAULT_CARTESIA_MODEL,
                         "transcript": text,
                         "voice": {"mode": "id", "id": choice.voice},
                         "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": TTS_SAMPLE_RATE},

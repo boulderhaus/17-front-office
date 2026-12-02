@@ -36,6 +36,8 @@ from pipecat.frames.frames import (
     ProposedUserStoppedSpeakingFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
+    TTSStoppedFrame,
+    TTSTextFrame,
     UserBackchannelFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
@@ -71,6 +73,8 @@ LOUD_OVER_FLOOR_DB = 10.0
 # Peak level over about the last 400 ms of 20 ms frames: speech has pauses
 # between words, so the echo guard compares peaks, not the level of one instant.
 PEAK_FRAMES = 20
+LOUD_WINDOW_FRAMES = 40  # ~0.8 s
+ECHO_MARGIN_DB = 12.0
 
 
 def level_db(pcm: bytes) -> float:
@@ -98,6 +102,7 @@ class CallerTap(FrameProcessor):
         self._on_user_line = on_user_line
         self._swallow_stop = False
         self._recent_in: deque[float] = deque(maxlen=PEAK_FRAMES)
+        self._loud_window: deque[float] = deque(maxlen=LOUD_WINDOW_FRAMES)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -107,13 +112,19 @@ class CallerTap(FrameProcessor):
             s.input_db = smooth_db(s.input_db, db)
             self._recent_in.append(db)
             s.input_peak_db = max(self._recent_in)
+            s.utterance_peak_db = max(s.utterance_peak_db, db)
+            frame_s = len(frame.audio) / (2 * frame.sample_rate)
+            over_echo = db > s.bot_level_recent() - ECHO_MARGIN_DB and db > max(-45.0, s.noise_floor_db + LOUD_OVER_FLOOR_DB)
+            self._loud_window.append(frame_s if over_echo else 0.0)
+            s.loud_recent_s = sum(self._loud_window)
+            s.utterance_loud_s = max(s.utterance_loud_s, s.loud_recent_s)
             # Floor follows quiet frames quickly and loud ones very slowly.
             s.noise_floor_db += (0.2 if db < s.noise_floor_db else 0.002) * (db - s.noise_floor_db)
             if db > max(-45.0, s.noise_floor_db + LOUD_OVER_FLOOR_DB):
                 s.last_loud_mono = time.monotonic()
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
             text = frame.text or ""
-            if not self._state.user_turn_open and self._state.echo_suspect:
+            if not self._state.user_turn_open and (self._state.echo_suspect or not self._state.caller_over_echo()):
                 logger.info("echo transcript dropped")
                 self._swallow_stop = True
                 return
@@ -131,6 +142,9 @@ class CallerTap(FrameProcessor):
             return
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, ProposedUserStartedSpeakingFrame):
             self._state.caller_speaking = True
+            # Flux proposes a little after the sound began: seed with the recent peak.
+            self._state.utterance_peak_db = self._state.input_peak_db
+            self._state.utterance_loud_s = self._state.loud_recent_s
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, ProposedUserStoppedSpeakingFrame):
             self._state.caller_speaking = False
             if self._state.echo_suspect and not self._state.user_turn_open:
@@ -273,8 +287,11 @@ class VoiceOut(FrameProcessor):
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
             self._cancel_ack()
             if isinstance(frame, InterruptionFrame):
-                # The phone's buffer is flushed by the clear that goes with this.
+                # The phone's buffer is flushed by the clear that goes with this,
+                # and nothing still owed by the voice is wanted any more.
                 self._state.playout_until_mono = now
+                self._state.voice_pending.clear()
+                self._state.voice_error = False
             if isinstance(frame, InterruptionFrame) and self._state.bot_speaking and self._state.speech_onset_mono:
                 self._cm.barge_in(int((now - self._state.speech_onset_mono) * 1000))
                 self._state.speech_onset_mono = 0.0
@@ -285,14 +302,26 @@ class VoiceOut(FrameProcessor):
             self._state.output_peak_db = max(self._recent_out)
             self._state.last_output_audio_mono = now
             seconds = len(frame.audio) / (2 * frame.sample_rate * max(1, frame.num_channels))
-            self._state.playout_until_mono = max(self._state.playout_until_mono, now) + seconds
+            self._state.add_playout(now, seconds, db)
         if isinstance(frame, TTSAudioRawFrame):
+            self._state.voice_pending_since = now
+            self._state.voice_audio_since_pending = True
+            self._state.voice_error = False
             if not self.reply_audio_this_turn:
                 self.reply_audio_this_turn = True
                 self._cancel_ack()
                 for cb in self.reply_audio_listeners:
                     cb()
             self._cm.reply_audio(now)
+        elif isinstance(frame, TTSTextFrame) and direction == FrameDirection.DOWNSTREAM:
+            # The voice reports each line as it speaks it: that line is no longer owed.
+            if self._state.voice_pending:
+                self._state.voice_pending.pop(0)
+        elif isinstance(frame, TTSStoppedFrame) and direction == FrameDirection.DOWNSTREAM:
+            # The voice finished a stretch: what it was given has been spoken,
+            # unless it produced nothing at all (the watchdog's case).
+            if self._state.voice_audio_since_pending:
+                self._state.voice_pending.clear()
         elif isinstance(frame, MetricsFrame):
             self._cm.add(frame.data)
         elif isinstance(frame, BotStartedSpeakingFrame):

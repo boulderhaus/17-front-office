@@ -89,6 +89,26 @@ if settings.fake_server:
     async def fake_otto_requests():
         return {"requests": FAKE_SERVER.requests}
 
+    @app.post("/debug/voice")
+    async def debug_voice(mode: str = "drop"):
+        """Harness only: drop the active calls' voice socket mid-reply.
+        drop: close it once. break: close it and make reconnects fail.
+        break_all: break the Telnyx backup too."""
+        killed = 0
+        for session in list(ACTIVE_CALLS):
+            targets = [session.tts_primary] + ([session.tts_backup] if mode == "break_all" else [])
+            for tts in targets:
+                if tts is None:
+                    continue
+                if mode in ("break", "break_all") and hasattr(tts, "_ws_url"):
+                    tts._ws_url = "wss://127.0.0.1:9/dead"
+                ws = getattr(tts, "_websocket", None)
+                if ws is not None:
+                    ws.close_timeout = 0.2
+                    await ws.close()
+                    killed += 1
+        return {"killed": killed}
+
     @app.post("/debug/fake-otto/reset")
     async def fake_otto_reset(request: Request):
         body = await request.json() if (await request.body()) else {}

@@ -229,7 +229,10 @@ async def wait_into_bot(sim: Sim, stop: asyncio.Event, seconds: float, timeout: 
 
 async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
     steps = SCENARIOS[scenario]
-    clips = {key: (cough_clip() if key == "cough" else read_wav(audio_dir / f"{key}.wav")) for key, _ in steps}
+    clips = {
+        key: (cough_clip() if key == "cough" else read_wav(audio_dir / f"{key}.wav")) for key, _ in steps if not key.startswith("@")
+    }
+    http_base = url.replace("ws://", "http://").rsplit("/ws", 1)[0]
     sim = Sim(options=OPTIONS.get(scenario, {}))
     stream_id = str(uuid.uuid4())
     call_id = f"v3:harness-{uuid.uuid4().hex[:12]}"
@@ -262,6 +265,13 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
                 await wait_bot_done(sim, stop)
             else:
                 await wait_into_bot(sim, stop, mode[1])
+            if key.startswith("@voice:"):
+                import httpx
+
+                async with httpx.AsyncClient(timeout=10) as client:
+                    await client.post(f"{http_base}/debug/voice", params={"mode": key.split(":", 1)[1]})
+                sim.line_marks.append({"line": key, "mode": "action", "start": sim.now(), "end": sim.now()})
+                continue
             await say(sim, key, clips[key], mode)
         await wait_bot_done(sim, stop, quiet=2.5)
         if not stop.is_set():

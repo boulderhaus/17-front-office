@@ -126,18 +126,11 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._state.bot_speaking = False
             if self._pending and self._state.caller_speaking and not self._state.bot_playing():
-                await self._open("bot finished while caller talking")
+                await self._open_over_bot("bot finished while caller talking")
             self._pending = self._pending and self._state.caller_speaking
         elif isinstance(frame, ProposedUserStartedSpeakingFrame):
-            s = self._state
-            if s.bot_audio_recent() and not louder_than_echo(s.input_peak_db, s.output_peak_db, True):
-                # Flux heard words, but no louder than the bot's own audio coming
-                # back: treat this whole utterance as echo (CallerTap drops it).
-                s.echo_suspect = True
-                s.echo_rejections += 1
-                logger.info(f"caller sound looks like echo of the bot: ignored (in={s.input_peak_db:.0f} dB out={s.output_peak_db:.0f} dB)")
-                return
-            if self._state.bot_speaking or self._state.bot_playing():
+            if self._state.bot_speaking or self._state.bot_audio_recent():
+                # Over the bot (or its echo tail): wait for proof it's the caller.
                 self._pending = True
                 if not self._state.speech_onset_mono:
                     self._state.speech_onset_mono = time.monotonic()
@@ -147,6 +140,9 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             self._vad_voiced = True
             if (self._state.bot_speaking or self._state.bot_playing()) and not self._state.user_turn_open:
+                if self._state.in_spurt_guard():
+                    logger.info("voice at the start of bot speech: left to the word check")
+                    return
                 if not self._state.speech_onset_mono:
                     self._state.speech_onset_mono = time.monotonic() - (frame.start_secs or 0)
                 await self._cancel_confirm()
@@ -159,11 +155,11 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
             await self.report_user_turn_started(enable_interruptions=False, enable_user_speaking_frames=False)
         elif isinstance(frame, InterimTranscriptionFrame) and self._pending:
             if is_real_speech(frame.text):
-                await self._open("caller talking over bot")
+                await self._open_over_bot("caller talking over bot")
         elif isinstance(frame, TranscriptionFrame) and self._pending:
-            # A finished utterance (backchannels never get here: CallerTap keeps them).
+            # A finished utterance (backchannels and echo never get here: CallerTap keeps them).
             if frame.text.strip() and not is_backchannel(frame.text):
-                await self._open("caller finished a line over the bot")
+                await self._open_over_bot("caller finished a line over the bot")
             else:
                 self._pending = False
 
@@ -177,11 +173,7 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
             if not (self._vad_voiced and s.caller_voiced_now() and (s.bot_speaking or s.bot_playing()) and not s.user_turn_open):
                 logger.info(f"voice over bot too short: no cut (in={s.input_db:.0f} dB floor={s.noise_floor_db:.0f} dB)")
                 return
-            if not louder_than_echo(s.input_peak_db, s.output_peak_db, s.bot_audio_recent()):
-                s.echo_rejections += 1
-                logger.info(f"voice over bot looks like echo: no cut (in={s.input_peak_db:.0f} dB out={s.output_peak_db:.0f} dB)")
-                return
-            await self._open("sustained voice over bot")
+            await self._open_over_bot("sustained voice over bot")
         except asyncio.CancelledError:
             pass
 
@@ -189,6 +181,17 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
         if self._confirm_task and not self._confirm_task.done():
             self._confirm_task.cancel()
         self._confirm_task = None
+
+    async def _open_over_bot(self, why: str):
+        """Every way of cutting the bot off has to pass the echo check: words from
+        Flux can be the bot's own words coming back."""
+        s = self._state
+        if not s.caller_over_echo():
+            s.echo_rejections += 1
+            s.echo_suspect = True
+            logger.info(f"sound over bot looks like echo: no cut (in={s.input_peak_db:.0f} dB bot={s.bot_level_recent():.0f} dB)")
+            return
+        await self._open(why)
 
     async def _open(self, why: str):
         self._pending = False

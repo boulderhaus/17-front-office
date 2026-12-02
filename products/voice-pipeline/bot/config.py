@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 
 DEFAULT_LLM_MODEL = "zai-org/GLM-5.3-Flash"
 DEFAULT_TELNYX_VOICE = "Inworld.TTS2.Loretta"
+# Cartesia "Skylar - Friendly Guide" (American, warm, customer care), on sonic-3.6.
+DEFAULT_CARTESIA_VOICE = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
+DEFAULT_CARTESIA_MODEL = "sonic-3.6"
 TELNYX_AI_BASE = "https://api.telnyx.com/v2/ai"
 
 
@@ -37,7 +40,7 @@ class Settings:
     telnyx_api_key: str = ""
     telnyx_api_base: str = "https://api.telnyx.com/v2"
     voice_public_host: str = ""
-    tts_provider: str = "telnyx"
+    tts_provider: str = "auto"  # auto: Cartesia when CARTESIA_API_KEY is set, else Telnyx
     tts_voice: str = ""
     tts_model: str = ""
     llm_provider: str = "telnyx"
@@ -53,7 +56,8 @@ class Settings:
     silence_reprompt_s: float = 6.0
     flux_eot_threshold: float = 0.7
     flux_eot_timeout_ms: int = 800
-    flux_eager_eot_threshold: float | None = None
+    # Speculative replies on Flux's early end-of-turn signal; "off" disables.
+    flux_eager_eot_threshold: float | None = 0.5
     # Experiments (contract A4, A6): all off by default except "one sec" on tools.
     ack_mode: str = "tools_only"  # off | tools_only | on
     ambient: str = "off"  # off | room
@@ -77,14 +81,14 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        eager = _env("FLUX_EAGER_EOT_THRESHOLD")
+        eager = _env("FLUX_EAGER_EOT_THRESHOLD", "0.5").lower()
         return cls(
             pipeline_token=_env("PIPELINE_TOKEN"),
             otto_api_base=_env("OTTO_API_BASE", "https://callotto.co").rstrip("/"),
             telnyx_api_key=_env("TELNYX_API_KEY"),
             telnyx_api_base=_env("TELNYX_API_BASE", "https://api.telnyx.com/v2").rstrip("/"),
             voice_public_host=_env("VOICE_PUBLIC_HOST"),
-            tts_provider=_env("TTS_PROVIDER", "telnyx").lower(),
+            tts_provider=_env("TTS_PROVIDER", "auto").lower(),
             tts_voice=_env("TTS_VOICE"),
             tts_model=_env("TTS_MODEL"),
             llm_provider=_env("LLM_PROVIDER", "telnyx").lower(),
@@ -99,7 +103,7 @@ class Settings:
             silence_reprompt_s=_float("SILENCE_REPROMPT_S", 6.0),
             flux_eot_threshold=_float("FLUX_EOT_THRESHOLD", 0.7),
             flux_eot_timeout_ms=int(_float("FLUX_EOT_TIMEOUT_MS", 800)),
-            flux_eager_eot_threshold=float(eager) if eager else None,
+            flux_eager_eot_threshold=None if eager in ("", "off", "0", "none") else float(eager),
             ack_mode=_choice("ACK_MODE", ("off", "tools_only", "on"), "tools_only"),
             ambient=_choice("AMBIENT", ("off", "room"), "off"),
             ambient_level_db=_float("AMBIENT_LEVEL_DB", -52.0),

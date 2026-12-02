@@ -28,12 +28,27 @@ SCENARIOS["cough"] = [
 ]
 SCENARIOS["echo"] = list(SCENARIOS["interrupt"])
 
+# "@voice:<mode>" steps call the service's /debug/voice instead of speaking.
+SCENARIOS["voicebreak"] = [
+    ("leak", "after_bot"),
+    ("@voice:break", ("into_bot", 0.3)),
+    ("tomorrow", "after_bot"),
+    ("morning", "after_bot"),
+]
+SCENARIOS["voicedead"] = [
+    ("leak", "after_bot"),
+    ("@voice:break_all", ("into_bot", 0.3)),
+    ("tomorrow", "after_bot"),
+]
+SCENARIOS["echo35"] = list(SCENARIOS["interrupt"])
+
 # Per-scenario line conditions: steady background noise, or the bot's own audio
 # coming back down the line (delayed, attenuated) as a phone with poor echo
 # cancelling would send it.
 OPTIONS = {
     "noise": {"noise_db": -32.0},
     "echo": {"echo_db": -24.0, "echo_delay_ms": 80},
+    "echo35": {"echo_db": -35.0, "echo_delay_ms": 80},
 }
 
 # Lines that should cut the bot off; anything else that does is a false cut.

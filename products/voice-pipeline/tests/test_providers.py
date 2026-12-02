@@ -18,9 +18,9 @@ def test_missing_key_falls_back_with_reason():
 
 def test_keys_select_provider():
     assert pick_tts(Settings(tts_provider="elevenlabs", tts_voice="v1", elevenlabs_api_key="k")).key == "elevenlabs:v1"
-    assert pick_tts(Settings(tts_provider="cartesia", tts_voice="v2", cartesia_api_key="k")).key == "cartesia:v2"
+    assert pick_tts(Settings(tts_provider="cartesia", tts_voice="v2", cartesia_api_key="k")).key == "cartesia:v2:sonic-3.6"
     assert pick_llm(Settings(llm_provider="gemini", llm_model="m", gemini_api_key="k")).model == "m"
-    assert pick_tts(Settings(tts_voice="Inworld.TTS2.Alex")).voice == "Inworld.TTS2.Alex"
+    assert pick_tts(Settings(tts_provider="telnyx", tts_voice="Inworld.TTS2.Alex")).voice == "Inworld.TTS2.Alex"
 
 
 def test_services_construct_for_each_provider():
@@ -36,3 +36,20 @@ def test_services_construct_for_each_provider():
 def test_tts_model_selected():
     choice = pick_tts(Settings(tts_provider="elevenlabs", tts_voice="v1", tts_model="eleven_v4_turbo", elevenlabs_api_key="k"))
     assert choice.key == "elevenlabs:v1:eleven_v4_turbo"
+
+
+def test_auto_uses_the_keys_that_exist():
+    from bot.config import DEFAULT_CARTESIA_VOICE
+
+    assert pick_tts(Settings(tts_provider="auto")).provider == "telnyx"
+    choice = pick_tts(Settings(tts_provider="auto", cartesia_api_key="k"))
+    assert choice.provider == "cartesia" and choice.voice == DEFAULT_CARTESIA_VOICE and choice.model == "sonic-3.6"
+    assert pick_tts(Settings(tts_provider="telnyx", cartesia_api_key="k")).provider == "telnyx"
+
+
+def test_stt_direct_when_deepgram_key():
+    from bot.providers import build_stt
+    from bot.telnyx_stt import TelnyxSTTService
+
+    assert isinstance(build_stt(Settings(telnyx_api_key="k")), TelnyxSTTService)
+    assert not isinstance(build_stt(Settings(deepgram_api_key="k")), TelnyxSTTService)

@@ -12,7 +12,7 @@ def test_barge_in_needs_two_real_words():
 
 def test_endpointing_by_expects():
     assert endpointing_for("yes_no") == TIGHT
-    assert TIGHT.eot_timeout_ms <= 400
+    assert 500 <= TIGHT.eot_timeout_ms <= 500
     for kind in ("address", "phone", "time", "name"):
         assert endpointing_for(kind) == RELAXED
         assert 700 <= RELAXED.eot_timeout_ms <= 900
@@ -43,3 +43,33 @@ def test_hold_open_only_for_pieces():
     assert hold_open_s("Yes.", None, 0.35, 0.9) == 0
     assert hold_open_s("The morning works.", "time", 0.35, 0.9) == 0.35
     assert hold_open_s("It's on Maple and", "address", 0.35, 0.9) == 0.9
+
+
+def test_echo_check_on_playout_clock():
+    import time
+
+    from bot.state import CallState
+
+    s = CallState()
+    now = time.monotonic()
+    s.add_playout(now - 0.3, 1.0, -20.0)  # the phone is playing the bot at -20 dBFS
+    s.input_peak_db = -44.0  # echo at -24 dB
+    assert not s.caller_over_echo()
+    s.utterance_peak_db = -22.0  # the caller, near the bot's level...
+    s.utterance_loud_s = 0.2  # ...but only a "mhm" long
+    assert not s.caller_over_echo()
+    s.utterance_loud_s = 0.4
+    assert s.caller_over_echo()
+    s2 = CallState()
+    s2.input_peak_db = -60.0
+    assert s2.caller_over_echo()  # no bot audio: nothing to be an echo of
+
+
+def test_spurt_guard():
+    import time
+
+    from bot.state import CallState
+
+    s = CallState()
+    s.add_playout(time.monotonic(), 1.0, -20.0)
+    assert s.in_spurt_guard()

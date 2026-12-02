@@ -22,10 +22,12 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
     LLMTextFrame,
+    ManuallySwitchServiceFrame,
     STTUpdateSettingsFrame,
     TTSSpeakFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.service_switcher import ServiceSwitcher, ServiceSwitcherStrategyManual
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -50,6 +52,7 @@ from .style import caller_reports_danger, clean_text
 from .telnyx_call import CallControl
 from .tools import register_tools, tools_schema
 from .turns import BackchannelAwareStartStrategy, OttoTurnStopStrategy
+from .voice_guard import VoiceTap, decide
 
 FORWARDING_CHECK_LINE = "Forwarding check complete. Goodbye."
 BLOCKED_LINE = "Sorry, this line can't take another call from your number today. Please call the shop directly. Bye now."
@@ -114,6 +117,11 @@ class CallSession:
     _endpointing: tuple | None = None
     _prerecorded: list[str] = field(default_factory=list)
     _utterances_stopped: bool = False
+    tts_primary: object | None = None
+    tts_backup: object | None = None
+    voice_tap: object | None = None
+    _voice_attempts: int = 0
+    _voice_switched: bool = False
 
     # -- lines from either side --------------------------------------------------
 
@@ -254,7 +262,12 @@ class CallSession:
                 waited = 0.0
                 while waited < limit:
                     await asyncio.sleep(0.1)
-                    if self.state.reply_text_started or self.state.ending or self.state.user_turn_open:
+                    # A speculative reply can be released at the very moment the turn
+                    # ends, before the turn-end bookkeeping, so audio counts too.
+                    replied = self.state.reply_text_started or self.state.bot_playing() or (
+                        self.voice_out is not None and self.voice_out.reply_audio_this_turn
+                    )
+                    if replied or self.state.ending or self.state.user_turn_open:
                         return
                     if not self.state.tool_running:
                         waited += 0.1
@@ -269,6 +282,50 @@ class CallSession:
                     return
         except asyncio.CancelledError:
             pass
+
+    # -- dead-voice watchdog ---------------------------------------------------------
+
+    async def _voice_watch(self) -> None:
+        try:
+            while not self.state.ending:
+                await asyncio.sleep(0.1)
+                decision = decide(self.state, self._voice_attempts, self._voice_switched)
+                if decision.action == "retry":
+                    self._voice_attempts = 1
+                    logger.warning("voice: no audio for sent text, reconnecting the same voice once")
+                    await self._resend(reconnect=self.tts_primary)
+                elif decision.action == "switch":
+                    self._voice_switched = True
+                    logger.error("voice: still no audio after a retry, switching this call to the Telnyx voice")
+                    assert self.worker is not None and self.tts_backup is not None
+                    await self.worker.queue_frame(ManuallySwitchServiceFrame(service=self.tts_backup))
+                    await self._resend(reconnect=None)
+                elif decision.action == "fallback":
+                    logger.error("voice: no audio reached the caller for 4 s, fallback line and hang up")
+                    self.state.voice_pending.clear()
+                    await self.end_call("voice_dead", STALL_FALLBACK_LINE, line_timeout=4.0)
+                    return
+        except asyncio.CancelledError:
+            pass
+
+    async def _resend(self, reconnect) -> None:
+        """Speak again what the voice never said: clear the stuck context first."""
+        pending = list(self.state.voice_pending)
+        self.state.voice_pending.clear()
+        self.state.voice_error = False
+        if self.voice_tap is not None:
+            await self.voice_tap.broadcast_interruption()
+        if reconnect is not None:
+            self.state.voice_error_ignore_until = time.monotonic() + 1.0
+            try:
+                await reconnect.set_usable(True)
+                if hasattr(reconnect, "_disconnect") and hasattr(reconnect, "_connect"):
+                    await reconnect._disconnect()
+                    await reconnect._connect()
+            except Exception as e:  # noqa: BLE001 - the switch is the next step anyway
+                logger.warning(f"voice reconnect failed: {type(e).__name__}")
+        assert self.worker is not None
+        await self.worker.queue_frames([TTSSpeakFrame(text) for text in pending])
 
     # -- ending --------------------------------------------------------------------
 
@@ -286,7 +343,7 @@ class CallSession:
         await asyncio.sleep(10)
         await self.end_call("server_hang_up", SERVER_GOODBYE)
 
-    async def end_call(self, reason: str, line: str | None) -> None:
+    async def end_call(self, reason: str, line: str | None, line_timeout: float = 12.0) -> None:
         """Say `line` (if any), wait until it has played, hang up, stop the pipeline."""
         if self.state.ending:
             return
@@ -297,7 +354,7 @@ class CallSession:
         if line:
             queued = time.monotonic()
             await self.worker.queue_frames([TTSSpeakFrame(line)])
-            await self.voice_out.wait_quiet(since=queued, quiet_s=0.3, timeout=12)
+            await self.voice_out.wait_quiet(since=queued, quiet_s=0.3, timeout=line_timeout)
         await self.control.hang_up(self.call_id)
         await self.worker.queue_frame(EndFrame())
 
@@ -422,6 +479,10 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     session.stt = stt
     llm = providers.build_llm(settings, llm_choice, start.prompt)
     tts = providers.build_tts(settings, tts_choice)
+    # The Telnyx voice the watchdog switches a call to if its voice dies.
+    backup = providers.build_tts(settings, providers.backup_tts(settings, tts_choice))
+    session.tts_primary, session.tts_backup = tts, backup
+    voice = ServiceSwitcher(services=[tts, backup], strategy_type=ServiceSwitcherStrategyManual)
 
     context = LLMContext(tools=tools_schema(start.tools)) if start.tools else LLMContext()
     user_agg, assistant_agg = LLMContextAggregatorPair(
@@ -441,7 +502,10 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     session.voice_out = VoiceOut(state, acks, session.metrics, ack_mode=settings.ack_mode)
     session.voice_out.turn_end_listeners.append(session.on_turn_end)
 
-    pipeline = Pipeline([transport.input(), stt, session.tap, user_agg, llm, style, tts, session.voice_out, transport.output(), assistant_agg])
+    session.voice_tap = VoiceTap(state)
+    pipeline = Pipeline(
+        [transport.input(), stt, session.tap, user_agg, llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
+    )
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, enable_metrics=True, enable_usage_metrics=True),
@@ -485,6 +549,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
             session._tasks.append(asyncio.create_task(session.end_call("blocked_daily_limit", start.greeting or BLOCKED_LINE)))
             return
         session._tasks.append(asyncio.create_task(session._limits()))
+        session._tasks.append(asyncio.create_task(session._voice_watch()))
         await worker.queue_frames([TTSSpeakFrame(start.greeting)])
 
     @transport.event_handler("on_client_disconnected")
