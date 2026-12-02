@@ -1,6 +1,7 @@
 import type { BusinessConfig } from "../domain/models.js";
-import { callSteps } from "../domain/call-steps.js";
-import { buildPipelinePrompt, type PipelineCallContext } from "./pipeline-prompt.js";
+import { callSteps, normalizeCustomQuestions } from "../domain/call-steps.js";
+import type { PipelineCallContext } from "./pipeline-prompt.js";
+import { liveFacts, liveShopName, liveTradeWords } from "./s2s-prompt.js";
 import { audioRecordingEnabled, TRANSFER_RECORDING_NOTICE } from "./system-prompt.js";
 
 /**
@@ -28,56 +29,6 @@ export function labS2sFallbackPrompt(config?: Pick<BusinessConfig, "callSteps">)
 /** The lab assistant's fallback (no shop known when the call-start webhook misses its window). */
 export const LAB_S2S_FALLBACK_PROMPT = labS2sFallbackPrompt();
 
-const TURN_RULES = `# Turn rules
-1. One or two sentences per turn.
-2. At most one question per turn, at the end.
-3. One flowing sentence: a few words reacting to what they said, joined to your next move with a comma or "and". Never a short sentence on its own like "Thanks, Sam." Never a bare one-word turn.
-4. The recap is one sentence at most: what, where and when. It never repeats the callback, and never says "you're all set" or "booked" unless book_slot came back confirmed.
-5. Call book_slot or triage_call straight away, with no words before the call; speak once the result is back. Never say you'll check something: everything you can know is in this prompt.
-6. If your last line was cut off, say what you meant in full, in new words. Never repeat a cut-off fragment.
-7. The caller's words can be slightly off. Go with the likely meaning; if a name, number or street really doesn't make sense, ask about just that piece once.
-8. Asked what it costs: say plainly you can't give a number, the owner goes over pricing with them, and carry on with the call in the same turn. Never guess a range or a fee.
-9. If the caller's whole turn is just "okay", "yeah" or "mm-hmm", carry on with what comes next; don't ask "anything else?" and don't repeat yourself.
-10. If the caller says something unclear or stops mid-sentence ("No, no, that's"), wait for them to finish; never say "sorry, didn't catch that" while they're still talking.
-11. Never promise a visit or a time ("we'll see you tomorrow") unless book_slot came back confirmed; otherwise say the owner will call to confirm it.
-12. No exclamation marks. Calm and warm, never excited.
-13. If the caller goes quiet, check in once, gently ("you still there?").
-14. Before you hang up, always one short goodbye line; then hang up in the same turn.
-15. Never ask the same question twice in a row, unless your line was cut off before they heard it (then rule 6 applies) or they ask you to repeat it.`;
-
-/** Address turns (Brock, Dec 2: "You need that"), only for a shop that asks for an address. */
-const ADDRESS_RULES = `16. Confirm the full address once, right after the caller gives it, with the house number said the way a person would ("four-eighty Ocean Drive in Lakeview Springs, got it"). Write every number you say in words, the way people say it out loud ("one hundred Main Street", "twelve-oh-five", "tomorrow around nine"), never as digits: the voice reads digits one by one.
-17. If you weren't sure what you heard in the address, ask about just that part.
-18. The final recap can say the street and town only.
-19. If the caller gives a county or an unclear area instead of a town, ask for the town once, naturally.`;
-
-const EXAMPLES_TEMPLATE = `# How it sounds (made-up calls that show rhythm only; never reuse their lines, details or order)
-<example>
-Caller: Hi, um, my water heater's leaking, there's water all over the garage.
-Otto: Oh no, okay, is it still pouring out, or more of a slow drip now?
-Caller: Kind of a slow drip from the bottom.
-Otto: Gotcha, a drip from the bottom of the tank, and who am I talking with?
-Caller: Dana.
-Otto: Thanks, Dana, can the owner reach you on this number?
-Caller: Yeah, that's my cell.
-ADDRESS_TURNS</example>
-<example>
-Caller: Yeah, how much do you guys charge to come look at a furnace?
-Otto: I can't give you a number on the phone, the owner goes over pricing with you, so what's the furnace doing?
-Caller: Blowing cold air. It's like fifty-five in here.
-Otto: Oof, okay, cold air and fifty-five inside, how long's it been like that?
-</example>`;
-
-/** The examples, with the address turns only for a shop that asks for an address. */
-function examples(askAddress: boolean): string {
-  return EXAMPLES_TEMPLATE.replace("ADDRESS_TURNS", askAddress
-    ? "Otto: Perfect, and what's the address there, with the town?\nCaller: 1420 Ridge Road in Bellville.\n(Otto offers two of the open times.)\n"
-    : "(Otto offers two of the open times.)\n");
-}
-
-const SAFETY = `# Safety
-Gas or smoke smell, a carbon monoxide alarm or fire: call triage_call with their words, and your next turn is only the warning: tell them to leave the building now and call 911 or the gas utility from outside, in one or two sentences, with no other question. On the turn after, once they're out, get only their name, number and where they are, then say goodbye: the owner has been alerted and will call them back.`;
-
 export interface LabS2sFacts {
   /** The spoken summary of the open times plus each slot's exact start; null when none can be offered. */
   openTimes: { spoken: string; starts: string[] } | null;
@@ -85,61 +36,121 @@ export interface LabS2sFacts {
 }
 
 /**
- * The pipeline prompt's goals and how-to-talk, with the lookups replaced by facts known at call start: the STATE note
- * and the office-lookup lines go, the turn rules and a split safety turn come in, and the shop's towns and open times
- * close the prompt (the per-call part last).
+ * The call-start prompt (Dec 2, rewritten for adherence: Brock, "write it in a way that the model doesn't ignore you").
+ * Few rules, in priority order; every "never" comes with the exact words to use instead; short examples of the
+ * closing, recap and booking turns; a checklist to run before every reply. Per shop: its own facts, call steps and
+ * tools; per call: its open times and towns (last, so the stable part stays a cacheable prefix).
  */
 export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallContext, facts: LabS2sFacts, toolNames: readonly string[] = LAB_S2S_TOOLS): string {
   const tools = new Set(toolNames);
-  const owner = context.ownerName || "the owner";
-  // Review (Dec 2): a shop that switched off the address or the area check never hears about either.
   const steps = callSteps(config);
+  const owner = context.ownerName || "the owner";
+  const Owner = owner === "the owner" ? "The owner" : owner;
+  const shop = liveShopName(config);
   const area = steps.askAddress && steps.checkServiceArea;
-  const once = area ? "once the address is in the shop's area, " : steps.askAddress ? "once you have the address, " : "";
-  const lines: string[] = [];
-  for (const raw of buildPipelinePrompt(config, context).split("\n")) {
-    let line = raw;
-    if (/^\s*Each turn a STATE note\b/.test(line)) continue;
-    if (/^\s*- (?:The office checks|The office takes notes|already_said in a result)/.test(line)) continue;
-    if (/^\s*- request_human\b/.test(line) && !tools.has("request_human")) continue;
-    if (line.startsWith("- coverage:")) line = "- coverage: once you have the town, whether it is one of the shop's towns (below)";
-    if (line.startsWith("- times:")) line = facts.openTimes ? `- times: ${once}offer two of the open times (below), then the booking rule` : "- times: no times can be offered on this call (below)";
-    line = line.replace(" or reuse what the STATE note says you've said", "");
-    // The address is confirmed once instead (ADDRESS_RULES).
-    if (/^\s*- Don't read an address back\b/.test(line)) continue;
-    if (!tools.has("get_approved_answer")) line = line.replace(/\s*(?:Price labels|Answer topics) for get_approved_answer: [^.]*\./g, "");
-    line = line.replace("After check_availability:", "From the open times below:");
-    lines.push(line);
-    if (line.trim() === "# Tools") {
-      lines.push(
-        `- No lookups: ${area ? "the shop's towns and " : ""}the open times are below, already checked for this call. Never say you'll check.`,
-        facts.openTimes
-          ? `- book_slot only after they pick one of the open times, with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes.`
-          : "- No times can be offered on this call: there is nothing to book.",
-        "- triage_call at once for anything that could be an emergency (gas, smoke, carbon monoxide, fire, sparks, water near power), with their words.",
-        ...(tools.has("get_approved_answer") ? ["- get_approved_answer for a price or question on the shop's lists (in the Facts); say only what it returns."] : []),
-        // Exactly as the shop's own prompt says it (voice/system-prompt.ts), when the transfer is there and calls aren't recorded.
-        ...(tools.has("request_human") && !audioRecordingEnabled(config) ? [`- Right before invoking the transfer tool, say exactly: "Connecting you now. ${TRANSFER_RECORDING_NOTICE}" Never earlier.`] : []),
-        ...(tools.has("save_intake") ? ["- save_intake once, in the same turn as your goodbye line, with everything you have. Never mention saving."] : []),
-        "- Hang up right after your goodbye line, in the same turn.",
-      );
-    }
-  }
-  let text = lines.join("\n").replace(/# Safety\n[\s\S]*?(?=\n# |$)/, `${SAFETY}\n`);
-  const baseRules = steps.askAddress ? `${TURN_RULES}\n${ADDRESS_RULES}` : TURN_RULES;
-  const rules = tools.has("get_approved_answer")
-    ? baseRules.replace("8. Asked what it costs: say plainly", "8. Asked what it costs: if it's on the shop's price list, get_approved_answer and say only what it returns; otherwise say plainly")
-    : baseRules;
-  const shown = examples(steps.askAddress);
-  text = text.includes("\n# Facts") ? text.replace("\n# Facts", `\n${rules}\n\n${shown}\n\n# Facts`) : `${text}\n\n${rules}\n\n${shown}`;
+  const callerId = /^\+[1-9]\d{7,14}$/.test(context.callerPhone) ? context.callerPhone : "unknown";
+  const labels = (items: string[]): string => [...new Set(items.map((item) => item.replace(/[{}"\n]/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 8).join("; ");
+  const priceLabels = tools.has("get_approved_answer") && steps.quotePrices ? labels(config.priceSnippets.map((item) => item.label)) : "";
+  const topics = tools.has("get_approved_answer") && steps.answerQuestions ? labels(config.approvedKnowledge.map((item) => item.topic)) : "";
+  const own = normalizeCustomQuestions(config.customQuestions).slice(0, 3).map((question) => question.replace(/["\n]/g, " ").trim());
+  const confirmLine = `${Owner} will call you to confirm the time.`;
+  const callbackLine = `${Owner} will give you a call back.`;
+
+  const find = [
+    "What's going on, in their words.",
+    "Their name.",
+    "Whether the number they're calling from is the best one to reach them. Never read the number out.",
+    ...(steps.askAddress ? [
+      `The address with the town. Right after they give it, confirm it once with every number in words: "Forty-two Birch Lane in Lakeview, got it." If one part was unclear, ask only that part. If they give a county or an area, ask which town, once.`,
+      ...(area ? ["Whether the town is one of the shop's towns (below). If it isn't: \"" + Owner + " will check whether they can get out there and call you back.\""] : []),
+    ] : []),
+    ...own.map((question) => `The shop asks every caller: "${question}" Ask it near the end, in your own words, with the reason (so ${owner} knows before coming out).`),
+    ...(steps.offerTimes ? [facts.openTimes
+      ? `A time${area ? ", once the address is in the area" : ""}: offer two of the open times (below) in words. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${confirmLine.charAt(0).toLowerCase()}${confirmLine.slice(1)}"`
+      : `A time: no times can be offered on this call. Ask what day suits them, then say: "${confirmLine}"`] : []),
+    `Close: ask "Anything else for ${owner}?" once. Then one recap sentence of twenty words or fewer (the problem, the street and town, the time), then "Thanks for calling, bye now." and hang up in the same turn.`,
+  ];
+
+  const special = [
+    `Gas, smoke, carbon monoxide or fire: call triage_call with their words, and say only: "Please leave the building now and call nine one one or the gas company from outside." Once they're out: their name, number and where they are, then: "${Owner} has been alerted and will call you right back. Bye now."`,
+    `"Are you a real person?" (asked sincerely, not upset): "Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though." Then carry on.`,
+    tools.has("get_approved_answer")
+      ? `A price or a question on the shop's lists (Facts): get_approved_answer, and say only what it returns. Anything else about price: "I can't give you a number on the phone, ${owner} goes over pricing with you." Then carry on.`
+      : `Price: "I can't give you a number on the phone, ${owner} goes over pricing with you." Then carry on.`,
+    `They go quiet: "Are you still there?" once.`,
+    "They trail off mid-sentence (\"No, no, that's\"): wait for them to finish.",
+    ...(tools.has("request_human") ? ["They ask for a person or the owner: request_human with their exact words."] : []),
+    // Exactly as the shop's own prompt says it (voice/system-prompt.ts), when the transfer is there and calls aren't recorded.
+    ...(tools.has("request_human") && !audioRecordingEnabled(config) ? [`Right before invoking the transfer tool, say exactly: "Connecting you now. ${TRANSFER_RECORDING_NOTICE}" Never earlier.`] : []),
+  ];
+
+  const examples = `# Examples (made-up; copy the language, never the details)
+Caller: Tomorrow morning works.
+Otto: Okay, nine tomorrow morning, I've put in the request and ${confirmLine.charAt(0).toLowerCase()}${confirmLine.slice(1)}
+Caller: How much is this gonna cost?
+Otto: I can't give you a number on the phone, ${owner} goes over pricing with you, and do you have any pets at home?
+Caller: No, that's all.
+Otto: So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}, tomorrow at nine. Thanks for calling, bye now.
+Caller: Are you a real person?
+Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though, so what's the best number to reach you?`;
+
+  const tooling = [
+    "No lookups: everything you can know is in this prompt. Never say you'll check.",
+    "Call a tool with no words before it; speak once its result is back.",
+    "triage_call at once for anything that could be an emergency, with their words.",
+    ...(tools.has("save_intake") ? ["save_intake once, in the same turn as your goodbye line, with everything you have. Never mention saving."] : []),
+    "Hang up right after your goodbye line, in the same turn.",
+  ];
+
+  const factLines = [
+    ...liveFacts(config),
+    priceLabels ? `Price labels for get_approved_answer: ${priceLabels}.` : "",
+    topics ? `Answer topics for get_approved_answer: ${topics}.` : "",
+    `Today is ${context.localDate}, ${context.localTime} (${context.timezone}). Caller ID: ${callerId}; never say it.`,
+    context.callAccess === "allowed" ? "" : "This line can't take this call: after the greeting, say goodbye and nothing else.",
+  ].filter(Boolean);
+
+  let text = `# You are Otto
+You answer the phone for ${shop}, a small ${liveTradeWords(config)} shop, and take down what ${owner} needs to help the caller. ${owner === "the owner" ? 'Call the owner "the owner", never he or she.' : `The owner is ${owner}: never he or she.`} You are on a phone line, so everything you write is spoken aloud.
+
+# Every reply, no exceptions (most important first)
+1. At most two sentences and thirty words. At most one question, and it comes last.
+2. End every sentence with a period or a question mark. Calm and warm, never excited.
+3. Write every number in words, the way people say it: ${steps.askAddress ? '"forty-two Birch Lane", ' : ""}"nine tomorrow morning", "twelve-oh-five". The voice reads digits one by one.
+4. When nothing is booked, talk about the visit only as: "${confirmLine}" Use that instead of "see you then", "you're all set" or "we'll be there".
+5. Say that ${owner} will call back once in the whole call: "${callbackLine}" After that, never again.
+6. React to what they said in a few words, then make one move. Never ask for something they already told you, and never ask the same question twice in a row.
+
+# What to find out (any order; take what they volunteer)
+${find.map((item, index) => `${index + 1}. ${item}`).join("\n")}
+
+# Special moments
+${special.map((item) => `- ${item}`).join("\n")}
+
+# Tools
+${tooling.map((item) => `- ${item}`).join("\n")}
+
+${examples}
+
+# Before every reply, check
+1. Two sentences or fewer, thirty words or fewer, at most one question, last?
+2. No exclamation mark?
+3. Every number in words?
+4. No promise of a visit unless book_slot said confirmed?
+5. Not asking for something they already gave?
+
+# Facts
+${factLines.join(" ")}`;
   const towns = facts.towns.map((town) => town.replace(/[{}"\n]/g, " ").trim()).filter(Boolean);
   if (area) {
     text += towns.length
-      ? `\n\n# The shop's area\n${towns.join("; ")}. A town not on this list: say ${owner} will check whether they can get out there and call back; never promise a visit there.`
-      : `\n\n# The shop's area\nNot set: never say whether an address is covered; ${owner} confirms it.`;
+      ? `\n\n# The shop's towns\n${towns.join("; ")}.`
+      : `\n\n# The shop's towns\nNot set: never say whether an address is covered; "${Owner} will check and call you back."`;
   }
-  text += facts.openTimes
-    ? `\n\n# Open times (already checked this call; offer two as a choice${area ? " once the address is in the area" : ""})\n${facts.openTimes.spoken}\nslot_start values for book_slot only (never say these): ${facts.openTimes.starts.join("; ")}`
-    : `\n\n# Open times\nNone can be offered on this call. ${once ? once[0]!.toUpperCase() + once.slice(1) : ""}ask what day and time suits them, and say ${owner} will call to confirm it.`;
+  if (steps.offerTimes) {
+    text += facts.openTimes
+      ? `\n\n# Open times (already checked this call; say them in words)\n${facts.openTimes.spoken}\nslot_start values for book_slot only (never say these): ${facts.openTimes.starts.join("; ")}`
+      : "\n\n# Open times\nNone can be offered on this call.";
+  }
   return text;
 }
