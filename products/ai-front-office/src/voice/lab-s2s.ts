@@ -3,6 +3,7 @@ import { callSteps, normalizeCustomQuestions } from "../domain/call-steps.js";
 import type { PipelineCallContext } from "./pipeline-prompt.js";
 import { liveFacts, liveShopName, liveTradeWords } from "./s2s-prompt.js";
 import { audioRecordingEnabled, TRANSFER_RECORDING_NOTICE } from "./system-prompt.js";
+import { FIND_ADDRESS_TOOL } from "./find-address.js";
 
 /**
  * LAB ONLY: a speech-to-speech arm on the Telnyx AI Assistant (GPT-Live), separate from every shop's own assistant.
@@ -15,6 +16,14 @@ import { audioRecordingEnabled, TRANSFER_RECORDING_NOTICE } from "./system-promp
  */
 /** The webhook tools the lab assistant keeps (plus hang-up), copied from the shop's own assistant by scripts/lab-s2s-assistant.ts. */
 export const LAB_S2S_TOOLS = ["book_slot", "triage_call"] as const;
+
+/**
+ * The lab assistant's tools for this shop's calls: LAB_S2S_TOOLS, plus find_address when the shop asks for an address
+ * (the script builds that tool itself: no shop's own assistant has it outside the lean voice).
+ */
+export function labS2sToolNames(config: Pick<BusinessConfig, "callSteps">): string[] {
+  return [...LAB_S2S_TOOLS, ...(callSteps(config).askAddress ? [FIND_ADDRESS_TOOL] : [])];
+}
 
 /** The assistant's instructions: all of it comes per call through this one dynamic variable. */
 export const LAB_S2S_INSTRUCTIONS = "{{otto_prompt}}";
@@ -48,6 +57,8 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   const Owner = owner === "the owner" ? "The owner" : owner;
   const shop = liveShopName(config);
   const area = steps.askAddress && steps.checkServiceArea;
+  // find_address (voice/find-address.ts): only where the tool is, and only for a shop that asks for an address.
+  const findAddress = steps.askAddress && tools.has(FIND_ADDRESS_TOOL);
   const callerId = /^\+[1-9]\d{7,14}$/.test(context.callerPhone) ? context.callerPhone : "unknown";
   const labels = (items: string[]): string => [...new Set(items.map((item) => item.replace(/[{}"\n]/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 8).join("; ");
   const priceLabels = tools.has("get_approved_answer") && steps.quotePrices ? labels(config.priceSnippets.map((item) => item.label)) : "";
@@ -62,6 +73,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     "Whether the number they're calling from is the best one to reach them. Never read the number out.",
     ...(steps.askAddress ? [
       `The address with the town. Right after they give it, confirm it once with every number in words: "Forty-two Birch Lane in Lakeview, got it." If one part was unclear, ask only that part. If they give a county or an area, ask which town, once.`,
+      ...(findAddress ? [`If they describe a place instead (a store, a landmark, cross streets, part of an address): call find_address, then confirm once from its say line: "The Publix at fifty-three ninety-one Fruitville Road in Sarasota, that right?" Never say an address it didn't return; if it finds nothing, ask for the street address with the town.`] : []),
       ...(area ? ["Whether the town is one of the shop's towns (below). If it isn't: \"" + Owner + " will check whether they can get out there and call you back.\""] : []),
     ] : []),
     ...own.map((question) => `The shop asks every caller: "${question}" Ask it near the end, in your own words, with the reason (so ${owner} knows before coming out).`),
@@ -92,12 +104,16 @@ Otto: I can't give you a number on the phone, ${owner} goes over pricing with yo
 Caller: No, that's all.
 Otto: So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}, tomorrow at nine. Thanks for calling, bye now.
 Caller: Are you a real person?
-Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though, so what's the best number to reach you?`;
+Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though, so what's the best number to reach you?${findAddress ? `
+Caller: I'm at the hardware store on Oak and Fifth.
+Otto (after find_address): The hardware store at twelve-oh-five Oak Street in Lakeview, that right?` : ""}`;
 
   const tooling = [
-    "No lookups: everything you can know is in this prompt. Never say you'll check.",
+    findAddress ? "No lookups besides find_address: everything else you can know is in this prompt. Never say you'll check." : "No lookups: everything you can know is in this prompt. Never say you'll check.",
     `Call ${["book_slot", "triage_call", "save_intake"].filter((name) => tools.has(name)).join(", ").replace(/, ([^,]*)$/, " or $1")} with no words before it; speak once its result is back. The goodbye line${tools.has("request_human") ? " and the transfer notice are" : " is"} said first.`,
     "triage_call at once for anything that could be an emergency, with their words.",
+    // A line plays by itself while it looks (find-address.ts FIND_ADDRESS_FILLER).
+    ...(findAddress ? ["find_address only when the caller gives a place instead of a street address, with their words and the town if they said one, and no words before it: a short line plays while it looks. Say its say line; its address field is only for book_slot."] : []),
     ...(tools.has("save_intake") ? ["save_intake once, in the same turn as your goodbye line, with everything you have. Never mention saving."] : []),
     "Hang up right after your goodbye line, in the same turn.",
   ];
