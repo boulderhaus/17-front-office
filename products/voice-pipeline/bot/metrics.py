@@ -39,7 +39,17 @@ class TurnRecord:
     barge_in_cut_ms: int | None = None
     words: int = 0
     chars: int = 0
+    fast_say_at: float | None = None
     rules: dict = field(default_factory=dict)
+    # Step A (voice v3): the gap the caller hears. speech_end is the last voiced inbound
+    # audio frame before the turn ended (energy tap, not the STT's event); eager_eot and
+    # final_eot are when the STT's eager and final end-of-turn arrived; any_audio is the
+    # first reply audio of any kind (a hold clip counts) handed to the transport.
+    speech_end: float | None = None
+    eager_eot: float | None = None
+    final_eot: float | None = None
+    any_audio: float | None = None
+    content_overlap: bool | None = None
 
     def summary(self) -> dict:
         return {
@@ -56,6 +66,13 @@ class TurnRecord:
             "words_spoken": self.words,
             "chars_spoken": self.chars,
             "enforcer_rules": dict(self.rules),
+            "fast_say": self.fast_say_at is not None,
+            # Measured from the caller's real end of speech (diagnostics for Step A).
+            "audible_gap_ms": _ms(self.speech_end, self.any_audio),
+            "eager_eot_after_speech_ms": _ms(self.speech_end, self.eager_eot),
+            "final_eot_after_speech_ms": _ms(self.speech_end, self.final_eot),
+            "release_after_speech_ms": _ms(self.speech_end, self.eot),
+            "content_overlap": self.content_overlap,
         }
 
 
@@ -70,11 +87,54 @@ class CallMetrics:
     stt_audio_seconds: float = 0.0
     tool_calls: int = 0
     logged: list[dict] = field(default_factory=list)
+    # Step B: loudness per source (sum of squares, samples) of what went out.
+    levels: dict = field(default_factory=dict)
 
-    def turn_ended(self, now: float | None = None, expects: str | None = None) -> TurnRecord:
+    def level(self, source: str, pcm: bytes) -> None:
+        import array
+
+        samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+        loud = [x for x in samples if abs(x) > 300]  # speech, not the gaps between words
+        if not loud:
+            return
+        acc = self.levels.setdefault(source, [0.0, 0])
+        acc[0] += sum(x * x for x in loud)
+        acc[1] += len(loud)
+
+    def level_dbfs(self) -> dict:
+        import math
+
+        return {k: round(20 * math.log10(math.sqrt(v[0] / v[1]) / 32768), 1) for k, v in self.levels.items() if v[1]}
+
+    def turn_ended(
+        self,
+        now: float | None = None,
+        expects: str | None = None,
+        speech_end: float | None = None,
+        eager_eot: float | None = None,
+        final_eot: float | None = None,
+    ) -> TurnRecord:
         self.close_turn()
-        self.current = TurnRecord(n=len(self.turns) + 1, eot=now or time.monotonic(), call_start=self.started, expects=expects)
+        eot = now or time.monotonic()
+        self.current = TurnRecord(
+            n=len(self.turns) + 1,
+            eot=eot,
+            call_start=self.started,
+            expects=expects,
+            speech_end=speech_end if speech_end and speech_end <= eot else None,
+            eager_eot=eager_eot,
+            final_eot=final_eot,
+        )
         return self.current
+
+    def audio_out(self, now: float) -> None:
+        """Any reply audio (live voice, a fast-path line, a hold clip) handed to the transport."""
+        if self.current is not None and self.current.any_audio is None:
+            self.current.any_audio = now
+
+    def overlap(self, shared: bool) -> None:
+        if self.current is not None and self.current.content_overlap is None:
+            self.current.content_overlap = shared
 
     def close_turn(self) -> None:
         if self.current is not None:
@@ -95,6 +155,11 @@ class CallMetrics:
     def ack(self, now: float) -> None:
         if self.current is not None and self.current.ack_at is None:
             self.current.ack_at = now
+
+    def fast_say(self, now: float) -> None:
+        """The tool's say line went straight to the voice (no second model pass)."""
+        if self.current is not None and self.current.fast_say_at is None:
+            self.current.fast_say_at = now
 
     def tool(self, name: str, ms: int) -> None:
         self.tool_calls += 1
@@ -147,6 +212,7 @@ class CallMetrics:
             "stt_seconds": round(self.stt_audio_seconds, 1),
             "llm_tokens_in": self.llm_tokens_in,
             "llm_tokens_out": self.llm_tokens_out,
+            "level_dbfs": self.level_dbfs(),
         }
 
     def log_totals(self, duration_sec: float) -> dict:

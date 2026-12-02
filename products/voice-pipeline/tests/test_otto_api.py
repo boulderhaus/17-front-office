@@ -24,7 +24,9 @@ async def test_start_tool_utterance_end_follow_the_contract():
     tool_req = fake.requests[-1]
     assert tool_req["call_id_header"] == "v3:call-1" == tool_req["body"]["provider_call_id"]
     first = await api.utterance("v3:call-1", "user", "my sink is leaking", "2026-12-01T10:00:05Z")
-    assert first.expects == "yes_no" and first.next_question.startswith("next, ask the caller")
+    assert first.expects == "name" and first.next_question.startswith("next, ask the caller")
+    # Voice v3: the answer carries the server's goals as they came.
+    assert first.goals["goal"]["id"] == "name" and "why" in first.goals["goal"] and "open_goals" in first.goals
     danger = await api.utterance("v3:call-1", "user", "I smell gas", "2026-12-01T10:00:09Z")
     assert danger.emergency_severity == "life_safety" and danger.emergency_instruction
     t = Transcript()

@@ -394,7 +394,7 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
     }
     expect(answers.spam!.instruction).toContain("do not hang up on a live person");
     expect(answers.times!.say).toBe("The owner will call you back to set up a time.");
-    expect(answers.price!.say).toBe("The owner will go over pricing when they call you back.");
+    expect(answers.price!.say).toBe("The owner will go over pricing on the call back.");
     expect(JSON.stringify(answers)).not.toContain("$89");
     expect(JSON.stringify(answers)).not.toContain("All major brands");
     // Nothing happened: not spam, no booking, no calendar event, no lookup, no area check, no failed-tool row.

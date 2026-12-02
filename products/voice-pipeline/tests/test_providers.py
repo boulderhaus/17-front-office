@@ -53,3 +53,11 @@ def test_stt_direct_when_deepgram_key():
 
     assert isinstance(build_stt(Settings(telnyx_api_key="k")), TelnyxSTTService)
     assert not isinstance(build_stt(Settings(deepgram_api_key="k")), TelnyxSTTService)
+
+
+def test_deepgram_voice_choice():
+    from bot.config import Settings
+    from bot.providers import pick_tts
+
+    assert pick_tts(Settings(tts_provider="deepgram", deepgram_api_key="k")).provider == "deepgram"
+    assert pick_tts(Settings(tts_provider="deepgram")).fallback_reason

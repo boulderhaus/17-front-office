@@ -10,18 +10,37 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 import httpx
 from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.frames.frames import FunctionCallResultProperties
 
 from .otto_api import OttoApi, OttoApiError, ToolSpec, Transcript
 
 # The answer the model gets when the server can't be reached: it must not invent one.
 TOOL_FAILED = {"status": "unavailable", "say": "Sorry, I can't pull that up right now. Someone from the shop will call you back."}
 
-RESULT_NOTE = "This is the answer. Tell the caller now in one short line. Don't say one sec again."
+RESULT_NOTE = "This is the answer. Tell the caller now, briefly, then make your move. Don't say one sec again."
+# When the service already spoke the result's say line (the fast path), the model
+# carries on from it in the same breath.
+SAID_NOTE = (
+    "The caller is hearing already_said right now. Don't repeat it or any part of it. Carry straight on from it "
+    "in the same breath: the move the STATE note asks for (offering the two times as a choice, the next goal, or the "
+    "wrap-up and goodbye if wrap_up or a limit says so), in your own words. After two times were offered, the only "
+    "follow-on is the choice question; never pick one for them or say a time works for you."
+)
+
+
+@dataclass(frozen=True)
+class FastReply:
+    """What the service said itself the moment a tool answered: `spoken` went
+    straight to the voice; `run_llm` is whether the model still has a turn."""
+
+    spoken: str
+    run_llm: bool
 
 # Arguments the service fills itself; the model never sees them.
 _SERVICE_FIELDS = {"provider_call_id"}
@@ -43,7 +62,8 @@ def make_tool_handler(
     spec: ToolSpec,
     call_id: str,
     transcript: Transcript,
-    on_result: Callable[[str, dict, int], Awaitable[None]] | None = None,
+    on_result: Callable[..., Awaitable[FastReply | None]] | None = None,
+    run_now: Callable[[], Awaitable[None]] | None = None,
 ):
     async def handler(params) -> None:
         args = dict(params.arguments or {})
@@ -59,14 +79,23 @@ def make_tool_handler(
         ms = int((time.monotonic() - started) * 1000)
         logger.info(f"tool={spec.name} ms={ms} status={result.get('status', '-')}")
         transcript.add_tool_result(params.tool_call_id, json.dumps(result))
-        if on_result is not None:
-            await on_result(spec.name, result, ms)
+        fast = await on_result(spec.name, result, ms, params.tool_call_id) if on_result is not None else None
+        if fast is not None:
+            # The service is already saying the result (fast path). The model starts
+            # on its move the moment the result is in its context (run_now), not once
+            # the line has played: it follows in the same breath.
+            payload = {**result, "already_said": fast.spoken, "note_for_assistant": SAID_NOTE}
+            if fast.run_llm and run_now is not None:
+                await params.result_callback(payload, properties=FunctionCallResultProperties(run_llm=False, on_context_updated=run_now))
+            else:
+                await params.result_callback(payload, properties=FunctionCallResultProperties(run_llm=fast.run_llm))
+            return
         # The model tends to say "one sec" again after the answer is in: tell it not to.
         await params.result_callback({**result, "note_for_assistant": RESULT_NOTE})
 
     return handler
 
 
-def register_tools(llm, api: OttoApi, tools: list[ToolSpec], call_id: str, transcript: Transcript, on_result=None) -> None:
+def register_tools(llm, api: OttoApi, tools: list[ToolSpec], call_id: str, transcript: Transcript, on_result=None, run_now=None) -> None:
     for spec in tools:
-        llm.register_function(spec.name, make_tool_handler(api, spec, call_id, transcript, on_result), timeout_secs=15)
+        llm.register_function(spec.name, make_tool_handler(api, spec, call_id, transcript, on_result, run_now), timeout_secs=15)

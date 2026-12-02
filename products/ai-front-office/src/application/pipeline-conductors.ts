@@ -4,6 +4,7 @@ import type { Store } from "../ports.js";
 import { ADDRESS_CITY_QUESTION, CallConductor, conductorQuestions, type ConductorMessenger, type ConductorRecorder, type Scheduler } from "./call-conductor.js";
 import type { CallService } from "./call-service.js";
 import { conductorFacts, serviceRecorder } from "./conductor-recorder.js";
+import type { PipelineGoal, PipelineGoalId } from "../voice/pipeline-goal.js";
 
 /** What /pipeline/calls/utterance answers. */
 export interface PipelineUtteranceAnswer {
@@ -15,6 +16,10 @@ export interface PipelineUtteranceAnswer {
   expects?: PlanExpects;
   /** The plan is done (or the caller is leaving): say the goodbye in next_question, then end the call. */
   hang_up?: boolean;
+  /** Voice v3: the goal to move on next, every goal still open and what is known (voice/pipeline-goal.ts). */
+  goal?: PipelineGoal;
+  open_goals?: PipelineGoalId[];
+  known?: Record<string, string>;
 }
 
 /** How long one utterance may wait for the saves, triage and area check it set off. */
@@ -55,7 +60,7 @@ interface Entry {
 export class PipelineConductors {
   readonly #calls = new Map<string, Entry>();
 
-  constructor(private readonly deps: { store: Store; service: CallService; log?: (entry: Record<string, unknown>) => void; settleMs?: number; now?: () => number }) {}
+  constructor(private readonly deps: { store: Store; service: CallService; log?: (entry: Record<string, unknown>) => void; settleMs?: number; now?: () => number; ownerName?: (tenantId: string) => Promise<string | null> }) {}
 
   async utterance(input: { call: CallRecord; config: BusinessConfig; role: "user" | "assistant"; text: string }): Promise<PipelineUtteranceAnswer> {
     const entry = this.#entry(input.call, input.config);
@@ -103,6 +108,12 @@ export class PipelineConductors {
         : await this.deps.service.expectsForLine(input.call.providerCallId, answer.next_question).catch(() => "free" as const);
     }
     if (closing) answer.hang_up = true;
+    else {
+      // The call's goals as its record now stands (the saves this line set off are in): the voice words the questions.
+      const owner = await this.deps.ownerName?.(input.call.tenantId).catch(() => null) ?? null;
+      const goals = await this.deps.service.pipelineGoalsForCall(input.call.providerCallId, owner).catch(() => undefined);
+      if (goals) Object.assign(answer, { goal: goals.goal, open_goals: goals.open, known: goals.known });
+    }
     return answer;
   }
 

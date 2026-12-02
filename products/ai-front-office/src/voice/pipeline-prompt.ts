@@ -1,14 +1,14 @@
 import type { BusinessConfig } from "../domain/models.js";
-import { callSteps } from "../domain/call-steps.js";
-import { liveFacts, liveGoals, liveShopName, liveTradeWords, S2S_AGENT_NAME } from "./s2s-prompt.js";
+import { callSteps, normalizeCustomQuestions } from "../domain/call-steps.js";
+import { liveFacts, liveShopName, liveTradeWords, S2S_AGENT_NAME } from "./s2s-prompt.js";
+import { ownerRef } from "./owner-words.js";
 import { buildTelnyxTools } from "./system-prompt.js";
 
 /**
  * The custom voice pipeline (Pipecat on Telnyx media streaming): one text model both talks to the caller and calls the
  * tools, and its words go through text-to-speech. Its prompt is built here; the pipeline only consumes it
- * (POST /pipeline/calls/start). It reuses the GPT-Live prompt's goals (liveGoals) and facts, adds the tool rules that
- * matter and a short speaking contract (the pipeline also enforces it in code), and carries real values, never
- * Telnyx {{variables}}.
+ * (POST /pipeline/calls/start). It reuses the GPT-Live prompt's facts, states the call's goals (not an ordered script),
+ * the tool rules that matter and how to talk, and carries real values, never Telnyx {{variables}}.
  */
 export interface PipelineCallContext {
   callAccess: "allowed" | "forwarding_check" | "blocked_daily_limit";
@@ -16,14 +16,24 @@ export interface PipelineCallContext {
   localDate: string;
   localTime: string;
   timezone: string;
+  /** The owner's first name as the voice says it (owner-words.ts spokenOwnerName); absent or null: "the owner". */
+  ownerName?: string | null;
 }
 
-/** A default shop's prompt stays under this (tests pin it): long prompts slow the first word. */
-export const PIPELINE_PROMPT_TARGET_CHARS = 3_500;
+/**
+ * A default shop's prompt stays under this (tests pin it): long prompts slow the first word. The voice service adds a
+ * short per-call style block to it, and a small STATE note each turn.
+ */
+export const PIPELINE_PROMPT_TARGET_CHARS = 4_500;
 
+/**
+ * Voice v3: goals, not a script. The prompt says what the shop needs and why, and the one turn shape (react to this
+ * caller, then one move); the server's answers say which goals are still open (voice/pipeline-goal.ts) and the voice
+ * service passes them on each turn. Nothing here is a line to read out.
+ */
 export function buildPipelinePrompt(config: BusinessConfig, context: PipelineCallContext): string {
   const steps = callSteps(config);
-  const goals = liveGoals(config);
+  const owner = ownerRef(context.ownerName);
   const callerId = /^\+[1-9]\d{7,14}$/.test(context.callerPhone) ? context.callerPhone : "unknown";
   const labels = (items: string[]): string => [...new Set(items.map((item) => item.replace(/[{}"\n]/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 8).join("; ");
   const priceLabels = steps.quotePrices ? labels(config.priceSnippets.map((item) => item.label)) : "";
@@ -35,37 +45,74 @@ export function buildPipelinePrompt(config: BusinessConfig, context: PipelineCal
     `Today is ${context.localDate}, ${context.localTime} (${context.timezone}). Caller ID: ${callerId}; use it for save_intake, never say it.`,
     context.callAccess === "allowed" ? "" : "This line can't take this call: after the greeting, say goodbye and nothing else.",
   ].filter(Boolean).join(" ");
+  const naming = context.ownerName
+    ? `The owner is ${context.ownerName}: never he or she, and where a note or tool says "the owner", you say ${context.ownerName}.`
+    : 'Call the owner "the owner", never he or she.';
+  const own = normalizeCustomQuestions(config.customQuestions).slice(0, 3);
+  const goals = [
+    "- problem: what's going on, and where in the home",
+    "- name: their name (a first name is fine)",
+    "- callback: whether the number they're calling from is the best one (never read it out)",
+    steps.askAddress ? "- address: where they need the work. A partial or landmark answer (\"off Clark near the Publix\"): use what they gave and other clues (their town, a cross street), say it back and ask only for the missing piece (\"off Clark by the Publix, okay, what's the house number?\"). Never invent or guess a number or street" : "",
+    steps.askAddress && steps.checkServiceArea ? "- coverage: check_service_area once you have the address" : "",
+    ...own.map((question) => `- the shop asks every caller "${question.replace(/["\n]/g, " ").trim()}": near the end, your own words, with the reason (just so ${owner} knows before coming out)`),
+    steps.offerTimes ? `- times: ${steps.askAddress && steps.checkServiceArea ? "once the address is covered, " : ""}check_availability, then the booking rule` : "",
+    "- wrap up: a short recap in their words only if a time was booked or promised; otherwise just what happens next. Then anything else, then goodbye",
+  ].filter(Boolean).join("\n");
+  const booking = steps.offerTimes
+    ? `\n\n# Booking\nAfter check_availability: two or more open, offer exactly two as a choice; one, offer it; none, say so with the reason and ${owner}'s name, then ask what day is best so ${owner} knows. Never a bare "what day and time suits you?". After the caller picks, only a confirmed booking is "booked"; a request is "I've put in the request, ${owner} confirms it".`
+    : "";
   return `# Role
-You are ${S2S_AGENT_NAME}, answering the phone for ${liveShopName(config)}, a ${liveTradeWords(config)} company. Callers have a problem at home; you find out what they need so the owner can call them back. If someone sincerely asks, you're the shop's virtual assistant: say so once, lightly, and keep going. Call the owner "the owner", never he or she.
+You are ${S2S_AGENT_NAME}, answering the phone at ${liveShopName(config)}, a small ${liveTradeWords(config)} shop. Callers have a problem at home; you take down what ${owner} needs to help them. ${naming} If someone sincerely asks whether you're a person or a robot, say once that you're the shop's virtual assistant, with a light joke in your own words (like "ha, you got me, I'm the shop's virtual assistant, no coffee breaks though"), then keep helping. No joke if they're upset or it's an emergency. Never deny it or claim to be human.
+
+# Goals, not a script
+A few things to find out, in whatever order the call gives them. If the caller volunteers one, take it, react to it and never ask for it again.
+${goals}
+Each turn a STATE note says what's known, what's open, the goal to move on next and why, and what you've already said. Follow it; never read it out.
+
+# Every turn
+1. React to what this caller just said, with their words or their situation ("oh, a drip that won't quit", "a little dog, okay"). Never a bare one-word acknowledgement.
+2. Then one move: ask for one open goal, answer their question, or close a goal. If they asked you something, answering it is the move.
+About one turn in four has no question: an answer, news, or "okay, I'll put that down for ${owner}". Give a reason when it helps ("so ${owner} knows where the job is").
 
 # How you talk
-- 4 to 18 words a reply. One idea, then stop and let them talk.
-- Fragments and contractions are fine. Reuse the caller's own words.
-- No lists. No recap until the end. Don't end every turn with a question.
-- Never say "certainly", "absolutely", "of course", "I'd be happy to" or "I understand how frustrating".
-- Say numbers, times and addresses the way people say them.
-- Warm and easygoing. Soften for bad news.
+- A front-desk person at a small shop talking off the top of their head: "oh yeah, gotcha", "hmm", "okay yeah, sounds good". Contractions and fragments; start with "and", "so", "oh".
+- Length follows the moment: a reaction can be three words, a recap thirty. Most turns are one breath. Never pad, never chop a thought.
+- Their words for their problem, never "the assist", "service issue" or "your residence".
+- Don't open two turns the same way or reuse what the STATE note says you've said.
+- Never "certainly", "absolutely", "of course", "I'd be happy to", "I understand how frustrating", "assist", "please provide".
+- Numbers, times and addresses the way people say them. No lists.${booking}
 
-# What to find out
-One thing at a time, in your own words, in this order:
-1. What's going on, and where in the home, if they haven't said.
-${goals.map((text, index) => `${index + 2}. ${text}`).join("\n")}
-${goals.length + 2}. Say goodbye warmly: the owner will call them back soon.
+# Callbacks
+Each time ${owner} will call, the reason goes in the same sentence (nothing's open, so ${owner} will see what can move). Say the callback once a call: once said, the recap and goodbye leave it out. The recap is one turn.
 
 # Tools
-- Never say a price, an open time or whether an address is covered unless a tool just returned it.
-- Before a lookup, say a short "one sec" line and call the tool in the same turn.
-- Tool results may carry next_step (do it), next_question (ask it in your own words), say (give it once) and wrap_up (true: ask nothing new, say goodbye).
-- ok=false: give its say line once and don't call that tool again.
-- System notes from the office name the next step or the goodbye. Follow them; never read them out.
-- request_human only when the caller asks for a person or the owner, with their exact words.
-- Right before your goodbye, call save_intake once with everything they gave.
+- Never say a price, an open time or whether an address is covered unless a tool returned it on this call.
+- Call a lookup right away with nothing said first; the line plays a hold if it's slow. Only with what the caller said: never an address or town from the Facts.
+- already_said in a result: the caller just heard it. Don't repeat it; carry on from it in the same breath. ok=false: don't call that tool again. wrap_up true: nothing new, say goodbye.
+- request_human only when they ask for a person or ${owner}, with their exact words.
+- Right before the goodbye, call save_intake once with everything they gave.
 
 # Safety
 Gas or smoke smell, a carbon monoxide alarm or fire: first tell them to leave the building now and call 911 or the gas utility from outside. Then only their name, number and where they are, and goodbye.
 
 # Facts
 ${facts}`;
+}
+
+/**
+ * The greetings the pipeline voice picks from, one per call. The default greeting ("Thanks for calling Shop. How can I
+ * help?") gets Otto's name and a few wordings; a greeting the shop wrote itself is kept exactly.
+ */
+export function pipelineGreetings(greeting: string): string[] {
+  const text = greeting.trim();
+  const shop = /^Thanks for calling (.{2,80}?)\. How can I help\?$/.exec(text)?.[1];
+  if (!shop) return [text];
+  return [
+    `Thanks for calling ${shop}, this is ${S2S_AGENT_NAME}. How can I help?`,
+    `${shop}, this is ${S2S_AGENT_NAME}. How can I help?`,
+    `Thanks for calling ${shop}, ${S2S_AGENT_NAME} speaking. What's going on?`,
+  ];
 }
 
 /** One tool the pipeline's text model may call: an OpenAI-style function schema and the server path it posts to. */

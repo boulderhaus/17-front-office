@@ -12,8 +12,8 @@ def test_schema_hides_service_fields():
     start = CallStart.from_json({"tools": FAKE_TOOLS + [{"name": "x", "path": "/tools/x", "parameters": {"type": "object", "properties": {"provider_call_id": {"type": "string"}}, "required": ["provider_call_id"]}}]})
     schema = tools_schema(start.tools)
     names = [f.name for f in schema.standard_tools]
-    assert names == ["check_availability", "save_intake", "x"]
-    assert schema.standard_tools[2].properties == {} and schema.standard_tools[2].required == []
+    assert names == ["check_availability", "check_service_area", "save_intake", "x"]
+    assert schema.standard_tools[3].properties == {} and schema.standard_tools[3].required == []
 
 
 def test_non_tool_paths_dropped():
@@ -27,7 +27,7 @@ async def test_handler_posts_and_returns_answer():
     transcript = Transcript()
     seen = {}
 
-    async def on_result(name, result, ms):
+    async def on_result(name, result, ms, tool_call_id=None):
         seen["name"] = name
 
     got = {}

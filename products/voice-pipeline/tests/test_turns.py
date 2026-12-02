@@ -13,10 +13,12 @@ def test_barge_in_needs_two_real_words():
 def test_endpointing_by_expects():
     assert endpointing_for("yes_no") == TIGHT
     assert 500 <= TIGHT.eot_timeout_ms <= 500
-    for kind in ("address", "phone", "time", "name"):
+    for kind in ("phone", "name"):
         assert endpointing_for(kind) == RELAXED
         assert 700 <= RELAXED.eot_timeout_ms <= 900
-    assert endpointing_for(None).eot_timeout_ms > TIGHT.eot_timeout_ms
+    # Voice v3: address, day/time and free-form answers get a force-end of at least 1.2 s.
+    for kind in ("address", "time", "free", None):
+        assert endpointing_for(kind).eot_timeout_ms >= 1200
 
 
 from bot.turns import hold_open_s, looks_unfinished, louder_than_echo  # noqa: E402
@@ -73,3 +75,32 @@ def test_spurt_guard():
     s = CallState()
     s.add_playout(time.monotonic(), 1.0, -20.0)
     assert s.in_spurt_guard()
+
+
+async def test_hold_uses_the_eager_words_when_the_final_has_not_arrived():
+    """The stop is decided on the eager transcript; a long opening statement still gets its beat."""
+    from bot.state import CallState
+    from bot.turns import OttoTurnStopStrategy
+
+    st = OttoTurnStopStrategy(CallState())
+    st._partial = "Hi, um, my kitchen faucet has got this slow drip."
+    created = []
+    st.create_task = lambda coro, *a, **k: created.append(coro) or coro.close()
+    await st.report_user_turn_stopped()
+    assert created  # a hold task, not an immediate stop
+
+
+async def test_review_d5_the_hold_uses_what_was_asked_when_the_caller_began():
+    """The server's answer to the caller's words can land before the turn ends and name the next goal's kind."""
+    from bot.state import CallState
+    from bot.turns import OttoTurnStopStrategy
+
+    state = CallState(expects="name")
+    st = OttoTurnStopStrategy(state)
+    st._turn_expects = "name"
+    st._partial = "My name is John."
+    state.expects = "address"  # the server moved on
+    created = []
+    st.create_task = lambda coro, *a, **k: created.append(coro) or coro.close()
+    await st.report_user_turn_stopped()
+    assert created  # held for the name, not judged as an address

@@ -30,7 +30,7 @@ settings = Settings.from_env()
 async def lifespan(_app: FastAPI):
     # Render the acknowledgement clips once, before the first call needs them.
     tts = providers.pick_tts(settings)
-    lib = library_for(tts.key, providers.ack_renderer(settings, tts), settings.ack_cache_dir)
+    lib = library_for(providers.clip_key(settings, tts), providers.ack_renderer(settings, tts), settings.ack_cache_dir)
     task = asyncio.create_task(lib.ensure(clip_kinds(settings.ack_mode))) if settings.ack_mode != "off" else None
     yield
     # SIGTERM: uvicorn stops accepting new connections and waits for open calls
@@ -112,5 +112,5 @@ if settings.fake_server:
     @app.post("/debug/fake-otto/reset")
     async def fake_otto_reset(request: Request):
         body = await request.json() if (await request.body()) else {}
-        FAKE_SERVER.reset(body.get("call_access", "allowed"))
+        FAKE_SERVER.reset(body.get("call_access", "allowed"), body.get("availability", "two"))
         return {"ok": True}

@@ -50,6 +50,57 @@ SCENARIOS["goodbye"] = [
     ("bye", ("into_bot", 1.0)),
 ]
 
+# Lookup turns: an address (service-area check), then a time request (availability).
+SCENARIOS["lookup"] = [
+    ("leak", "after_bot"),
+    ("address", "after_bot"),
+    ("tomorrow", "after_bot"),
+    ("morning", "after_bot"),
+    ("thatsit", "after_bot"),
+]
+
+# Voice v3 calls: "@answer" steps pick the caller's line from what Otto just asked
+# (ANSWERS, by the first pattern that matches Otto's last line), so the order of
+# questions is Otto's own, as on a real call. A line key with "+" joins clips with
+# a pause between them (a caller thinking mid-answer).
+_ROUTINE_ANSWERS = [
+    (r"\b(pets?|dogs?|animals?)\b", "pets"),
+    (r"\b(address|street|where(?:'s| is| are|abouts)|what city)\b", "address"),
+    (r"\b(number|reach you)\b", "number_ok"),
+    (r"\b(name|who am i|speaking with|who's this|who is this)\b", "name"),
+    (r"\b(which|either|or|better|works for you|day is best|what day|day works)\b", "pick_first"),
+    (r"\b(anything else|all set|that it)\b", "thatsit"),
+]
+ANSWERS = {
+    "drip": _ROUTINE_ANSWERS,
+    "notimes": [(p, "day_pref" if k == "pick_first" else k) for p, k in _ROUTINE_ANSWERS],
+    "gas": [
+        (r"\b(outside|out of the house|leave|911)\b", "outside"),
+        (r"\b(address|street|where(?:'s| is| are|abouts))\b", "address"),
+        (r"\b(number|reach you)\b", "number_ok"),
+        (r"\b(name|who am i|speaking with|who's this)\b", "name"),
+        (r"\b(anything else)\b", "thatsit"),
+    ],
+    "slow": [
+        (r"\b(address|street|where(?:'s| is| are|abouts)|what city)\b", "address_slow"),
+        (r"\b(number|reach you)\b", "number_slow"),
+        (r"\b(name|who am i|speaking with|who's this)\b", "name"),
+        (r"\b(pets?|dogs?)\b", "pets"),
+        (r"\b(which|or|better|works for you|day is best|what day)\b", "pick_first"),
+        (r"\b(anything else|all set)\b", "thatsit"),
+    ],
+}
+FALLBACK_ANSWER = "okay"
+ANSWERS["slowname"] = [(p, "name_slow" if k == "name" else k) for p, k in ANSWERS["slow"]]
+SCENARIOS["drip"] = [("drip", "after_bot")] + [("@answer", "after_bot")] * 9
+SCENARIOS["notimes"] = [("drip", "after_bot")] + [("@answer", "after_bot")] * 9
+SCENARIOS["gas"] = [("gas", "after_bot")] + [("@answer", "after_bot")] * 6
+SCENARIOS["slow"] = [("drip_slow", "after_bot")] + [("@answer", "after_bot")] * 9
+# A name with a pause in it ("My name is John... Smith") and the slow address.
+SCENARIOS["slowname"] = [("drip", "after_bot")] + [("@answer", "after_bot")] * 9
+# The fake server's calendar per scenario (POST /debug/fake-otto/reset).
+FAKE_SETUP = {"notimes": {"availability": "none"}}
+
 # Per-scenario line conditions: steady background noise, or the bot's own audio
 # coming back down the line (delayed, attenuated) as a phone with poor echo
 # cancelling would send it.
@@ -72,6 +123,20 @@ LINES = {
     "thanks": "Okay, thanks.",
     "thatsit": "Nope, that's it.",
     "bye": "Okay, bye.",
+    "address": "It's 42 Birch Lane in Lakeview.",
+    "drip": "Hi, yeah, my kitchen faucet has a slow drip. It's not urgent or anything.",
+    "drip_slow": "Hi, um, my kitchen faucet, it's got this slow drip,+and it's not urgent.",
+    "name": "It's Sam Carter.",
+    "number_ok": "Yeah, this number's good.",
+    "number_slow": "Yeah,+this one's fine.",
+    "address_slow": "It's forty two,+Birch Lane, in Lakeview.",
+    "pets": "Just one small dog.",
+    "pick_first": "The first one works.",
+    "day_pref": "Thursday morning would be great.",
+    "gas": "Hi, um, I think I smell gas in my kitchen. It's pretty strong.",
+    "outside": "Okay, we're outside now.",
+    "okay": "Okay.",
+    "name_slow": "My name is John,+Smith.",
 }
 
 

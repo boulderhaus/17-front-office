@@ -113,6 +113,7 @@ def pct(values: list[int], q: float) -> int | None:
 
 
 async def run_script(client: httpx.AsyncClient, url: str, headers: dict, model: str, extra: dict, lines: list[str], idx: int) -> dict:
+    s = Settings.from_env()
     fake = FakeOttoServer(token="x")
     messages: list[dict] = [{"role": "system", "content": FAKE_PROMPT}, {"role": "assistant", "content": "Maple Leaf Plumbing, this is Sam. What's going on?"}]
     shaper = TurnShaper()
@@ -125,7 +126,7 @@ async def run_script(client: httpx.AsyncClient, url: str, headers: dict, model: 
         long_ok = False
         for _hop in range(4):
             msg, ttft, total = await stream_completion(
-                client, url, headers, {"model": model, "messages": messages, "tools": openai_tools(), "max_tokens": 200, "temperature": 0.6, **extra}
+                client, url, headers, {"model": model, "messages": messages, "tools": openai_tools(), "max_tokens": 200, **({"temperature": s.llm_temperature} if s.llm_temperature is not None else {}), **extra}
             )
             first_token.append(ttft)
             latencies.append(total)

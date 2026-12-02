@@ -27,7 +27,9 @@ import array
 import math
 import random
 
-from .scenarios import CUT_LINES, OPTIONS, SCENARIOS
+import re
+
+from .scenarios import ANSWERS, CUT_LINES, FAKE_SETUP, FALLBACK_ANSWER, OPTIONS, SCENARIOS
 
 RATE = 8000
 FRAME_MS = 20
@@ -227,12 +229,36 @@ async def wait_into_bot(sim: Sim, stop: asyncio.Event, seconds: float, timeout: 
         await asyncio.sleep(0.01)
 
 
+async def last_otto_line(http_base: str, call_id: str) -> str:
+    """What Otto said last on this call, from the fake server's utterance log."""
+    import httpx
+
+    async with httpx.AsyncClient(timeout=5) as client:
+        reqs = (await client.get(f"{http_base}/debug/fake-otto")).json()["requests"]
+    lines = [r["body"].get("text", "") for r in reqs if r["path"] == "/pipeline/calls/utterance" and r["body"].get("call_id") == call_id and r["body"].get("role") == "assistant"]
+    return lines[-1] if lines else ""
+
+
+def pick_answer(scenario: str, otto_said: str) -> str:
+    # Answer what Otto asked last: its last question, else the whole line.
+    questions = re.findall(r"[^.!?]*\?", otto_said)
+    otto_said = questions[-1] if questions else otto_said
+    for pattern, key in ANSWERS.get(scenario, []):
+        if re.search(pattern, otto_said, re.I):
+            return key
+    return FALLBACK_ANSWER
+
+
 async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
     steps = SCENARIOS[scenario]
-    clips = {
-        key: (cough_clip() if key == "cough" else read_wav(audio_dir / f"{key}.wav")) for key, _ in steps if not key.startswith("@")
-    }
+    keys = {key for key, _ in steps if not key.startswith("@")} | {k for _, k in ANSWERS.get(scenario, [])} | ({FALLBACK_ANSWER} if scenario in ANSWERS else set())
+    clips = {key: (cough_clip() if key == "cough" else read_wav(audio_dir / f"{key}.wav")) for key in keys}
     http_base = url.replace("ws://", "http://").rsplit("/ws", 1)[0]
+    if scenario in ANSWERS:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=5) as client:
+            await client.post(f"{http_base}/debug/fake-otto/reset", json=FAKE_SETUP.get(scenario, {}))
     sim = Sim(options=OPTIONS.get(scenario, {}))
     stream_id = str(uuid.uuid4())
     call_id = f"v3:harness-{uuid.uuid4().hex[:12]}"
@@ -265,6 +291,11 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
                 await wait_bot_done(sim, stop)
             else:
                 await wait_into_bot(sim, stop, mode[1])
+            if key == "@answer":
+                await asyncio.sleep(0.6)  # the agent line's utterance post lands
+                otto_said = await last_otto_line(http_base, call_id)
+                key = pick_answer(scenario, otto_said)
+                sim.line_marks.append({"line": "@heard", "mode": "action", "start": sim.now(), "end": sim.now(), "otto": otto_said})
             if key.startswith("@voice:"):
                 import httpx
 
@@ -319,6 +350,13 @@ def report(sim: Sim, scenario: str, call_id: str, out_dir: Path) -> dict:
         entry["start"] = round(entry["start"], 3)
         entry["end"] = round(entry["end"], 3)
         lines.append(entry)
+    # A cut-off: Otto starts talking while the caller is still mid-line (a line said after Otto finished).
+    seg_starts = sorted(s0 for s0, _ in sim.bot_segments)
+    cut_offs = [
+        m["line"] for m in sim.line_marks
+        if m["mode"] == "after_bot" and any(m["start"] + 0.1 < s0 < m["end"] - 0.05 for s0 in seg_starts)
+    ]
+    gaps = [l["caller_end_to_first_bot_audio_ms"] for l in lines if l["mode"] == "after_bot" and l["caller_end_to_first_bot_audio_ms"] is not None]
     cut_starts = [m["start"] for m in sim.line_marks if m["line"] in CUT_LINES]
     false_cuts = [round(c, 3) for c in sim.clears_while_playing if not any(0 <= c - s0 <= 3 for s0 in cut_starts)]
     result = {
@@ -333,6 +371,8 @@ def report(sim: Sim, scenario: str, call_id: str, out_dir: Path) -> dict:
         "bot_media_frames": sim.raw_media_frames,
         "closed_by_server": sim.closed_by_server,
         "lines": lines,
+        "cut_offs": cut_offs,
+        "audible_gaps_ms": gaps,
     }
     (out_dir / "result.json").write_text(json.dumps(result, indent=2))
     return result

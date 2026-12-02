@@ -27,6 +27,7 @@ from .config import (
 )
 
 TTS_SAMPLE_RATE = 16000
+DEFAULT_DEEPGRAM_VOICE = "aura-2-thalia-en"
 ELEVENLABS_DEFAULT_MODEL = "eleven_v4_turbo"
 
 
@@ -72,6 +73,11 @@ def pick_tts(s: Settings) -> TTSChoice:
             return TTSChoice("cartesia", s.tts_voice or DEFAULT_CARTESIA_VOICE, model=s.tts_model or DEFAULT_CARTESIA_MODEL)
         reason = "CARTESIA_API_KEY missing"
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"cartesia requested but {reason}")
+    if want == "deepgram":
+        # Aura through the Deepgram key the speech recognition already uses.
+        if s.deepgram_api_key:
+            return TTSChoice("deepgram", s.tts_voice or DEFAULT_DEEPGRAM_VOICE)
+        return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, "deepgram requested but DEEPGRAM_API_KEY missing")
     if want != "telnyx":
         return TTSChoice("telnyx", DEFAULT_TELNYX_VOICE, f"unknown TTS_PROVIDER {want!r}")
     return TTSChoice("telnyx", s.tts_voice or DEFAULT_TELNYX_VOICE)
@@ -139,7 +145,7 @@ def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
         return GoogleLLMService(
             api_key=s.gemini_api_key,
             settings=GoogleLLMService.Settings(
-                model=choice.model, system_instruction=system_prompt, temperature=0.6, max_tokens=200, thinking=thinking
+                model=choice.model, system_instruction=system_prompt, max_tokens=200, thinking=thinking, **sampling(s)
             ),
         )
     from pipecat.services.openai.llm import OpenAILLMService
@@ -150,11 +156,47 @@ def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
         settings=OpenAILLMService.Settings(
             model=choice.model,
             system_instruction=system_prompt,
-            temperature=0.6,
             max_tokens=200,
+            **sampling(s),
             extra={"reasoning_effort": "low"},  # no thinking before it speaks
         ),
     )
+
+
+def sampling(s: Settings) -> dict:
+    """LLM_TEMPERATURE / LLM_TOP_P / LLM_FREQUENCY_PENALTY / LLM_PRESENCE_PENALTY:
+    only the ones that are set are sent (both services' settings take all four)."""
+    out = {
+        "temperature": s.llm_temperature,
+        "top_p": s.llm_top_p,
+        "frequency_penalty": s.llm_frequency_penalty,
+        "presence_penalty": s.llm_presence_penalty,
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+async def warm_llm(s: Settings, llm, system_prompt: str) -> None:
+    """One tiny request on the call's own model client while the greeting plays:
+    the connection (TLS, HTTP/2) is open and the prompt prefix is warm for turn one."""
+    if not s.llm_warmup or llm is None:
+        return
+    client = getattr(llm, "_client", None)
+    if client is None:
+        return
+    model = getattr(getattr(llm, "_settings", None), "model", None)
+    if hasattr(client, "aio"):  # google-genai
+        from google.genai import types
+
+        await client.aio.models.generate_content(
+            model=model,
+            contents=[types.Content(role="user", parts=[types.Part(text="Hi.")])],
+            config=types.GenerateContentConfig(system_instruction=system_prompt, max_output_tokens=1, thinking_config=types.ThinkingConfig(thinking_budget=0) if model and model.startswith("gemini-2") else None),
+        )
+    elif hasattr(client, "chat"):  # OpenAI-compatible (Telnyx inference)
+        await client.chat.completions.create(
+            model=model, messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": "Hi."}], max_tokens=1
+        )
+    logger.info("llm warm-up done")
 
 
 def build_tts(s: Settings, choice: TTSChoice):
@@ -183,17 +225,45 @@ def build_tts(s: Settings, choice: TTSChoice):
                 **({"stability": s.tts_stability} if s.tts_stability is not None else {}),
             ),
         )
-    if choice.provider == "cartesia":
-        from pipecat.services.cartesia.tts import CartesiaTTSService
+    if choice.provider == "deepgram":
+        from pipecat.services.deepgram.tts import DeepgramTTSService
 
+        return DeepgramTTSService(
+            api_key=s.deepgram_api_key, sample_rate=TTS_SAMPLE_RATE, settings=DeepgramTTSService.Settings(voice=choice.voice)
+        )
+    if choice.provider == "cartesia":
+        from pipecat.services.cartesia.tts import CartesiaTTSService, GenerationConfig
+
+        gen = generation_config(s)
         return CartesiaTTSService(
             api_key=s.cartesia_api_key,
             sample_rate=TTS_SAMPLE_RATE,
-            settings=CartesiaTTSService.Settings(voice=choice.voice, model=choice.model or DEFAULT_CARTESIA_MODEL),
+            settings=CartesiaTTSService.Settings(
+                voice=choice.voice,
+                model=choice.model or DEFAULT_CARTESIA_MODEL,
+                **({"generation_config": GenerationConfig(**gen)} if gen else {}),
+            ),
         )
     from .telnyx_tts import TelnyxTTSService
 
     return TelnyxTTSService(api_key=s.telnyx_api_key, voice=choice.voice, sample_rate=TTS_SAMPLE_RATE)
+
+
+def generation_config(s: Settings) -> dict:
+    """Cartesia sonic-3 generation_config from TTS_SPEED / TTS_EMOTION; empty when
+    neither is set, so the request is exactly today's."""
+    gen: dict = {}
+    if s.tts_speed is not None:
+        gen["speed"] = s.tts_speed
+    if s.tts_emotion:
+        gen["emotion"] = s.tts_emotion
+    return gen
+
+
+def clip_key(s: Settings, choice: TTSChoice) -> str:
+    """One clip cache per voice and per voice setting (a faster voice gets its own clips)."""
+    gen = generation_config(s)
+    return choice.key + ("|" + ",".join(f"{k}={v}" for k, v in sorted(gen.items())) if gen else "")
 
 
 def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
@@ -227,6 +297,20 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
                 return await to_8k(res.content)
 
         return render
+    if choice.provider == "deepgram":
+
+        async def render(text: str) -> bytes:
+            async with httpx.AsyncClient(timeout=10) as client:
+                res = await client.post(
+                    "https://api.deepgram.com/v1/speak",
+                    params={"model": choice.voice, "encoding": "linear16", "sample_rate": TTS_SAMPLE_RATE, "container": "none"},
+                    headers={"Authorization": f"Token {s.deepgram_api_key}"},
+                    json={"text": text},
+                )
+                res.raise_for_status()
+                return await to_8k(res.content)
+
+        return render
     if choice.provider == "cartesia":
 
         async def render(text: str) -> bytes:
@@ -239,6 +323,7 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
                         "transcript": text,
                         "voice": {"mode": "id", "id": choice.voice},
                         "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": TTS_SAMPLE_RATE},
+                        **({"generation_config": generation_config(s)} if generation_config(s) else {}),
                     },
                 )
                 res.raise_for_status()

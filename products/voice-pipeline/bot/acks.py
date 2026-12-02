@@ -25,11 +25,32 @@ ACK_LINES = [
     "Alright.", "Mhm, okay.", "Gotcha.", "Okay, got it.", "Yep.", "Ah, okay.", "Right, okay.",
     "Yeah, okay.", "Uh-huh.", "Okay, sure.", "Alright, yeah.", "Oh, got it.", "Mm, okay.", "Yeah, got it.",
 ]
-HOLD_LINES = ["One sec.", "Okay, one sec.", "Let me look.", "Give me one sec.", "Let me check.", "Hang on one sec."]
+# Voice v3: stall clips by class, worded differently (not takes of one line), drawn
+# without repeats per call, never added to the model's context. Only for a wait the
+# caller can hear (a lookup), never before a save. A lookup still running at about
+# 2.5 s gets a second, different one from "thinking".
+HOLD_CLASSES = {
+    # Short lookups: the area check, an approved answer.
+    "hold_short": ["One sec.", "Let me check.", "Hang on, let me look.", "Okay, checking.", "Just a sec.", "Lemme see."],
+    # The calendar and booking.
+    "hold_long": [
+        "Let me pull up the calendar.",
+        "Okay, let me look at the schedule.",
+        "Give me a second with the calendar.",
+        "Let me see what's open.",
+        "Checking the schedule now.",
+        "Okay, pulling that up.",
+    ],
+    # A lookup that is taking a while.
+    "thinking": ["Hmm, it's being slow.", "Bear with me a sec.", "Almost got it.", "Still loading, one moment.", "Still looking.", "Okay, nearly there."],
+}
+HOLD_LINES = [line for lines in HOLD_CLASSES.values() for line in lines]
 # Rendered in the same voice to measure its loudness, so clips match the live voice.
 REFERENCE_LINE = "Okay, I can get someone out to take a look at that for you."
 
 Renderer = Callable[[str], Awaitable[bytes]]
+RENDER_ATTEMPTS = 4
+RENDER_BACKOFF_S = 0.75
 
 
 def trim_silence(pcm: bytes, threshold: int = 300, pad_ms: int = 20, sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -95,6 +116,7 @@ class AckLibrary:
         """Render (or load) the clips of `kinds`: 'hold' alone for ACK_MODE=tools_only,
         so a paid voice isn't spent on acknowledgements that will never play."""
         wanted = [REFERENCE_LINE] + (ACK_LINES if "ack" in kinds else []) + (HOLD_LINES if "hold" in kinds else [])
+        wanted += [line for k in kinds if k in HOLD_CLASSES for line in HOLD_CLASSES[k] if line not in wanted]
         if self._ready and all(t in self.clips for t in wanted if t != REFERENCE_LINE):
             return
         async with self._lock:
@@ -109,6 +131,7 @@ class AckLibrary:
                 else:
                     missing.append(text)
             if missing and self.renderer is not None:
+                # Sequential (gather over a one-slot semaphore), each with retries.
                 results = await asyncio.gather(*(self._render(t) for t in missing), return_exceptions=True)
                 for text, pcm in zip(missing, results):
                     if isinstance(pcm, BaseException) or not pcm:
@@ -123,21 +146,24 @@ class AckLibrary:
                 target = rms(ref)
                 self.clips = {t: match_loudness(p, target) for t, p in self.clips.items()}
                 self._reference = ref
-            logger.info(f"ack clips ready: {len(self.clips)} of {len(ACK_LINES) + len(HOLD_LINES)}")
+            have = sum(1 for t in wanted if t in self.clips)
+            logger.info(f"ack clips ready: {have} of {len(wanted) - 1} wanted ({','.join(kinds)})")
             self._ready = True
 
     async def _render(self, text: str) -> bytes:
         assert self.renderer is not None
         # One at a time: paid voices cap concurrent requests (Cartesia answered 429
-        # "Too many concurrent requests" next to the live call's own socket), and
-        # a 429 gets one retry.
+        # "Too many concurrent requests" next to the live call's own socket). A
+        # 429, a 5xx or a dropped connection is retried with a growing pause.
         async with self._render_slots:
-            for attempt in range(2):
+            for attempt in range(RENDER_ATTEMPTS):
                 try:
                     return trim_silence(await self.renderer(text))
                 except Exception as e:
-                    if attempt == 0 and getattr(getattr(e, "response", None), "status_code", None) == 429:
-                        await asyncio.sleep(1.0)
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    retryable = status is None or status == 429 or status >= 500
+                    if attempt < RENDER_ATTEMPTS - 1 and retryable:
+                        await asyncio.sleep(RENDER_BACKOFF_S * (attempt + 1))
                         continue
                     raise
             return b""
@@ -146,7 +172,7 @@ class AckLibrary:
         """A clip of `kind` ('ack' or 'hold'): none from `used` (this call's), never
         the same one twice running. When a call has used them all, hold lines may
         repeat (not back to back); ack clips stop."""
-        lines = ACK_LINES if kind == "ack" else HOLD_LINES
+        lines = ACK_LINES if kind == "ack" else HOLD_CLASSES.get(kind, HOLD_LINES)
         available = [t for t in lines if t in self.clips]
         if used is not None:
             fresh = [t for t in available if t not in used]

@@ -67,6 +67,15 @@ def test_reprompt_asks_the_pending_question_when_we_asked_nothing():
     assert s.reprompt_line() == "You still there?"
 
 
+def test_reprompt_words_an_open_goal_from_the_bank():
+    from bot.goals import BANK
+
+    s = session()
+    s.goals.update({"goal": {"id": "address", "about": "the address", "why": "x", "expects": "address"}, "open_goals": ["address"]})
+    s.state.last_turn_asked = False
+    assert s.reprompt_line() in BANK["address"]
+
+
 def test_reprompt_still_there_after_a_question():
     s = session()
     s.state.pending_next_question = 'next, ask the caller: "What kind of pet do you have?"'
@@ -74,7 +83,16 @@ def test_reprompt_still_there_after_a_question():
     assert s.reprompt_line() == "You still there?"
 
 
-async def test_server_next_question_is_remembered():
+async def test_server_next_question_is_remembered_as_a_hint_never_a_note():
     s = session()
-    await s.steer('next, ask the caller: "Is the gate locked?"', "yes_no")
+    await s.steer({"next_question": 'next, ask the caller: "Is the gate locked?"'}, "yes_no")
     assert s.state.pending_next_question.endswith('"Is the gate locked?"')
+    assert s.goals.hint == "Is the gate locked?" and s.state.expects == "yes_no"
+
+
+async def test_goals_replace_the_hint_and_set_expects():
+    s = session()
+    await s.steer({"goal": {"id": "address", "about": "the address", "why": "so Dale knows where", "expects": "address"}, "open_goals": ["address", "times"], "known": {"name": "Sam"}}, None)
+    assert s.goals.next_id == "address" and s.goals.known == {"name": "Sam"} and s.state.expects == "address"
+    note = s.state_note_text()
+    assert "the address" in note and "so Dale knows where" in note and "name: Sam" in note and "Is the gate" not in note
