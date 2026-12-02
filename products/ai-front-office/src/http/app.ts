@@ -4995,11 +4995,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   /**
    * A pipeline call's answer that names a next question also says what that question waits for (A1 of the pipeline
-   * contract), from the plan's next step for the call as it now stands.
+   * contract): the plan step that very line quotes, so the two never disagree.
    */
   async function withExpects<T>(providerCallId: string, answer: T, withinMsBudget?: number): Promise<T> {
-    if (!answer || typeof answer !== "object" || typeof (answer as Record<string, unknown>).next_question !== "string") return answer;
-    const read = service.expectsForCall(providerCallId);
+    const line = answer && typeof answer === "object" ? (answer as Record<string, unknown>).next_question : undefined;
+    if (typeof line !== "string") return answer;
+    const read = service.expectsForLine(providerCallId, line);
     const expects = withinMsBudget === undefined ? await read.catch(() => undefined) : await withinMs(read, withinMsBudget);
     return expects ? { ...answer, expects } : answer;
   }
@@ -5651,8 +5652,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /**
    * The voice pipeline's stream dropped and its TeXML redirected here (Telnyx-signed, never the pipeline token): the
    * caller hears that the owner will call back and can leave a message, taken by the grace-line voicemail callbacks.
-   * The owner gets a follow-up at once, message or not: the pipeline's own call record when it has one (its end, or
-   * the blind closure, leaves the follow-up), else a dropped-call record with an open follow-up.
+   * The owner gets a follow-up at once, message or not: a dropped-call record with an open follow-up, which the
+   * message's words fill in when they arrive.
    */
   async function handlePipelineFallback(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
@@ -5673,11 +5674,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       log({ level: "warn", event: "pipeline_fallback_unknown_number" });
       return sendTexml(renderHangupTexml("Sorry, we got cut off. Please call back. Goodbye."));
     }
-    const pipelineCall = await dependencies.store.getCallByProviderId(callSid);
-    if (!(pipelineCall && pipelineCall.tenantId === tenantId && isPipelineCall(pipelineCall))) {
-      await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: null, fallback: true });
-    }
-    log({ level: "info", event: "pipeline_fallback_answered", tenantId, pipelineCall: Boolean(pipelineCall) });
+    // Always its own record with an open follow-up: the pipeline's call (if any) may end booked, with no callback due.
+    await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: null, fallback: true });
+    log({ level: "info", event: "pipeline_fallback_answered", tenantId });
     const tokenSecret = dependencies.env.SESSION_SIGNING_KEY ?? dependencies.env.TOOL_TOKEN;
     return sendTexml(renderVoicemailTexml({
       businessName: config.businessName, publicBaseUrl: dependencies.env.PUBLIC_BASE_URL,

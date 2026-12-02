@@ -194,6 +194,15 @@ describe("tools with the pipeline token", () => {
     expect((await store.getCallByProviderId(telnyxCall))?.fields.callerName ?? null).toBeNull();
   });
 
+  it("expects always names the step the next question quotes (triage with a name it has not saved)", async () => {
+    const { post } = await start();
+    const { callId } = await startCall(post);
+    const json = await (await post("/tools/triage", { provider_call_id: callId, caller_name: "Jamie Rivers", problem_description: "Kitchen faucet is dripping." }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId })).json() as Record<string, unknown>;
+    expect(typeof json.next_question).toBe("string");
+    expect(json.expects).toBe(String(json.next_question).includes("best callback number") ? "yes_no" : String(json.next_question).includes("name") ? "name" : json.expects);
+    expect(["yes_no", "name"]).toContain(json.expects);
+  });
+
   it("refuses a wrong token on a tool", async () => {
     const { post, store } = await start();
     const { callId } = await startCall(post);
@@ -322,11 +331,12 @@ describe("POST /texml/pipeline-fallback", () => {
     expect(task).toMatchObject({ status: "open", reason: PIPELINE_FALLBACK_REASON });
   });
 
-  it("adds no second record when the pipeline's own call is on file (its end leaves the follow-up)", async () => {
+  it("leaves a follow-up even when the pipeline's own call is on file, once however often Telnyx asks", async () => {
     const { post, signedForm, store } = await start();
     const { callId } = await startCall(post);
-    expect((await signedForm("/texml/pipeline-fallback", { CallSid: callId, To: SHOP_NUMBER, From: CALLER })).status).toBe(200);
-    expect(await store.getCallByProviderId(`voicemail:${callId}`)).toBeNull();
+    for (let index = 0; index < 2; index += 1) expect((await signedForm("/texml/pipeline-fallback", { CallSid: callId, To: SHOP_NUMBER, From: CALLER })).status).toBe(200);
+    const dropped = await store.getCallByProviderId(`voicemail:${callId}`) as CallRecord;
+    expect((await store.listCallbackTasks("shop", 100)).filter((task) => task.callId === dropped.id)).toHaveLength(1);
   });
 });
 
@@ -351,6 +361,19 @@ describe("CallService.finalizeReported", () => {
     expect(done?.endedAt).not.toBeNull();
     expect(await store.getCallbackTaskForCall(done!.id)).not.toBeNull();
     expect(await service.finalizeReported(input)).toBeNull();
+  });
+
+  it("repairs a call that was closed blind before its end report came", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    const later = { now: () => new Date(now.getTime() + 60 * 60_000) };
+    const service = new CallService(store, new InMemoryCalendar(), later, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:b1", tenantId: "shop", providerCallId: "b1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    await service.recoverStaleCalls("shop", 0);
+    const fields = (await store.getCallByProviderId("b1"))!.fields;
+    const repaired = await service.finalizeReported({ webhookEventId: "pipeline-ended:b1", tenantId: "shop", providerCallId: "b1", fromNumber: CALLER, startedAt: now.toISOString(), endedAt: new Date(now.getTime() + 60_000).toISOString(), durationSeconds: 60, fields: { ...fields, problemDescription: "Dripping faucet" }, transcript: "Caller: Dripping faucet", recordingUrl: null, consentState: "unknown" });
+    expect(repaired?.transcript).toBe("Caller: Dripping faucet");
+    expect(repaired?.qualityFlags).toContain(PIPELINE_CALL_FLAG);
   });
 });
 

@@ -55,6 +55,27 @@ export function expectsFor(step: Pick<PlanStep, "id" | "kind" | "question"> | nu
   return "free";
 }
 
+/**
+ * What a next-question line waits for: the plan step whose own question the line quotes (any mode's plan, the
+ * callback-number and city follow-ups included), so the text and its expects always name the same step. A line that
+ * quotes no step's question (a goodbye, a lookup, a safety line) waits for anything: "free".
+ */
+export function expectsForLine(line: string, config: Pick<BusinessConfig, "callSteps" | "customQuestions">, questions?: readonly string[], extra: readonly PlanStep[] = []): PlanExpects {
+  const steps: PlanStep[] = [
+    ...buildCallPlan(config, "normal", questions),
+    ...buildCallPlan(config, "emergency", questions, { lifeSafety: true }),
+    ...buildCallPlan(config, "human", questions),
+    { id: "callback", kind: "ask", question: CALLBACK_NUMBER_QUESTION, action: "" },
+    ...extra,
+  ];
+  let best: PlanStep | null = null;
+  for (const step of steps) {
+    if (step.kind !== "ask" || !step.question || !line.includes(step.question)) continue;
+    if (!best || step.question.length > best.question!.length) best = step;
+  }
+  return expectsFor(best);
+}
+
 /** The plan for this shop's call, in order. */
 export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "customQuestions">, mode: PlanMode = "normal", questions?: readonly string[], options: { lifeSafety?: boolean } = {}): PlanStep[] {
   const steps = callSteps(config);

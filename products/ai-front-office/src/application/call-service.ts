@@ -17,7 +17,7 @@ import { triageEmergency } from "../domain/triage.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "../domain/call-transcript.js";
 import { isPipelineCall, PIPELINE_CALL_FLAG } from "../domain/pipeline-call.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
-import { buildCallPlan, EMERGENCY_GOODBYE_LINE, expectsFor, nextStepFromFacts, type PlanExpects, type PlanStep } from "../domain/call-plan.js";
+import { buildCallPlan, EMERGENCY_GOODBYE_LINE, expectsForLine, nextStepFromFacts, type PlanExpects, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
@@ -497,24 +497,25 @@ export class CallService {
     });
   }
 
-  /**
-   * What a pipeline call's next_question waits for (expectsFor of the plan's next step), or undefined for a call off
-   * the plan. An emergency whose plan is done waits for nothing in particular.
-   */
-  async expectsForCall(providerCallId: string): Promise<PlanExpects | undefined> {
+  /** What a pipeline call's next_question waits for: the plan step that line quotes (expectsForLine). */
+  async expectsForLine(providerCallId: string, line: string): Promise<PlanExpects> {
     const call = await this.store.getCallByProviderId(providerCallId).catch(() => null);
-    if (!call || !this.#followsPlan(call)) return undefined;
-    return expectsFor(await this.planNextStep(call, await this.store.getConfig(call.tenantId)));
+    if (!call) return "free";
+    const config = await this.store.getConfig(call.tenantId);
+    return expectsForLine(line, config, askedQuestions(call.fields, config));
   }
 
   /**
    * Finalizes a call whose end was reported by the custom voice pipeline. Idempotent without a webhook claim: under
    * the call's lock it runs only while the call has no end, so a retry after a failure part-way finishes the job, and
-   * a repeat after success changes nothing. Null when the call is unknown or already ended.
+   * a repeat after success changes nothing, and one after a blind closure repairs the record. Null when the call is
+   * unknown or already ended.
    */
   async finalizeReported(input: CallSummaryInput): Promise<CallRecord | null> {
     const before = await this.store.getCallByProviderId(input.providerCallId);
-    if (!before || before.tenantId !== input.tenantId || before.endedAt !== null) return null;
+    if (!before || before.tenantId !== input.tenantId) return null;
+    // Closed blind before this report came: the record is repaired from it (nobody is alerted twice).
+    if (before.endedAt !== null) return before.qualityFlags.includes(BLIND_CLOSURE_FLAG) ? this.finalizeFromProviderHistory(input, { mode: "repair" }) : null;
     const summary = await this.callSummary(input);
     const call = await this.store.withLock(`call:${input.providerCallId}`, async () => {
       const current = await this.store.getCallByProviderId(input.providerCallId);

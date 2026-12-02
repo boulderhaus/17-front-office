@@ -1,5 +1,5 @@
 import type { BusinessConfig, CallRecord } from "../domain/models.js";
-import { expectsFor, OFFICE_PREFIX, type PlanExpects } from "../domain/call-plan.js";
+import { OFFICE_PREFIX, type PlanExpects } from "../domain/call-plan.js";
 import type { Store } from "../ports.js";
 import { ADDRESS_CITY_QUESTION, CallConductor, conductorQuestions, type ConductorMessenger, type ConductorRecorder, type Scheduler } from "./call-conductor.js";
 import type { CallService } from "./call-service.js";
@@ -90,18 +90,17 @@ export class PipelineConductors {
     const closing = entry.hangUp || entry.conductor.phase === "goodbye" || entry.conductor.phase === "ended";
     const note = entry.notes.at(-1);
     if (note) {
-      // The conductor's note for its next step: what it waits for comes from that step, never from the note's words.
+      // The conductor's note for its next step; what it waits for is the step whose question it quotes.
       answer.next_question = note.startsWith(OFFICE_PREFIX) ? capitalized(note.slice(OFFICE_PREFIX.length).trim()) : note;
-      const tracker = entry.conductor.tracker;
-      const next = tracker.next();
-      answer.expects = closing ? "free" : note.includes(ADDRESS_CITY_QUESTION) ? "address" : expectsFor(next ? tracker.stepFor(next) : null);
     } else if (!closing) {
       // No new note (the step did not change): the plan's next question as the call's record stands, as tools give it.
-      const [question, expects] = await Promise.all([
-        this.deps.service.nextQuestionForCall(input.call.providerCallId).catch(() => undefined),
-        this.deps.service.expectsForCall(input.call.providerCallId).catch(() => undefined),
-      ]);
-      if (question) { answer.next_question = question; answer.expects = expects ?? "free"; }
+      const question = await this.deps.service.nextQuestionForCall(input.call.providerCallId).catch(() => undefined);
+      if (question) answer.next_question = question;
+    }
+    if (answer.next_question) {
+      answer.expects = closing ? "free" : answer.next_question.includes(ADDRESS_CITY_QUESTION)
+        ? "address"
+        : await this.deps.service.expectsForLine(input.call.providerCallId, answer.next_question).catch(() => "free" as const);
     }
     if (closing) answer.hang_up = true;
     return answer;
