@@ -452,22 +452,125 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "fleet", includedCalls: 500, unlimitedCalls: true });
   });
 
-  it("turns Unlimited on from Stripe's webhook (e.g. a change in the billing portal) and opens its window once", async () => {
-    const shop = await owner(true);
-    items = [{ id: "si_plan", price: { id: "price_team_synthetic" } }, { id: "si_unl", price: { id: "price_unl_team" } }];
-    const body = JSON.stringify({ id: "evt_sub_updated", type: "customer.subscription.updated", created: Math.floor(now.getTime() / 1_000), data: { object: { id: "sub_synthetic", metadata: { tenant_id: shop.tenantId } } } });
+  /** Stripe's subscription.updated webhook for this shop, signed like Stripe signs it. */
+  const webhook = (tenantId: string) => {
+    const body = JSON.stringify({ id: `evt_sub_updated_${randomUUID()}`, type: "customer.subscription.updated", created: Math.floor(now.getTime() / 1_000), data: { object: { id: "sub_synthetic", metadata: { tenant_id: tenantId } } } });
     const timestamp = Math.floor(now.getTime() / 1_000);
     const signature = createHmac("sha256", "whsec_synthetic_abcdefghijklmnopqrstuvwxyz").update(`${timestamp}.${body}`).digest("hex");
-    const send = () => fetch(`${baseUrl}/webhooks/stripe`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": `t=${timestamp},v1=${signature}` }, body });
-    expect((await send()).status).toBe(200);
+    return fetch(`${baseUrl}/webhooks/stripe`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": `t=${timestamp},v1=${signature}` }, body });
+  };
+  const seconds = (iso: string): number => Math.floor(Date.parse(iso) / 1_000);
+  const refundsDue = async (tenantId: string) => JSON.parse(await store.getIntegrationSecret(tenantId, "billing", "addon_refund_due") ?? "[]") as Array<{ subscriptionId: string; removed: boolean }>;
+
+  it("keeps an add-on Stripe dates before the retirement when its webhook lands, and opens its window once", async () => {
+    const shop = await owner(true);
+    items = [{ id: "si_plan", price: { id: "price_team_synthetic" } }, { id: "si_unl", price: { id: "price_unl_team" }, created: seconds("2026-01-10T08:00:00.000Z") } as { id: string; price: { id: string } }];
+    expect((await webhook(shop.tenantId)).status).toBe(200);
     expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", unlimitedCalls: true });
-    await send();
+    await webhook(shop.tenantId);
     expect(await unlimitedWindows(store, shop.tenantId)).toHaveLength(1);
+    expect(await refundsDue(shop.tenantId)).toEqual([]);
   });
 
-  it("rejects anything but a yes or no for the add-on", async () => {
+  it("never turns on an add-on a shop doesn't have when Stripe shows a new one: it is removed and recorded for a hand refund", async () => {
     const shop = await owner(true);
-    expect((await shop.post("/api/app/billing/unlimited", { on: "yes" })).status).toBe(400);
+    now = new Date("2026-12-05T08:00:00.000Z");
+    items = [{ id: "si_plan", price: { id: "price_team_synthetic" } }, { id: "si_unl", price: { id: "price_unl_team" }, created: seconds("2026-12-05T07:59:00.000Z") } as { id: string; price: { id: string } }];
+    stripe.requests.length = 0;
+    expect((await webhook(shop.tenantId)).status).toBe(200);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", unlimitedCalls: false });
+    const drop = stripe.requests.find((request) => request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic"))!;
+    expect(Object.fromEntries(drop.body)).toMatchObject({ "items[0][id]": "si_unl", "items[0][deleted]": "true", "metadata[unlimited]": "no" });
+    expect(await refundsDue(shop.tenantId)).toMatchObject([{ subscriptionId: "sub_synthetic", removed: true }]);
+  });
+
+  it("review item 1: turning the add-on off voids an unpaid checkout that includes it, and a late payment from the old tab can't bring it back", async () => {
+    const shop = await owner(false, { addOn: true });
+    const checkout = await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: "yes" }) });
+    expect(checkout.status).toBe(303);
+    expect(JSON.parse((await store.getIntegrationSecret(shop.tenantId, "stripe", "open_checkout"))!)).toMatchObject({ addOns: "team+unlimited" });
+    // Off in Settings (not paying yet): the open checkout is expired in Stripe and forgotten here.
+    stripe.requests.length = 0;
+    expect((await shop.post("/api/app/billing/change", { plan: "team", unlimited: false })).status).toBe(200);
+    expect(stripe.requests.filter((request) => request.method === "POST" && request.url.endsWith("/v1/checkout/sessions/cs_test_synthetic/expire"))).toHaveLength(1);
+    expect(await store.getIntegrationSecret(shop.tenantId, "stripe", "open_checkout")).toBeNull();
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", unlimitedCalls: false });
+    // The old tab gets paid anyway (Stripe finished it before the expiry): the add-on stays off and is removed.
+    items = [{ id: "si_plan", price: { id: "price_team_synthetic" } }, { id: "si_unl", price: { id: "price_unl_team" }, created: seconds("2026-12-05T08:00:00.000Z") } as { id: string; price: { id: string } }];
+    stripe.requests.length = 0;
+    expect((await webhook(shop.tenantId)).status).toBe(200);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: false });
+    expect(stripe.requests.some((request) => request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic") && request.body.get("items[0][deleted]") === "true")).toBe(true);
+    expect(await refundsDue(shop.tenantId)).toHaveLength(1);
+    // Now paying: the card step sends them to the app, and nothing new is bought.
+    stripe.requests.length = 0;
+    expect((await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: "yes" }) })).status).toBe(303);
+    expect(stripe.requests.filter((request) => request.url.endsWith("/v1/checkout/sessions"))).toHaveLength(0);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: false });
+  });
+
+  it("review item 2: every truthy spelling of the add-on is refused for a shop without it, on every route", async () => {
+    const shop = await owner(true);
+    // The plan-change routes allow 10 tries an hour, so they get four spellings each; the preview gets all of them.
+    const cases = [
+      ...[true, "yes", "1", "true", "on", "TRUE", " Yes "].map((value) => ["/api/app/billing/preview", { plan: "solo", unlimited: value }] as const),
+      ...[true, "yes", "true", "On"].map((value) => ["/api/app/billing/change", { plan: "team", unlimited: value }] as const),
+      ...["1", "true", "on", true].map((value) => ["/api/app/billing/unlimited", { on: value }] as const),
+    ];
+    for (const [path, body] of cases) {
+      const response = await shop.post(path, body);
+      expect(response.status, `${path} ${JSON.stringify(body)}`).toBe(409);
+      expect(((await response.json()) as { error: string }).error).toBe(RETIRED);
+    }
+    expect(stripe.requests.some((request) => request.body.toString().includes("price_unl"))).toBe(false);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: false });
+    // Garbage is still refused as before.
+    expect((await shop.post("/api/app/billing/unlimited", { on: "maybe" })).status).toBe(400);
+    expect((await shop.post("/api/app/billing/unlimited", {})).status).toBe(400);
+  });
+
+  it("review items 2 and 3: on the card step any truthy spelling is refused, and an explicit off in any spelling goes through", async () => {
+    const shop = await owner(false);
+    stripe.requests.length = 0;
+    for (const value of ["yes", "1", "true", "on", "TRUE"]) {
+      const refused = await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: value }) });
+      expect(refused.status, value).toBe(409);
+    }
+    expect(stripe.requests.filter((request) => request.url.endsWith("/v1/checkout/sessions"))).toHaveLength(0);
+    for (const value of ["false", "no", "0", "off"]) {
+      const response = await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: value }) });
+      expect(response.status, value).toBe(303);
+    }
+    expect(stripe.requests.some((request) => request.body.toString().includes("price_unl"))).toBe(false);
+  });
+
+  it("review item 3: a shop without the add-on changes plan with unlimited off in any spelling, or left out", async () => {
+    const shop = await owner(true);
+    for (const value of [false, "false", "no", "0", "off", undefined]) {
+      const preview = await shop.post("/api/app/billing/preview", { plan: "team", ...(value === undefined ? {} : { unlimited: value }) });
+      expect(preview.status, String(value)).toBe(200);
+      expect(await preview.json()).toMatchObject({ plan: "team", unlimited: false });
+    }
+    const quote = await (await shop.post("/api/app/billing/preview", { plan: "team", unlimited: "false" })).json() as { prorationDate: number; todayCents: number; creditCents: number; estimated: boolean };
+    const done = await shop.post("/api/app/billing/change", { plan: "team", unlimited: "false", confirm: { prorationDate: quote.prorationDate, todayCents: quote.todayCents, creditCents: quote.creditCents, estimated: quote.estimated } });
+    expect(done.status).toBe(200);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", unlimitedCalls: false });
+  });
+
+  it("review item 4: a shop with the add-on that changes plan without saying unlimited keeps it (preview and apply)", async () => {
+    const shop = await owner(true, { addOn: true });
+    const preview = await shop.post("/api/app/billing/preview", { plan: "fleet" });
+    expect(preview.status).toBe(200);
+    const quote = await preview.json() as { plan: string; unlimited: boolean; monthlyCents: number; prorationDate: number; todayCents: number; creditCents: number; estimated: boolean };
+    expect(quote).toMatchObject({ plan: "fleet", unlimited: true, monthlyCents: 34_999 + 12_500 });
+    stripe.requests.length = 0;
+    const done = await shop.post("/api/app/billing/change", { plan: "fleet", confirm: { prorationDate: quote.prorationDate, todayCents: quote.todayCents, creditCents: quote.creditCents, estimated: quote.estimated } });
+    expect(done.status).toBe(200);
+    expect(Object.fromEntries(stripe.requests.at(-1)!.body)).toMatchObject({ "items[0][price]": "price_fleet_synthetic", "items[1][id]": "si_unl", "items[1][price]": "price_unl_fleet" });
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "fleet", unlimitedCalls: true });
+    // Only an explicit off removes it.
+    const off = await (await shop.post("/api/app/billing/preview", { plan: "fleet", unlimited: false })).json();
+    expect(off).toMatchObject({ unlimited: false });
   });
 });
 
