@@ -11,6 +11,8 @@ import { WebPushSender } from "./adapters/web-push.js";
 import { hasOwnerCallConsent } from "./domain/owner-call-consent.js";
 import { TelnyxOwnerCallSender, urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
 import { dialsBackToOtto } from "./application/forwarding-loop.js";
+import { isBackupCallNotification, TelnyxBackupCallSender } from "./adapters/telnyx-backup-call.js";
+import { EmergencyBackup, readBackup } from "./application/emergency-backup.js";
 import { UnavailableCalendar } from "./adapters/unavailable.js";
 import { founderEmailSender, parseOwnerDestinations, type Environment } from "./config/environment.js";
 import { createDemoConfig } from "./domain/config.js";
@@ -117,7 +119,9 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
   const pushSender = env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY
     ? new WebPushSender({ store, clock: systemClock, vapid: { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT } })
     : null;
-  const voiceSender = urgentOwnerCallsConfigured(env)
+  // Backup for emergencies: the follow-up learns when the owner's alert call or a backup call never got placed.
+  const backup = new EmergencyBackup(store, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL });
+  const ownerCallSender = urgentOwnerCallsConfigured(env)
     ? new TelnyxOwnerCallSender({
         apiKey: env.TELNYX_API_KEY!, connectionId: env.TELNYX_CHECK_CONNECTION_ID!, from: env.TELNYX_FROM_NUMBER!, clock: systemClock,
         webhookUrl: `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx`,
@@ -125,8 +129,24 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
         claimDial: (key) => store.claimWebhook(key),
         hasConsent: (tenantId, phone) => hasOwnerCallConsent(store, tenantId, phone),
         forwardsToOtto: (tenantId, phone) => dialsBackToOtto(store, tenantId, phone),
+        offerAck: async (_tenantId, callId) => (await store.getEmergencyFollowup(callId))?.status === "waiting",
+        onDialFailed: (tenantId, callId) => backup.ownerCallFailed(tenantId, callId),
         ...(env.PROVIDER_TEST_MODE ? { allowedDestinations: new Set(Object.values(destinations)) } : {}),
       })
+    : null;
+  // Calls to the shop's backup person ride the same Call Control connection, number and webhook.
+  const backupCallSender = urgentOwnerCallsConfigured(env)
+    ? new TelnyxBackupCallSender({
+        apiKey: env.TELNYX_API_KEY!, connectionId: env.TELNYX_CHECK_CONNECTION_ID!, from: env.TELNYX_FROM_NUMBER!, clock: systemClock,
+        webhookUrl: `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx`,
+        readBackup: (tenantId) => readBackup(store, tenantId),
+        claimDial: (key) => store.claimWebhook(key),
+        onDialFailed: (tenantId, callId, attempt) => backup.backupCallFailed(tenantId, callId, attempt),
+        ...(env.PROVIDER_TEST_MODE ? { allowedDestinations: new Set(Object.values(destinations)) } : {}),
+      })
+    : null;
+  const voiceSender: NotificationPort | null = ownerCallSender && backupCallSender
+    ? { send: (notification) => (isBackupCallNotification(notification) ? backupCallSender : ownerCallSender).send(notification) }
     : null;
   // Same rule as the answering exemption: the named demo tenant, and only while no owner account exists for it.
   // The Google review account (a complimentary shop) is silent too: no text, email, push or call ever leaves it.

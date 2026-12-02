@@ -15,6 +15,7 @@ import type {
   ToolEvent,
   UsageSummary,
 } from "./domain/models.js";
+import type { EmergencyFollowup } from "./domain/emergency-backup.js";
 
 /**
  * The tenant id for Call Otto's own secrets, not any shop's: the setup helper's assistant id and the founder's
@@ -183,6 +184,16 @@ export interface Store {
   getCallLink(code: string): Promise<CallLink | null>;
   /** This call's link in this shop that expires last, if it expires after `expiresAfter`; else null. */
   getCallLinkForCall(tenantId: string, callId: string, expiresAfter: string): Promise<CallLink | null>;
+  /** Backup for emergencies: start one emergency's follow-up. False when the call already has one. Deleted with its call. */
+  insertEmergencyFollowup(followup: EmergencyFollowup): Promise<boolean>;
+  saveEmergencyFollowup(followup: EmergencyFollowup): Promise<void>;
+  getEmergencyFollowup(callId: string): Promise<EmergencyFollowup | null>;
+  /** Every shop's follow-ups whose next step is due (due_at at or before `now`), soonest first, at most `limit`. */
+  listDueEmergencyFollowups(now: string, limit: number): Promise<EmergencyFollowup[]>;
+  /** This shop's follow-ups for exactly these calls. */
+  listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]>;
+  /** This shop's follow-ups nobody has said they've got yet, newest first. */
+  listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]>;
 }
 
 /** How a word is matched to its clip: no case, single spaces. */

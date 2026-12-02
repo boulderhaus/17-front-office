@@ -20,6 +20,7 @@ import type {
   UsageSummary,
 } from "../domain/models.js";
 import { normalizeBusinessConfig } from "../domain/config.js";
+import type { EmergencyFollowup } from "../domain/emergency-backup.js";
 import { billedMinutesFor, usageClass } from "../domain/usage.js";
 import { SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 
@@ -72,6 +73,7 @@ export class InMemoryStore implements Store {
   readonly toolResults = new Map<string, { result: string | null; claimedAt: string; createdAt: string }>();
   readonly wordClips = new Map<string, WordClip>();
   readonly callLinks = new Map<string, CallLink>();
+  readonly emergencyFollowups = new Map<string, EmergencyFollowup>();
   readonly #mutex = new KeyedMutex();
 
   async ping(): Promise<void> {}
@@ -211,6 +213,7 @@ export class InMemoryStore implements Store {
     for (const [id, notification] of this.notifications) if (notification.callId === callId) this.notifications.delete(id);
     for (const [key, customer] of this.customers) if (customer.lastCallId === callId) this.customers.delete(key);
     for (const [code, link] of this.callLinks) if (link.callId === callId) this.callLinks.delete(code);
+    this.emergencyFollowups.delete(callId);
     return true;
   }
 
@@ -261,6 +264,43 @@ export class InMemoryStore implements Store {
     const links = [...this.callLinks.values()].filter((link) => link.tenantId === tenantId && link.callId === callId && Date.parse(link.expiresAt) > Date.parse(expiresAfter));
     const last = links.sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt) || a.code.localeCompare(b.code))[0];
     return last ? { ...last } : null;
+  }
+
+  async insertEmergencyFollowup(followup: EmergencyFollowup): Promise<boolean> {
+    if (this.emergencyFollowups.has(followup.callId)) return false;
+    // Like the table's foreign key: only for a call that exists.
+    if (!this.calls.has(followup.callId)) throw new Error("emergency_followups: no such call");
+    this.emergencyFollowups.set(followup.callId, structuredClone(followup));
+    return true;
+  }
+
+  async saveEmergencyFollowup(followup: EmergencyFollowup): Promise<void> {
+    if (!this.calls.has(followup.callId)) return;
+    this.emergencyFollowups.set(followup.callId, structuredClone(followup));
+  }
+
+  async getEmergencyFollowup(callId: string): Promise<EmergencyFollowup | null> {
+    const found = this.emergencyFollowups.get(callId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async listDueEmergencyFollowups(now: string, limit: number): Promise<EmergencyFollowup[]> {
+    return [...this.emergencyFollowups.values()]
+      .filter((item) => item.dueAt !== null && Date.parse(item.dueAt) <= Date.parse(now))
+      .sort((left, right) => Date.parse(left.dueAt!) - Date.parse(right.dueAt!))
+      .slice(0, limit).map((item) => structuredClone(item));
+  }
+
+  async listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]> {
+    const wanted = new Set(callIds);
+    return [...this.emergencyFollowups.values()].filter((item) => item.tenantId === tenantId && wanted.has(item.callId)).map((item) => structuredClone(item));
+  }
+
+  async listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]> {
+    return [...this.emergencyFollowups.values()]
+      .filter((item) => item.tenantId === tenantId && item.status !== "handled")
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .slice(0, limit).map((item) => structuredClone(item));
   }
 
   async markRetentionFailed(callId: string, at: string): Promise<void> {

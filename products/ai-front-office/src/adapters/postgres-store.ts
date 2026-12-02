@@ -3,6 +3,9 @@ import pg from "pg";
 import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
+import type { EmergencyFollowup } from "../domain/emergency-backup.js";
+
+const FOLLOWUP_COLUMNS = "call_id,tenant_id,status,due_at,wait_minutes,backup_stamp,backup_attempts,backup_call,handled_by,detail_ciphertext,created_at,updated_at";
 import { SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 import { normalizeBusinessConfig } from "../domain/config.js";
 import { MIN_BILLABLE_CALL_SECONDS } from "../domain/usage.js";
@@ -369,6 +372,72 @@ export class PostgresStore implements Store {
   async deleteWordClip(tenantId: string, term: string): Promise<boolean> {
     const result = await this.#pool.query("DELETE FROM word_clips WHERE tenant_id=$1 AND term_key=$2", [tenantId, wordClipKey(term)]);
     return (result.rowCount ?? 0) > 0;
+  }
+
+  async insertEmergencyFollowup(followup: EmergencyFollowup): Promise<boolean> {
+    const result = await this.#pool.query(
+      `INSERT INTO emergency_followups(call_id,tenant_id,status,due_at,wait_minutes,backup_stamp,backup_attempts,backup_call,handled_by,detail_ciphertext,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (call_id) DO NOTHING RETURNING call_id`,
+      this.#followupValues(followup),
+    );
+    return result.rowCount === 1;
+  }
+
+  async saveEmergencyFollowup(followup: EmergencyFollowup): Promise<void> {
+    await this.#pool.query(
+      `INSERT INTO emergency_followups(call_id,tenant_id,status,due_at,wait_minutes,backup_stamp,backup_attempts,backup_call,handled_by,detail_ciphertext,created_at,updated_at)
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE EXISTS (SELECT 1 FROM calls WHERE id=$1 AND tenant_id=$2)
+       ON CONFLICT (call_id) DO UPDATE SET status=EXCLUDED.status,due_at=EXCLUDED.due_at,wait_minutes=EXCLUDED.wait_minutes,
+         backup_stamp=EXCLUDED.backup_stamp,backup_attempts=EXCLUDED.backup_attempts,backup_call=EXCLUDED.backup_call,
+         handled_by=EXCLUDED.handled_by,detail_ciphertext=EXCLUDED.detail_ciphertext,updated_at=EXCLUDED.updated_at
+       WHERE emergency_followups.tenant_id=EXCLUDED.tenant_id`,
+      this.#followupValues(followup),
+    );
+  }
+
+  async getEmergencyFollowup(callId: string): Promise<EmergencyFollowup | null> {
+    const result = await this.#pool.query(`SELECT ${FOLLOWUP_COLUMNS} FROM emergency_followups WHERE call_id=$1`, [callId]);
+    return result.rows[0] ? this.#followupRow(result.rows[0]) : null;
+  }
+
+  async listDueEmergencyFollowups(now: string, limit: number): Promise<EmergencyFollowup[]> {
+    const result = await this.#pool.query(`SELECT ${FOLLOWUP_COLUMNS} FROM emergency_followups WHERE due_at IS NOT NULL AND due_at <= $1 ORDER BY due_at LIMIT $2`, [now, limit]);
+    return result.rows.map((row) => this.#followupRow(row));
+  }
+
+  async listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]> {
+    if (callIds.length === 0) return [];
+    const result = await this.#pool.query(`SELECT ${FOLLOWUP_COLUMNS} FROM emergency_followups WHERE tenant_id=$1 AND call_id = ANY($2::uuid[])`, [tenantId, callIds]);
+    return result.rows.map((row) => this.#followupRow(row));
+  }
+
+  async listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]> {
+    const result = await this.#pool.query(`SELECT ${FOLLOWUP_COLUMNS} FROM emergency_followups WHERE tenant_id=$1 AND status <> 'handled' ORDER BY created_at DESC LIMIT $2`, [tenantId, limit]);
+    return result.rows.map((row) => this.#followupRow(row));
+  }
+
+  #followupValues(followup: EmergencyFollowup): unknown[] {
+    return [
+      followup.callId, followup.tenantId, followup.status, followup.dueAt, followup.waitMinutes, followup.backupStamp,
+      followup.backupAttempts, followup.backupCall, followup.handledBy,
+      this.cryptoBox.encrypt(JSON.stringify({ backupName: followup.backupName, timeline: followup.timeline })),
+      followup.createdAt, followup.updatedAt,
+    ];
+  }
+
+  #followupRow(row: Record<string, unknown>): EmergencyFollowup {
+    let detail: { backupName?: unknown; timeline?: unknown } = {};
+    try { detail = JSON.parse(this.cryptoBox.decrypt(String(row.detail_ciphertext)) ?? "{}") as typeof detail; } catch { detail = {}; }
+    const iso = (value: unknown): string | null => (value === null || value === undefined ? null : new Date(value as string).toISOString());
+    return {
+      callId: String(row.call_id), tenantId: String(row.tenant_id), status: String(row.status) as EmergencyFollowup["status"],
+      dueAt: iso(row.due_at), waitMinutes: Number(row.wait_minutes), backupStamp: String(row.backup_stamp),
+      backupAttempts: Number(row.backup_attempts), backupCall: String(row.backup_call) as EmergencyFollowup["backupCall"],
+      handledBy: row.handled_by === null ? null : String(row.handled_by) as EmergencyFollowup["handledBy"],
+      backupName: typeof detail.backupName === "string" ? detail.backupName : "your backup",
+      timeline: Array.isArray(detail.timeline) ? detail.timeline as EmergencyFollowup["timeline"] : [],
+      createdAt: iso(row.created_at)!, updatedAt: iso(row.updated_at)!,
+    };
   }
 
   async saveCallLink(link: CallLink): Promise<boolean> {

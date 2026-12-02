@@ -29,6 +29,7 @@ import { ownerCallLink } from "./call-links.js";
 import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { listPushSubscriptions } from "../adapters/web-push.js";
+import { EmergencyBackup } from "./emergency-backup.js";
 import { emailAlertWords } from "../adapters/resend.js";
 import { callSummaryFacts, callSummaryMessages, cleanCallSummary, hasSomethingToSummarize, type CallSummarizer } from "../domain/call-summary.js";
 
@@ -1530,6 +1531,9 @@ export class CallService {
    */
   private async enqueueOwnerCopies(call: CallRecord, config: BusinessConfig, when: string | null, copyFor: (keySuffix: string) => Promise<OwnerCopy>, high: boolean, keyBase: string, emailAllowed: boolean): Promise<void> {
     const now = this.clock.now().toISOString();
+    // Backup for emergencies: a shop with an agreed backup starts waiting for the owner (nothing for other shops).
+    // Never in the way of the owner's own alerts below. First, so the owner's alert call already knows it can offer "press 1".
+    if (call.emergency?.emergency === true) await new EmergencyBackup(this.store, this.clock).start(call).catch(() => false);
     // Urgent or life-safety: ring the owner's mobile too, once per call (the handoff alert and the summary share it).
     if (this.#urgentCallAvailable && call.emergency?.emergency === true
       && await this.store.getOwnerAccountByTenant(call.tenantId)

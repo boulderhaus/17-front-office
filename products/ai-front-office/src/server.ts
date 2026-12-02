@@ -7,6 +7,7 @@ import { runRetentionCycle } from "./application/retention.js";
 import { GraceLineService } from "./application/grace-line.js";
 import { OwnerSummaryService } from "./application/owner-summary-service.js";
 import { SnoozeReminders } from "./application/snooze-reminders.js";
+import { EmergencyBackup } from "./application/emergency-backup.js";
 import { CallLengthGuard } from "./application/call-length.js";
 import { CallRecovery } from "./application/call-recovery.js";
 import { PipelineTimeBackstop } from "./application/pipeline-backstop.js";
@@ -99,6 +100,12 @@ const deletion = new DataDeletionService(
 );
 // "Later" on a call: when its time comes it is back in "Needs reply", with one reminder text.
 const snoozeReminders = new SnoozeReminders(runtime.store, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL });
+// Backup for emergencies: each emergency's next step (call the backup, retry once, or flag it) is a due time in
+// Postgres, so a deploy or restart between the alert and the wait changes nothing. Locked per call.
+const emergencyBackup = new EmergencyBackup(runtime.store, systemClock, {
+  publicBaseUrl: env.PUBLIC_BASE_URL, emailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL),
+  pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), log: logger,
+});
 const summaries = new OwnerSummaryService(runtime.store, systemClock, env.PUBLIC_BASE_URL, { emailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) });
 const graceLine = new GraceLineService({ store: runtime.store, env, clock: systemClock, log: logger });
 // Period-end overage: extra answered calls in a closed billing period, billed once as a Stripe invoice.
@@ -119,12 +126,23 @@ let nextOverageAt = 0;
 let nextActivationAt = 0;
 let nextFounderAt = 0;
 let nextLineHealthAt = 0;
+let nextBackupAt = 0;
 const runWorker = async (): Promise<void> => {
   if (workerActive) return;
   workerActive = true;
   try {
     const result = await worker.runOnce();
     if (result.sent + result.retried + result.dead + result.held > 0) logger({ level: "info", event: "outbox_cycle", ...result });
+    if (Date.now() >= nextBackupAt) {
+      nextBackupAt = Date.now() + 5_000;
+      try {
+        const backup = await emergencyBackup.runOnce();
+        if (backup.calledBackup + backup.flagged > 0) logger({ level: "info", event: "emergency_backup_cycle", ...backup });
+      } catch (error) {
+        logger({ level: "error", event: "emergency_backup_cycle_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
+        telemetry.captureException(error, { route: "job:emergency_backup" });
+      }
+    }
     if (Date.now() >= nextRecoveryAt) {
       nextRecoveryAt = Date.now() + 30_000;
       for (const tenantId of await runtime.store.listTenantIds()) {

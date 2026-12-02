@@ -75,7 +75,8 @@ describe("urgent calls ring the owner", () => {
     expect(posted).toHaveLength(3);
     await expect(sender.send(notification("d"))).rejects.toBeInstanceOf(NotificationHeldError);
     expect(posted[0]).toMatchObject({ connection_id: "check-connection", to: "+15555550100", from: "+15555550199", webhook_url: "https://front-office.example/webhooks/telnyx" });
-    expect(ownerAlertState(posted[0]!.client_state)).toEqual({ tenantId: "shop", speech: "Otto here: urgent call from Maria, no AC. Check your Call Otto app.", phase: "dial" });
+    // The call record rides along too (backup for emergencies: a ring-out or "press 1" finds its emergency).
+    expect(ownerAlertState(posted[0]!.client_state)).toEqual({ tenantId: "shop", speech: "Otto here: urgent call from Maria, no AC. Check your Call Otto app.", phase: "dial", callId: "a" });
     expect(ownerAlertState(Buffer.from("forwarding-check:shop").toString("base64"))).toBeNull();
     // No recorded consent (never agreed, or pressed 9 since): never dialed.
     await expect(new TelnyxOwnerCallSender({ ...options, hasConsent: async () => false }).send(notification("g"))).rejects.toThrow("not agreed");
