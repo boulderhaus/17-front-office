@@ -70,9 +70,9 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
     expect(lab.status).toBe(200);
     expect(lab.json.dynamic_variables?.tenant_id).toBe("lab-shop");
     const prompt = String(lab.json.dynamic_variables?.otto_prompt);
-    expect(prompt).toContain("# The shop's area\nLakeview IL; 62701.");
+    expect(prompt).toContain("# The shop's towns\nLakeview IL; 62701.");
     expect(prompt).toContain("# Open times");
-    expect(prompt).toContain("# Turn rules");
+    expect(prompt).toContain("# Every reply, no exceptions");
     expect(prompt).not.toMatch(/STATE note|check_service_area|check_availability|The office checks|get_approved_answer/);
   });
 
@@ -83,7 +83,7 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
     });
     expect(prompt).toContain("tomorrow at 9 AM or 1 PM\nslot_start values for book_slot only (never say these): 2026-12-02T15:00:00.000Z; 2026-12-02T19:00:00.000Z");
     expect(prompt).toContain("Dale will check whether they can get out there");
-    expect(prompt.indexOf("# Turn rules")).toBeLessThan(prompt.indexOf("# Facts"));
+    expect(prompt.indexOf("# Every reply, no exceptions")).toBeLessThan(prompt.indexOf("# Facts"));
   });
 
   it("takes only an assistant id", () => {
@@ -144,7 +144,7 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
   it("lean voice rollout: a listed shop's own assistant gets the call-start prompt; with it unset, nobody does", async () => {
     const on = await start(undefined, { lean: "shop" });
     const shop = await on.init("shop-assistant");
-    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("# Turn rules");
+    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("# Every reply, no exceptions");
     expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("book_slot");
     const off = await start(undefined, { lean: "someone-else" });
     expect((await off.init("shop-assistant")).json.dynamic_variables).not.toHaveProperty("otto_prompt");

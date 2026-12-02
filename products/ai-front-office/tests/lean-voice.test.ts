@@ -60,21 +60,35 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     const config = createDemoConfig("shop");
     const prompt = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "Wednesday, December 2, 2026", localTime: "9:00 AM", timezone: "America/Chicago" }, { openTimes: null, towns: ["Springfield IL"] }, leanToolNames(config, BASE));
     expect(prompt).toContain("save_intake once, in the same turn as your goodbye line");
-    expect(prompt).toContain("Confirm the full address once, right after the caller gives it, with the house number");
-    expect(prompt).toContain("Write every number you say in words");
-    expect(prompt).toContain("The final recap can say the street and town only");
-    expect(prompt).toContain("ask for the town once");
-    expect(prompt).toContain("Never ask the same question twice in a row");
+    // Dec 2 adherence rewrite: few rules in priority order, each "never" with the words to use instead.
+    expect(prompt).toContain("# Every reply, no exceptions (most important first)");
+    expect(prompt).toContain("At most two sentences and thirty words. At most one question, and it comes last.");
+    expect(prompt).toContain("End every sentence with a period or a question mark.");
+    expect(prompt).toContain("Write every number in words");
+    expect(prompt).toContain('talk about the visit only as: "The owner will call you to confirm the time."');
+    expect(prompt).toContain("Right after they give it, confirm it once with every number in words");
+    expect(prompt).toContain("ask which town, once");
+    expect(prompt).toContain("one recap sentence of twenty words or fewer");
+    expect(prompt).toContain("never ask the same question twice in a row");
     expect(prompt).toContain("wait for them to finish");
-    expect(prompt).not.toContain("Never say a house number back");
-    expect(prompt).not.toContain("Don't read an address back");
+    expect(prompt).toContain('They go quiet: "Are you still there?" once.');
+    expect(prompt).toContain('"Thanks for calling, bye now." and hang up in the same turn');
+    expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
+    expect(prompt).toContain("# Before every reply, check");
+    // Review fixes (#167): tool silence only for the three tools; callback only when needed; the no-repeat exceptions.
+    expect(prompt).toContain("Call book_slot, triage_call or save_intake with no words before it");
+    expect(prompt).toMatch(/The goodbye line (?:and the transfer notice are|is) said first\./);
+    expect(prompt).toContain("Only when nothing is booked or something needs the owner, say once in the whole call");
+    expect(prompt).toContain("except to say again a line that was cut off before they heard it, or when they ask you to repeat");
+    const one = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
+    expect(one).toContain("two as a choice when there are two, the one when there's one");
+    // A named owner keeps the capital mid-sentence (it once came out "and dale will call you").
+    const named = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago", ownerName: "Dale" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
+    expect(named).toContain("I've put in the request and Dale will call you to confirm the time.");
+    expect(named).not.toContain("dale will");
     const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
-    expect(noAddress).not.toMatch(/Confirm the full address|house number|ask for the town/);
-    expect(noAddress).toContain("Never ask the same question twice in a row");
-    expect(prompt).toContain("Never promise a visit or a time");
-    expect(prompt).toContain("No exclamation marks");
-    expect(prompt).toContain("check in once");
-    expect(prompt).toContain("The recap is one sentence at most");
+    expect(noAddress).not.toMatch(/address|which town|Birch Lane|street and town/);
+    expect(noAddress).toContain("never ask the same question twice in a row");
     expect(prompt).not.toMatch(/check_service_area|check_availability|STATE note/);
     const labOnly = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(labOnly).not.toMatch(/save_intake|get_approved_answer/);
@@ -113,7 +127,7 @@ describe("review fixes (Dec 2)", () => {
     const noAddress = buildLabS2sPrompt({ ...createDemoConfig("shop"), callSteps: { ...createDemoConfig("shop").callSteps, askAddress: false } }, context, times);
     expect(noAddress).not.toMatch(/shop's area|full address|once the address|once you have the address/);
     const all = buildLabS2sPrompt(createDemoConfig("shop"), context, times);
-    expect(all).toContain("# The shop's area");
+    expect(all).toContain("# The shop's towns");
     expect(all).toContain("and the full address");
   });
 
@@ -161,8 +175,8 @@ describe("review fixes, round 2 (Dec 2)", () => {
     expect(labS2sFallbackPrompt()).not.toContain("the address with the town");
     expect(labS2sFallbackPrompt()).toContain("if they want someone to come out");
     const context = { callAccess: "allowed" as const, callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" };
-    expect(buildLabS2sPrompt(noAddress, context, { openTimes: null, towns: [] })).not.toContain("what's the address there");
-    expect(buildLabS2sPrompt(createDemoConfig("shop"), context, { openTimes: null, towns: [] })).toContain("what's the address there");
+    expect(buildLabS2sPrompt(noAddress, context, { openTimes: null, towns: [] })).not.toContain("Birch Lane");
+    expect(buildLabS2sPrompt(createDemoConfig("shop"), context, { openTimes: null, towns: [] })).toContain("at Birch Lane in Lakeview");
     const lean = buildLeanAssistantPayload(noAddress, BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "*" }), null);
     expect(String((lean.dynamic_variables as Record<string, unknown>).otto_prompt)).not.toMatch(/address/);
   });
