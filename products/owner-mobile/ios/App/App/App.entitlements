@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Call alerts (APNs). Xcode sets "production" when it signs for TestFlight and the App Store. -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- Emailed sign-in links and call links open in the app; saved callotto.co passwords fill the sign-in form. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:callotto.co</string>
+		<string>webcredentials:callotto.co</string>
+	</array>
+</dict>
+</plist>
