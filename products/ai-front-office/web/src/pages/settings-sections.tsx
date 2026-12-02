@@ -28,6 +28,8 @@ import { ANYTIME_STEPS, AREA_NEEDED_HINT, callFlow, feeHint, hasSaved, type Step
 import type { ApiBackup, ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
+import { VoicePicker } from "@/components/app/voice-picker"
+import { shownVoice, voiceName, type OttoVoiceChoice } from "@/lib/voices"
 import { joinPrice, offeringSample, priceTextFor, splitPrice } from "@/lib/offerings"
 import { addable, addAllRows, markRows, suggestionRows, withRows, type SuggestionRow, type WebsiteSuggestionsReply } from "@/lib/website-suggestions"
 import { wordKey } from "@/lib/words"
@@ -206,6 +208,7 @@ export function BusinessSection() {
         </Pair>
         <Field label="What Otto says when it picks up"><Textarea required rows={2} className={areaClass} {...bind("greeting")} /></Field>
       </SettingsCard>
+      <OttoVoiceCard />
       <SettingsCard title="Recording notice">
         <ToggleRow id="recordingNotice" label="Play a recording notice when a call is put through to you" checked={flag("recordingNotice")} onChange={(value) => set("recordingNotice", value)}
           hint={recordingHint(flag("recordingNotice"), text("serviceAreaTerms"))} />
@@ -226,6 +229,32 @@ export function BusinessSection() {
         <NamesAndWordsField />
       </SettingsCard>
     </>
+  )
+}
+
+/**
+ * "Otto's voice" (Dec 2): free on every plan. A pick saves right away, on its own, like the call-step switches; a
+ * refused save puts the old pick back and says why. Shown only where the pick is what callers hear (the lean voice).
+ */
+function OttoVoiceCard() {
+  const { settings, text, saveField } = useSettings()
+  const [pending, setPending] = useState<OttoVoiceChoice | null>(null)
+  const [mark, flash] = useSavedMark()
+  if (!settings.integrations.voiceChoiceAvailable) return null
+  // Any tap saves, the voice already shown included (it may be the default, never picked); only the saved pick is a no-op.
+  const pick = async (key: OttoVoiceChoice) => {
+    if (pending !== null || key === text("ottoVoice")) return
+    setPending(key)
+    const problem = await saveField("ottoVoice", key)
+    setPending(null)
+    if (problem) { toast.error(problem); return }
+    flash()
+    toast.success(`Otto now uses ${voiceName(key)}’s voice.`)
+  }
+  return (
+    <SettingsCard id="otto-voice" title="Otto’s voice" description="Pick who answers your calls. Tap Play to hear each one." action={mark}>
+      <VoicePicker value={pending ?? shownVoice(text("ottoVoice"), settings.integrations.defaultVoice)} disabled={pending !== null} onPick={(key) => void pick(key)} />
+    </SettingsCard>
   )
 }
 

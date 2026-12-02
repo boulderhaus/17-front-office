@@ -10,6 +10,7 @@ import { fairUseCalls, type PlanId, type PriceQuote } from "../domain/plans.js";
 import { extraCalls } from "../domain/usage.js";
 import { COMPANY } from "../admin/footer.js";
 import { CALL_STEP_KEYS, callSteps, normalizeCallSteps, normalizeCustomQuestions, type CallStepKey } from "../domain/call-steps.js";
+import { isOttoVoice } from "../voice/otto-voices.js";
 import type { GuaranteeStatus } from "../application/billing-jobs.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, OutboxNotification, OwnerAccount, SubscriptionRecord, UsageSummary } from "../domain/models.js";
 
@@ -583,6 +584,8 @@ export function apiSettings(config: BusinessConfig, now: Date = new Date()): Rec
     ...Object.fromEntries(CALL_STEP_KEYS.map((key) => [CALL_STEP_FIELDS[key], normalizeCallSteps(config.callSteps)[key]])),
     warmTransferEnabled: config.warmTransferEnabled === true,
     customQuestions: normalizeCustomQuestions(config.customQuestions).join("\n"),
+    // "Otto's voice": the owner's pick, or "" when they never picked (the app shows the default, Tessa, as picked).
+    ottoVoice: isOttoVoice(config.ottoVoice) ? config.ottoVoice : "",
   };
 }
 
@@ -601,7 +604,7 @@ const ON_OFF_FIELDS = new Set([...Object.values(CALL_STEP_FIELDS), "warmTransfer
 // Not here on purpose: repeat-caller limits and call retention are fixed by Call Otto, not owner settings.
 const SETTINGS_FIELDS = new Set([
   "serviceState", "operationMode", "answerAfterRings", "weekends", "weekdayStart", "weekdayEnd", "holidayDates", "businessName", "timezone", "greeting", "recordingNotice", "serviceAreaTerms", "serviceCategories", "bookableWeekdayStart", "bookableWeekdayEnd", "defaultServiceDurationMinutes", "minimumLeadTimeMinutes", "bookableWeekends", "daysOff", "bookingMode", "requireDiagnosticFeeAcceptance", "priceSnippets", "approvedKnowledge", "ownerPhone", "ownerDailySmsEnabled", "ownerDailySmsHour", "ownerRealtimeSmsEnabled", "ownerWeeklyEmailEnabled", "ownerWeeklyEmailHour", "usageAlertPercent", "emergencyKeywords", "emergencyThreshold", "pronunciations", "supportEmail", "flatMonthlyPrice",
-  ...ON_OFF_FIELDS, "customQuestions",
+  ...ON_OFF_FIELDS, "customQuestions", "ottoVoice",
 ]);
 
 /**
