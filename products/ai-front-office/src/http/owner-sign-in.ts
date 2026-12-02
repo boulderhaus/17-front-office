@@ -92,14 +92,13 @@ export function isInAppBrowser(userAgent: string | undefined): boolean {
 }
 
 /**
- * The pricing page's picks on sign-up (plan, Unlimited) as a query string, real plans only, so
+ * The pricing page's picks on sign-up (the plan) as a query string, real plans only, so
  * "Continue with Google" on /signup?plan=team lands back on sign-up with Team still picked.
  */
 export function signupPicks(params: URLSearchParams): string {
   const picks = new URLSearchParams();
   const plan = normalizePlanId(params.get("plan"));
   if (plan) picks.set("plan", plan);
-  if (params.get("unlimited") === "1") picks.set("unlimited", "1");
   // ?trade= from an old homepage link is dropped: the shop name sets the trade now.
   return picks.toString();
 }
@@ -392,7 +391,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     // Same answer either way; past the per-email limit nothing more is sent.
     if (limiter.allow(`owner-login-link-email:${email}`, 5, 60 * 60_000)) {
       const account = await store.getOwnerAccountByEmail(email);
-      // A sign-up started from the pricing page keeps its plan and Unlimited through the link.
+      // A sign-up started from the pricing page keeps its plan through the link.
       if (account?.status !== "suspended") await sendLink(email, account, next, signupPicks(new URLSearchParams(form.get("picks") ?? "")));
     }
     return sendHtml(response, 200, renderSignInLinkSent(email));

@@ -23,7 +23,7 @@ import { joinTeam, teamApi } from "./team-routes.js";
 import { CALL_PATH_SCRIPT, renderCallPath, renderOwnerCallRecord, renderOwnerSettings } from "../admin/owner-app.js";
 import { buildCallPath, type CallPath } from "../domain/call-path.js";
 import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
-import { ADDON_NAME, addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, type Plan, type PlanId } from "../domain/plans.js";
+import { ADDON_NAME, ADDON_RETIRED, ADDON_RETIRED_AT, addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, withoutAddOn, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
 import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
 import { isCallLinkCode } from "../domain/call-links.js";
@@ -761,14 +761,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const plans = planCatalog(dependencies.env);
   /** Plans for sale plus legacy Pro: what an existing subscription can be on. Never offered. */
   const known = knownPlans(dependencies.env);
+  /** The plans as a shop without the add-on sees them: the public site, sign-up, and that shop's own app. */
+  const plansForSale = withoutAddOn(plans);
   const couponId = introCouponId(dependencies.env);
   /** The line under the card button, for a plan with or without the Unlimited add-on (the coupon covers both). */
   const planCharge = (plan: Plan, timezone?: string, unlimited = false): string => {
     const total = unlimited && plan.unlimited ? plan.unlimited : plan;
     return chargeSentence({ now: dependencies.clock.now(), trialDays, priceCents: total.priceCents, firstMonthCents: total.firstMonthCents, ...(timezone ? { timezone } : {}) });
   };
-  /** The plans as the owner app shows them; empty without Stripe (nothing to buy). */
-  const apiPlans = (timezone?: string): ApiPlan[] => stripeClient ? plans.map((plan) => ({
+  /** The plans as the owner app shows them; empty without Stripe (nothing to buy). The add-on only for a shop that has it. */
+  const apiPlans = (timezone: string | undefined, hasAddOn: boolean): ApiPlan[] => stripeClient ? (hasAddOn ? plans : plansForSale).map((plan) => ({
     id: plan.id, label: plan.label, priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, includedCalls: plan.includedCalls,
     overageCentsPerCall: plan.overageCentsPerCall, blurb: plan.blurb, who: plan.who, chargeNote: planCharge(plan, timezone),
     quote: priceQuote({ plan, unlimited: false, now: dependencies.clock.now(), trialDays }),
@@ -781,7 +783,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     emailLink: signIn.loginOptions(request).emailLink === true,
     verified: verifiedSignupEmail(identity),
     chargeNote: stripeClient ? planCharge(plans[0]!) : null,
-    plans: stripeClient ? plans.map((plan) => ({ ...plan, chargeNote: planCharge(plan), unlimitedChargeNote: plan.unlimited ? planCharge(plan, undefined, true) : null, quote: priceQuote({ plan, unlimited: false, now: dependencies.clock.now(), trialDays }), unlimitedQuote: plan.unlimited ? priceQuote({ plan, unlimited: true, now: dependencies.clock.now(), trialDays }) : null })) : [],
+    plans: stripeClient ? plansForSale.map((plan) => ({ ...plan, chargeNote: planCharge(plan), quote: priceQuote({ plan, unlimited: false, now: dependencies.clock.now(), trialDays }) })) : [],
   });
   /** The owner this browser is signed in as, if any (a live session for an account that still matches it). */
   const signedInOwner = async (request: IncomingMessage): Promise<OwnerAccount | null> => {
@@ -790,8 +792,22 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const account = await dependencies.store.getOwnerAccountById(session.accountId);
     return account && account.tenantId === session.tenantId && account.status !== "suspended" && sessionMatchesAccount(session, account) ? account : null;
   };
-  /** The add-on can be bought only where this plan's Unlimited price exists. */
-  const wantsUnlimited = (plan: Plan, value: unknown): boolean => Boolean(plan.unlimited) && (value === "yes" || value === "1" || value === "on" || value === true);
+  /** True when a form or request asks for the add-on to be on, in any spelling a form or JSON body might use. */
+  const asksForAddOn = (value: unknown): boolean => value === true || (typeof value === "string" && ["yes", "1", "on", "true"].includes(value.trim().toLowerCase()));
+  /**
+   * The add-on on or off as a request says it: true/false, or "yes"/"no", "1"/"0", "on"/"off", "true"/"false".
+   * Left out, it means "keep what the shop has". Anything else is refused.
+   */
+  const addOnAsked = (value: unknown, keep: boolean): boolean => {
+    if (value === undefined || value === null) return keep;
+    if (typeof value === "boolean") return value;
+    const word = typeof value === "string" ? value.trim().toLowerCase() : "";
+    if (["yes", "1", "on", "true"].includes(word)) return true;
+    if (["no", "0", "off", "false"].includes(word)) return false;
+    throw new HttpError(400, "Say on or off");
+  };
+  /** The add-on can be kept only where this plan's Unlimited price exists. */
+  const wantsUnlimited = (plan: Plan, value: unknown): boolean => Boolean(plan.unlimited) && asksForAddOn(value);
 
   const listener: RequestListener = (request, response) => {
     void handle(request, response).catch((error: unknown) => {
@@ -1081,7 +1097,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (method === "GET" && url.pathname === "/") {
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
-      return sendHtml(response, 200, analyticsPage(renderLanding(config, undefined, { supportEmail: dependencies.env.SUPPORT_EMAIL ?? null, trialDays: stripeClient ? trialDays : 0, plans, textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED })));
+      return sendHtml(response, 200, analyticsPage(renderLanding(config, undefined, { supportEmail: dependencies.env.SUPPORT_EMAIL ?? null, trialDays: stripeClient ? trialDays : 0, plans: plansForSale, textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED })));
     }
     if (method === "GET" && url.pathname.startsWith("/web/assets/")) return serveWebAsset(response, url.pathname.slice("/web/assets/".length));
     // The demo account is closed to visitors (founder decision 2026-11-26): its pages send them to the homepage
@@ -1153,9 +1169,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       // Already in (Back after sign-up, or a second tab): their shop, never a second workspace.
       if (await signedInOwner(request)) return redirect(response, "/app");
-      // The pricing page's picks carry over: ?unlimited=1 and ?plan=team preselect the form. ?trade= is ignored.
+      // The pricing page's pick carries over: ?plan=team preselects the form. ?trade= and an old ?unlimited=1 are ignored.
       const preset: Record<string, string> = {};
-      if (url.searchParams.get("unlimited") === "1") preset.unlimited = "yes";
       const presetPlan = normalizePlanId(url.searchParams.get("plan"));
       if (presetPlan && plans.some((plan) => plan.id === presetPlan)) preset.plan = presetPlan;
       return sendHtml(response, 200, analyticsPage(signupPage(request, "", preset, signIn.pendingIdentity(request))));
@@ -1172,7 +1187,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       let identity = signIn.pendingIdentity(request);
       if (form.get("faxNumber")?.trim()) return sendHtml(response, 200, signupPage(request, "", {}, identity));
       const values = Object.fromEntries(form.entries());
-      const keepPicks = (): Record<string, string> => ({ ...(values.plan ? { plan: values.plan } : {}), ...(values.unlimited === "yes" ? { unlimited: "yes" } : {}) });
+      // The add-on is not sold to new shops: a sign-up asking for it is refused, never quietly dropped.
+      if (asksForAddOn(form.get("unlimited"))) {
+        delete values.unlimited;
+        delete values.password;
+        return sendHtml(response, 400, signupPage(request, ADDON_RETIRED, values, identity));
+      }
+      const keepPicks = (): Record<string, string> => (values.plan ? { plan: values.plan } : {});
       if (values.step === "account") {
         // Screen 1, email and password: nothing is stored yet. A good pair waits in a short-lived cookie while they
         // fill in the shop; leaving now leaves no account and no workspace behind.
@@ -1186,7 +1207,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (await dependencies.store.getOwnerAccountByEmail(account.data.email)) return sendHtml(response, 409, signupPage(request, "", { ...keepPicks(), email: account.data.email }, null, { email: SIGNUP_EMAIL_TAKEN }));
         response.setHeader("set-cookie", signIn.startPasswordSignup(account.data.email, await hashOwnerPassword(account.data.password!)));
         const picks = new URLSearchParams(keepPicks().plan ? { plan: values.plan! } : {});
-        if (values.unlimited === "yes") picks.set("unlimited", "1");
         return redirect(response, picks.toString() ? `/signup?${picks.toString()}` : "/signup");
       }
       if (identity) {
@@ -1254,8 +1274,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         ...createDemoConfig(tenantId),
         paused: true,
         planId: plan.id,
-        // Off unless the owner turned it on (pricing page or this form).
-        unlimitedCalls: wantsUnlimited(plan, form.get("unlimited")),
+        // The add-on is not sold to new shops (owner decision 2026-12-02).
+        unlimitedCalls: false,
         includedCalls: plan.includedCalls,
         overageCentsPerCall: plan.overageCentsPerCall,
         flatMonthlyPriceCents: plan.priceCents,
@@ -1721,7 +1741,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       helpBookUrl: dependencies.env.SESSION_SIGNING_KEY && await founderCalendars.connected().catch(() => false) ? `/book-setup?t=${encodeURIComponent(founderBookingToken(dependencies.env.SESSION_SIGNING_KEY, account.tenantId, dependencies.clock.now()))}` : null,
       googleAvailable: anyGoogleClient(dependencies.env),
       chargeNote: stripeClient ? planCharge(currentPlan(known, config.planId), config.timezone, config.unlimitedCalls === true) : null,
-      plans: apiPlans(config.timezone),
+      plans: apiPlans(config.timezone, config.unlimitedCalls === true),
       guarantee: await guarantee.status(account.tenantId),
       onboarding: { hoursSet: Boolean(hoursSetAt), completed: Boolean(completedAt) },
       forwarding: await readForwarding(account.tenantId),
@@ -2228,9 +2248,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const body = await readApiJson(request, session, 1_000) as { plan?: unknown; unlimited?: unknown };
       const plan = plans.find((item) => item.id === normalizePlanId(body.plan));
       if (!plan) throw new HttpError(400, "Pick a plan");
-      if (typeof body.unlimited !== "boolean") throw new HttpError(400, "Say on or off");
+      const unlimited = addOnAsked(body.unlimited, (await dependencies.store.getConfig(account.tenantId)).unlimitedCalls === true);
       if (!limiter.allow(`plan-preview:${account.tenantId}`, 120, 60 * 60_000)) throw new HttpError(429, "Please try again in a bit.");
-      return sendJson(response, 200, await quoteChange(account, plan, body.unlimited));
+      return sendJson(response, 200, await quoteChange(account, plan, unlimited));
     }
     if (method === "GET" && url.pathname === "/api/app/billing/summary") {
       if (!owner) throw new HttpError(403, "Only the owner can see billing");
@@ -2277,8 +2297,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // /plan and /unlimited are the older one-field forms; /change names both. All three need the confirmed quote once paying.
       const plan = url.pathname.endsWith("/unlimited") ? currentPlan(known, config.planId) : plans.find((item) => item.id === normalizePlanId(body.plan));
       if (!plan) throw new HttpError(400, "Pick a plan");
-      const unlimited = url.pathname.endsWith("/unlimited") ? body.on : url.pathname.endsWith("/plan") ? config.unlimitedCalls === true : body.unlimited;
-      if (typeof unlimited !== "boolean") throw new HttpError(400, "Say on or off");
+      // Left out, the add-on stays as it is; only an explicit off removes it.
+      const keep = config.unlimitedCalls === true;
+      if (url.pathname.endsWith("/unlimited") && body.on === undefined) throw new HttpError(400, "Say on or off");
+      const unlimited = url.pathname.endsWith("/unlimited") ? addOnAsked(body.on, keep) : url.pathname.endsWith("/plan") ? keep : addOnAsked(body.unlimited, keep);
       if (!limiter.allow(`plan-change:${account.tenantId}`, 10, 60 * 60_000)) throw new HttpError(429, "That’s a lot of plan changes. Please try again in a bit.");
       await applyChange(account, plan, unlimited, parseConfirm(body.confirm));
       return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
@@ -2354,11 +2376,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const offer = config.unlimitedCalls === true ? billedPlan(known, config) : current;
           return {
             id: current.id, label: current.label, flatMonthlyPriceCents: config.flatMonthlyPriceCents, includedCalls: config.includedCalls, overageCentsPerCall: config.overageCentsPerCall,
-            paid: hasPlanAccess(subscription?.status), plans: apiPlans(config.timezone),
+            paid: hasPlanAccess(subscription?.status), plans: apiPlans(config.timezone, config.unlimitedCalls === true),
             // Legacy Pro keeps working but is no longer sold: the owner sees it as current and can move to Solo, Team or Fleet.
             sold: current.sold,
             unlimited: config.unlimitedCalls === true,
-            unlimitedOffer: offer.unlimited ? { addOnCents: offer.unlimited.addOnCents, priceCents: offer.unlimited.priceCents, fairUseCalls: offer.unlimited.fairUseCalls } : null,
+            unlimitedOffer: config.unlimitedCalls === true && offer.unlimited ? { addOnCents: offer.unlimited.addOnCents, priceCents: offer.unlimited.priceCents, fairUseCalls: offer.unlimited.fairUseCalls } : null,
           };
         })(),
         integrations: {
@@ -2854,7 +2876,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const returnTo = form.get("from") === "start" ? "start" : "app";
       const requested = normalizePlanId(form.get("plan"));
       const unlimitedField = form.get("unlimited");
-      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : unlimitedField === "yes").catch((error: unknown) => {
+      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : asksForAddOn(unlimitedField)).catch((error: unknown) => {
         // No mobile yet: to the one place it's added, then back to the card.
         if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
         throw error;
@@ -3106,6 +3128,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // No card step for a shop with no mobile on file (an account made before the mobile was required).
       if (!await dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")) throw new HttpError(409, CHECKOUT_PHONE_FIRST);
       let config = await dependencies.store.getConfig(account.tenantId);
+      // Only a shop that already has the add-on can keep it through checkout; nobody can add it.
+      if (unlimitedChoice === true && config.unlimitedCalls !== true) throw new HttpError(409, ADDON_RETIRED);
       const plan = pickPlan(plans, planChoice ?? config.planId);
       const unlimited = wantsUnlimited(plan, unlimitedChoice ?? config.unlimitedCalls === true);
       if (!isOnPlan(config, plan, unlimited)) {
@@ -3206,6 +3230,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    */
   async function quoteChange(account: OwnerAccount, plan: Plan, unlimitedAsked: boolean, prorationDate?: number): Promise<BillingQuote> {
     const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
+    if (unlimitedAsked && config.unlimitedCalls !== true) throw new HttpError(409, ADDON_RETIRED);
     if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
     const unlimited = wantsUnlimited(plan, unlimitedAsked);
     const current = billedPlan(known, config);
@@ -3233,9 +3258,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function applyChange(account: OwnerAccount, plan: Plan, unlimitedAsked: boolean, confirm: ConfirmedQuote | null): Promise<void> {
     await dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
       const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
+      if (unlimitedAsked && config.unlimitedCalls !== true) throw new HttpError(409, ADDON_RETIRED);
       if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
       const unlimited = wantsUnlimited(plan, unlimitedAsked);
       if (isOnPlan(config, plan, unlimited)) return;
+      // Turning the add-on off also voids an unpaid checkout that still includes it, so an old tab can't buy it back.
+      if (config.unlimitedCalls === true && !unlimited) await expireAddOnCheckout(account.tenantId);
       const live = liveSubscription(subscription);
       let addOnItems: UnlimitedItem[] | null = null;
       if (live) {
@@ -3378,18 +3406,49 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /** Keep the shop's plan and price in step with what Stripe says it is paying for (e.g. a switch in the billing portal). */
-  async function syncPlan(tenantId: string, live: { priceIds: string[]; addOnItems: UnlimitedItem[] }): Promise<void> {
+  async function syncPlan(tenantId: string, live: { id?: string; priceIds: string[]; addOnItems: UnlimitedItem[] }): Promise<void> {
     const { priceIds } = live;
     const plan = planForPriceIds(known, priceIds);
     if (!plan) return;
-    // Stripe is the truth for the add-on too: its item on the subscription means Unlimited is on.
-    const unlimited = hasUnlimitedPrice(known, priceIds);
+    // Stripe is the truth for the add-on too: its item on the subscription means Unlimited is on...
+    let unlimited = hasUnlimitedPrice(known, priceIds);
+    let addOnItems = live.addOnItems;
+    // ...except one this shop never had or already turned off (an old checkout tab paid late, or a change made
+    // outside the app): the add-on isn't sold any more. It is removed from the subscription, never turned on, and
+    // recorded for a hand refund. Only an item Stripe dates before the retirement is kept, as it always was.
+    const unsold = unlimited && (await dependencies.store.getConfig(tenantId)).unlimitedCalls !== true
+      && live.addOnItems.some((item) => item.createdAt === null || Date.parse(item.createdAt) >= Date.parse(ADDON_RETIRED_AT));
+    if (unsold) {
+      unlimited = false;
+      let removed = false;
+      if (stripeClient && live.id) {
+        const result = await stripeClient.changePlan(live.id, plan.id, { unlimited: false }).catch((error: unknown) => {
+          log({ level: "error", event: "addon_drop_failed", tenantId, error: safeError(error) });
+          return null;
+        });
+        if (result) { removed = true; addOnItems = result.addOnItems ?? []; }
+      }
+      const raw = await dependencies.store.getIntegrationSecret(tenantId, "billing", "addon_refund_due");
+      const due = raw ? JSON.parse(raw) as unknown[] : [];
+      await dependencies.store.saveIntegrationSecret(tenantId, "billing", "addon_refund_due", JSON.stringify([...due, { at: dependencies.clock.now().toISOString(), subscriptionId: live.id ?? null, items: live.addOnItems, removed }]));
+      log({ level: "error", event: "addon_dropped_refund_due", tenantId, subscriptionId: live.id ?? null, removed });
+    }
     await dependencies.store.withLock(`config:${tenantId}`, async () => {
       const current = await dependencies.store.getConfig(tenantId);
       if (isOnPlan(current, plan, unlimited)) return;
       await dependencies.store.saveConfig(onPlan(current, plan, unlimited));
     });
-    await recordUnlimitedObservation(dependencies.store, tenantId, { at: dependencies.clock.now().toISOString(), items: live.addOnItems, live: true });
+    await recordUnlimitedObservation(dependencies.store, tenantId, { at: dependencies.clock.now().toISOString(), items: addOnItems, live: true });
+  }
+
+  /** Void the shop's unpaid checkout if it includes the add-on (the same expiry path a changed pick uses). */
+  async function expireAddOnCheckout(tenantId: string): Promise<void> {
+    const saved = await dependencies.store.getIntegrationSecret(tenantId, "stripe", "open_checkout");
+    const open = saved ? JSON.parse(saved) as { id: string; addOns?: string } : null;
+    if (!open || !open.addOns?.endsWith("+unlimited")) return;
+    // Paid already: syncPlan drops the add-on and records it for a refund. Otherwise it can never be paid now.
+    if (stripeClient) await stripeClient.expireCheckout(open.id).catch(() => { throw new HttpError(502, "Checkout could not be updated. Please retry; nothing was changed."); });
+    await dependencies.store.deleteIntegrationSecret(tenantId, "stripe", "open_checkout");
   }
 
   /**

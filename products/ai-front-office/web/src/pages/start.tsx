@@ -174,7 +174,8 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
   const plans = dashboard.billing.plans
   // The plan picked at signup, or Solo: picking costs no extra tap.
   const [picked, setPicked] = useState<PlanId>(plans.some((plan) => plan.id === dashboard.billing.planId) ? dashboard.billing.planId : plans[0]?.id ?? "solo")
-  // The add-on (Busy season boost): off unless the owner picked it (pricing page or signup). Solo without it is the default.
+  // The add-on (Busy season boost): on only for a shop that already has it (not sold to new shops since 2026-12-02;
+  // the server leaves it out of the plans otherwise). Solo without it is the default.
   const [unlimited, setUnlimited] = useState(dashboard.billing.unlimited)
   if (confirming) {
     return <Card><CardContent className="flex items-center gap-3 text-[15px] font-medium"><Loader2 className="size-5 animate-spin" />Confirming your card…</CardContent></Card>

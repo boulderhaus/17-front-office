@@ -115,18 +115,16 @@ describe("homepage trades and steps", () => {
 describe("homepage pricing", () => {
   const pricing = section(withOffer, '<section class="price-section" id="pricing"');
 
-  it("puts the plans first and Unlimited below them in its own add-on box (SITE-05)", () => {
+  it("puts the plans first, with no add-on box (SITE-05; the add-on is not sold to new shops since 2026-12-02)", () => {
     const plans = pricing.indexOf('<ul class="plan-list"');
-    const lastPlan = pricing.lastIndexOf('class="plan-row');
-    const addOn = pricing.indexOf('<div class="addon">');
     expect(plans).toBeGreaterThan(-1);
-    expect(addOn).toBeGreaterThan(lastPlan);
-    expect(pricing.indexOf('id="unlimited-toggle"')).toBeGreaterThan(addOn);
-    expect(pricing).toContain('<div class="addon"><span class="addon-tag">Optional</span><div class="unl-toggle">');
+    expect(pricing).not.toContain('class="addon"');
+    expect(pricing).not.toContain("unlimited");
+    expect(pricing).not.toContain("Busy season boost");
     // Three equal cards in one row on desktop, stacked on a phone.
     expect(css).toContain(".plan-list{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}");
     expect(css).toMatch(/@media\(max-width:640px\)\{\.plan-list\{grid-template-columns:1fr;/);
-    expect(pricing.match(/<a class="plan-row std"/g)).toHaveLength(3);
+    expect(pricing.match(/<a class="plan-row"/g)).toHaveLength(3);
   });
 
   it("shows the price they pay now big, with the full price struck through next to it (SITE-06)", () => {
@@ -150,9 +148,9 @@ describe("homepage pricing", () => {
 
   it("marks Solo with a Start here badge on its name row (SITE-07) and calls it one person (SITE-08)", () => {
     expect(pricing).toContain('<span class="plan-name"><strong>Solo</strong><i class="plan-tag">Start here</i><small>One person</small></span>');
-    // Once per Solo card (standard and Unlimited), never on Team or Fleet.
-    expect(pricing.match(/Start here/g)).toHaveLength(2);
-    expect(css).toMatch(/\.plan-tag,\.addon-tag\{[^}]*white-space:nowrap\}/);
+    // Once, on the Solo card, never on Team or Fleet.
+    expect(pricing.match(/Start here/g)).toHaveLength(1);
+    expect(css).toMatch(/\.plan-tag\{[^}]*white-space:nowrap\}/);
     expect(text(withOffer)).not.toMatch(/one truck/i);
     for (const who of ["About 5 people", "About 10 people"]) expect(pricing).toContain(`<small>${who}</small>`);
   });
@@ -193,21 +191,19 @@ describe("homepage pricing", () => {
 
   it("explains extra calls in one sentence (SITE-12)", () => {
     const extras = /<div class="extras"><strong>Only add what you’ll use\.<\/strong><p>(.*?)<\/p><\/div>/.exec(pricing)![1]!;
-    const standard = /<span class="std">(.*?)<\/span>/.exec(extras)![1]!;
-    expect(standard).toBe("Past your plan’s calls, each extra call is&nbsp;75¢.");
-    expect(standard.match(/[.!?](\s|$)/g)).toHaveLength(1);
-    expect(/<span class="unl">(.*?)<\/span>/.exec(extras)![1]!.match(/[.!?](\s|$)/g)).toHaveLength(1);
+    expect(extras).toBe("Past your plan’s calls, each extra call is&nbsp;75¢.");
+    expect(extras.match(/[.!?](\s|$)/g)).toHaveLength(1);
   });
 
-  it("is one column of plans, add-on, notes and the covered list, with far fewer words (SITE-16)", () => {
+  it("is one column of plans, notes and the covered list, with far fewer words (SITE-16)", () => {
     // The old two-column grid put three white boxes beside the plan rows.
     expect(css).not.toContain(".price-grid");
     expect(withOffer).not.toContain('class="wrap price-grid"');
-    const order = ['<ul class="plan-list"', '<div class="addon">', '<ul class="perks">', '<p class="price-caption">', '<div class="included">'].map((part) => pricing.indexOf(part));
+    const order = ['<ul class="plan-list"', '<ul class="perks">', '<p class="price-caption">', '<div class="included">'].map((part) => pricing.indexOf(part));
     expect(order.every((index) => index > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // What a visitor reads with the Unlimited switch off: it was 289 words before the rebuild.
-    const read = text(pricing.replace(/<a class="plan-row unl".*?<\/a>/g, "").replace(/<span class="unl">.*?<\/span>/g, "").replace(/<span class="fair">.*?<\/span>/g, "")).trim().split(" ").length;
+    // What a visitor reads: it was 289 words before the rebuild.
+    const read = text(pricing).trim().split(" ").length;
     expect(read).toBeLessThanOrEqual(215);
   });
 });
@@ -282,8 +278,8 @@ describe("homepage honesty and motion", () => {
     expect(renderMarketing(config, [], { plans: planCatalog(demoEnvironment({})), textsLive: true })).toContain('<span class="sms"><b>New call');
   });
 
-  it("stops the Unlimited switch sliding under reduced motion", () => {
-    expect(css).toContain(".unl-switch .track,.unl-switch .track:after{transition:none}}");
+  it("has no add-on switch left in its styles", () => {
+    expect(css).not.toMatch(/unl-|unlimited|\.addon/);
   });
 });
 
@@ -291,9 +287,8 @@ describe("homepage on the narrowest phones (320px)", () => {
   it("keeps the headline to two lines and hangs wrapped check lines under their text", () => {
     const narrow = /@media\(max-width:359px\)\{\.plan-price b\{font-size:34px\}(.*)\}\n/.exec(css)![1]!;
     expect(narrow).toContain(".hero h1{font-size:52px}");
-    // The three math steps stack as rows, the trades go to one column, the add-on label never wraps beside its switch.
+    // The three math steps stack as rows and the trades go to one column.
     expect(narrow).toContain(".math-steps{grid-template-columns:1fr;gap:10px}");
-    expect(narrow).toContain(".addon{grid-template-columns:1fr;justify-items:start}");
     expect(css).toContain("@media(max-width:359px){.trade-grid{grid-template-columns:1fr}}");
     expect(css).toContain(".trust li{position:relative;padding-left:21px;text-wrap:balance}.trust li:before{content:'✓';position:absolute;left:0}");
   });

@@ -20,6 +20,13 @@ export const FAIR_USE_LINE = "No extra-call charges up to 3× your plan’s call
 export const ADDON_NAME = "Busy season boost";
 /** The add-on's one line under its name, word for word (web/src/lib/format.ts ADDON_LINE). */
 export const ADDON_LINE = "3× your monthly calls";
+/**
+ * The add-on is not sold to new shops (owner decision 2026-12-02). A shop that has it keeps it, at its price and
+ * fair use, until it turns it off; then it is gone for that shop. Every request to turn it on is refused with this.
+ */
+/** When the add-on stopped being sold. An add-on item Stripe dates before this belongs to a shop that bought it. */
+export const ADDON_RETIRED_AT = "2026-12-02T00:00:00.000Z";
+export const ADDON_RETIRED = `${ADDON_NAME} can’t be added. Otto keeps answering past your plan’s calls, at the per-call price.`;
 
 /** What every plan charges per answered call past its included calls. */
 export const DEFAULT_OVERAGE_CENTS_PER_CALL = 75;
@@ -200,6 +207,11 @@ export function knownPlans(env: PlanEnv): Plan[] {
         },
       };
     });
+}
+
+/** The plans with no add-on on offer: what a shop without the add-on (and every new shop) is shown. */
+export function withoutAddOn(plans: Plan[]): Plan[] {
+  return plans.map((plan) => ({ ...plan, unlimited: null }));
 }
 
 /** The plan a shop is on (legacy Pro included), or Solo when its saved plan is unknown here. */

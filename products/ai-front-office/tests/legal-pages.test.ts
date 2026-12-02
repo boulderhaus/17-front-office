@@ -48,6 +48,10 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     // SITE-20 (2026-11-26): Team is $149.99, not $179.99. Only the Team numbers moved.
     ["Team is $149.99 per month and includes 250 answered calls", "Team is $179.99 per month and includes 250 answered calls"],
     ["Team plus $75 per month ($224.99 in total)", "Team plus $75 per month ($254.99 in total)"],
+    // 2026-12-02: the add-on is no longer sold; its terms stay for shops that already have it.
+    ["a one-time discount on the whole first invoice).", "a one-time discount on the whole first invoice, the Busy season boost add-on included)."],
+    ["Busy season boost add-on This section applies only to shops that already have Busy season boost; it is not available to new shops and cannot be added. Its monthly price stays what it is:", "Busy season boost add-on Any plan can add Busy season boost:"],
+    ["The owner can turn it off in Settings at any time; turning it off is prorated by Stripe, and once off it cannot be turned back on.", "It is off unless the owner turns it on at checkout or in Settings, and turning it on or off is prorated by Stripe."],
     // Walk 12 (D9/P11): the add-on is named for what it is (Busy season boost, it has a cap), and "fair use" is said plainly.
     ["the Busy season boost add-on included", "the Unlimited calls add-on included"],
     ["Busy season boost add-on Any plan can add Busy season boost:", "Unlimited calls add-on Any plan can add Unlimited calls:"],

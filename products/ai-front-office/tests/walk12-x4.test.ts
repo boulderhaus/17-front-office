@@ -26,28 +26,28 @@ describe("walk 12, D9/P11: the add-on is named for what it is (it has a cap)", (
 
   it("never says Unlimited calls where an owner reads it", () => {
     expect(home).not.toMatch(/unlimited calls/i);
-    expect(home).toContain('<span class="unl-label">Busy season boost</span>');
+    // Not sold to new shops since 2026-12-02: neither the pricing page nor sign-up names it at all.
+    expect(home).not.toContain("Busy season boost");
     const signup = renderOwnerSignup("", {}, { plans: plans.map((plan) => ({ ...plan, chargeNote: "" })), verified: { email: "owner@synthetic.example", provider: "google" } });
     expect(signup).not.toMatch(/unlimited calls/i);
-    expect(signup).toContain('<span class="unlname">Busy season boost</span>');
+    expect(signup).not.toContain("Busy season boost");
     for (const file of ["components/app/plan-picker.tsx", "pages/settings-sections.tsx", "pages/start.tsx"]) expect(web(file), file).not.toMatch(/"[^"]*Unlimited calls[^"]*"|`[^`]*Unlimited calls[^`]*`|>\s*Unlimited calls/);
     expect(source("src/http/app.ts")).not.toMatch(/"[^"]*Unlimited calls[^"]*"|`[^`]*Unlimited calls[^`]*`/);
     expect(source("src/admin/owner-app.ts")).not.toContain("Unlimited calls on");
   });
 
   it("states the cap and what comes past it next to every switch", () => {
-    // The add-on's own line on the card step and in Settings: its calls, no extra charges, then the per-call price.
+    // The add-on's own line in the app (shops that already have it): its calls, no extra charges, then the per-call price.
     expect(web("components/app/plan-picker.tsx")).toContain("calls a month with no extra charges. Past that, {perCall(plan.overageCentsPerCall)} each.");
-    expect(home).toContain("With Busy season boost, each call past 3× your plan’s calls is&nbsp;75¢.");
+    expect(home).toContain("Past your plan’s calls, each extra call is&nbsp;75¢.");
   });
 });
 
-describe("walk 12, P12: flipping the add-on on a phone shows what changed, right at the switch", () => {
-  it("swaps the note under the switch for the new monthly totals", () => {
+describe("walk 12, P12, retired 2026-12-02: the pricing page has no add-on switch or add-on totals", () => {
+  it("shows no add-on totals", () => {
     const home = renderMarketing(createDemoConfig("demo"), [], { plans: planCatalog(demoEnvironment({})) });
-    expect(home).toContain('<span class="unl">New totals: Solo $99.99, Team $224.99, Fleet $474.99 a month.</span>');
-    // The two lines share one spot, so the box never changes height (the hidden one keeps its space).
-    expect(home).toContain(".price-section:has(#unlimited-toggle:checked) .unl-note>span.unl,.price-section:has(#unlimited-toggle:checked) .extras p>span.unl{visibility:visible}");
+    expect(home).not.toContain("New totals");
+    expect(home).not.toContain("unlimited-toggle");
   });
 });
 

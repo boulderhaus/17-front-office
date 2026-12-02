@@ -768,11 +768,11 @@ describe("in-app browsers", () => {
 });
 
 describe("sign-up picks through Google and Microsoft", () => {
-  it("keeps the pricing page's plan and Unlimited through the provider, and drops anything else (trade included)", async () => {
+  it("keeps the pricing page's plan through the provider, and drops anything else (trade and an old add-on pick included)", async () => {
     const h = await harness({ MICROSOFT_CLIENT_ID: MICROSOFT_CLIENT, MICROSOFT_CLIENT_SECRET: "synthetic-microsoft-secret" });
     const page = await (await fetch(`${h.baseUrl}/signup?plan=team&unlimited=1&trade=hvac`)).text();
     const href = (provider: string): string => [...page.matchAll(/<a class="([a-z]+)" href="([^"]+)"/g)].find((match) => match[1] === provider)![2]!.replaceAll("&amp;", "&");
-    const picks = { plan: "team", unlimited: "1" };
+    const picks = { plan: "team" };
     for (const [provider, email] of [["google", "new-google@synthetic.example"], ["microsoft", "new-microsoft@outlook.com"]] as const) {
       const link = new URL(href(provider), BASE);
       expect(link.pathname).toBe(`/auth/${provider}`);
@@ -794,14 +794,14 @@ describe("sign-up picks through Google and Microsoft", () => {
     expect((await finishGoogle(h, junk)).headers.get("location")).toBe("/signup");
   });
 
-  it("keeps the plan and Unlimited through the emailed link when Google can't vouch for a new address", async () => {
+  it("keeps the plan (never an old add-on pick) through the emailed link when Google can't vouch for a new address", async () => {
     const h = await harness();
     const attempt = await startAt(h, "/auth/google?plan=team&unlimited=1&trade=hvac");
     h.claims = googleClaims(attempt.nonce, h.now(), { email: "new-person@synthetic.example", hd: undefined });
     expect((await finishGoogle(h, attempt)).status).toBe(200);
     const [link] = await queuedLinks(h);
     const emailed = new URL(link!.url);
-    expect(Object.fromEntries(emailed.searchParams)).toEqual({ token: link!.token, plan: "team", unlimited: "1" });
+    expect(Object.fromEntries(emailed.searchParams)).toEqual({ token: link!.token, plan: "team" });
     const opened = await fetch(`${h.baseUrl}${emailed.pathname}${emailed.search}`);
     const page = await opened.text();
     const picks = /name="picks" value="([^"]+)"/.exec(page)![1]!.replaceAll("&amp;", "&");
@@ -809,7 +809,7 @@ describe("sign-up picks through Google and Microsoft", () => {
     expect(done.status).toBe(303);
     const landing = new URL(done.headers.get("location")!, BASE);
     expect(landing.pathname).toBe("/signup");
-    expect(Object.fromEntries(landing.searchParams)).toEqual({ plan: "team", unlimited: "1" });
+    expect(Object.fromEntries(landing.searchParams)).toEqual({ plan: "team" });
     const signup = await (await fetch(`${h.baseUrl}${landing.pathname}${landing.search}`, { headers: { cookie: cookieOf(done, "afo_pending_identity")! } })).text();
     expect(signup).toContain("Signing up as <b>new-person@synthetic.example</b>.");
     expect(signup).not.toContain('name="trade"');
@@ -824,19 +824,20 @@ describe("sign-up picks through Google and Microsoft", () => {
     expect((await postLink(h, { token: second!.token, picks: "plan=platinum&unlimited=yes" }, { cookie: bind })).headers.get("location")).toBe("/signup");
   });
 
-  it("keeps the plan and Unlimited through the sign-up page's own email link", async () => {
+  it("keeps the plan (never an old add-on pick) through the sign-up page's own email link", async () => {
     const h = await harness();
     const body = new URLSearchParams({ email: "fresh@synthetic.example", picks: "plan=team&unlimited=1&trade=hvac" });
     expect((await fetch(`${h.baseUrl}/login/email`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body })).status).toBe(200);
     const [link] = await queuedLinks(h);
-    expect(Object.fromEntries(new URL(link!.url).searchParams)).toEqual({ token: link!.token, plan: "team", unlimited: "1" });
+    expect(Object.fromEntries(new URL(link!.url).searchParams)).toEqual({ token: link!.token, plan: "team" });
     h.store.notifications.clear();
     const bogus = new URLSearchParams({ email: "other@synthetic.example", picks: "plan=platinum&trade=%3Cscript%3E" });
     await fetch(`${h.baseUrl}/login/email`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: bogus });
     const [plain] = await queuedLinks(h);
     expect(Object.fromEntries(new URL(plain!.url).searchParams)).toEqual({ token: plain!.token });
     const page = renderOwnerSignup("", { plan: "team", unlimited: "yes", trade: "hvac" }, { emailLink: true, providers: {} });
-    expect(page).toContain('<input type="hidden" name="step" value="account"><input type="hidden" name="plan" value="team"><input type="hidden" name="unlimited" value="yes"><input type="hidden" name="picks" value="plan=team&amp;unlimited=1">');
+    expect(page).toContain('<input type="hidden" name="step" value="account"><input type="hidden" name="plan" value="team"><input type="hidden" name="picks" value="plan=team">');
+    expect(page).not.toContain("unlimited");
     expect(page).toContain('<button class="linkbtn" formaction="/login/email" formnovalidate>Email me a sign-in link instead</button>');
   });
 });
