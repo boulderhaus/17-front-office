@@ -75,7 +75,15 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain("never ask the same question twice in a row");
     expect(prompt).toContain("wait for them to finish");
     expect(prompt).toContain('They go quiet: "Are you still there?" once.');
-    expect(prompt).toContain('"Thanks for calling, bye now." and hang up in the same turn');
+    expect(prompt).toContain('"Thanks for calling, bye now." and hang up in that same reply. Never ask it again. If they speak after your goodbye, say only "Bye now." and hang up.');
+    // Brock's live call (Dec 2): "Anything else?" once, urgent trouble triaged, echo of the greeting ignored, unclear town asked once.
+    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call. Whatever they answer');
+    expect(prompt).toContain('Already asked "Anything else"? Then this reply is the recap and the goodbye.');
+    expect(prompt).toContain("Urgent trouble (water rushing or flooding");
+    expect(prompt).toContain('say once: "I\'ve flagged it urgent for the owner."');
+    expect(prompt).toContain("that is your own voice echoing. Say nothing and wait");
+    expect(prompt).toContain('first ask once: "Sorry, which town was that?"');
+    expect(prompt).toContain("Ask a new question only after the last one is answered");
     expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
     expect(prompt).toContain("# Before every reply, check");
     // Review fixes (#167): tool silence only for the three tools; callback only when needed; the no-repeat exceptions.
