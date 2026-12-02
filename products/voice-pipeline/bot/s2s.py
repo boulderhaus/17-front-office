@@ -40,6 +40,8 @@ import re
 import time
 import wave
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import WebSocket
 from loguru import logger
@@ -79,7 +81,6 @@ from .baseline import (
     baseline_prompt,
     baseline_tools,
     model_view,
-    prefetch_times,
     schema_for,
 )
 from .config import Settings
@@ -110,17 +111,20 @@ EARLY_AUDIO_S = 4.0  # caller audio kept while the model's session opens
 
 TURN_RULES = """# Turn rules (a phone call: everything you say is heard, nothing is read)
 1. One or two short sentences per turn, in the relaxed way a friendly front-desk person talks on the phone.
-2. At most one question per turn, at the end, asked as a real question ("what's the address there?"), never as a request like "please let me know your address". Then stop talking and let them answer.
+2. Exactly one question per turn, and it ends the turn: ask it as a real question ("what's the address there?"), never as a request like "please let me know your address", never two questions joined with "and". Then stop talking and let them answer.
 3. React to what they said in a few words, joined to your next move in the same breath ("oh, a drip under the sink, and what's the address there?"). Never a short sentence on its own like "Thanks, Sam." Never a bare one-word turn.
-4. The recap is one line: what, where and when. It never repeats the callback, and never says "you're all set" or "booked" unless book_slot came back confirmed.
-5. Call a tool straight away, with nothing said first: never "let me check" or "one moment". Speak once the answer is back. One tool at a time. Call save_intake once, alone, in your goodbye turn at the very end, never in a turn that asks something.
-6. If the caller cut you off, say what you meant in full, in new words; never pick up mid-sentence.
-7. If a name, number or street was hard to hear, ask about just that piece once ("sorry, was that 318?").
-8. Asked what it costs: say plainly you can't give a number, the owner goes over pricing with them, and carry on with the call in the same turn. Never guess a range or a fee.
-9. If the caller's whole turn is just "okay", "yeah" or "mm-hmm", carry on with what comes next; don't ask "anything else?" and don't repeat yourself.
-10. A town in the Area served list is covered: say so plainly, with no lookup. Call check_service_area only for a town not on that list or an address you're unsure of.
-11. Sound like a real person: warm and unhurried, and match the caller's mood (calm and quick if they're stressed, lighter if they joke). Never read out symbols, lists, slot codes or notes.
-12. A line in parentheses is a note from the office, not the caller: act on it, never read it out or mention it."""
+4. Before you offer times, you have their name and you've asked whether the number they're calling from is the best one to reach them (unless they already said so). Never offer times in the same turn as another question.
+5. Offer times as one question with two choices, said the way people say them, from the Open times list ("would today around 3 or tomorrow morning around 8 work better?"). Never a clock time like "three-eleven". If they answer a choice with just "okay" or "sure", take the first one and check it in a few words ("today around 3, then?").
+6. The recap is one line: what, where and when. It never repeats the callback, and never says "you're all set", "booked" or "confirmed" unless book_slot came back confirmed. After book_slot, say its "say" line in your own words.
+7. Call a tool straight away, with nothing said first: never "let me check" or "one moment". Speak once the answer is back. One tool at a time. Call save_intake once, alone, in your goodbye turn at the very end, never in a turn that asks something.
+8. If the caller cut you off, say what you meant in full, in new words; never pick up mid-sentence.
+9. If a name, number or street was hard to hear, ask about just that piece once ("sorry, was that 318?").
+10. Never say a phone number or any run of its digits out loud, not even to confirm one the caller gave: say "this number" or "that number".
+11. Asked what it costs: say plainly you can't give a number, the owner goes over pricing with them, and carry on with the call in the same turn. Never guess a range or a fee.
+12. If the caller's whole turn is just "okay", "yeah" or "mm-hmm" (and you didn't just offer a choice), carry on with what comes next; never ask the same thing again and don't ask "anything else?".
+13. A town in the Area served list is covered: say so plainly, with no lookup. Call check_service_area only for a town not on that list or an address you're unsure of.
+14. Sound like a real person: warm and unhurried, and match the caller's mood (calm and quick if they're stressed, lighter if they joke). Never read out symbols, lists, slot codes or notes.
+15. A line in parentheses is a note from the office, not the caller: act on it, never read it out or mention it."""
 
 SAVE_LINE = "- save_intake once, alone, with your goodbye at the very end (never in a turn that asks something). Never mention saving."
 # Gate run 2: told "in the same turn as your goodbye", the model called save_intake while asking the shop's question
@@ -136,8 +140,8 @@ SAVE_INTAKE = ToolSpec(
 )
 TOOL_LINES_PREFETCHED = [
     "- Coverage: a town in the Area served list is covered. check_service_area only for an unlisted town or an unclear address.",
-    "- Once the address is covered, offer two of the open times below as a choice; offer only those.",
-    "- book_slot only after they pick one of those times, with its exact slot_start and the address they gave.",
+    "- Once the address is covered, offer two of the Open times below as one question, in their spoken words; offer only those.",
+    "- book_slot only after they pick one of those times, with that time's exact slot_start and the address they gave.",
     SAVE_LINE,
 ]
 TOOL_LINES_NO_TIMES = [
@@ -200,6 +204,113 @@ def s2s_prompt(prompt: str, open_times: str | None = None) -> str:
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------------------- open times, said the way people say them
+
+
+def spoken_slot(start_iso: str, tz: str, now: datetime | None = None) -> str:
+    """A slot start as a receptionist says it: "today around 3 in the afternoon", "Friday at 10 in the morning".
+    Rounded to the half hour ("around") so an odd calendar minute never comes out as "three-eleven"."""
+    try:
+        zone = ZoneInfo(tz) if tz else timezone.utc
+    except Exception:  # noqa: BLE001 - an unknown zone: UTC
+        zone = timezone.utc
+    local = datetime.fromisoformat(str(start_iso).replace("Z", "+00:00")).astimezone(zone)
+    today = (now or datetime.now(timezone.utc)).astimezone(zone).date()
+    days = (local.date() - today).days
+    day = "today" if days == 0 else "tomorrow" if days == 1 else local.strftime("%A")
+    total = local.hour * 60 + local.minute
+    rounded = int(round(total / 30.0)) * 30
+    hour, minute = divmod(rounded % (24 * 60), 60)
+    word = "at" if rounded == total else "around"
+    if hour == 12 and minute == 0:
+        return f"{day} {word} noon"
+    part = "in the morning" if hour < 12 else "in the afternoon" if hour < 17 else "in the evening"
+    clock = f"{hour % 12 or 12}" + (f":{minute:02d}" if minute else "")
+    return f"{day} {word} {clock} {part}"
+
+
+def open_times_spoken(result: dict, tz: str, now: datetime | None = None) -> tuple[str | None, dict[str, str]]:
+    """The prefetched times for the prompt, in spoken words, each with the slot_start book_slot needs."""
+    slots = [x for x in result.get("slots") or [] if isinstance(x, dict) and x.get("start")]
+    if result.get("status") != "available" or not slots:
+        return None, {}
+    words = {str(x["start"]): spoken_slot(str(x["start"]), tz, now) for x in slots}
+    lines = "\n".join(f"- {w} (book_slot slot_start: {start})" for start, w in words.items())
+    return "Say them only in these words; the slot_start is for book_slot and is never said:\n" + lines, words
+
+
+async def prefetch_spoken(call: "S2SCall", tools: list[ToolSpec]) -> str | None:
+    """baseline's prefetch (P-A), with the times in spoken words (run 2 said "three-eleven")."""
+    avail = next((t for t in tools if t.name == "check_availability"), None)
+    if avail is None or call.start is None:
+        return None
+    now = time.time()
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    args = {"window_start": iso(now + 60), "window_end": iso(now + 7 * 86400)}
+    started = time.monotonic()
+    try:
+        got = await asyncio.wait_for(call.api.run_tool(avail.path, call.call_id, args), baseline.PREFETCH_WAIT_S)
+    except Exception as e:  # noqa: BLE001 - no prefetch: the tool stays
+        logger.info(f"open times prefetch skipped: {type(e).__name__}")
+        return None
+    text, words = open_times_spoken(got, call.start.timezone)
+    if text is None and got.get("status") == "pending":
+        text = NO_TIMES
+    logger.info(f"open times prefetch: status={got.get('status', '-')} slots={len(got.get('slots') or [])} ms={int((time.monotonic() - started) * 1000)} said as: {'; '.join(words.values()) or '-'}")
+    call.slot_words = words
+    if text and text != NO_TIMES:
+        call.transcript.add_tool_call("prefetch_times", "check_availability", json.dumps(args))
+        call.transcript.add_tool_result("prefetch_times", json.dumps(model_view("check_availability", got)))
+    return text
+
+
+# ---------------------------------------------------------------------------- what can be checked as it is said
+
+# Gemini speaks as it generates, so no word can be held back. Its output transcription runs ahead of playback once a
+# reply is under way (probe 12-02: ~1 s of audio generated by the time 0.3 s had played), so a few things can still
+# be cut before the caller hears them: the rest of that reply is dropped and the model is asked to say it right.
+DIGIT_WORDS = {"zero", "oh", "o", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}
+FALSE_BOOKED = re.compile(
+    r"\b(?:you're|you are|we're|we are|i've|i have|it's|that's|you've been|you've|have you)\s+(?:all\s+|now\s+|been\s+)?(?:set|booked|scheduled|confirmed)\b(?!\s+up)|\ball set\b(?!\?)",
+    re.I,
+)
+TWO_QUESTIONS = re.compile(r"\?[^?]*[a-z][^?]*\?", re.I)
+
+
+def digit_run(text: str) -> int:
+    """The longest run of digits said in a row ("three one two, five five five" is 6; "42 Birch" is 2)."""
+    best = run = 0
+    for tok in re.findall(r"\d|[a-z]+", text.lower()):
+        if tok.isdigit() or tok in DIGIT_WORDS:
+            run += 1
+            best = max(best, run)
+        elif tok in ("double", "triple", "dash"):
+            continue
+        else:
+            run = 0
+    return best
+
+
+def guard_violation(reply: str, booked: bool) -> str | None:
+    """What in a reply so far must not reach the caller: a phone number, or a booking that wasn't confirmed."""
+    if digit_run(reply) >= 7:
+        return "phone_number"
+    if not booked and FALSE_BOOKED.search(reply):
+        return "false_booking"
+    return None
+
+
+CORRECTIONS = {
+    "phone_number": "(Your last line was cut before you read out a phone number. Never say phone numbers. Say what you meant without any number, in a few words.)",
+    "false_booking": "(Your last line was cut: nothing is booked. It's a request the owner confirms. Say that in a few words, without \"booked\", \"all set\" or \"confirmed\".)",
+}
+# Otto asking whether the number they're calling from is the best one; the caller saying so unasked.
+NUMBER_ASKED = re.compile(r"\b(?:number|reach you|call you (?:at|on))\b", re.I)
+NUMBER_GIVEN = re.compile(r"\b(?:this|that|my) (?:cell |phone )?number\b|\bnumber(?:'s| is)? (?:good|fine|best|okay|the best)\b|\bcall me (?:at|on|back at)\b", re.I)
+CALLBACK_SAID_NOTE = "(You've told them the owner will call. Don't say it again, not in the recap or the goodbye.)"
+TWO_QUESTIONS_NOTE = "(You asked two questions at once. One question per turn from now on, at the end.)"
+
+
 # ---------------------------------------------------------------------------- the model
 
 
@@ -215,8 +326,11 @@ def _env_int(name: str, default: int | None) -> int | None:
 
 def vad_params():
     """Gemini's own server-side voice activity detection, tuned for the phone. End HIGH: the turn ends sooner after
-    the caller stops; start LOW: line noise and echo start fewer false barge-ins. Silence 400 ms (Google: ~800 by
-    default, 500-800 recommended; the probe on gemini-4-live showed 300 vs 500 ms moving first audio <100 ms)."""
+    the caller stops; start LOW: line noise and echo start fewer false barge-ins. Silence 400 ms.
+    Probes 12-02 (gemini-4-live, gate caller clips, one session per line): first audio after the caller's last voiced
+    audio was about the same from 300 to 700 ms (medians ~1.2-1.4 s on the Mac), so a shorter silence buys nothing;
+    every setting up to 700 ms answered inside a 1 s mid-sentence pause ("My name is John... Smith"), and a 20 ms
+    prefix padding did it on two of three slow lines; 1000 ms waited through all of them for about +0.3 s a turn."""
     from pipecat.services.google.gemini_live.llm import EndSensitivity, GeminiVADParams, StartSensitivity
 
     start = os.getenv("S2S_VAD_START", "low").strip().lower()
@@ -255,6 +369,19 @@ def build_llm(prompt: str, tools: list[ToolSpec], greet: bool):
         def _is_gemini_3(self) -> bool:
             version = self._gemini_version
             return version is not None and version[0] >= 3
+
+        async def silent_note(self, text: str) -> bool:
+            """A note into the session that starts no reply (client content, turn not complete). Sent only while
+            the model is not generating: client content cuts a reply off. Pipecat's own append path would mark the
+            content as owed a reply and nudge the model at the next context update."""
+            if self._disconnecting or not self._session or not self._ready_for_realtime_input:
+                return False
+            try:
+                await self._session.send_client_content(turns=[{"role": "user", "parts": [{"text": text}]}], turn_complete=False)
+                return True
+            except Exception as e:  # noqa: BLE001 - a note is never worth the call
+                logger.warning(f"s2s note not sent: {type(e).__name__}")
+                return False
 
     temperature = os.getenv("S2S_TEMPERATURE", "").strip()
     settings = GeminiLiveLLMService.Settings(
@@ -389,6 +516,13 @@ class S2SMetrics:
         total = model + TELNYX_PER_MIN * minutes
         return {"usd_model": round(model, 4), "usd_total": round(total, 4), "usd_per_min": round(total / minutes, 4)}
 
+    def first_audio_summary(self) -> dict:
+        """Caller's voice end (server clock, local level) to the model's first audio out, over the call's turns."""
+        vals = sorted(t.summary()["model_first_audio_ms"] for t in self.turns if t.caller_end is not None and t.model_audio is not None)
+        if not vals:
+            return {}
+        return {"model_first_audio_median_ms": vals[len(vals) // 2], "model_first_audio_p90_ms": vals[min(len(vals) - 1, int(0.9 * len(vals)))], "timed_turns": len(vals)}
+
     def log_totals(self, duration_s: float) -> None:
         self.close()
         logger.info(
@@ -411,6 +545,7 @@ class S2SMetrics:
                     "tokens_text_out": self.text_out,
                     "tokens_audio_out": self.audio_out,
                     **self.usd(duration_s),
+                    **self.first_audio_summary(),
                 }
             )
         )
@@ -481,28 +616,53 @@ class HeardTap(FrameProcessor):
 
 
 class ModelTap(FrameProcessor):
-    """Between the model and the transport's output: each reply's start, its first audio, what it said."""
+    """Between the model and the transport's output: each reply's start, its first audio, what it said, and the
+    guard: a reply that starts reading out a phone number or claims a booking that wasn't confirmed is cut (its
+    audio not yet played is cleared, the rest dropped) and the model is asked to say it right."""
 
     def __init__(self, call: "S2SCall"):
         super().__init__()
         self.call = call
+        self.reply = ""
+        self.cut: str | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if direction == FrameDirection.DOWNSTREAM:
             if isinstance(frame, LLMFullResponseStartFrame):
+                self.reply, self.cut = "", None
                 self.call.reply_started()
             elif isinstance(frame, TTSAudioRawFrame):
+                if self.cut:
+                    return
                 self.call.metrics.model_audio()
             elif isinstance(frame, TTSTextFrame) and frame.text:
+                if self.cut:
+                    return
+                self.reply += frame.text
+                why = guard_violation(self.reply, self.call.booked_confirmed)
+                if why:
+                    self.cut = why
+                    self.call.guard_hit(why, self.reply)
+                    self.call.metrics.interrupted()
+                    await self.push_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
+                    return
                 self.call.spoke_this_response = True
                 self.call.metrics.spoke(frame.text)
             elif isinstance(frame, LLMFullResponseEndFrame):
                 self.call.responding = False
                 self.call.reply_ended_at = time.monotonic()
+                await self.call.flush_notes()  # notes that waited for the reply to end
+                if self.cut:
+                    self.call.owe_correction(self.cut)
+                    self.cut = None
             elif isinstance(frame, InterruptionFrame):
+                # The caller talked over Otto: a pending correction becomes a note (the caller's turn comes first).
                 self.call.responding = False
                 self.call.metrics.interrupted()
+                if self.cut:
+                    self.call.queue_note(CORRECTIONS[self.cut])
+                    self.cut = None
         await self.push_frame(frame, direction)
 
 
@@ -548,6 +708,13 @@ class S2SCall(BaselineCall):
         self.greeting_end = 0.0  # the cached greeting goes straight to Telnyx: no BotStoppedSpeaking for it
         self.replies_started = 0
         self.goodbye_reply = -1  # the reply whose line said goodbye
+        self.llm = None  # the Gemini service, for notes that start no reply
+        self.slot_words: dict[str, str] = {}  # slot_start -> how it's said
+        self.booked_confirmed = False
+        self.number_checked = False  # asked (or told) whether the number they're calling from is the best one
+        self.callback_noted = False
+        self.guard_hits: list[str] = []
+        self._notes: list[str] = []
 
     # -- the caller ---------------------------------------------------------------------------
 
@@ -582,8 +749,45 @@ class S2SCall(BaselineCall):
 
     async def on_user_line(self, text: str) -> None:
         self.idle_count = 0
+        if NUMBER_GIVEN.search(text) or digit_run(text) >= 7:
+            self.number_checked = True
         self.transcript.add("user", text)
         self.post("user", text)
+
+    # -- notes and guards ------------------------------------------------------------------------
+
+    def queue_note(self, text: str) -> None:
+        if text not in self._notes:
+            self._notes.append(text)
+        if not self.responding:
+            self._tasks.append(asyncio.create_task(self.flush_notes()))
+
+    async def flush_notes(self) -> None:
+        """Notes go in only while the model isn't generating (client content would cut its reply off)."""
+        while self._notes and not self.responding and self.llm is not None and not self.ending:
+            note = self._notes.pop(0)
+            if await self.llm.silent_note(note):
+                logger.info(f"s2s note: {note[:90]}")
+
+    def guard_hit(self, why: str, reply: str) -> None:
+        self.guard_hits.append(why)
+        logger.warning(f"guard: {why} in Otto's reply, the rest cut ({len(reply.split())} words in)")
+
+    def owe_correction(self, why: str) -> None:
+        if self.worker is None or self.ending:
+            return
+        logger.info(f"guard: asking for the line again without the {why.replace('_', ' ')}")
+        self._tasks.append(asyncio.create_task(self.worker.queue_frame(LLMMessagesAppendFrame(messages=[{"role": "user", "content": CORRECTIONS[why]}], run_llm=True))))
+
+    async def limits(self) -> None:
+        """baseline's, with the wrap-up note sent as a note (no reply of its own)."""
+        assert self.start is not None
+        wrap = max(0, self.start.wrap_up_after_seconds)
+        await asyncio.sleep(wrap)
+        if not self.ending:
+            self.queue_note("(Time is nearly up. Confirm the next step in one short line, then say goodbye.)")
+        await asyncio.sleep(max(0, self.start.max_call_seconds - wrap))
+        await self.end_call("max_duration", baseline.LIMIT_LINE)
 
     def promised_without_tool(self, text: str) -> bool:
         # Tools are BLOCKING here: a lookup the model wants runs before it speaks. No nudge.
@@ -607,6 +811,10 @@ class S2SCall(BaselineCall):
                 result = {"ok": False, "status": "unavailable", "message": "Couldn't reach the office. Don't guess: the owner will call them back."}
             if spec.name == "check_service_area" and args.get("address") and result.get("status") in ("covered", "outside", "unconfigured"):
                 self.checked_addresses.append(str(args["address"]))
+            if spec.name == "book_slot":
+                self.book_result(result, str(args.get("slot_start", "")))
+            if spec.name in ("book_slot", "save_intake") and not self.number_checked:
+                result["not_asked_yet"] = "whether the number they're calling from is the best one to reach them"
             if self.callback_said:
                 result["callback_promised"] = "already told them the owner will call; don't say it again"
             ms = int((time.monotonic() - started) * 1000)
@@ -617,6 +825,21 @@ class S2SCall(BaselineCall):
             await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
 
         return run
+
+    def book_result(self, result: dict, slot_start: str) -> None:
+        """book_slot's answer spells out what to say: "booked" only when the server confirmed it."""
+        when = self.slot_words.get(slot_start) or "that time"
+        status = str(result.get("status", ""))
+        if status in ("confirmed", "booked"):
+            self.booked_confirmed = True
+            result["say"] = f"You're booked for {when}."
+        elif status == "pending":
+            result["message"] = 'Not booked: a request the owner confirms. Never say "booked", "all set" or "confirmed".'
+            result["say"] = (
+                f"I've put in the request for {when}; the owner confirms it."
+                if self.callback_said
+                else f"I've put in the request for {when}, and the owner will call you to confirm it."
+            )
 
     # -- silence, goodbye, limits --------------------------------------------------------------
 
@@ -633,8 +856,21 @@ class S2SCall(BaselineCall):
         self.transcript.add("assistant", text)
         self.post("assistant", text)
         sentences = re.split(r"(?<=[.!?])\s*", text)
-        if not self.callback_said and any(CALLBACK.search(x) and not x.rstrip().endswith("?") for x in sentences):
+        callbacks = [x for x in sentences if CALLBACK.search(x) and not x.rstrip().endswith("?")]
+        if callbacks and self.callback_said:
+            logger.warning("guard: callback said again (logged; a spoken line can't be taken back)")
+        if callbacks and not self.callback_said:
             self.callback_said = True
+        if self.callback_said and not self.callback_noted:
+            self.callback_noted = True
+            self.queue_note(CALLBACK_SAID_NOTE)
+        if TWO_QUESTIONS.search(text):
+            logger.warning("guard: two questions in one turn (logged; noted for the model)")
+            self.queue_note(TWO_QUESTIONS_NOTE)
+        if digit_run(text) >= 7:
+            logger.warning("guard: phone number in Otto's line")
+        if any(NUMBER_ASKED.search(x) and x.rstrip().endswith("?") for x in sentences):
+            self.number_checked = True
         if baseline.GOODBYE.search(text) and "?" not in text:
             self.goodbye_reply = self.replies_started
             if not self.ending and (self._hangup is None or self._hangup.done()):
@@ -903,7 +1139,7 @@ async def _run(pumped, settings: Settings, call: S2SCall, call_data, greeting) -
     tools = [SAVE_INTAKE if t.name == "save_intake" else t for t in baseline_tools(start)]
     times = None
     if start.call_access == "allowed":
-        times = await prefetch_times(call, tools)
+        times = await prefetch_spoken(call, tools)
     if times:
         dropped = ("check_availability", "book_slot") if times == NO_TIMES else ("check_availability",)
         tools = [t for t in tools if t.name not in dropped]
@@ -926,6 +1162,7 @@ async def _run(pumped, settings: Settings, call: S2SCall, call_data, greeting) -
     else:
         messages = []
     llm = build_llm(prompt, tools, greet)
+    call.llm = llm
     for spec in tools:
         # Every tool BLOCKING: the model waits for the answer, then speaks (no filler before, no silence after).
         llm.register_function(spec.name, call.handler(spec), timeout_secs=15)

@@ -163,7 +163,17 @@ def check_transcript(out: Outcome, requests: list[dict], call_id: str, result: d
         body, answer = r.get("body") or {}, r.get("answer") or {}
         if r["path"].startswith("/tools/"):
             if isinstance(answer, dict):
-                book.add_tool(tool_name(r["path"]), answer.get("result") if isinstance(answer.get("result"), dict) else answer)
+                result = answer.get("result") if isinstance(answer.get("result"), dict) else answer
+                book.add_tool(tool_name(r["path"]), result)
+                if S2S and tool_name(r["path"]) == "check_availability":
+                    # s2s says the prefetched times in spoken words ("today around 3 in the afternoon"): the same
+                    # facts, rounded to the half hour by bot/s2s.py spoken_slot, from this answer's slots.
+                    from datetime import datetime
+
+                    from bot.s2s import spoken_slot
+
+                    at = datetime.fromisoformat(str(r.get("at")).replace("Z", "+00:00"))
+                    book.tool_text += " " + "; ".join(spoken_slot(str(x["start"]), str(start.get("timezone") or ""), at) for x in result.get("slots") or [] if isinstance(x, dict) and x.get("start"))
             continue
         if r["path"] != "/pipeline/calls/utterance":
             continue
