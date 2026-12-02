@@ -7,9 +7,12 @@ import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { buildLabS2sPrompt } from "../src/voice/lab-s2s.js";
 import { buildLeanAssistantPayload, isLeanVoiceTenant, leanToolNames, leanVoiceSettings, LEAN_VOICE_DEFAULT_MODEL } from "../src/voice/lean-voice.js";
-import { buildTelnyxAssistantUpdate, DEFAULT_TELNYX_VOICE } from "../src/voice/system-prompt.js";
+import { buildTelnyxAssistantUpdate } from "../src/voice/system-prompt.js";
+import { DEFAULT_OTTO_VOICE, telnyxVoiceFor } from "../src/voice/otto-voices.js";
 
 const BASE = "https://front-office.example";
+// The lean voice's default (Dec 2): Tessa, Brock's pick, unless the shop picked another "Otto's voice".
+const TESSA = telnyxVoiceFor(DEFAULT_OTTO_VOICE);
 const stamp = "2026-12-02T00:00:00.000Z";
 const names = (tools: unknown) => (tools as Array<Record<string, unknown>>).map((tool) => tool.type === "webhook" ? String((tool.webhook as { name: string }).name) : String(tool.type));
 const speechToSpeechAssistant = { model: "openai/gpt-live-1", delegation_settings: { enabled: true, model: "zai-org/GLM-5.3-Flash" }, websocket_settings: { enabled: true }, post_conversation_settings: { enabled: true }, voice_settings: { voice: "OpenAILive.marin" }, instructions: "x".repeat(3000), tools: [{ type: "webhook", webhook: { name: "save_intake" } }] };
@@ -20,7 +23,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(isLeanVoiceTenant(leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "a, shop" }), "shop")).toBe(true);
     expect(isLeanVoiceTenant(leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "a" }), "shop")).toBe(false);
     expect(isLeanVoiceTenant(leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "*" }), "anything")).toBe(true);
-    expect(leanVoiceSettings({})).toMatchObject({ model: LEAN_VOICE_DEFAULT_MODEL, voice: DEFAULT_TELNYX_VOICE });
+    expect(leanVoiceSettings({})).toMatchObject({ model: LEAN_VOICE_DEFAULT_MODEL, voice: TESSA });
   });
 
   it("the payload: text model, delegation off, call-start prompt, lean tools; the shop's greeting, recording and telephony kept", () => {
@@ -28,7 +31,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     const standard = buildTelnyxAssistantUpdate(config, BASE);
     const lean = buildLeanAssistantPayload(config, BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "shop" }), speechToSpeechAssistant);
     expect(lean).toMatchObject({ model: LEAN_VOICE_DEFAULT_MODEL, delegation_settings: { enabled: false }, instructions: "{{otto_prompt}}", greeting: standard.greeting, telephony_settings: standard.telephony_settings, websocket_settings: { enabled: false }, post_conversation_settings: { enabled: false } });
-    expect((lean.voice_settings as { voice: string }).voice).toBe(DEFAULT_TELNYX_VOICE);
+    expect((lean.voice_settings as { voice: string }).voice).toBe(TESSA);
     const tools = names(lean.tools);
     expect(tools).toEqual(expect.arrayContaining(["book_slot", "triage_call", "save_intake", "hangup"]));
     expect(tools).not.toContain("check_service_area");
@@ -49,7 +52,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(pushes.map((push) => [push.tenantId, push.mode ?? "standard"])).toEqual([["demo", "standard"], ["shop_a", "lean"], ["shop_b", "standard"]]);
     const described = describePush(pushes[1]!);
     expect(described.now).toMatchObject({ model: "openai/gpt-live-1", delegation: true });
-    expect(described.after).toMatchObject({ model: LEAN_VOICE_DEFAULT_MODEL, delegation: false, voice: DEFAULT_TELNYX_VOICE });
+    expect(described.after).toMatchObject({ model: LEAN_VOICE_DEFAULT_MODEL, delegation: false, voice: TESSA });
     const unset = await planAssistantPushes({ store, defaultTenantId: "demo", demoAssistantId: "assistant-demo", publicBaseUrl: BASE, readAssistant: async () => ({}) });
     expect(unset.every((push) => push.mode !== "lean")).toBe(true);
     const blind = await planAssistantPushes({ store, defaultTenantId: "demo", demoAssistantId: "assistant-demo", publicBaseUrl: BASE, lean });

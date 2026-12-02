@@ -185,6 +185,8 @@ export interface BusinessConfig {
   callSteps?: Partial<CallSteps>;
   /** "Ask every caller": up to 3 short questions Otto asks on every call, after the address and before booking. */
   customQuestions?: string[];
+  /** "Otto's voice": a key from voice/otto-voices.ts (the lean voice speaks in it). Absent: Tessa. */
+  ottoVoice?: string;
   /** True only when billing (not the owner) paused coverage, so payment can restore it. */
   pausedForBilling?: boolean;
   schedulingCalendars?: Array<{ accountId: string; enabled: boolean; hours: BusinessConfig["bookableHours"] }>;

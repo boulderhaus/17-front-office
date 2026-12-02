@@ -1,6 +1,7 @@
 import type { BusinessConfig } from "../domain/models.js";
 import { LAB_S2S_INSTRUCTIONS, labS2sFallbackPrompt } from "./lab-s2s.js";
-import { buildTelnyxAssistantUpdate, DEFAULT_TELNYX_VOICE } from "./system-prompt.js";
+import { DEFAULT_OTTO_VOICE, isOttoVoice, telnyxVoiceFor } from "./otto-voices.js";
+import { buildTelnyxAssistantUpdate } from "./system-prompt.js";
 import { rollbackFields } from "./voice-mode.js";
 
 /**
@@ -15,6 +16,7 @@ import { rollbackFields } from "./voice-mode.js";
 export interface LeanVoiceSettings {
   tenantIds: string[] | "all";
   model: string;
+  /** For a shop that hasn't picked "Otto's voice": LEAN_VOICE, else Tessa (voice/otto-voices.ts). */
   voice: string;
 }
 
@@ -25,7 +27,7 @@ export function leanVoiceSettings(env: { LEAN_VOICE_TENANT_IDS?: string | undefi
   return {
     tenantIds: raw === "*" ? "all" : [...new Set(raw.split(",").map((item) => item.trim()).filter(Boolean))],
     model: env.LEAN_VOICE_MODEL?.trim() || LEAN_VOICE_DEFAULT_MODEL,
-    voice: env.LEAN_VOICE?.trim() || DEFAULT_TELNYX_VOICE,
+    voice: env.LEAN_VOICE?.trim() || telnyxVoiceFor(DEFAULT_OTTO_VOICE),
   };
 }
 
@@ -57,10 +59,10 @@ export function leanToolNames(config: BusinessConfig, publicBaseUrl: string): st
  * greeting ({{opening_greeting}}, the recording notice in it), webhook URL, telephony settings (recording, time limit,
  * idle check-in), speech-to-text and turn-taking. On top: the text model with delegation off (and, for an assistant now
  * in speech-to-speech mode, its stream and post-conversation pass off, as a standard rollback does), the voice, the
- * call-start prompt and the lean tools.
+ * call-start prompt and the lean tools. The voice is the owner's pick ("Otto's voice"), else the default.
  */
 export function buildLeanAssistantPayload(config: BusinessConfig, publicBaseUrl: string, settings: LeanVoiceSettings, existing: Record<string, unknown> | null | undefined): Record<string, unknown> {
-  const standard = buildTelnyxAssistantUpdate(config, publicBaseUrl, { voice: settings.voice });
+  const standard = buildTelnyxAssistantUpdate(config, publicBaseUrl, { voice: leanVoiceFor(config, settings) });
   const before = withoutLean(existing);
   const fromSpeechToSpeech = rollbackFields(before, settings.model) ?? {};
   return {
@@ -155,6 +157,11 @@ export function leavingLean(payload: Record<string, unknown>, existing: Record<s
     // Telnyx reports a standard assistant's delegation as null; off is how it is sent.
     ...(payload.delegation_settings === undefined ? { delegation_settings: snapshot.delegation_settings ?? { enabled: false } } : {}),
   };
+}
+
+/** The voice a lean shop's assistant speaks in: the owner's pick ("Otto's voice"), else the default. */
+export function leanVoiceFor(config: Pick<BusinessConfig, "ottoVoice">, settings: LeanVoiceSettings): string {
+  return isOttoVoice(config.ottoVoice) ? telnyxVoiceFor(config.ottoVoice) : settings.voice;
 }
 
 /** True when the assistant carries a pre-lean snapshot (it is, or was, on the lean voice). */

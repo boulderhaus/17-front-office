@@ -69,6 +69,7 @@ import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-p
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
 import { buildLabS2sPrompt, LAB_S2S_TOOLS, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
+import { isOttoVoice } from "../voice/otto-voices.js";
 
 /** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
 const LAB_S2S_BUDGET_MS = 1_200;
@@ -769,7 +770,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const graceContext: GraceContext = { store: dependencies.store, env: dependencies.env, clock: dependencies.clock, fetcher: dependencies.fetcher, log };
   const analyticsPage = (html: string, loader = true): string => injectAnalytics(html, { key: dependencies.env.POSTHOG_KEY, ingestionHost: dependencies.env.POSTHOG_HOST, loader });
   let ownerWebIndex: Promise<string | null> | null = null;
-  const WEB_TYPES: Record<string, string> = { js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", woff: "font/woff", svg: "image/svg+xml", png: "image/png" };
+  const WEB_TYPES: Record<string, string> = { js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", woff: "font/woff", svg: "image/svg+xml", png: "image/png", mp3: "audio/mpeg" };
   const recordingUrls = new Map<string, { url: string | null; expiresAt: number }>();
   const trialDays = dependencies.env.STRIPE_TRIAL_DAYS;
   /** The plans for sale, Solo first; prices, labels and included calls come from config so they can change without a deploy. */
@@ -2412,6 +2413,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           directBookingAvailable: dependencies.env.DIRECT_BOOKING_BETA,
           // "Put the caller through to me" shows only where live transfer is turned on for this deployment.
           warmTransferAvailable: dependencies.env.WARM_TRANSFER_BETA,
+          // "Otto's voice" shows only for a shop on the lean voice, where the pick is what callers hear.
+          voiceChoiceAvailable: isLeanVoiceTenant(leanVoiceSettings(dependencies.env), account.tenantId),
         },
         // "What Otto does on a call": the limits the card shows next to "Ask every caller".
         callSteps: { maxQuestions: MAX_CUSTOM_QUESTIONS, maxQuestionLength: MAX_CUSTOM_QUESTION_LENGTH },
@@ -6428,10 +6431,16 @@ function configFromForm(current: BusinessConfig, form: URLSearchParams, surface:
   const customQuestions = form.has("customQuestions") ? (() => {
     try { return parseCustomQuestions(form.get("customQuestions") ?? ""); } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Check your questions"); }
   })() : normalizeCustomQuestions(current.customQuestions);
+  // "Otto's voice": only a pick changes it. A form without the card (the platform admin page, an older app tab) or
+  // with no pick ("", a shop on the default) keeps what is saved, so a save never records a voice nobody picked.
+  const pickedVoice = form.get("ottoVoice")?.trim() || undefined;
+  if (pickedVoice !== undefined && !isOttoVoice(pickedVoice)) throw new HttpError(400, "Pick one of Otto’s voices.");
+  const ottoVoice = pickedVoice ?? current.ottoVoice;
   return {
     ...current,
     callSteps: steps,
     customQuestions,
+    ...(ottoVoice !== undefined ? { ottoVoice } : {}),
     paused: serviceState === "paused",
     businessName: required("businessName").slice(0, 120),
     greeting: required("greeting").slice(0, 1_000),
