@@ -89,7 +89,7 @@ Each time ${owner} will call, the reason goes in the same sentence (nothing's op
 
 # Tools
 - Never say a price, an open time or whether an address is covered unless a tool returned it on this call.
-- The office checks the area and then the calendar itself; results reach you already said. Look up only another place or day the caller asks about, in their words (never from the Facts).
+${officeLookups(steps)}
 - already_said in a result: the caller just heard it. Don't repeat it; carry on from it in the same breath. ok=false: don't call that tool again. wrap_up true: nothing new, say goodbye.
 - No vague promises ("we'll follow up on that").
 - request_human only when they ask for a person or ${owner}, with their exact words.
@@ -100,6 +100,19 @@ Gas or smoke smell, a carbon monoxide alarm or fire: first tell them to leave th
 
 # Facts
 ${facts}`;
+}
+
+/**
+ * Voice v6: which lookups the server runs itself for this shop (pipeline-conductors.ts), so the prompt says exactly that.
+ * Open times run on their own whenever the shop offers them; the area check only when the shop checks its area.
+ */
+export function officeLookups(steps: { askAddress: boolean; checkServiceArea: boolean; offerTimes: boolean }): string {
+  const area = steps.askAddress && steps.checkServiceArea;
+  const what = area && steps.offerTimes ? "the area and then the calendar" : area ? "the area" : steps.offerTimes ? "the calendar" : null;
+  const rule = "in their words (never from the Facts)";
+  return what
+    ? `- The office checks ${what} itself; results reach you already said. Look up only another ${area ? "place or day" : "day"} the caller asks about, ${rule}.`
+    : `- Call a lookup right away with nothing said first, ${rule}.`;
 }
 
 /**
@@ -130,9 +143,16 @@ export interface PipelineTool {
  * Hang-up and transfer are the pipeline's own. Every body also needs provider_call_id (the call's id), which the
  * pipeline adds; from_number may be left out (the server uses the number the call came from).
  */
+/**
+ * Voice v5: the pipeline's talking model gets only the tools a caller waits on. Notes (save_intake), triage and spam
+ * marking are the server's own, from the lines it is sent (application/pipeline-conductors.ts).
+ */
+export const PIPELINE_TALK_TOOLS: ReadonlySet<string> = new Set(["check_service_area", "check_availability", "book_slot", "get_approved_answer", "request_human"]);
+
 export function buildPipelineTools(config: BusinessConfig): PipelineTool[] {
   return buildTelnyxTools(config, "https://pipeline.invalid").flatMap((tool) => {
     if (tool.type !== "webhook") return [];
+    if (!PIPELINE_TALK_TOOLS.has((tool.webhook as { name: string }).name)) return [];
     const webhook = tool.webhook as { name: string; description: string; url: string; body_parameters: Record<string, unknown> };
     return [{ name: webhook.name, description: webhook.description, parameters: webhook.body_parameters, path: new URL(webhook.url).pathname }];
   });

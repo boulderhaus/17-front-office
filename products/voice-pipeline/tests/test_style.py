@@ -189,7 +189,7 @@ def test_question_kept_even_after_a_question_turn():
     stream(shaper, "Sorry about that. What's the address?")
     shaper.start_turn()
     second = stream(shaper, "Got it, Maple Street. Is that a house?")
-    assert second[-1] == "Is that a house?"
+    assert second[-1].endswith("Is that a house?")  # v8: the short line rides with it
 
 def test_question_kept_when_it_is_the_whole_reply():
     shaper = TurnShaper(prev_turn_ended_with_question=True)

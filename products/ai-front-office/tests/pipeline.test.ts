@@ -14,8 +14,8 @@ import { PIPELINE_FALLBACK_GREETING, PIPELINE_FALLBACK_REASON } from "../src/app
 import { PIPELINE_BACKSTOP_SECONDS, PipelineTimeBackstop } from "../src/application/pipeline-backstop.js";
 import { buildPipelinePrompt, buildPipelineTools, PIPELINE_PROMPT_TARGET_CHARS } from "../src/voice/pipeline-prompt.js";
 import { buildTelnyxTools } from "../src/voice/system-prompt.js";
-import { pipelineMessage } from "../src/voice/pipeline-say.js";
-import { CALENDAR_UNAVAILABLE_MESSAGE, NO_SLOTS_MESSAGE, TIMES_OFF_MESSAGE } from "../src/application/call-service.js";
+import { PIPELINE_CALENDAR_UNAVAILABLE_MESSAGE, PIPELINE_NO_SLOTS_MESSAGE, PIPELINE_TIMES_OFF_MESSAGE } from "../src/application/call-service.js";
+import { toolFailure, toolLimitReached, toolSwitchedOff, TOOL_ROUTES } from "../src/voice/tool-results.js";
 
 const now = new Date("2026-12-01T15:00:00.000Z");
 const TOKEN = "pipeline-token-abcdefghijklmnopqrstuvwxyz-0123";
@@ -28,7 +28,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string; testCallers?: string } = {}) {
+async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string; testCallers?: string; calendar?: InMemoryCalendar; store?: InMemoryStore } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -40,11 +40,11 @@ async function start(options: { token?: string | null; config?: Partial<Business
     PIPELINE_TENANT_IDS: options.tenants ?? "other-shop, shop",
     ...(options.testCallers === undefined ? {} : { PIPELINE_TEST_CALLERS: options.testCallers }),
   });
-  const store = new InMemoryStore();
+  const store = options.store ?? new InMemoryStore();
   await store.saveConfig({ ...createDemoConfig("shop"), paused: false, ...options.config });
   await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", SHOP_NUMBER);
   await store.saveProviderRoute({ provider: "telnyx", externalId: "shop-assistant", tenantId: "shop", createdAt: now.toISOString(), updatedAt: now.toISOString() });
-  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
+  server = createServer(createRequestHandler({ env, store, calendar: options.calendar ?? new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no address");
@@ -436,6 +436,103 @@ describe("POST /pipeline/calls/utterance", () => {
     expect((await store.listToolEvents(call.id)).filter((event) => event.tool === "coverage.check" || event.tool === "calendar.availability").length).toBe(events.filter((event) => event.tool === "coverage.check" || event.tool === "calendar.availability").length);
   });
 
+  const heardAddress = async (post: Awaited<ReturnType<typeof start>>["post"], callId: string) => {
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await say(post, callId, "user", "My kitchen faucet keeps dripping.");
+    await say(post, callId, "assistant", "Oh no. What's the address there?");
+    return say(post, callId, "user", "100 Main Street, Springfield IL 62701.");
+  };
+  const toolsOf = (answer: { json: Record<string, unknown> }) => ((answer.json.lookups ?? []) as Array<{ tool: string; result: Record<string, unknown> }>);
+  const looks = async (store: InMemoryStore, callId: string) => (await store.listToolEvents((await store.getCallByProviderId(callId))!.id)).filter((event) => event.tool === "calendar.availability").length;
+
+  it("review 1: a slow calendar never holds the answer past its budget; its result goes with the next answer, once", async () => {
+    class SlowCalendar extends InMemoryCalendar {
+      override async listAvailableSlots(...args: Parameters<InMemoryCalendar["listAvailableSlots"]>) {
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        return super.listAvailableSlots(...args);
+      }
+    }
+    const { post, store } = await start({ config: { customQuestions: [] }, calendar: new SlowCalendar() });
+    const { callId } = await startCall(post);
+    const began = Date.now();
+    const heard = await heardAddress(post, callId);
+    expect(Date.now() - began).toBeLessThan(3_000);
+    expect(toolsOf(heard).map((lookup) => lookup.tool)).toEqual(["check_service_area"]);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const next = await say(post, callId, "user", "Okay.");
+    expect(toolsOf(next).map((lookup) => lookup.tool)).toEqual(["check_availability"]);
+    expect(typeof toolsOf(next)[0]!.result.say).toBe("string");
+    expect(toolsOf(await say(post, callId, "user", "Sure.")).length).toBe(0);
+    expect(await looks(store, callId)).toBe(1);
+  }, 15_000);
+
+  it("review 1: the model's own call for a lookup still running gets that result, not a second lookup", async () => {
+    class SlowCalendar extends InMemoryCalendar {
+      override async listAvailableSlots(...args: Parameters<InMemoryCalendar["listAvailableSlots"]>) {
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        return super.listAvailableSlots(...args);
+      }
+    }
+    const { post, store } = await start({ config: { customQuestions: [] }, calendar: new SlowCalendar() });
+    const { callId } = await startCall(post);
+    await heardAddress(post, callId);
+    const tool = await post("/tools/check-availability", { provider_call_id: callId, window_start: now.toISOString(), window_end: new Date(now.getTime() + 86_400_000).toISOString() }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId });
+    expect(tool.status).toBe(200);
+    expect(await looks(store, callId)).toBe(1);
+    expect(toolsOf(await say(post, callId, "user", "Okay.")).length).toBe(0);  // delivered once, to the model
+  }, 15_000);
+
+  it("review 2: a real calendar failure is said once; a lookup that throws keeps the area result and is tried once more", async () => {
+    const calendar = new InMemoryCalendar();
+    calendar.failAvailability = true;
+    const down = await start({ config: { customQuestions: [] }, calendar });
+    const one = await startCall(down.post);
+    const failed = toolsOf(await heardAddress(down.post, one.callId));
+    expect(failed.map((lookup) => lookup.tool)).toEqual(["check_service_area", "check_availability"]);
+    expect(String(failed[1]!.result.say)).toBeTruthy();
+    expect(toolsOf(await say(down.post, one.callId, "user", "Okay.")).length).toBe(0);
+
+    const flaky = await start({ config: { customQuestions: [] } });
+    const write = flaky.store.addToolEvent.bind(flaky.store);
+    let rejected = 0;
+    vi.spyOn(flaky.store, "addToolEvent").mockImplementation(async (event) => {
+      if (event.tool === "calendar.availability" && rejected < 2) { rejected += 1; throw new Error("write rejected"); }
+      return write(event);
+    });
+    const two = await startCall(flaky.post);
+    expect(toolsOf(await heardAddress(flaky.post, two.callId)).map((lookup) => lookup.tool)).toEqual(["check_service_area"]);
+    expect(toolsOf(await say(flaky.post, two.callId, "user", "Okay.")).map((lookup) => lookup.tool)).toEqual(["check_availability"]);
+    expect(toolsOf(await say(flaky.post, two.callId, "user", "Sure.")).length).toBe(0);
+  });
+
+  it("review 3: a shop that offers times but doesn't check its area gets open times on its own, and the prompt says so", async () => {
+    const config = { customQuestions: [], callSteps: { ...createDemoConfig("shop").callSteps, checkServiceArea: false } };
+    const { post, store } = await start({ config });
+    const { callId, response } = await startCall(post);
+    expect(String(((await response.json()) as { prompt: string }).prompt)).toMatch(/The office checks the calendar itself/);
+    expect(toolsOf(await heardAddress(post, callId)).map((lookup) => lookup.tool)).toEqual(["check_availability"]);
+    expect(await looks(store, callId)).toBe(1);
+  });
+
+  it("review 4: after the automatic open-times lookup the times goal stays open until a time is chosen", async () => {
+    const { post, callId } = await (async () => { const started = await start({ config: { customQuestions: [] } }); const { callId } = await startCall(started.post); return { post: started.post, callId }; })();
+    const heard = await heardAddress(post, callId);
+    expect(toolsOf(heard).map((lookup) => lookup.tool)).toContain("check_availability");
+    expect(heard.json.open_goals).toContain("times");
+    expect(toolsOf(heard).find((lookup) => lookup.tool === "check_availability")!.result.open_goals).toContain("times");
+  });
+
+  it("review 5a: the lookup is on record, so a restarted server never runs it again", async () => {
+    const first = await start({ config: { customQuestions: [] } });
+    const { callId } = await startCall(first.post);
+    expect(toolsOf(await heardAddress(first.post, callId)).map((lookup) => lookup.tool)).toContain("check_availability");
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = null;
+    const again = await start({ config: { customQuestions: [] }, store: first.store });
+    expect(toolsOf(await say(again.post, callId, "user", "Okay.")).length).toBe(0);
+    expect(await looks(first.store, callId)).toBe(1);
+  });
+
   it("voice v6: the allow-listed shops' greetings, by the number callers dial", async () => {
     const { post } = await start();
     const response = await post("/pipeline/greetings", {});
@@ -660,13 +757,13 @@ describe("buildPipelinePrompt and buildPipelineTools", () => {
     expect(prompt).toMatch(/Don't read an address back/);
   });
 
-  it("derives its tools from the Telnyx assistant's, without hang-up or transfer", () => {
+  it("derives its tools from the Telnyx assistant's: only those a caller waits on (voice v5)", () => {
     const config = createDemoConfig("shop");
     const telnyx = buildTelnyxTools(config, "https://x.example").filter((tool) => tool.type === "webhook").map((tool) => (tool.webhook as { name: string }).name);
     const tools = buildPipelineTools(config);
-    expect(tools.map((tool) => tool.name)).toEqual(telnyx);
-    expect(tools.find((tool) => tool.name === "save_intake")?.path).toBe("/tools/save-intake");
+    expect(tools.map((tool) => tool.name)).toEqual(telnyx.filter((name) => ["check_service_area", "check_availability", "book_slot", "get_approved_answer", "request_human"].includes(name)));
     expect(tools.map((tool) => tool.name)).not.toEqual(expect.arrayContaining(["hangup"]));
+    expect(tools.some((tool) => tool.name === "save_intake")).toBe(false);
   });
 });
 
@@ -697,12 +794,27 @@ describe("the owner's name and the voice's say lines (voice v2)", () => {
   });
 });
 
-describe("voice v5: lookup instructions without save_intake", () => {
-  it("never tells the pipeline's model to call a save it no longer has", () => {
-    for (const message of [CALENDAR_UNAVAILABLE_MESSAGE, NO_SLOTS_MESSAGE, TIMES_OFF_MESSAGE]) {
-      const out = pipelineMessage(message);
-      expect(out).not.toMatch(/save_intake|access_notes/);
-      expect(out).toMatch(/office notes/);
+describe("voice v5: nothing sent on a pipeline call mentions save_intake", () => {
+  it("the start answer (prompt, tools), lookup answers and every failure, limit and switched-off answer", async () => {
+    const { post } = await start({ config: { customQuestions: ["Do you have any pets?"] } });
+    const { callId, response } = await startCall(post);
+    const started = await response.json() as { tools: Array<{ name: string }> };
+    expect(JSON.stringify(started)).not.toMatch(/save_intake/);
+    expect(started.tools.map((tool) => tool.name).sort()).toEqual(["book_slot", "check_availability", "check_service_area", "get_approved_answer", "request_human"].filter((name) => started.tools.some((tool) => tool.name === name)).sort());
+    const headers = { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId };
+    const lookups = [
+      ["/tools/check-availability", { provider_call_id: callId, window_start: now.toISOString(), window_end: new Date(now.getTime() + 86_400_000).toISOString() }],
+      ["/tools/check-service-area", { provider_call_id: callId, address: "100 Main Street, Springfield IL 62701" }],
+    ] as const;
+    for (const [path, body] of lookups) expect(JSON.stringify(await (await post(path, body, headers)).json()), path).not.toMatch(/save_intake/);
+    for (const message of [PIPELINE_CALENDAR_UNAVAILABLE_MESSAGE, PIPELINE_NO_SLOTS_MESSAGE, PIPELINE_TIMES_OFF_MESSAGE]) expect(message).not.toMatch(/save_intake/);
+    for (const tool of Object.values(TOOL_ROUTES)) {
+      if (tool === "save_intake") continue;
+      expect(JSON.stringify(toolFailure(tool, { pipeline: true })), tool).not.toMatch(/save_intake/);
+      expect(JSON.stringify(toolLimitReached(tool, { pipeline: true })), tool).not.toMatch(/save_intake/);
+    }
+    for (const step of ["screenSalesCalls", "checkServiceArea", "offerTimes", "quotePrices", "answerQuestions"] as const) {
+      expect(JSON.stringify(toolSwitchedOff(step, { pipeline: true })), step).not.toMatch(/save_intake/);
     }
   });
 });

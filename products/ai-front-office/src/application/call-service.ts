@@ -56,6 +56,19 @@ export const NO_SLOTS_MESSAGE = "Nothing open then. If you have not yet, call ch
 
 /** check_availability or book_slot for a shop that switched "Offer open times" off ("What Otto does on a call"). */
 export const TIMES_OFF_MESSAGE = "This shop does not book over the phone. Never offer, suggest or confirm a time. Put when they'd like it in save_intake access_notes (\"Prefers: ...\") and say the owner will call back to set it up.";
+/**
+ * Voice v5: the custom pipeline's talking model has no save_intake (the server takes its notes from the caller's own
+ * words), so its lookup answers are composed without it. The texts above stay exactly as they are for every other voice.
+ */
+export const PIPELINE_CALENDAR_UNAVAILABLE_MESSAGE = "No calendar time can be offered. Never suggest a time. Ask what day and time suits them (the office notes their answer) and say the owner will confirm it.";
+export const PIPELINE_NO_SLOTS_MESSAGE = "Nothing open then. If you have not yet, call check_availability once more with a window from the next day to a week out, and offer those. If still none, never suggest a time: ask what day and time suits them (the office notes their answer) and say the owner will confirm it.";
+export const PIPELINE_TIMES_OFF_MESSAGE = "This shop does not book over the phone. Never offer, suggest or confirm a time. Ask when they'd like it (the office notes it) and say the owner will call back to set it up.";
+/** A times message for this call's voice. */
+export function timesMessage(kind: "calendar_unavailable" | "no_slots" | "times_off", pipeline: boolean): string {
+  if (kind === "calendar_unavailable") return pipeline ? PIPELINE_CALENDAR_UNAVAILABLE_MESSAGE : CALENDAR_UNAVAILABLE_MESSAGE;
+  if (kind === "no_slots") return pipeline ? PIPELINE_NO_SLOTS_MESSAGE : NO_SLOTS_MESSAGE;
+  return pipeline ? PIPELINE_TIMES_OFF_MESSAGE : TIMES_OFF_MESSAGE;
+}
 /** Why a picked time waits for the owner when the fee question is on and "Give your prices" is off. */
 const FEE_NOT_READ_REASON = "The service-call fee was not read on the call (prices are off); confirm the time and the fee with the caller";
 /** The calendar event's place for a shop that takes no address: left empty, never a made-up one. */
@@ -610,7 +623,8 @@ export class CallService {
     signal?.throwIfAborted();
     const config = await this.store.getConfig(input.tenantId);
     const call = await this.ensureCall(input.tenantId, input.providerCallId, "unknown", this.clock.now().toISOString());
-    if (!callSteps(config).offerTimes) return { slots: [], status: "pending", message: TIMES_OFF_MESSAGE, spokenSummary: null, timezone: config.timezone };
+    const pipeline = isPipelineCall(call);
+    if (!callSteps(config).offerTimes) return { slots: [], status: "pending", message: timesMessage("times_off", pipeline), spokenSummary: null, timezone: config.timezone };
     if (call.emergency?.emergency) return { slots: [], status: "pending", message: "Emergency escalation is active. Do not offer appointments; the owner has been alerted.", spokenSummary: null, timezone: config.timezone };
     // Checked and not covered: no times (walk 12: "outside our service area", then three times offered).
     if (await this.outsideCheckedArea(call, config)) return { slots: [], status: "pending", message: OUTSIDE_AREA_TIMES_MESSAGE, spokenSummary: null, timezone: config.timezone };
@@ -654,11 +668,11 @@ export class CallService {
       await this.audit(call, "calendar.availability", started, "success", { count: slots.length, offeredStarts: slots.map((slot) => slot.start) }, null);
       return slots.length > 0
         ? { slots, status: "available", message: "Read spokenSummary exactly once, then ask the caller to choose one of these exact slots.", spokenSummary, timezone: config.timezone }
-        : { slots: [], status: "pending", message: NO_SLOTS_MESSAGE, spokenSummary: null, timezone: config.timezone };
+        : { slots: [], status: "pending", message: timesMessage("no_slots", pipeline), spokenSummary: null, timezone: config.timezone };
     } catch (error) {
       signal?.throwIfAborted();
       await this.audit(call, "calendar.availability", started, "failed", {}, redactError(error));
-      return { slots: [], status: "pending", message: CALENDAR_UNAVAILABLE_MESSAGE, spokenSummary: null, timezone: config.timezone };
+      return { slots: [], status: "pending", message: timesMessage("calendar_unavailable", pipeline), spokenSummary: null, timezone: config.timezone };
     }
   }
 
@@ -811,7 +825,7 @@ export class CallService {
     if (!call || call.tenantId !== input.tenantId) throw new Error("Call no longer exists in this shop");
     const steps = callSteps(config);
     // The shop switched booking off: nothing is saved as a requested time and nothing reaches the calendar.
-    if (!steps.offerTimes) return { status: "pending", message: TIMES_OFF_MESSAGE };
+    if (!steps.offerTimes) return { status: "pending", message: timesMessage("times_off", isPipelineCall(call)) };
     const address = input.address?.trim() ? input.address : null;
     // Already booked on this call (the model asking again, maybe for another time): one short, final line.
     const booked = await this.store.getBookingForCall(call.id);

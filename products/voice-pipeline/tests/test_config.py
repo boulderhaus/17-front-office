@@ -9,7 +9,7 @@ def test_recommended_defaults(monkeypatch):
     assert s.ack_mode == "tools_only"
     assert s.flux_eager_eot_threshold == 0.4 and s.flux_eot_timeout_ms == 1200
     # Voice v3: no flat extra wait on a complete-looking turn; the silence fallback on.
-    assert s.hold_open_s == 0.0 and s.silence_commit_s == 0.45 and s.llm_temperature == 0.65
+    assert s.hold_open_s == 0.0 and s.silence_commit_s == 0.45 and s.llm_temperature == 0.75
 
 
 def test_eager_off(monkeypatch):

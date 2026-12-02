@@ -36,6 +36,7 @@ FRAME_MS = 20
 FRAME_SAMPLES = RATE * FRAME_MS // 1000
 SILENCE_PCM = b"\x00\x00" * FRAME_SAMPLES
 QUIET_AFTER_BOT_S = 2.0
+END_WAIT_S = 20.0  # after the script, how long the caller stays on for Otto to close
 
 
 def cough_clip(seed: int = 7) -> bytes:
@@ -235,26 +236,42 @@ async def last_otto_line(http_base: str, call_id: str) -> str:
 
     async with httpx.AsyncClient(timeout=5) as client:
         reqs = (await client.get(f"{http_base}/debug/fake-otto")).json()["requests"]
-    lines = [r["body"].get("text", "") for r in reqs if r["path"] == "/pipeline/calls/utterance" and r["body"].get("call_id") == call_id and r["body"].get("role") == "assistant"]
-    return lines[-1] if lines else ""
+    turns = [r["body"] for r in reqs if r["path"] == "/pipeline/calls/utterance" and r["body"].get("call_id") == call_id]
+    # E0 (routing audit): what Otto said since the caller last spoke, and of that its last question. The last
+    # post alone was often a say line posted after the question, so the clip answered the wrong thing.
+    since = []
+    for body in turns:
+        if body.get("role") == "user":
+            since = []
+        elif body.get("role") == "assistant":
+            since.append(body.get("text", ""))
+    asked = [line for line in since if "?" in line]
+    return asked[-1] if asked else (since[-1] if since else "")
 
 
 def pick_answer(scenario: str, otto_said: str) -> str:
     # Answer what Otto asked last: its last question, else the whole line.
     questions = re.findall(r"[^.!?]*\?", otto_said)
-    otto_said = questions[-1] if questions else otto_said
+    if not questions:
+        # E0: no question since the caller spoke: an "okay", never a clip routed on a statement's words
+        # (that replayed "this number's good" after "the owner will call you back at this number").
+        return FALLBACK_ANSWER
+    otto_said = questions[-1]
     for pattern, key in ANSWERS.get(scenario, []):
         if re.search(pattern, otto_said, re.I):
             return key
     return FALLBACK_ANSWER
 
 
-async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
+async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path, otto: str | None = None, caller: str = "+12175550130") -> dict:
+    """otto: the server's debug base when it isn't the voice service's own fake (the pre-deploy gate's real
+    server, whose calendar is set per server, so no reset is sent). caller: the made-up caller's number."""
     steps = SCENARIOS[scenario]
     keys = {key for key, _ in steps if not key.startswith("@")} | {k for _, k in ANSWERS.get(scenario, [])} | ({FALLBACK_ANSWER} if scenario in ANSWERS else set())
     clips = {key: (cough_clip() if key == "cough" else read_wav(audio_dir / f"{key}.wav")) for key in keys}
     http_base = url.replace("ws://", "http://").rsplit("/ws", 1)[0]
-    if scenario in ANSWERS:
+    otto_base = (otto or http_base).rstrip("/")
+    if scenario in ANSWERS and not otto:
         import httpx
 
         async with httpx.AsyncClient(timeout=5) as client:
@@ -273,7 +290,7 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
                     "start": {
                         "call_control_id": call_id,
                         "client_state": None,
-                        "from": "+15550100111",
+                        "from": caller,
                         "to": "+15550100222",
                         "media_format": {"encoding": "PCMU", "sample_rate": 8000, "channels": 1},
                     },
@@ -289,11 +306,19 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
                 break
             if mode == "after_bot":
                 await wait_bot_done(sim, stop)
+            elif mode == "now":
+                pass
             else:
                 await wait_into_bot(sim, stop, mode[1])
+            if key.startswith("@pause:"):
+                # The caller says nothing for that long (thinking, or looking something up).
+                seconds = float(key.split(":", 1)[1])
+                sim.line_marks.append({"line": key, "mode": "action", "start": sim.now(), "end": sim.now() + seconds})
+                await asyncio.sleep(seconds)
+                continue
             if key == "@answer":
                 await asyncio.sleep(0.6)  # the agent line's utterance post lands
-                otto_said = await last_otto_line(http_base, call_id)
+                otto_said = await last_otto_line(otto_base, call_id)
                 key = pick_answer(scenario, otto_said)
                 sim.line_marks.append({"line": "@heard", "mode": "action", "start": sim.now(), "end": sim.now(), "otto": otto_said})
             if key.startswith("@voice:"):
@@ -304,7 +329,16 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
                 sim.line_marks.append({"line": key, "mode": "action", "start": sim.now(), "end": sim.now()})
                 continue
             await say(sim, key, clips[key], mode)
+        if not stop.is_set() and scenario in ANSWERS:
+            # E0: out of script: the caller closes ("Nope, that's it.") so the call ends on Otto's goodbye.
+            await wait_bot_done(sim, stop)
+            if not stop.is_set():
+                await say(sim, "thatsit", clips.get("thatsit") or read_wav(audio_dir / "thatsit.wav"), "after_bot")
         await wait_bot_done(sim, stop, quiet=2.5)
+        # E0: the call should end on Otto's close, not on the harness hanging up: wait for the server to end it.
+        deadline = sim.now() + END_WAIT_S
+        while not stop.is_set() and sim.now() < deadline:
+            await asyncio.sleep(0.1)
         if not stop.is_set():
             try:
                 await ws.send(json.dumps({"event": "stop", "stream_id": stream_id}))
@@ -384,8 +418,10 @@ def main() -> None:
     p.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
     p.add_argument("--audio", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--otto", default=None, help="the server's debug base, when not the voice service's own fake")
+    p.add_argument("--caller", default="+12175550130")
     a = p.parse_args()
-    print(json.dumps(asyncio.run(run(a.url, a.scenario, a.audio, a.out)), indent=2))
+    print(json.dumps(asyncio.run(run(a.url, a.scenario, a.audio, a.out, a.otto, a.caller)), indent=2))
 
 
 if __name__ == "__main__":

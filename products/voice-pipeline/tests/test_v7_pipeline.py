@@ -267,8 +267,11 @@ async def test_the_greetings_echo_in_early_audio_never_becomes_a_caller_line():
 def test_bot_echo_check():
     from bot.state import CallState
 
+    import time
+
     st = CallState()
     st.note_bot_line(GREETING)
+    st.playout_until_mono = time.monotonic() + 1.0  # the greeting is still playing
     assert st.is_bot_echo("thanks for calling maple leaf plumbing this is otto")
     assert not st.is_bot_echo("my kitchen faucet has a slow drip")
     assert not st.is_bot_echo("Maple Leaf?")  # too short to tell: the caller's own words

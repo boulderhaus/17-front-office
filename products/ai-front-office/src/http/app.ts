@@ -67,7 +67,7 @@ import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting,
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { buildPipelinePrompt, buildPipelineTools } from "../voice/pipeline-prompt.js";
-import { pipelineMessage, pipelineSay } from "../voice/pipeline-say.js";
+import { pipelineSay } from "../voice/pipeline-say.js";
 import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
 import { PipelineConductors } from "../application/pipeline-conductors.js";
@@ -1535,7 +1535,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // a tool on an unrecorded call is refused).
     const asciiRead = speaksAscii(callId).catch(() => false);
     const context: ToolRequest = { name: tool, rawBody, callId, signal };
-    const answered = await toolResult(url.pathname, context);
+    // Voice v6: a lookup the server already ran (or is running) for this pipeline call answers the model's call for it.
+    const held = pipeline && (tool === "check_service_area" || tool === "check_availability") ? await pipelineConductors.takeLookup(callId, tool).catch(() => null) : null;
+    const answered = held ? { ...held, wrap_up: await service.wrapUp(callId) } : await toolResult(url.pathname, context);
     signal.throwIfAborted();
     const result = pipeline ? await withGoals(callId, await withExpects(callId, await withPipelineSay(tool, callId, answered))) : answered;
     signal.throwIfAborted();
@@ -5180,14 +5182,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * the shop's own words for the owner. Anything else, or a read that fails, goes out as it was.
    */
   async function withPipelineSay(tool: VoiceToolName, providerCallId: string, answer: unknown): Promise<unknown> {
-    const said = await withPipelineSayLine(tool, providerCallId, answer);
-    // Voice v5: no lookup answer asks the pipeline's model for a save_intake it no longer has.
-    return said && typeof said === "object" && typeof (said as { message?: unknown }).message === "string"
-      ? { ...(said as Record<string, unknown>), message: pipelineMessage((said as { message: string }).message) }
-      : said;
-  }
-
-  async function withPipelineSayLine(tool: VoiceToolName, providerCallId: string, answer: unknown): Promise<unknown> {
     if ((tool !== "check_service_area" && tool !== "check_availability") || !answer || typeof answer !== "object") return answer;
     const result = answer as Record<string, unknown>;
     if (typeof result.say === "string") return answer;

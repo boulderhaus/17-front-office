@@ -13,6 +13,7 @@
 import type { BookingRecord, BusinessConfig, CallRecord, ToolEvent } from "../domain/models.js";
 import { CallPlanTracker, expectsFor, type PlanExpects, type PlanMode, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
 import { ownerRef } from "./owner-words.js";
+import { hasPositivePreference } from "../domain/pipeline-captures.js";
 
 export type PipelineGoalId = PlanStepId | "goodbye";
 
@@ -125,8 +126,9 @@ export function pipelineGoals(input: {
   };
 }
 
+/** A preferred visit time that works is on record ("not Tuesday" alone leaves the times goal open). */
 function prefers(fields: CallRecord["fields"]): boolean {
-  return /\bprefers?\b/i.test(fields.accessNotes ?? "");
+  return hasPositivePreference(fields.accessNotes);
 }
 
 /** What the booking's real status lets Otto say. Only "confirmed" is booked. */

@@ -20,8 +20,9 @@ import re
 from dataclasses import dataclass, field
 
 # A breath, not a cap: a recap or an offer of two times fits; a run-on doesn't.
-SOFT_WORD_CAP = 35
-HARD_WORD_CAP = 45
+# Voice v8 (fix 5d): Otto held 69% of real call 10's talk time; turns are shorter.
+SOFT_WORD_CAP = 26
+HARD_WORD_CAP = 34
 MAX_SENTENCES = 5
 # Kept for callers that still pass long_ok (a tool result turn): same budget now.
 LONG_SOFT_CAP = SOFT_WORD_CAP
@@ -29,6 +30,9 @@ LONG_HARD_CAP = HARD_WORD_CAP
 # The first chunk of a turn may be cut at a comma once it has this many words,
 # so the voice starts before the whole sentence exists.
 FIRST_CLAUSE_MIN_WORDS = 3
+# Voice v8 (fix 5a): no line under this many words goes to the voice on its own (backchannels excepted).
+CLOSING_WORD_CAP = 30  # the recap and goodbye, about 12 s
+MIN_UTTERANCE_WORDS = 5  # "I'll make a note." (4) stood alone on real call 10
 
 # ---------------------------------------------------------------------------
 # Markdown and banned phrases
@@ -446,7 +450,7 @@ _WH_START = re.compile(r"^(?:and |so |oh |okay,? )?(?:who|what|what's|when|where
 _HOLD_PHRASE = re.compile(r"^(?:okay,? )?(?:one sec|just a sec|give me (?:one|a) sec|hang on|let me (?:check|look))\b[^.?!]*[.!]?$", re.I)
 _QUOTED = re.compile(r"[\"“]([^\"”]+)[\"”]")
 _CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a call|get back to you|reach out)\b", re.I)
-_BYE = re.compile(r"\b(bye|goodbye|take care|have a (?:good|great|nice) (?:one|day|night|evening)|see you)\b", re.I)
+_BYE = re.compile(r"\b(bye|goodbye|take care(?!\s+of)|have a (?:good|great|nice) (?:one|day|night|evening)|see you)\b", re.I)
 CLOSING_CALLBACK = "The owner will call you back soon."
 CLOSING_BYE = "Bye now."
 # A nonverbal the voice performs (Cartesia sonic-3): let through once a call, only
@@ -577,6 +581,27 @@ _DAY_OFFER = re.compile(
 _COVERAGE = re.compile(r"\b(?:we (?:do )?cover|in our (?:service )?area|we (?:go|get) out (?:there|that way)|we service|we serve|we come out to)\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|n't|might be outside|outside|can't confirm|isn't one)\b", re.I)
 # Never a dispatch the server didn't make ("Dale's on his way").
+# Voice v8 (fix 1): qualitative claims carry no entity to check ("Calendar's wide open on
+# my end" shipped on real call 10). A sentence in a claim class needs a tool fact of its
+# class on this call, else it is dropped (and logged, so the lexicon grows).
+_AVAILABILITY = re.compile(
+    r"\b(?:wide open|(?:calendar|schedule|day|week|morning|afternoon|tomorrow|today)(?:'s| is| looks| looking)?(?: pretty| fairly| totally| completely| mostly| pretty much)? (?:open|free|clear|empty|light|packed|full|slammed)"
+    r"|open(?:ings?)? (?:slots?|times?|spots?)|(?:any|some|plenty of|lots of|a few|no) (?:openings?|slots?|availability|open spots?)"
+    r"|(?:we're|we are|he's|she's|they're|[A-Z][a-z]+ is|[A-Z][a-z]+'s)(?: pretty| fairly| totally| completely| mostly| pretty much)? (?:available|free|booked up|fully booked|slammed|wide open)"
+    r"|(?:have|got|has) (?:a |an )?(?:slot|opening|spot|time) (?:open|free|available)|booked up|fully booked|nothing (?:open|available)|availability (?:is|looks))\b",
+    re.I,
+)
+_NEGATIVE_AVAILABILITY = re.compile(r"\b(?:booked up|fully booked|slammed|packed|full|nothing (?:open|available)|no (?:openings?|slots?|availability|open spots?))\b", re.I)
+_PRICE_CLAIM = re.compile(
+    r"\b(?:(?:the |a |our )?(?:service |trip |diagnostic |call-?out |visit )?(?:fee|charge|cost|price|rate) (?:is|would be|runs|will be|starts)"
+    r"|(?:it|that|this)(?:'ll| will| would|'d)? (?:cost|run you)|costs? (?:about|around|roughly)|free of charge|no charge for)\b",
+    re.I,
+)
+_COMMITMENT = re.compile(
+    r"\b(?:we'?ll be (?:there|out)|expect (?:us|him|her|them|someone|a tech)\b(?! to call)|(?:someone|a tech|he|she|they|[A-Z][a-z]+) (?:will|'ll|can) (?:be (?:there|out)|come (?:out|by)) (?:today|tonight|tomorrow|this|at|by|around|in)"
+    r"|(?:you're|you are) (?:all )?(?:booked|scheduled|on the schedule))\b",
+    re.I,
+)
 _DISPATCH = re.compile(r"\b(?:on (?:his|her|their|the|my) way|heading (?:over|out) (?:now|right now)|will be there (?:soon|shortly|in))\b", re.I)
 
 
@@ -656,12 +681,20 @@ _SUFFIX = {"st": "street", "ave": "avenue", "rd": "road", "dr": "drive", "ln": "
 _STREET_NAME = re.compile(rf"\b([A-Za-z][a-z]+)\s+({_STREET_WORDS})\b\.?", re.I)
 
 
+_NOT_STREET_NAMES = frozenset(
+    "the a an your my our his her their its that this these those on at in off best better good easy quick fast "
+    "other another any each every either one same right wrong long short half all no some which what whose that's "
+    "first last next only whole own new old nice great safe usual normal regular same".split()
+)
+
+
 def streets_in(text: str) -> set[str]:
     """"birch lane" for every street named in text (suffixes spelled out)."""
     out = set()
     for m in _STREET_NAME.finditer(text):
         name, suffix = m.group(1).lower(), m.group(2).lower()
-        if name in ("the", "a", "your", "my", "that", "this", "on", "at", "in", "off"):
+        # Plain words before "way", "place", "court" are not street names ("Best way to reach you", gate run).
+        if name in _NOT_STREET_NAMES:
             continue
         out.add(f"{name} {_SUFFIX.get(suffix, suffix)}")
     return out
@@ -680,6 +713,10 @@ class FactBook:
     caller_text: str = ""
     covered: bool = False
     times_offered: bool = False
+    # Voice v8: what the calendar really said on this call, and whether a booking or price came back.
+    calendar_empty: bool = False
+    booked: bool = False
+    priced: bool = False
 
     def add_tool(self, name: str, result: dict) -> None:
         import json as _json
@@ -688,8 +725,14 @@ class FactBook:
         status = str(result.get("status", ""))
         if name == "check_service_area" and status == "covered":
             self.covered = True
-        if name in ("check_availability", "book_slot") and (result.get("slots") or result.get("windows") or status in ("available", "ok", "booked", "confirmed")):
+        if name in ("check_availability", "book_slot") and (result.get("slots") or result.get("windows") or status in ("available", "booked", "confirmed")):
             self.times_offered = True
+        if name == "check_availability" and not result.get("slots") and "nothing open" in str(result.get("message", "")).lower():
+            self.calendar_empty = True
+        if name == "book_slot" and status == "confirmed":
+            self.booked = True
+        if name == "get_approved_answer" and amounts_in(_json.dumps(result)):
+            self.priced = True
 
     def add_caller(self, text: str) -> None:
         self.caller_text += " " + text
@@ -715,6 +758,17 @@ class FactBook:
             return "fact_coverage"
         if _DISPATCH.search(text):
             return "fact_dispatch"
+        if _AVAILABILITY.search(text):
+            # Open times only after a look that returned them; "booked up" only after one that returned none.
+            if _NEGATIVE_AVAILABILITY.search(text) and not _AVAILABILITY.search(_NEGATIVE_AVAILABILITY.sub("", text)):
+                if not self.calendar_empty:
+                    return "fact_availability"
+            elif not self.times_offered:
+                return "fact_availability"
+        if _PRICE_CLAIM.search(text) and not self.priced:
+            return "fact_price"
+        if _COMMITMENT.search(text) and not self.booked:
+            return "fact_commitment"
         # Never an address the caller didn't give (a small model once made one up).
         if not streets_in(text) <= streets_in(self.caller_text + " " + self.tool_text):
             return "fact_address"
@@ -747,6 +801,22 @@ _GARBAGE = re.compile(
     r"[\u0370-\u1fff\u2e80-\uffff]|\d{9,}|[^\s]{30,}|\bSTATE\b|for you only|never read (?:it )?out|office notes|\b(?:Known|Open|Goal|Still open|Already said|Move on next)\s*:",
     re.I,
 )
+
+
+_GOAL_QUESTIONS = [
+    ("name", re.compile(r"\b(?:your name|who (?:am i|do i have)|(?:name|put this) under|who'?s calling|and you are)\b", re.I)),
+    ("callback", re.compile(r"\b(?:number|reach you|call you back on|best way to reach)\b", re.I)),
+    ("address", re.compile(r"\b(?:address|what street|which street|what town|which town|what city|which city|zip|where (?:is|are) (?:the house|you|the home|it)|where'?s the (?:house|place|home))\b|\b(?:town|city) is (?:that|it) in\b", re.I)),
+    ("problem", re.compile(r"\b(?:what'?s going on|what seems to be|what'?s the (?:problem|issue)|what happened)\b", re.I)),
+]
+
+
+def question_goal(question: str) -> str | None:
+    """The intake goal a question asks for (voice v8, fix 2), or None."""
+    for goal, pattern in _GOAL_QUESTIONS:
+        if pattern.search(question):
+            return goal
+    return None
 
 
 def _norm_phrase(text: str) -> str:
@@ -841,6 +911,7 @@ class TurnShaper:
     comma_trim: bool = False
     # Set per turn by the caller of the shaper.
     exempt: bool = False
+    _base_exempt: bool = False
     ack_played: bool = False
     closing: bool = False
     owner: str | None = None
@@ -857,6 +928,10 @@ class TurnShaper:
     last_caller: str = ""
     # Voice v5: the opener that already played this turn ("Oh, okay."), set by the enforcer.
     opener: str = ""
+    # Voice v8, set per reply by the enforcer: questions for these goals are already
+    # answered (fix 2), and the callback line to use when a claim is dropped (fix 1).
+    filled_goals: tuple = ()
+    callback_line: str = ""
     # Voice v6 (G4), set per reply by the enforcer from the call's state:
     anything_else_asked: bool = False  # "anything else?" was asked already this call
     own_questions_open: bool = False  # the shop's own questions come before the wrap-up
@@ -879,6 +954,9 @@ class TurnShaper:
     _address_said: bool = False
     _piece_open: bool = False
     _filler: str = ""
+    _claim_dropped: bool = False
+    _short: str = ""
+    dropped: list = field(default_factory=list)
 
     def start_turn(
         self,
@@ -905,9 +983,13 @@ class TurnShaper:
         self._address_said = False
         self._piece_open = False
         self._filler = ""
+        self._claim_dropped = False
+        self._short = ""
+        self.dropped = []
         self.opener = ""
         self.rules = {}
         self.exempt = exempt or closing
+        self._base_exempt = self.exempt
         self.closing = closing
         self.ack_played = ack_played
         self._turn_soft = self.soft_cap
@@ -997,6 +1079,16 @@ class TurnShaper:
         if not self._done and self._buf.strip():
             out.extend(self._take(self._buf))
         self._buf = ""
+        if self._claim_dropped and not self.callback_said and self.callback_line and not self.closing:
+            # Voice v8 (fix 1): a dropped claim's move is the owner's call-back, with the reason.
+            self._count("claim_fallback_callback")
+            out.extend(self._emit(self.callback_line, hold=False))
+        if self._short:
+            # A short line nothing followed: it goes out on its own after all.
+            short, self._short = self._short, ""
+            self._emitted.pop() if self._emitted and self._emitted[-1] == short else None
+            self._words -= word_count(short)
+            out.extend(self._emit_final_short(short))
         if self._filler:
             # A reply that was only "Great." (or ended on one) says nothing: it goes.
             self._count("filler_only_dropped")
@@ -1021,6 +1113,11 @@ class TurnShaper:
         if self._emitted:
             self.prev_turn_ended_with_question = self._emitted[-1].rstrip().endswith("?")
 
+    def _emit_final_short(self, text: str) -> list[str]:
+        self._words += word_count(text)
+        self._emitted.append(text)
+        return [text]
+
     def _complete_goodbye(self) -> list[str]:
         said = f"{self.spoken} {self._held_bye or ''}"
         parts: list[str] = []
@@ -1035,7 +1132,7 @@ class TurnShaper:
         elif not _BYE.search(said):
             self._count("goodbye_bye_added")
             parts.append(CLOSING_BYE)
-        return self._emit(" ".join(parts)) if parts else []
+        return self._emit(" ".join(parts), hold=False) if parts else []
 
     def _cues(self, clause: str) -> str:
         """[laughter] once a call (when the voice can do it); every other bracket cue goes."""
@@ -1116,11 +1213,10 @@ class TurnShaper:
         n = word_count(text)
         is_question = text.rstrip().endswith("?")
         is_sentence_end = text.rstrip()[-1:] in ".!?"
+        # Gate (Dec 2): the safety line or the disclosure is exempt from the breath budget, but only to the end
+        # of that sentence: a whole exempt turn ran to 49 words (19 s) after the gas instruction.
         exempt = self.exempt or is_safety_line(text) or is_disclosure(text)
-        # A safety line or the disclosure keeps its whole turn exempt from the breath
-        # budget. The facts guard exempts only the safety instruction itself: "Dale is
-        # on his way" or a price in the same turn is still checked.
-        self.exempt = exempt
+        self.exempt = exempt if not is_sentence_end else self._base_exempt
         if safety_here:
             self._skip_sentence = False
             return self._emit_sentence(text, is_question, is_sentence_end)
@@ -1147,23 +1243,37 @@ class TurnShaper:
         if rule:
             # Never a price, time or coverage a tool didn't return on this call.
             self._count(rule)
+            self.dropped.append((rule, text))
+            if rule in ("fact_availability", "fact_time", "fact_day", "fact_commitment", "fact_price", "fact_coverage"):
+                self._claim_dropped = True
             self._skip_sentence = not is_sentence_end
+            return []
+        if is_question and self.filled_goals and question_goal(text) in self.filled_goals:
+            # Voice v8 (fix 2): never a question for a slot already filled ("which town?" after
+            # "100 Main Street, Lakeview Springs"): the question goes, the session asks the next goal.
+            self._count("filled_slot_question_dropped")
+            self.dropped.append(("filled_slot_question_dropped", text))
+            return []
+        if _CALLBACK.search(text) and self.callback_said and (self.closing or not exempt):
+            # Voice v8 (fix 5c): the owner call-back line is said once a call.
+            self._count("callback_repeat_dropped")
             return []
         if self._post_tool and _HOLD_PHRASE.match(text):
             # The lookup is done: "one sec" now would promise a second wait.
             self._count("hold_after_result_dropped")
             return []
         if self.closing:
+            if not _BYE.search(text) and self._words + n > CLOSING_WORD_CAP:
+                # Gate (Dec 2): a recap ran to 39 words. The recap is capped near 12 s; the bye still goes.
+                self._count("closing_over_cap_dropped")
+                self._skip_sentence = not is_sentence_end
+                return []
             if is_question:
                 self._count("closing_question_dropped")  # a goodbye asks nothing
                 return []
             if _BYE.search(text):
                 # The bye goes last, with the callback promise if that's missing.
                 self._held_bye = f"{self._held_bye} {text}".strip() if self._held_bye else text
-                return []
-            if _CALLBACK.search(text) and self.callback_said:
-                # The callback was promised earlier in the call: once is enough.
-                self._count("callback_repeat_dropped")
                 return []
         if exempt:
             return self._emit_sentence(text, is_question, is_sentence_end)
@@ -1196,7 +1306,18 @@ class TurnShaper:
             self._done = True
         return out
 
-    def _emit(self, text: str) -> list[str]:
+    def _emit(self, text: str, hold: bool = True) -> list[str]:
+        if self._short:
+            # Voice v8 (fix 5a): a short line held a moment rides with this one: one utterance.
+            text = f"{self._short} {text}"
+            self._short = ""
+        if hold and word_count(text) < MIN_UTTERANCE_WORDS and not self._done and not is_backchannel(text) and not text.rstrip().endswith("?"):
+            self._short = text
+            self._words += word_count(text)
+            self._emitted.append(text)
+            if _CALLBACK.search(text):
+                self.callback_said = True
+            return []
         self._words += word_count(text)
         self._emitted.append(text)
         if _CALLBACK.search(text):

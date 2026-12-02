@@ -1,7 +1,8 @@
 import type { BusinessConfig, CallRecord, CollectedCallFields, ToolEvent } from "../domain/models.js";
 import { askedQuestions } from "../domain/call-steps.js";
 import { CALLER_GOODBYE_CUE, callerIsDone, EMERGENCY_GOODBYE_LINE, GOODBYE_LINE, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, givesSafetyInstruction, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
-import { answerForStep, extractName, isNonAnswer, problemFromOpening, problemWords } from "../domain/intake-extract.js";
+import { answerForStep, isNonAnswer, problemFromOpening, problemWords } from "../domain/intake-extract.js";
+import { asksVisitTime, nameAnswerOk, nameInPassing, namesDayOrTime, withPreference } from "../domain/pipeline-captures.js";
 import { voiceAscii } from "../voice/voice-ascii.js";
 import { redactError } from "./retry.js";
 
@@ -160,10 +161,16 @@ const AREA_HEARD: Readonly<Record<string, string>> = {
   unconfigured: "The owner will confirm the address is in the service area and call them back.",
 };
 /** The steps whose answers the server saves itself. */
-/** The voice asks what day or time suits the caller (no slot to offer, or none picked). */
-const PREFERRED_TIME_ASK = /\b(?:what|which) (?:day|days|time|times)\b|\bwhen (?:works|would|is good|suits|is best)\b|\bmorning or (?:the )?afternoon\b|\b(?:does|do) (?:either|that|those|one of those) (?:one )?work\b|\bwhich (?:one )?works\b|\bwhat works (?:best|better)\b|\bday (?:works|is best)\b/i;
-/** A day or a time in the caller's answer. */
-const PREFERRED_TIME_WORDS = /\b(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|weekday|next week|this week|morning|afternoon|evening|noon|anytime|any time|whenever|asap|first thing|o'clock|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))\b/i;
+/** The voice asking who it is talking to without the word "name" (pipeline calls). */
+const PIPELINE_NAME_ASK = /\b(?:who (?:should i say|am i (?:speaking|talking) (?:with|to)|do i have|is (?:this|calling))|who'?s calling|and you are)\b/i;
+/** Pipeline calls: a question for each intake goal, in any wording the voice uses (audit B4). */
+const PIPELINE_GOAL_ASKS: ReadonlyArray<readonly [PlanStepId, RegExp]> = [
+  ["name", PIPELINE_NAME_ASK],
+  ["callback", /\b(?:(?:best|good|right) (?:way|number) to (?:reach|call)|reach you (?:on|at)|this number you(?:'re| are) on|number you(?:'re| are) (?:calling|on)|call(?:ing)? you back on|good (?:number|one) for (?:a |the )?call ?back)\b/i],
+  ["address", /\b(?:what(?:'s| is) the address|where(?:'s| is) the (?:house|home|place|property|job)|where (?:would|should|do) (?:we|they|the owner|he|she) (?:come|go|be coming)|coming out to|(?:what|which) (?:town|city|street)|where are you located|where do you live)\b/i],
+];
+/** A caller giving their number unasked ("this number's the best one to call back"). */
+const VOLUNTEERED_NUMBER = /\b(?:this|my) (?:number|one|cell)(?:'s| is)? (?:the )?(?:best|good|fine)\b|\bcall (?:me )?back (?:at|on) (?:this|my)\b|\b\d{3}[\s.-]?\d{3}[\s.-]?\d{4}\b/i;
 const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "problem", "address", "question_1", "question_2", "question_3"]);
 
 /**
@@ -211,8 +218,8 @@ export class CallConductor {
   #loopBlocked: PlanStepId | "goodbye" | null = null;
   readonly #spoken = new Map<string, number>();
   readonly #reasked = new Set<PlanStepId>();
-  /** The voice's last words asked what day or time suits the caller: their answer is their preferred time. */
-  #timeAsked = false;
+  /** Pipeline calls: the voice's last question asked when the visit should be; the caller's answer is their preference. */
+  #visitTimeAsked = false;
   #addressPending: string | null = null;
   /** Times the city was asked for (an address with no city or zip code). */
   #cityAsks = 0;
@@ -243,6 +250,11 @@ export class CallConductor {
       log?: (entry: Record<string, unknown>) => void;
       /** The questions this call started with (the call record keeps them); default: the shop's list now. */
       questions?: readonly string[];
+      /**
+       * A custom-voice-pipeline call (voice v5): its talking model has no save_intake, so the server also takes down a
+       * name given in passing and the preferred visit time. Absent: exactly the conductor every other voice has.
+       */
+      pipeline?: { notCallerNames?: () => readonly string[] };
     },
   ) {
     this.tracker = new CallPlanTracker(input.config, input.questions);
@@ -412,25 +424,42 @@ export class CallConductor {
   }
 
   /**
-   * What the caller gave without being asked for it, saved the same way (voice v5: the custom pipeline's talking model
-   * no longer calls save_intake, so the server's notes must hold everything it used to): a name given in passing ("my
-   * name is Sam"), and the day or time they prefer, answered to the voice's "what day works best?".
+   * Pipeline calls only (voice v5): what the caller gave that the talking model's save_intake used to hold. A name in
+   * first-person self-identification, and their answer to the voice's question about when the visit should be (their own
+   * words after "Prefers:", added to the access notes already there).
    */
   #volunteered(text: string, asked: PlanStepId | null): void {
-    if (!this.input.recorder || this.tracker.mode !== "normal") return;
-    const intro = /\b(?:my name is|my name's|the name is|the name's)\s+([^,.;!?]+?)(?=\s+(?:and|but|so|from|calling|i|i'm|my|we|it|it's)\b|[,.;!?]|$)/i.exec(text);
-    if (asked !== "name" && !this.tracker.done.has("name") && intro) {
-      const name = extractName(`my name is ${intro[1]}`);
+    const pipeline = this.input.pipeline;
+    if (!pipeline || !this.input.recorder || this.tracker.mode !== "normal") return;
+    if (asked !== "name" && !this.tracker.done.has("name")) {
+      const name = nameInPassing(text, pipeline.notCallerNames?.() ?? []);
       if (name) {
         this.tracker.done.add("name");
         void this.#record("name", (recorder) => recorder.saveIntake({ fields: { callerName: name } }));
       }
     }
-    if (this.#timeAsked && !/\?\s*$/.test(text) && PREFERRED_TIME_WORDS.test(text)) {
-      this.#timeAsked = false;
-      const notes = `Prefers: ${text.replace(/\s+/g, " ").trim().slice(0, 160)}`;
-      void this.#record("times", (recorder) => recorder.saveIntake({ fields: { accessNotes: notes } }));
+    // Audit B4 / gate (Dec 2): a number or a street address given before it was asked is captured too, and its
+    // step done, so it is never asked for again.
+    for (const step of ["callback", "address"] as const) {
+      if (asked === step || this.tracker.done.has(step) || !this.tracker.plan.some((item) => item.id === step)) continue;
+      const given = step === "callback" ? VOLUNTEERED_NUMBER.test(text) : /\d/.test(answerForStep("address", text)?.address ?? "");
+      if (!given) continue;
+      this.tracker.done.add(step);
+      void this.#record(step, async (recorder) => {
+        const answer = answerForStep(step, text, { callerId: await recorder.callerId() });
+        // Nothing usable after all ("my cell's fine" from a withheld number): the step stays to ask.
+        if (!answer || answer.callbackDeclined || !(answer.callbackNumber || answer.address)) { this.tracker.done.delete(step); return; }
+        await this.#capture(step, text);
+      });
     }
+    if (!this.#visitTimeAsked || isNonAnswer(text)) return;
+    // A question back is a preference when it names a time ("Could you do Friday?"); any other question waits.
+    if (/\?\s*$/.test(text) && !namesDayOrTime(text)) return;
+    this.#visitTimeAsked = false;
+    void this.#record("times", async (recorder) => {
+      const facts = await this.input.loadFacts?.().catch(() => null);
+      await recorder.saveIntake({ fields: { accessNotes: withPreference(facts?.call?.fields.accessNotes ?? null, text) } });
+    });
   }
 
   /** The caller's words about the problem so far, without fillers or bare asks for help (domain/intake-extract.ts). */
@@ -509,7 +538,7 @@ export class CallConductor {
   #onVoice(text: string): void {
     // The voice's words arrive when the caller starts to answer (or a lookup starts): the caller is talking now.
     this.#voiceSpeaking = false;
-    this.#timeAsked = PREFERRED_TIME_ASK.test(text);
+    if (this.input.pipeline) this.#visitTimeAsked = this.#asksVisit(text);
     if (this.#phase === "intake") this.#voiceSafety(text);
     // Its goodbye on the stream means the caller started to talk: the hang-up waits for their words.
     if (saysGoodbye(text) && this.#closingReached()) return this.#heardGoodbye(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_goodbye_item");
@@ -518,7 +547,21 @@ export class CallConductor {
     if (this.#phase === "goodbye") { this.#arm(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_voice_item"); return; }
     if (this.#phase === "closing") { this.#arm(CALLER_ANSWER_MS, "closing"); return; }
     if (this.#loop(text)) return;
-    const asked = this.tracker.onAssistant(text);
+    let asked = this.tracker.onAssistant(text);
+    // Pipeline calls (voice v8, real call 11): the voice words its own questions, and "Who should I say is calling?"
+    // has no "name" in it, so the caller's "This is Sam Carter." was never taken as the answer.
+    if (this.input.pipeline && !asked) {
+      // Audit B4 / gate (Dec 2): a pipeline call's question is counted by the goal it asks for, whatever words the
+      // voice used ("Who should I say is calling?", "Best way to reach you, this number you're on?", "Where's the
+      // place we'd be coming out to?").
+      for (const [step, pattern] of PIPELINE_GOAL_ASKS) {
+        if (pattern.test(text) && this.tracker.plan.some((item) => item.id === step) && !this.tracker.done.has(step)) {
+          this.tracker.asked = step;
+          asked = step;
+          break;
+        }
+      }
+    }
     if (this.#phase === "intake") {
       // Held a moment: a lookup right behind these words means the voice is still talking (see STEER_HOLD_MS).
       this.#dropHeld();
@@ -532,6 +575,12 @@ export class CallConductor {
       }, STEER_HOLD_MS);
     }
     if (this.#phase === "intake") this.#arm(CALLER_ANSWER_MS, "caller_answering");
+  }
+
+  /** The voice asks when the visit should be, and this call can still take a time (pipeline calls). */
+  #asksVisit(text: string): boolean {
+    const times = this.tracker.plan.some((step) => step.id === "times");
+    return times && this.tracker.mode === "normal" && !this.tracker.timesBlocked && asksVisitTime(text);
   }
 
   /** The plan is done (or the call is closing) and the voice may say goodbye. */
@@ -640,7 +689,9 @@ export class CallConductor {
     try {
       const callerId = await recorder.callerId();
       const pending = step === "address" ? this.#addressPending : null;
-      const answer = answerForStep(step, text, { callerId, pendingAddress: pending });
+      let answer = answerForStep(step, text, { callerId, pendingAddress: pending });
+      // Pipeline calls (voice v5): a business's name, reported speech or the shop's own name is no answer to "your name?".
+      if (this.input.pipeline && answer?.callerName && !nameAnswerOk(text, answer.callerName, this.input.pipeline.notCallerNames?.() ?? [])) answer = null;
       if (!answer || answer.callbackDeclined) {
         if (answer?.callbackDeclined) this.tracker.callbackDeclined = true;
         // Nothing to pass on is an answer to "What should I tell the owner?"; any other step is asked once more.

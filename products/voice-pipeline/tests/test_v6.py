@@ -199,7 +199,8 @@ async def test_the_wait_has_a_ceiling(tmp_path):
     s.state.turn_expects = "address"
     t0 = time.monotonic()
     await s.prepare(Ctx([{"role": "user", "content": "It's 42 Birch Lane."}]))
-    assert time.monotonic() - t0 < 0.2
+    # v8: an unposted line gets the budget plus the post's own hold (0.8 s), never more.
+    assert time.monotonic() - t0 < 1.0
 
 
 # -- G3: openers -------------------------------------------------------------------------------
