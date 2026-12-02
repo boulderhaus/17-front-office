@@ -996,7 +996,7 @@ function OffNote({ children }: { children: ReactNode }) {
 
 /**
  * Call recordings, a paid add-on: one switch, the price in plain words. On adds it to the plan and Otto starts every
- * call with "This call may be recorded."; off takes it off the plan and stops recording at once.
+ * greeting with "calls are recorded"; off takes it off the plan and stops recording at once.
  */
 function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecordings; onChange: (recordings: ApiRecordings) => void }) {
   const [busy, setBusy] = useState(false)
@@ -1020,7 +1020,7 @@ function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecording
   return (
     <SettingsCard id="call-recordings" title="Call recordings" description={`${price} a month, added to your plan. Turn it off anytime.`}>
       <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={busy} saved={saved}
-        hint={recordings.on ? `Callers hear “This call may be recorded.” first. Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
+        hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
         onChange={(on) => void toggle(on)} />
       {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
       {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}

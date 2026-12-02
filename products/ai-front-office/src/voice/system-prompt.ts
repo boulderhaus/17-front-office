@@ -205,8 +205,8 @@ export const USER_IDLE_TIMEOUT_SECONDS = 10;
 export const TRANSFER_RECORDING_NOTICE = "Calls may be recorded.";
 
 /**
- * The opening line: the shop's greeting. With the call recordings add-on on, "This call may be recorded." comes first,
- * before anything else is said; with it off, the greeting exactly as written. An owner-enabled transfer notice is
+ * The opening line: the shop's greeting. With the call recordings add-on on, "calls are recorded" is said inside it,
+ * right after the shop's name (domain/recordings.ts); with it off, the greeting exactly as written. An owner-enabled transfer notice is
  * spoken only on a transfer (Goodcall's model).
  */
 export function buildTelnyxGreeting(config: BusinessConfig): string {

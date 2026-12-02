@@ -136,9 +136,12 @@ describe("POST /pipeline/calls/start", () => {
     const on = await start({ config: { callRecordings: true } });
     const onJson = await (await startCall(on.post)).response.json() as { greeting: string; greeting_variants: string[]; record_call: boolean };
     expect(onJson.record_call).toBe(true);
-    expect(onJson.greeting).toBe(`This call may be recorded. ${greeting}`);
-    // Every variant the voice may pick starts with the notice, and there are as many as with it off.
-    expect(onJson.greeting_variants).toEqual(offJson.greeting_variants.map((text) => `This call may be recorded. ${text}`));
+    const shop = createDemoConfig("shop").businessName;
+    expect(onJson.greeting).toBe(greeting.replace(`${shop}.`, `${shop}, calls are recorded.`));
+    // Every variant the voice may pick says it right after the shop's name, and there are as many as with it off.
+    expect(onJson.greeting_variants).toHaveLength(offJson.greeting_variants.length);
+    expect(onJson.greeting_variants).toEqual(offJson.greeting_variants.map((text) => text.replace(new RegExp(`${shop}([.,])`), (_m, mark: string) => `${shop}, calls are recorded${mark}`)));
+    expect(onJson.greeting_variants).toContain(`Thanks for calling ${shop}, calls are recorded, this is Otto. How can I help?`);
   });
 
   it("finds the shop by the called number, makes the record once and returns the documented shape", async () => {

@@ -507,11 +507,12 @@ describe("HTTP boundary", () => {
     const recordedTenant = (await store.getCallByProviderId("v3:signed-call"))!.tenantId;
     const shopConfig = await store.getConfig(recordedTenant);
     expect(initBody.dynamic_variables.opening_greeting).toBe(shopConfig.greeting.trim());
-    // On: "This call may be recorded." is the first thing the caller hears, every call.
+    // On: "calls are recorded" inside the greeting, right after the shop's name, every call.
     await store.saveConfig({ ...shopConfig, callRecordings: true });
     const recordedInit = initialization.replace("event-initialization", "event-initialization-recorded").replace("v3:signed-call", "v3:signed-call-recorded");
     const recordedBody = await (await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signedHeaders(recordedInit, privateKey, clock.now()), body: recordedInit })).json() as { dynamic_variables: { opening_greeting: string } };
-    expect(recordedBody.dynamic_variables.opening_greeting).toBe(`This call may be recorded. ${shopConfig.greeting.trim()}`);
+    expect(recordedBody.dynamic_variables.opening_greeting).toBe(shopConfig.greeting.trim().replace(`${shopConfig.businessName}.`, `${shopConfig.businessName}, calls are recorded.`));
+    expect(recordedBody.dynamic_variables.opening_greeting).toContain(", calls are recorded");
     await store.saveConfig(shopConfig);
 
     // Telnyx flag-mode screening reaches the assistant as a hint for a faster intent check, never a hang-up.

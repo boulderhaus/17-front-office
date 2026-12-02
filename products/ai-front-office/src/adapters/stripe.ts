@@ -124,6 +124,22 @@ export class StripeBillingClient {
     return this.prices.recordings;
   }
 
+  #recordingsAmount: { cents: number; at: number } | null = null;
+
+  /**
+   * What the recordings add-on costs a month, read from its Stripe price (so a new price shows without a deploy), in
+   * cents. Cached for 10 minutes. Null when it isn't sold here or Stripe can't say (the caller shows its default).
+   */
+  async recordingsPriceCents(nowMs = Date.now()): Promise<number | null> {
+    const price = this.prices.recordings;
+    if (!price) return null;
+    if (this.#recordingsAmount && nowMs - this.#recordingsAmount.at < 10 * 60_000) return this.#recordingsAmount.cents;
+    const payload = await this.get(`prices/${encodeURIComponent(price)}`).catch(() => null) as { unit_amount?: unknown; recurring?: { interval?: unknown } } | null;
+    const cents = payload && typeof payload.unit_amount === "number" && Number.isInteger(payload.unit_amount) && payload.unit_amount > 0 && payload.recurring?.interval === "month" ? payload.unit_amount : null;
+    if (cents !== null) this.#recordingsAmount = { cents, at: nowMs };
+    return cents;
+  }
+
   /**
    * Turn the call recordings add-on on or off on a subscription: its own item, added (billed from today, prorated)
    * or removed (at once, prorated credit). The plan item and any other add-on (the retired boost) are never touched.

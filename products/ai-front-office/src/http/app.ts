@@ -729,7 +729,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const recordingsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; priceCents: number; keepDays: number }> => ({
     available: Boolean(stripeClient?.recordingsPrice),
     on: callRecordingOn(await dependencies.store.getConfig(tenantId)),
-    priceCents: RECORDINGS_PRICE_CENTS,
+    // The Stripe price's own amount (STRIPE_PRICE_ID_RECORDINGS), so the final price shows without a deploy.
+    priceCents: (stripeClient ? await stripeClient.recordingsPriceCents().catch(() => null) : null) ?? RECORDINGS_PRICE_CENTS,
     keepDays: RECORDING_KEEP_DAYS,
   });
   /** Turn recording on or off for a shop, and push it to the voice assistant (recording settings, the greeting). */
@@ -5436,7 +5437,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       business_name: config.businessName,
       greeting: admitted.access === "forwarding_check" ? FORWARDING_CHECK_GREETING : admitted.access === "blocked_daily_limit" ? DAILY_LIMIT_GREETING : buildTelnyxGreeting(config),
       // The default greeting gets Otto's name and a few wordings (the voice picks one per call); a shop's own stays as is.
-      // With call recordings on, each one starts "This call may be recorded." (off: exactly as before).
+      // With call recordings on, each one says "calls are recorded" after the shop's name (off: exactly as before).
       ...(admitted.access === "allowed" ? { greeting_variants: pipelineGreetings(config.greeting.trim()).map((text) => greetingWithNotice(config, text)) } : {}),
       // Call recordings add-on: record both sides of this call (the voice starts the recording). Off: never.
       record_call: admitted.access === "allowed" && callRecordingOn(config),

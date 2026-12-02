@@ -55,8 +55,8 @@ describe("coverage and voice policy", () => {
     expect(recordingSettings(createDemoConfig())).toBe(false);
     expect(recordingSettings(recordingConfig)).toBe(false);
     expect(recordingSettings({ ...createDemoConfig(), callRecordings: true })).toBe(true);
-    // On: "This call may be recorded." before anything else; off: the greeting exactly as written.
-    expect(buildTelnyxGreeting({ ...createDemoConfig(), callRecordings: true })).toBe("This call may be recorded. Thanks for calling North Star Heating. How can I help?");
+    // On: "calls are recorded" inside the greeting, after the shop's name; off: the greeting exactly as written.
+    expect(buildTelnyxGreeting({ ...createDemoConfig(), callRecordings: true })).toBe("Thanks for calling North Star Heating, calls are recorded. How can I help?");
     expect(prompt).toContain("Quote only these approved snippets");
     expect(prompt).toContain("read the exact approved diagnostic fee");
     expect(prompt).toContain("The booking mode is direct");
