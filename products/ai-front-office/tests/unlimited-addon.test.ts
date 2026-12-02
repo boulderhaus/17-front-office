@@ -236,7 +236,7 @@ describe("period-end overage respects Unlimited", () => {
 
   it("counts to 3x the plan's calls in the usage alert when the add-on is on, in plain words (walk 12: no \"fair-use calls\")", () => {
     const text = usageAlertText({ includedCalls: 60, overageCentsPerCall: 75, unlimitedCalls: true }, { billableCalls: 140 }, 75);
-    expect(text.sms).toBe("Otto: You've used 140 of your 180 calls this month\nPast that, calls are $0.75 each.\n\nSee your plan: https://callotto.co/app/settings/plan");
+    expect(text.sms).toBe("Otto: You've used 140 of your 180 calls this month\nPast that, calls are $0.75 each. Spam and calls under 15 seconds don't count.\n\nSee your plan: https://callotto.co/app/settings/plan");
     expect(`${text.sms} ${text.emailText}`).not.toMatch(/fair.use|unlimited/i);
     expect(text.sms).toMatch(/^[A-Za-z0-9 !"#%&'()*+,\-./:;<=>?@$_\n]+$/);
   });

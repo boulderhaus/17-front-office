@@ -3,7 +3,7 @@ import { formatBrandedEmailBody } from "../adapters/resend.js";
 import type { BusinessConfig, OutboxNotification, UsageSummary } from "../domain/models.js";
 import { fairUseCalls } from "../domain/plans.js";
 import { isCompStatus } from "../domain/billing.js";
-import { currentBillingPeriod, dueUsageAlerts } from "../domain/usage.js";
+import { currentBillingPeriod, dueUsageAlerts, USAGE_EXCLUSION_NOTE, USAGE_EXCLUSION_NOTE_SMS } from "../domain/usage.js";
 import type { Clock, Store } from "../ports.js";
 
 /**
@@ -59,7 +59,7 @@ export class UsageAlertService {
 
 /**
  * Plain words for a busy owner: where the month stands first, the price of an extra call, then the one link, straight
- * to the plan. Dollars, never "¢": ¢ is outside GSM-7 and would double the SMS segments. One segment with the STOP line.
+ * to the plan. Dollars, never "¢": ¢ is outside GSM-7 and would make the SMS Unicode. Two segments with the STOP line.
  *
  *   Otto: You've used 45 of your 60 calls this month
  *   Extra calls are $0.75 each.
@@ -77,9 +77,10 @@ export function usageAlertText(config: Pick<BusinessConfig, "includedCalls" | "o
   const plan = `${trimSlash(baseUrl)}/app/settings/plan`;
   return {
     subject: headline,
-    sms: `Otto: ${headline}\n${price}\n\nSee your plan: ${plan}`,
+    // Two GSM-7 segments with the STOP line (the count line added Dec 2; straight apostrophe, see USAGE_EXCLUSION_NOTE_SMS).
+    sms: `Otto: ${headline}\n${price} ${USAGE_EXCLUSION_NOTE_SMS}\n\nSee your plan: ${plan}`,
     preheader: `${price} Change plans anytime.`,
-    emailText: `${headline}. ${price}\n\nSee your plan: ${plan}`,
+    emailText: `${headline}. ${price} ${USAGE_EXCLUSION_NOTE}\n\nSee your plan: ${plan}`,
   };
 }
 

@@ -1,3 +1,6 @@
+/** One line, the same everywhere a plan's calls are counted (Terms: answered, not spam, at least 15 seconds). */
+export const COUNT_NOTE = "Spam and calls under 15 seconds don’t count."
+
 /**
  * The third number on Calls: calls Otto answered this month, in every answering mode and on every plan, so it
  * never changes meaning when the owner switches to "Ring my phone first" or turns on Unlimited.

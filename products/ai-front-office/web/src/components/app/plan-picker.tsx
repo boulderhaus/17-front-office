@@ -3,6 +3,7 @@ import { Switch } from "@/components/ui/switch"
 import { ADDON_LINE, ADDON_NAME, money, perCall } from "@/lib/format"
 import type { ApiPlan, PlanId } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { COUNT_NOTE } from "@/lib/usage-tile"
 
 /** "$50.00": exact cents, for amounts that are charged (dialogs, totals that must match the button). */
 export function cents(value: number): string {
@@ -33,6 +34,7 @@ export function PlanCards({ plans, picked, onPick, currentId, disabled, columns 
   // and the price on the right. Same radio group, same picks.
   if (compact) {
     return (
+      <div className="grid gap-2">
       <div className="grid gap-2" role="radiogroup" aria-label="Plans">
         {plans.map((plan) => {
           const on = picked === plan.id
@@ -50,9 +52,12 @@ export function PlanCards({ plans, picked, onPick, currentId, disabled, columns 
           )
         })}
       </div>
+      <p className="pl-1 text-[13px] text-muted-foreground text-pretty">{COUNT_NOTE}</p>
+      </div>
     )
   }
   return (
+    <div className="grid gap-2">
     <div className={cn("grid gap-2.5", columns && "lg:grid-cols-3")} role="radiogroup" aria-label="Plans">
       {plans.map((plan) => {
         const on = picked === plan.id
@@ -86,6 +91,8 @@ export function PlanCards({ plans, picked, onPick, currentId, disabled, columns 
           </button>
         )
       })}
+    </div>
+    <p className="pl-1 text-[14px] text-muted-foreground text-pretty">{COUNT_NOTE}</p>
     </div>
   )
 }
@@ -135,6 +142,7 @@ export function PlanChoice({ plans, picked, onPick, unlimited, onUnlimited }: { 
           <span className="text-[13px] font-semibold text-muted-foreground">Your plan</span>
           <strong className="text-[17px] font-semibold text-balance">{planName(plan, withAddOn)}</strong>
           <span className="text-[15px] text-muted-foreground"><span className="tabular font-semibold text-brand-ink">{calls.toLocaleString("en-US")}</span> answered calls a month, then {perCall(plan.overageCentsPerCall)} each</span>
+          <span className="text-[13px] text-muted-foreground text-pretty">{COUNT_NOTE}</span>
         </span>
         {plans.length > 1 || plan.unlimited
           ? <button type="button" aria-expanded={false} onClick={() => setOpen(true)} className="inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-[15px] font-semibold text-brand-ink underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">Change</button>

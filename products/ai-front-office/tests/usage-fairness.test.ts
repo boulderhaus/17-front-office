@@ -117,20 +117,18 @@ describe("usage alerts", () => {
       destinationRef: "owner-primary",
       callId: null,
       idempotencyKey: `usage-alert:demo:${periodStart}:75`,
-      body: "Otto: You've used 45 of your 60 calls this month\nExtra calls are $0.75 each.\n\nSee your plan: https://front-office.example/app/settings/plan",
+      body: "Otto: You've used 45 of your 60 calls this month\nExtra calls are $0.75 each. Spam and calls under 15 seconds don't count.\n\nSee your plan: https://front-office.example/app/settings/plan",
     });
-    // GSM-7 only (no ¢, no curly quotes), so the text stays one SMS segment, with the STOP line too.
+    // GSM-7 only (no ¢, no curly quotes). With the count line (Dec 2) it is two segments (153 each), STOP line included.
     expect(alerts[0]!.body).toMatch(/^[A-Za-z0-9 .,:'$/\n-]+$/);
-    expect(alerts[0]!.body.length).toBeLessThanOrEqual(160);
-    // On callotto.co it stays one segment with the STOP line too.
-    expect(`${alerts[0]!.body.replace("https://front-office.example", "https://callotto.co")}\nReply STOP to opt out`.length).toBeLessThanOrEqual(160);
+    expect(`${alerts[0]!.body.replace("https://front-office.example", "https://callotto.co")}\nReply STOP to opt out`.length).toBeLessThanOrEqual(306);
     await finish("c45", 60); // 46, already alerted
     expect(await usageAlerts()).toHaveLength(1);
     await calls("d", 14);
     alerts = await usageAlerts();
     expect(alerts).toHaveLength(2);
     expect(alerts[1]).toMatchObject({ idempotencyKey: `usage-alert:demo:${periodStart}:100` });
-    expect(alerts[1]!.body).toBe("Otto: You've used all 60 of your calls this month\nExtra calls are $0.75 each.\n\nSee your plan: https://front-office.example/app/settings/plan");
+    expect(alerts[1]!.body).toBe("Otto: You've used all 60 of your calls this month\nExtra calls are $0.75 each. Spam and calls under 15 seconds don't count.\n\nSee your plan: https://front-office.example/app/settings/plan");
     await finish("over", 600);
     expect(await usageAlerts()).toHaveLength(2);
   });
@@ -165,7 +163,7 @@ describe("usage alerts", () => {
     await finish("b", 60);
     const alerts = await usageAlerts();
     expect(alerts.map((item) => item.idempotencyKey.split(":").at(-1))).toEqual(["90"]);
-    expect(alerts[0]!.body).toBe("Otto: You've used 9 of your 10 calls this month\nExtra calls are $0.75 each.\n\nSee your plan: https://front-office.example/app/settings/plan");
+    expect(alerts[0]!.body).toBe("Otto: You've used 9 of your 10 calls this month\nExtra calls are $0.75 each. Spam and calls under 15 seconds don't count.\n\nSee your plan: https://front-office.example/app/settings/plan");
   });
 
   it("does not double-send when the final webhook is replayed or another replica checks too", async () => {
