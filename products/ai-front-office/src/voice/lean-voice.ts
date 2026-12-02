@@ -61,7 +61,8 @@ export function leanToolNames(config: BusinessConfig, publicBaseUrl: string): st
  */
 export function buildLeanAssistantPayload(config: BusinessConfig, publicBaseUrl: string, settings: LeanVoiceSettings, existing: Record<string, unknown> | null | undefined): Record<string, unknown> {
   const standard = buildTelnyxAssistantUpdate(config, publicBaseUrl, { voice: settings.voice });
-  const fromSpeechToSpeech = rollbackFields(existing, settings.model) ?? {};
+  const before = withoutLean(existing);
+  const fromSpeechToSpeech = rollbackFields(before, settings.model) ?? {};
   return {
     ...standard,
     ...fromSpeechToSpeech,
@@ -69,7 +70,13 @@ export function buildLeanAssistantPayload(config: BusinessConfig, publicBaseUrl:
     delegation_settings: { enabled: false },
     instructions: LAB_S2S_INSTRUCTIONS,
     tools: leanTools(config, publicBaseUrl),
-    dynamic_variables: { ...(standard.dynamic_variables as Record<string, unknown>), otto_prompt: LAB_S2S_FALLBACK_PROMPT },
+    dynamic_variables: {
+      ...(standard.dynamic_variables as Record<string, unknown>),
+      otto_prompt: LAB_S2S_FALLBACK_PROMPT,
+      // What the assistant ran on before the lean voice, kept on the assistant itself for the rollback (withoutLean).
+      // A second lean push keeps the first snapshot.
+      [PRE_LEAN_KEY]: preLeanSnapshot(existing),
+    },
     // The call start fetches the open times (up to 1.2 s): room for that plus the round trip.
     dynamic_variables_webhook_timeout_ms: 3_000,
   };
@@ -86,5 +93,66 @@ export function assistantSummary(assistant: Record<string, unknown> | null | und
     delegation: (data.delegation_settings as { enabled?: boolean } | undefined)?.enabled === true,
     instructionChars: typeof data.instructions === "string" ? data.instructions.length : null,
     tools: tools.map((tool) => tool.type === "webhook" ? String((tool.webhook as { name?: string })?.name) : String(tool.type)),
+  };
+}
+
+/** The dynamic variable holding the pre-lean fields (JSON). Never in any prompt; Telnyx only stores it. */
+export const PRE_LEAN_KEY = "otto_pre_lean";
+/** The fields today's payload builder reads from an assistant (voice/voice-mode.ts: mode, backend model, rollback). */
+const PRE_LEAN_FIELDS = ["model", "delegation_settings", "websocket_settings", "post_conversation_settings"] as const;
+
+function data(assistant: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!assistant) return null;
+  return (assistant.data && typeof assistant.data === "object" && !Array.isArray(assistant.data) ? assistant.data : assistant) as Record<string, unknown>;
+}
+
+function storedSnapshot(assistant: Record<string, unknown> | null): Record<string, unknown> | null {
+  const raw = (assistant?.dynamic_variables as Record<string, unknown> | undefined)?.[PRE_LEAN_KEY];
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The snapshot to store on a lean push: the one already there, else the assistant's fields now. */
+export function preLeanSnapshot(existing: Record<string, unknown> | null | undefined): string {
+  const assistant = data(existing);
+  const kept = storedSnapshot(assistant);
+  if (kept) return JSON.stringify(kept);
+  return JSON.stringify(Object.fromEntries(PRE_LEAN_FIELDS.map((field) => [field, assistant?.[field] ?? null])));
+}
+
+/**
+ * The assistant as it was before the lean voice: its stored pre-lean fields put back (a field that was absent is
+ * removed). An assistant that was never lean comes back unchanged, so today's builder sees exactly what it always saw.
+ */
+export function withoutLean<T extends Record<string, unknown> | null | undefined>(existing: T): T {
+  const assistant = data(existing);
+  const snapshot = storedSnapshot(assistant);
+  if (!assistant || !snapshot) return existing;
+  const restored: Record<string, unknown> = { ...assistant };
+  for (const field of PRE_LEAN_FIELDS) {
+    if (snapshot[field] === null || snapshot[field] === undefined) delete restored[field];
+    else restored[field] = snapshot[field];
+  }
+  return restored as T;
+}
+
+/**
+ * Today's payload for an assistant leaving the lean voice. Today's builder sends no model in standard mode (each
+ * assistant keeps its own), so the model it had before the lean voice is put back explicitly; everything else is the
+ * builder's own payload. An assistant that was never lean gets the payload unchanged.
+ */
+export function leavingLean(payload: Record<string, unknown>, existing: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  const snapshot = storedSnapshot(data(existing));
+  if (!snapshot) return payload;
+  return {
+    ...payload,
+    ...(payload.model === undefined && typeof snapshot.model === "string" ? { model: snapshot.model } : {}),
+    // Telnyx reports a standard assistant's delegation as null; off is how it is sent.
+    ...(payload.delegation_settings === undefined ? { delegation_settings: snapshot.delegation_settings ?? { enabled: false } } : {}),
   };
 }

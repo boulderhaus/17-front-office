@@ -67,3 +67,74 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(labOnly).not.toMatch(/save_intake|get_approved_answer/);
   });
 });
+
+describe("review fixes (Dec 2)", () => {
+  it("--only needs a tenant id: missing, empty or another flag is refused", async () => {
+    const { parseOnlyArg } = await import("../scripts/configure-telnyx.js");
+    expect(parseOnlyArg(["node", "x", "--apply"])).toBeUndefined();
+    expect(parseOnlyArg(["node", "x", "--only", "shop_a", "--apply"])).toBe("shop_a");
+    expect(() => parseOnlyArg(["node", "x", "--apply", "--only"])).toThrow(/needs a tenant id/);
+    expect(() => parseOnlyArg(["node", "x", "--only", "", "--apply"])).toThrow(/needs a tenant id/);
+    expect(() => parseOnlyArg(["node", "x", "--only", "--apply"])).toThrow(/needs a tenant id/);
+  });
+
+  it("the transfer recording notice is said exactly as the shop's own prompt says it, when its calls aren't recorded", () => {
+    const notice = /- Right before invoking the transfer tool, say exactly: "Connecting you now\. Calls may be recorded\." Never earlier\./;
+    for (const recordingDisclosure of ["", "This call may be recorded for quality."]) {
+      const config = { ...createDemoConfig("shop"), recordingDisclosure };
+      const today = String(buildTelnyxAssistantUpdate(config, BASE).instructions);
+      const toolNames = leanToolNames(config, BASE);
+      const lean = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] }, toolNames);
+      expect(notice.test(lean)).toBe(notice.test(today) && toolNames.includes("request_human"));
+    }
+    const withNotice = { ...createDemoConfig("shop"), recordingDisclosure: "This call may be recorded for quality." };
+    expect(notice.test(String(buildTelnyxAssistantUpdate(withNotice, BASE).instructions))).toBe(true);
+  });
+
+  it("a shop with the address or the area check switched off never hears about either", () => {
+    const context = { callAccess: "allowed" as const, callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" };
+    const times = { openTimes: { spoken: "tomorrow at 9", starts: ["2026-12-03T15:00:00.000Z"] }, towns: ["Springfield IL"] };
+    const noArea = buildLabS2sPrompt({ ...createDemoConfig("shop"), callSteps: { ...createDemoConfig("shop").callSteps, checkServiceArea: false } }, context, times);
+    expect(noArea).not.toMatch(/shop's area|shop's towns|in the area/);
+    expect(noArea).toContain("and the full address");
+    const noAddress = buildLabS2sPrompt({ ...createDemoConfig("shop"), callSteps: { ...createDemoConfig("shop").callSteps, askAddress: false } }, context, times);
+    expect(noAddress).not.toMatch(/shop's area|full address|once the address|once you have the address/);
+    const all = buildLabS2sPrompt(createDemoConfig("shop"), context, times);
+    expect(all).toContain("# The shop's area");
+    expect(all).toContain("and the full address");
+  });
+
+  it("rollback: lean applied, then taken off, leaves the assistant exactly as never applying it", async () => {
+    const { speechToSpeechSettings } = await import("../src/voice/voice-mode.js");
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...createDemoConfig("shop_a"), paused: false });
+    await store.saveProviderRoute({ provider: "telnyx", externalId: "assistant-shop_a", tenantId: "shop_a", createdAt: stamp, updatedAt: stamp });
+    const telnyxApply = (assistant: Record<string, unknown>, update: Record<string, unknown>) => {
+      const { promote_to_main: _p, ...fields } = update;
+      return { ...assistant, ...fields };
+    };
+    const plan = async (assistant: Record<string, unknown>, options: { lean?: ReturnType<typeof leanVoiceSettings>; speechToSpeech?: ReturnType<typeof speechToSpeechSettings> }) =>
+      (await planAssistantPushes({ store, defaultTenantId: "demo", publicBaseUrl: BASE, readAssistant: async () => assistant, ...options }))[0]!;
+    const lean = leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "shop_a" });
+    const modes = {
+      speech_to_speech: { settings: speechToSpeechSettings({ TELNYX_VOICE_MODE: "speech_to_speech", TELNYX_S2S_MODEL: "openai/gpt-live-1", TELNYX_S2S_VOICE: "OpenAILive.marin", TELNYX_S2S_TENANT_IDS: [] } as never), assistant: speechToSpeechAssistant },
+      standard: { settings: speechToSpeechSettings({ TELNYX_S2S_TENANT_IDS: [] } as never), assistant: { model: "zai-org/GLM-5.2", delegation_settings: null, voice_settings: { voice: "Telnyx.Other" }, instructions: "old", tools: [] } },
+    };
+    for (const [mode, { settings, assistant }] of Object.entries(modes)) {
+      const never = await plan(assistant, { speechToSpeech: settings });
+      const onLean = telnyxApply(assistant, (await plan(assistant, { speechToSpeech: settings, lean })).update);
+      expect(onLean.model).toBe(LEAN_VOICE_DEFAULT_MODEL);
+      // A second lean push keeps the first snapshot.
+      const onLeanTwice = telnyxApply(onLean, (await plan(onLean, { speechToSpeech: settings, lean })).update);
+      const back = await plan(onLeanTwice, { speechToSpeech: settings });
+      const neverState = telnyxApply(assistant, never.update);
+      const backState = telnyxApply(onLeanTwice, back.update);
+      const enabled = (state: Record<string, unknown>) => (state.delegation_settings as { enabled?: boolean } | null | undefined)?.enabled === true;
+      expect([mode, enabled(backState)]).toEqual([mode, enabled(neverState)]);
+      for (const field of ["model", "websocket_settings", "post_conversation_settings", "instructions", "tools", "voice_settings", "dynamic_variables", "telephony_settings"]) {
+        expect([mode, field, backState[field as keyof typeof backState]]).toEqual([mode, field, neverState[field as keyof typeof neverState]]);
+      }
+      if (mode === "speech_to_speech") expect(back.update).toEqual(never.update);
+    }
+  });
+});

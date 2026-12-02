@@ -5,7 +5,7 @@ import { loadEnvironment } from "../src/config/environment.js";
 import type { Store } from "../src/ports.js";
 import { buildShopAssistantPayload, isSpeechToSpeechTenant, speechToSpeechSettings, type SpeechToSpeechSettings, type VoiceFallback } from "../src/voice/voice-mode.js";
 import { buildSetupHelper } from "../src/adapters/telnyx-setup-call.js";
-import { assistantSummary, buildLeanAssistantPayload, isLeanVoiceTenant, leanVoiceSettings, type LeanVoiceSettings } from "../src/voice/lean-voice.js";
+import { assistantSummary, buildLeanAssistantPayload, isLeanVoiceTenant, leanVoiceSettings, withoutLean, leavingLean, type LeanVoiceSettings } from "../src/voice/lean-voice.js";
 import { PLATFORM_TENANT_ID } from "../src/ports.js";
 
 export interface AssistantPush {
@@ -69,8 +69,10 @@ export async function planAssistantPushes(input: {
       }
     }
     try {
-      const built = buildShopAssistantPayload(config, input.publicBaseUrl, { voice: input.voice, speechToSpeech, existing });
-      return { tenantId, assistantId, update: built.payload, mode: built.mode, ...(built.fallback ? { fallback: built.fallback } : {}), ...(built.rollback ? { rollback: true } : {}), ...(built.cut.length ? { cut: built.cut } : {}) };
+      // An assistant on the lean voice that leaves it: built from what it ran on before (withoutLean), exactly as if
+      // the lean voice had never been applied.
+      const built = buildShopAssistantPayload(config, input.publicBaseUrl, { voice: input.voice, speechToSpeech, existing: withoutLean(existing) });
+      return { tenantId, assistantId, update: leavingLean(built.payload, existing), mode: built.mode, ...(built.fallback ? { fallback: built.fallback } : {}), ...(built.rollback ? { rollback: true } : {}), ...(built.cut.length ? { cut: built.cut } : {}) };
     } catch (error) {
       return { tenantId, assistantId, update: {}, error: error instanceof Error ? error.message : String(error) };
     }
@@ -86,6 +88,18 @@ export async function planAssistantPushes(input: {
     pushes.push(await plan(tenantId, route.externalId));
   }
   return pushes;
+}
+
+/**
+ * `--only <tenant id>`: absent gives undefined (every assistant). Present with no value, an empty one or another flag
+ * after it is refused, before anything is planned: it must never quietly mean "every assistant".
+ */
+export function parseOnlyArg(argv: readonly string[]): string | undefined {
+  const at = argv.indexOf("--only");
+  if (at < 0) return undefined;
+  const value = argv[at + 1]?.trim();
+  if (!value || value.startsWith("--")) throw new Error("--only needs a tenant id");
+  return value;
 }
 
 /** One line per assistant for the dry run: who, which voice mode and why, and the fields that differ between modes. */
@@ -187,8 +201,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Read-only GETs, in dry runs too: an assistant's backend text model, and rollback for one still in speech-to-speech mode.
     const readAssistant = env.TELNYX_API_KEY ? (assistantId: string) => telnyxRequest<Record<string, unknown>>(env.TELNYX_API_KEY!, `/ai/assistants/${encodeURIComponent(assistantId)}`) : undefined;
     // --only <tenant id>: plan (and with --apply push) that shop's assistant alone, e.g. the lean voice's first shop.
-    const onlyAt = process.argv.indexOf("--only");
-    const only = onlyAt >= 0 ? process.argv[onlyAt + 1] : undefined;
+    const only = parseOnlyArg(process.argv);
     const planned = await planAssistantPushes({
       store: runtime.store, defaultTenantId: env.DEFAULT_TENANT_ID, demoAssistantId: env.TELNYX_ASSISTANT_ID, publicBaseUrl: env.PUBLIC_BASE_URL, voice: env.TELNYX_VOICE,
       speechToSpeech,

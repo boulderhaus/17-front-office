@@ -1,5 +1,7 @@
 import type { BusinessConfig } from "../domain/models.js";
+import { callSteps } from "../domain/call-steps.js";
 import { buildPipelinePrompt, type PipelineCallContext } from "./pipeline-prompt.js";
+import { audioRecordingEnabled, TRANSFER_RECORDING_NOTICE } from "./system-prompt.js";
 
 /**
  * LAB ONLY: a speech-to-speech arm on the Telnyx AI Assistant (GPT-Live), separate from every shop's own assistant.
@@ -46,7 +48,7 @@ Otto: Thanks, Dana, can the owner reach you on this number?
 Caller: Yeah, that's my cell.
 Otto: Perfect, and what's the address there, with the town?
 Caller: 1420 Ridge Road in Bellville.
-(Bellville is one of the shop's towns. Otto offers two of the open times.)
+(Otto offers two of the open times.)
 </example>
 <example>
 Caller: Yeah, how much do you guys charge to come look at a furnace?
@@ -72,6 +74,10 @@ export interface LabS2sFacts {
 export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallContext, facts: LabS2sFacts, toolNames: readonly string[] = LAB_S2S_TOOLS): string {
   const tools = new Set(toolNames);
   const owner = context.ownerName || "the owner";
+  // Review (Dec 2): a shop that switched off the address or the area check never hears about either.
+  const steps = callSteps(config);
+  const area = steps.askAddress && steps.checkServiceArea;
+  const once = area ? "once the address is in the shop's area, " : steps.askAddress ? "once you have the address, " : "";
   const lines: string[] = [];
   for (const raw of buildPipelinePrompt(config, context).split("\n")) {
     let line = raw;
@@ -79,19 +85,21 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     if (/^\s*- (?:The office checks|The office takes notes|already_said in a result)/.test(line)) continue;
     if (/^\s*- request_human\b/.test(line) && !tools.has("request_human")) continue;
     if (line.startsWith("- coverage:")) line = "- coverage: once you have the town, whether it is one of the shop's towns (below)";
-    if (line.startsWith("- times:")) line = facts.openTimes ? "- times: once the address is in the shop's area, offer two of the open times (below), then the booking rule" : "- times: no times can be offered on this call (below)";
+    if (line.startsWith("- times:")) line = facts.openTimes ? `- times: ${once}offer two of the open times (below), then the booking rule` : "- times: no times can be offered on this call (below)";
     line = line.replace(" or reuse what the STATE note says you've said", "");
     if (!tools.has("get_approved_answer")) line = line.replace(/\s*(?:Price labels|Answer topics) for get_approved_answer: [^.]*\./g, "");
     line = line.replace("After check_availability:", "From the open times below:");
     lines.push(line);
     if (line.trim() === "# Tools") {
       lines.push(
-        "- No lookups: the shop's towns and open times are below, already checked for this call. Never say you'll check.",
+        `- No lookups: ${area ? "the shop's towns and " : ""}the open times are below, already checked for this call. Never say you'll check.`,
         facts.openTimes
-          ? "- book_slot only after they pick one of the open times, with its exact slot_start, their name, number and the full address, and their clear yes."
+          ? `- book_slot only after they pick one of the open times, with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes.`
           : "- No times can be offered on this call: there is nothing to book.",
         "- triage_call at once for anything that could be an emergency (gas, smoke, carbon monoxide, fire, sparks, water near power), with their words.",
         ...(tools.has("get_approved_answer") ? ["- get_approved_answer for a price or question on the shop's lists (in the Facts); say only what it returns."] : []),
+        // Exactly as the shop's own prompt says it (voice/system-prompt.ts), when the transfer is there and calls aren't recorded.
+        ...(tools.has("request_human") && !audioRecordingEnabled(config) ? [`- Right before invoking the transfer tool, say exactly: "Connecting you now. ${TRANSFER_RECORDING_NOTICE}" Never earlier.`] : []),
         ...(tools.has("save_intake") ? ["- save_intake once, in the same turn as your goodbye line, with everything you have. Never mention saving."] : []),
         "- Hang up right after your goodbye line, in the same turn.",
       );
@@ -103,11 +111,13 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     : TURN_RULES;
   text = text.includes("\n# Facts") ? text.replace("\n# Facts", `\n${rules}\n\n${EXAMPLES}\n\n# Facts`) : `${text}\n\n${rules}\n\n${EXAMPLES}`;
   const towns = facts.towns.map((town) => town.replace(/[{}"\n]/g, " ").trim()).filter(Boolean);
-  text += towns.length
-    ? `\n\n# The shop's area\n${towns.join("; ")}. A town not on this list: say ${owner} will check whether they can get out there and call back; never promise a visit there.`
-    : `\n\n# The shop's area\nNot set: never say whether an address is covered; ${owner} confirms it.`;
+  if (area) {
+    text += towns.length
+      ? `\n\n# The shop's area\n${towns.join("; ")}. A town not on this list: say ${owner} will check whether they can get out there and call back; never promise a visit there.`
+      : `\n\n# The shop's area\nNot set: never say whether an address is covered; ${owner} confirms it.`;
+  }
   text += facts.openTimes
-    ? `\n\n# Open times (already checked this call; offer two as a choice once the address is in the area)\n${facts.openTimes.spoken}\nslot_start values for book_slot only (never say these): ${facts.openTimes.starts.join("; ")}`
-    : `\n\n# Open times\nNone can be offered on this call. Once the address is in the area, ask what day and time suits them, and say ${owner} will call to confirm it.`;
+    ? `\n\n# Open times (already checked this call; offer two as a choice${area ? " once the address is in the area" : ""})\n${facts.openTimes.spoken}\nslot_start values for book_slot only (never say these): ${facts.openTimes.starts.join("; ")}`
+    : `\n\n# Open times\nNone can be offered on this call. ${once ? once[0]!.toUpperCase() + once.slice(1) : ""}ask what day and time suits them, and say ${owner} will call to confirm it.`;
   return text;
 }

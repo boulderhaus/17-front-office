@@ -2,7 +2,7 @@ import type { Environment } from "../config/environment.js";
 import type { BusinessConfig } from "../domain/models.js";
 import type { Store } from "../ports.js";
 import { buildTelnyxAssistantUpdate } from "../voice/system-prompt.js";
-import { buildLeanAssistantPayload, isLeanVoiceTenant, leanVoiceSettings } from "../voice/lean-voice.js";
+import { buildLeanAssistantPayload, isLeanVoiceTenant, leanVoiceSettings, leavingLean, withoutLean } from "../voice/lean-voice.js";
 import { buildShopAssistantPayload, isPayloadRejection, isSpeechToSpeechTenant, resolveVoiceMode, speechToSpeechConfigured, speechToSpeechSettings, standardVoicePayload, voiceRequest, type ShopAssistantPayload } from "../voice/voice-mode.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import { TelnyxVoiceRoutingClient } from "./telnyx.js";
@@ -58,7 +58,11 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
       return await found.json() as Record<string, unknown>;
     };
     let existing: Record<string, unknown> | null = null;
-    const build = (assistant: Record<string, unknown>): ShopAssistantPayload => {
+    let rawExisting: Record<string, unknown> | null = null;
+    const build = (found: Record<string, unknown>): ShopAssistantPayload => {
+      rawExisting = found;
+      // A shop leaving the lean voice: today's payload from what it ran on before (lean-voice.ts withoutLean).
+      const assistant = withoutLean(found);
       existing = assistant;
       return buildShopAssistantPayload(value, env.PUBLIC_BASE_URL, { voice: env.TELNYX_VOICE, speechToSpeech: s2s, existing: assistant });
     };
@@ -83,7 +87,7 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
       built = await read().then(build).catch(() => null);
     }
     if (built && (built.fallback || built.rollback)) log({ level: built.fallback ? "warn" : "info", event: "assistant_voice_mode", tenantId: value.tenantId, mode: built.mode, fallback: built.fallback ?? null, rollback: built.rollback });
-    const body = built?.payload ?? buildTelnyxAssistantUpdate(value, env.PUBLIC_BASE_URL, { voice: env.TELNYX_VOICE });
+    const body = leavingLean(built?.payload ?? buildTelnyxAssistantUpdate(value, env.PUBLIC_BASE_URL, { voice: env.TELNYX_VOICE }), rawExisting);
     let response = await push(body);
     if (!response.ok && built?.mode === "speech_to_speech" && !voiceRequest(s2s, value.tenantId).strict && isPayloadRejection(response.status)) {
       // Telnyx refused the speech-to-speech payload itself. The default never stops a save: push the standard payload
