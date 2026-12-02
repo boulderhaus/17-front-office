@@ -232,3 +232,17 @@ def test_a_stub_reply_leaves_the_context_and_is_finished_once():
     asyncio.run(call.finish_stub())
     asyncio.run(call.finish_stub())
     assert len(queued) == 1 and queued[0].messages[0]["content"] == STUB_NOTE
+
+
+def test_in_tap_threshold_and_eager_default(monkeypatch):
+    import numpy as np
+
+    from bot.baseline import EAGER_EOT_THRESHOLD, InTap
+
+    assert EAGER_EOT_THRESHOLD == 0.4
+    assert InTap({}).voice_rms == 500.0
+    monkeypatch.setenv("BASELINE_VOICE_RMS", "800")
+    tap = InTap({})
+    assert tap.voice_rms == 800.0
+    speech = (np.sin(np.arange(160) / 3) * 3000).astype(np.int16).astype(np.float32)
+    assert float(np.sqrt(np.mean(speech * speech))) > tap.voice_rms > 0.0

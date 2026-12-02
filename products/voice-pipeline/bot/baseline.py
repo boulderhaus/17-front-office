@@ -30,6 +30,7 @@ import json
 import os
 import random
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 
@@ -43,6 +44,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     FunctionCallResultProperties,
+    InputAudioRawFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
@@ -77,7 +79,13 @@ def _env_float(name: str, default: float, lo: float, hi: float) -> float:
 
 # Flux's documented ranges (Grok B11): eot_threshold 0.5-1.0, eager 0.3-0.9 and never above it. Try 0.6 / 0.4 / 800.
 EOT_THRESHOLD = _env_float("BASELINE_EOT_THRESHOLD", 0.7, 0.5, 1.0)
-EAGER_EOT_THRESHOLD = min(_env_float("BASELINE_EAGER_EOT_THRESHOLD", 0.5, 0.3, 0.9), EOT_THRESHOLD)
+# Eager 0.4 (Deepgram's "low-latency mode", Grok speed review): the draft starts earlier and is still held until
+# EndOfTurn, so it costs model calls, not false starts. Flux's eager transcript equals the EndOfTurn one unless resumed.
+EAGER_EOT_THRESHOLD = min(_env_float("BASELINE_EAGER_EOT_THRESHOLD", 0.4, 0.3, 0.9), EOT_THRESHOLD)
+# Pipecat logs Flux's EndOfTurn trigger at DEBUG only (deepgram/flux/stt_base.py:1005); surface that one line so turns
+# the eot_timeout_ms backstop ended can be counted (not when the log is already at DEBUG: it would print twice).
+if os.getenv("LOG_LEVEL", "INFO").upper() != "DEBUG":
+    logger.add(sys.stderr, level="DEBUG", filter=lambda r: r["function"] == "_handle_end_of_turn" and "stopped speaking" in r["message"])
 MAX_TOKENS = 250
 LIMIT_LINE = "I've got to let you go now. The shop has all your details. Bye now."
 STOPPED_LINE = "I've got to let you go now. Someone from the shop will call you back. Bye now."
@@ -495,6 +503,28 @@ def user_params(settings: Settings) -> LLMUserAggregatorParams:
     )
 
 
+class InTap(FrameProcessor):
+    """Right after the transport's input: when the caller's audio last carried voice, on the server's clock. At Flux's
+    EndOfTurn the gap since then is Flux's own end-of-turn time, with no network in it (caller_voice_end_ms).
+    BASELINE_VOICE_RMS (default 500, about -36 dBFS; a guess for phone audio): RMS by numpy, one 20 ms frame at a time."""
+
+    def __init__(self, events: dict):
+        super().__init__()
+        import numpy as np
+
+        self._np = np
+        self.events = events
+        self.voice_rms = _env_float("BASELINE_VOICE_RMS", 500.0, 50.0, 10000.0)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame) and frame.audio:
+            x = self._np.frombuffer(frame.audio[: len(frame.audio) // 2 * 2], dtype=self._np.int16).astype(self._np.float32)
+            if x.size and float(self._np.sqrt(self._np.mean(x * x))) > self.voice_rms:
+                self.events["caller_voice"] = time.monotonic()
+        await self.push_frame(frame, direction)
+
+
 class LlmTap(FrameProcessor):
     """Between the model and the voice: the model's first words of each turn, and whether a response spoke at all."""
 
@@ -902,7 +932,9 @@ def _flux_logger(event: str, events: dict):
     async def log(_service, *args):
         now = time.monotonic()
         events[event] = now
-        logger.info(f"flux {event.removeprefix('on_')} mono={now:.3f}")
+        voice = events.get("caller_voice")
+        since = f" caller_voice_end_ms={int((now - voice) * 1000)}" if voice and event == "on_end_of_turn" else ""
+        logger.info(f"flux {event.removeprefix('on_')} mono={now:.3f}{since}")
 
     return log
 
@@ -1015,7 +1047,7 @@ async def _run(pumped, settings: Settings, call: BaselineCall, call_data, stt, m
     context = LLMContext(tools=schema_for(tools))
     user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=user_params(settings))
     logger.info(f"backchannel gate {'on' if backchannel_gate_on() else 'off'}")
-    pipeline = Pipeline([transport.input(), stt, user_agg, llm, LlmTap(call), tts, transport.output(), OutTap(call), assistant_agg])
+    pipeline = Pipeline([transport.input(), InTap(call.flux_events), stt, user_agg, llm, LlmTap(call), tts, transport.output(), OutTap(call), assistant_agg])
     worker = PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, enable_metrics=True, enable_usage_metrics=True))
     call.worker = worker
     call.context = context
