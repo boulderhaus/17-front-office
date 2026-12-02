@@ -66,9 +66,9 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     ] : []),
     ...own.map((question) => `The shop asks every caller: "${question}" Ask it near the end, in your own words, with the reason (so ${owner} knows before coming out).`),
     ...(steps.offerTimes ? [facts.openTimes
-      ? `A time${area ? ", once the address is in the area" : ""}: offer two of the open times (below) in words. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${owner} will call you to confirm the time."`
+      ? `A time${area ? ", once the address is in the area" : ""}: offer the open times (below) in words: two as a choice when there are two, the one when there's one. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${owner} will call you to confirm the time."`
       : `A time: no times can be offered on this call. Ask what day suits them, then say: "${confirmLine}"`] : []),
-    `Close: ask "Anything else for ${owner}?" once. Then one recap sentence of twenty words or fewer (the problem, the street and town, the time), then "Thanks for calling, bye now." and hang up in the same turn.`,
+    `Close: ask "Anything else for ${owner}?" once. Then one recap sentence of twenty words or fewer (the problem${steps.askAddress ? ", the street and town" : ""}, the time), then "Thanks for calling, bye now." and hang up in the same turn.`,
   ];
 
   const special = [
@@ -96,7 +96,7 @@ Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though,
 
   const tooling = [
     "No lookups: everything you can know is in this prompt. Never say you'll check.",
-    "Call a tool with no words before it; speak once its result is back.",
+    `Call ${["book_slot", "triage_call", "save_intake"].filter((name) => tools.has(name)).join(", ").replace(/, ([^,]*)$/, " or $1")} with no words before it; speak once its result is back. The goodbye line${tools.has("request_human") ? " and the transfer notice are" : " is"} said first.`,
     "triage_call at once for anything that could be an emergency, with their words.",
     ...(tools.has("save_intake") ? ["save_intake once, in the same turn as your goodbye line, with everything you have. Never mention saving."] : []),
     "Hang up right after your goodbye line, in the same turn.",
@@ -118,8 +118,8 @@ You answer the phone for ${shop}, a small ${liveTradeWords(config)} shop, and ta
 2. End every sentence with a period or a question mark. Calm and warm, never excited.
 3. Write every number in words, the way people say it: ${steps.askAddress ? '"forty-two Birch Lane", ' : ""}"nine tomorrow morning", "twelve-oh-five". The voice reads digits one by one.
 4. When nothing is booked, talk about the visit only as: "${confirmLine}" Use that instead of "see you then", "you're all set" or "we'll be there".
-5. Say that ${owner} will call back once in the whole call: "${callbackLine}" After that, never again.
-6. React to what they said in a few words, then make one move. Never ask for something they already told you, and never ask the same question twice in a row.
+5. Only when nothing is booked or something needs ${owner}, say once in the whole call: "${callbackLine}" After that, never again.
+6. React to what they said in a few words, then make one move. Never ask for something they already told you, and never ask the same question twice in a row, except to say again a line that was cut off before they heard it, or when they ask you to repeat.
 
 # What to find out (any order; take what they volunteer)
 ${find.map((item, index) => `${index + 1}. ${item}`).join("\n")}
