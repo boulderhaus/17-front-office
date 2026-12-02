@@ -9,6 +9,7 @@ import { OwnerSummaryService } from "./application/owner-summary-service.js";
 import { SnoozeReminders } from "./application/snooze-reminders.js";
 import { CallLengthGuard } from "./application/call-length.js";
 import { CallRecovery } from "./application/call-recovery.js";
+import { PipelineTimeBackstop } from "./application/pipeline-backstop.js";
 import { LineHealthCheck } from "./application/line-health.js";
 import { TelnyxAssistantMessenger, TelnyxProviderCallHistory, TelnyxRecordingClient } from "./adapters/telnyx.js";
 import { loadEnvironment } from "./config/environment.js";
@@ -207,12 +208,22 @@ interval.unref();
 const callLength = env.TELNYX_API_KEY && !env.DEMO_MODE
   ? new CallLengthGuard(runtime.store, new TelnyxAssistantMessenger(env.TELNYX_API_KEY), systemClock, logger)
   : null;
+// Custom voice pipeline calls: hung up through Call Control and finished from the record if still open at the time
+// limit plus 30 s (application/pipeline-backstop.ts). Only with the pipeline on.
+const pipelineBackstop = env.TELNYX_API_KEY && env.PIPELINE_TOKEN && !env.DEMO_MODE
+  ? (() => {
+      const control = new TelnyxAssistantMessenger(env.TELNYX_API_KEY);
+      return new PipelineTimeBackstop(runtime.store, recovery, (callControlId, commandId) => control.hangUp(callControlId, commandId), systemClock, logger);
+    })()
+  : null;
 let callLengthActive = false;
 const runCallLength = async (): Promise<void> => {
-  if (!callLength || callLengthActive) return;
+  if ((!callLength && !pipelineBackstop) || callLengthActive) return;
   callLengthActive = true;
   try {
-    await callLength.runOnce();
+    await callLength?.runOnce();
+    const backstop = await pipelineBackstop?.runOnce();
+    if (backstop && backstop.closed + backstop.failed > 0) logger({ level: backstop.failed > 0 ? "error" : "warn", event: "pipeline_backstop_cycle", ...backstop });
   } catch (error) {
     logger({ level: "error", event: "call_length_cycle_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
     telemetry.captureException(error, { route: "job:call_length" });

@@ -11,6 +11,7 @@ import { CallRecovery } from "../src/application/call-recovery.js";
 import { CallService } from "../src/application/call-service.js";
 import { PIPELINE_CALL_FLAG } from "../src/domain/pipeline-call.js";
 import { PIPELINE_FALLBACK_GREETING, PIPELINE_FALLBACK_REASON } from "../src/application/grace-line.js";
+import { PIPELINE_BACKSTOP_SECONDS, PipelineTimeBackstop } from "../src/application/pipeline-backstop.js";
 import { buildPipelinePrompt, buildPipelineTools, PIPELINE_PROMPT_TARGET_CHARS } from "../src/voice/pipeline-prompt.js";
 import { buildTelnyxTools } from "../src/voice/system-prompt.js";
 
@@ -25,7 +26,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(options: { token?: string | null; config?: Partial<BusinessConfig> } = {}) {
+async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -34,6 +35,7 @@ async function start(options: { token?: string | null; config?: Partial<Business
     DATABASE_URL: "postgresql://synthetic", DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
     TELNYX_PUBLIC_KEY: rawPublicKey, TELNYX_ASSISTANT_ID: "shop-assistant",
     ...(options.token === null ? {} : { PIPELINE_TOKEN: options.token ?? TOKEN }),
+    PIPELINE_TENANT_IDS: options.tenants ?? "other-shop, shop",
   });
   const store = new InMemoryStore();
   await store.saveConfig({ ...createDemoConfig("shop"), paused: false, ...options.config });
@@ -135,6 +137,39 @@ describe("POST /pipeline/calls/start", () => {
     const again = await startCall(post, callId);
     expect(again.response.status).toBe(200);
     expect(((await again.response.json()) as { call_access: string }).call_access).toBe("allowed");
+    expect((await store.listCalls("shop", 10)).filter((item) => item.providerCallId === callId)).toHaveLength(1);
+  });
+
+  it("only takes shops on PIPELINE_TENANT_IDS (the rollout switch); unset means none", async () => {
+    for (const tenants of ["other-shop", "", " , "]) {
+      const { post, store } = await start({ tenants });
+      const { callId, response } = await startCall(post);
+      expect(response.status).toBe(404);
+      expect(((await response.json()) as { error: string }).error).toBe("Unknown number");
+      expect(await store.getCallByProviderId(callId)).toBeNull();
+      await new Promise<void>((resolve) => server!.close(() => resolve())); server = null;
+    }
+  });
+
+  it("ignores a started_at far from the server's clock", async () => {
+    const { post, store } = await start();
+    const callId = `v3:${randomUUID()}`;
+    await post("/pipeline/calls/start", { call_id: callId, to: SHOP_NUMBER, from: CALLER, started_at: "2026-11-30T15:00:00.000Z" });
+    expect((await store.getCallByProviderId(callId))?.startedAt).toBe(now.toISOString());
+    const near = `v3:${randomUUID()}`;
+    const recent = new Date(now.getTime() - 60_000).toISOString();
+    await post("/pipeline/calls/start", { call_id: near, to: SHOP_NUMBER, from: CALLER, started_at: recent });
+    expect((await store.getCallByProviderId(near))?.startedAt).toBe(recent);
+  });
+
+  it("gives two concurrent starts for one call the same answer and one record", async () => {
+    const { post, store } = await start();
+    const callId = `v3:${randomUUID()}`;
+    const [first, second] = await Promise.all([startCall(post, callId), startCall(post, callId)]);
+    expect(first.response.status).toBe(200);
+    expect(second.response.status).toBe(200);
+    const accesses = await Promise.all([first.response.json(), second.response.json()]) as Array<{ call_access: string }>;
+    expect(accesses.map((item) => item.call_access)).toEqual(["allowed", "allowed"]);
     expect((await store.listCalls("shop", 10)).filter((item) => item.providerCallId === callId)).toHaveLength(1);
   });
 
@@ -297,6 +332,31 @@ describe("POST /pipeline/calls/utterance", () => {
     expect((await store.getCallByProviderId(callId))?.fields.address).toMatch(/^100 Main Street/);
   });
 
+  it("refuses a call that was not let in, stops when the shop stops taking calls, and answers a deleted call with 409", async () => {
+    const { post, store } = await start();
+    const { callId } = await startCall(post);
+    for (let index = 0; index < 12; index += 1) {
+      await store.saveCall({ ...(await store.getCallByProviderId(callId))!, id: randomUUID(), providerCallId: `v3:other-${index}` });
+    }
+    const blocked = await startCall(post);
+    expect(((await blocked.response.json()) as { call_access: string }).call_access).toBe("blocked_daily_limit");
+    expect((await say(post, blocked.callId, "user", "I smell gas in the kitchen.")).status).toBe(409);
+    expect((await store.listNotifications((await store.getCallByProviderId(blocked.callId))!.id)).length).toBe(0);
+    const tool = await (await post("/tools/save-intake", { provider_call_id: blocked.callId, problem_description: "x", caller_name: "Jamie Rivers" }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": blocked.callId })).json() as Record<string, unknown>;
+    expect(tool.ok).toBe(false);
+    // Paused mid-call: no captures, no alerts.
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await store.saveConfig({ ...(await store.getConfig("shop")), paused: true });
+    expect((await say(post, callId, "user", "I smell gas in the kitchen.")).status).toBe(503);
+    const call = await store.getCallByProviderId(callId) as CallRecord;
+    expect(call.emergency).toBeNull();
+    expect((await store.listNotifications(call.id)).length).toBe(0);
+    await store.saveConfig({ ...(await store.getConfig("shop")), paused: false });
+    await store.deleteCall("shop", call.id);
+    expect((await say(post, callId, "user", "hello there")).status).toBe(409);
+    expect((await post("/pipeline/calls/ended", { call_id: callId, ended_at: now.toISOString(), duration_sec: 5, from: CALLER, reason: "x", messages: [] })).status).toBe(409);
+  });
+
   it("says hang up once the caller is leaving, and is refused for an unknown call", async () => {
     const { post } = await start();
     const { callId } = await startCall(post);
@@ -309,13 +369,26 @@ describe("POST /pipeline/calls/utterance", () => {
 });
 
 describe("POST /texml/pipeline-fallback", () => {
-  it("is off without PIPELINE_TOKEN and refuses an unsigned request", async () => {
+  it("is off without PIPELINE_TOKEN, and treats the signature as /texml/voicemail does", async () => {
     const off = await start({ token: null });
     expect((await off.signedForm("/texml/pipeline-fallback", { CallSid: "v3:a", To: SHOP_NUMBER, From: CALLER })).status).toBe(404);
     await new Promise<void>((resolve) => server!.close(() => resolve())); server = null;
     const on = await start();
-    const unsigned = await fetch(`${on.base}/texml/pipeline-fallback`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Bearer ${TOKEN}` }, body: "CallSid=v3%3Aa" });
-    expect(unsigned.status).toBe(401);
+    const form = new URLSearchParams({ CallSid: "v3:a", To: SHOP_NUMBER, From: CALLER }).toString();
+    // No signature: the same TeXML as voicemail gives, and nothing is written.
+    const unsigned = await fetch(`${on.base}/texml/pipeline-fallback`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
+    expect(unsigned.status).toBe(200);
+    expect(await unsigned.text()).toContain(PIPELINE_FALLBACK_GREETING);
+    expect(await on.store.getCallByProviderId("voicemail:v3:a")).toBeNull();
+    const voicemail = await fetch(`${on.base}/texml/voicemail`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
+    expect(voicemail.status).toBe(200);
+    // A signature that does not verify is refused on both.
+    for (const path of ["/texml/pipeline-fallback", "/texml/voicemail"]) {
+      const bad = await fetch(`${on.base}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "telnyx-timestamp": String(Math.floor(now.getTime() / 1000)), "telnyx-signature-ed25519": Buffer.alloc(64).toString("base64") }, body: form });
+      expect(bad.status).toBe(401);
+    }
+    // An unknown number hangs up, as voicemail does.
+    expect(await (await on.signedForm("/texml/pipeline-fallback", { CallSid: "v3:b", To: "+13125550999", From: CALLER })).text()).toContain("<Hangup/>");
   });
 
   it("tells the caller the owner will call back, takes a message and leaves the owner a follow-up", async () => {
@@ -331,12 +404,30 @@ describe("POST /texml/pipeline-fallback", () => {
     expect(task).toMatchObject({ status: "open", reason: PIPELINE_FALLBACK_REASON });
   });
 
-  it("leaves a follow-up even when the pipeline's own call is on file, once however often Telnyx asks", async () => {
-    const { post, signedForm, store } = await start();
+  it("takes over a live pipeline call: one follow-up, and its later end report adds no second task or caller text", async () => {
+    const { post, signedForm, store } = await start({ config: { customerSmsEnabled: true } });
     const { callId } = await startCall(post);
     for (let index = 0; index < 2; index += 1) expect((await signedForm("/texml/pipeline-fallback", { CallSid: callId, To: SHOP_NUMBER, From: CALLER })).status).toBe(200);
-    const dropped = await store.getCallByProviderId(`voicemail:${callId}`) as CallRecord;
-    expect((await store.listCallbackTasks("shop", 100)).filter((task) => task.callId === dropped.id)).toHaveLength(1);
+    const pipelineRecord = await store.getCallByProviderId(callId) as CallRecord;
+    expect(pipelineRecord.endedAt).not.toBeNull();
+    const ended = await post("/pipeline/calls/ended", { call_id: callId, ended_at: now.toISOString(), duration_sec: 40, from: CALLER, reason: "stream_lost", messages: [{ role: "user", content: "My kitchen faucet keeps dripping." }] });
+    expect(ended.status).toBe(200);
+    const tasks = (await store.listCallbackTasks("shop", 100));
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]!.reason).toBe(PIPELINE_FALLBACK_REASON);
+    const callerTexts = [...store.notifications.values()].filter((item) => item.destinationRef.startsWith("tel:"));
+    expect(callerTexts).toHaveLength(0);
+    expect((await store.getCallByProviderId(callId))?.transcript).toContain("kitchen faucet");
+  });
+
+  it("leaves the message but no second follow-up when the pipeline call already ended with its own", async () => {
+    const { post, signedForm, store } = await start();
+    const { callId } = await startCall(post);
+    await post("/pipeline/calls/ended", { call_id: callId, ended_at: now.toISOString(), duration_sec: 40, from: CALLER, reason: "x", messages: [{ role: "user", content: "My kitchen faucet keeps dripping." }] });
+    expect(await store.listCallbackTasks("shop", 100)).toHaveLength(1);
+    await signedForm("/texml/pipeline-fallback", { CallSid: callId, To: SHOP_NUMBER, From: CALLER });
+    expect(await store.listCallbackTasks("shop", 100)).toHaveLength(1);
+    expect(await store.getCallByProviderId(`voicemail:${callId}`)).not.toBeNull();
   });
 });
 
@@ -374,6 +465,62 @@ describe("CallService.finalizeReported", () => {
     const repaired = await service.finalizeReported({ webhookEventId: "pipeline-ended:b1", tenantId: "shop", providerCallId: "b1", fromNumber: CALLER, startedAt: now.toISOString(), endedAt: new Date(now.getTime() + 60_000).toISOString(), durationSeconds: 60, fields: { ...fields, problemDescription: "Dripping faucet" }, transcript: "Caller: Dripping faucet", recordingUrl: null, consentState: "unknown" });
     expect(repaired?.transcript).toBe("Caller: Dripping faucet");
     expect(repaired?.qualityFlags).toContain(PIPELINE_CALL_FLAG);
+  });
+});
+
+describe("summaries and the time backstop", () => {
+  it("two concurrent end reports pay for one summary and finalize once", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    let summaries = 0;
+    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example", {
+      summarizeCall: async () => { summaries += 1; await new Promise((resolve) => setTimeout(resolve, 50)); return "Dripping faucet; call back."; },
+    });
+    await service.recordStarted({ eventId: "pipeline-start:c1", tenantId: "shop", providerCallId: "c1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    const fields = (await store.getCallByProviderId("c1"))!.fields;
+    const input = { webhookEventId: "pipeline-ended:c1", tenantId: "shop", providerCallId: "c1", fromNumber: CALLER, startedAt: now.toISOString(), endedAt: new Date(now.getTime() + 60_000).toISOString(), durationSeconds: 60, fields: { ...fields, problemDescription: "Dripping faucet" }, transcript: "Caller: Dripping faucet", recordingUrl: null, consentState: "unknown" as const };
+    const results = await Promise.all([service.finalizeReported(input), service.finalizeReported(input)]);
+    expect(summaries).toBe(1);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await store.listCallbackTasks("shop", 100)).toHaveLength(1);
+  });
+
+  it("hangs up a pipeline call still open past its limit through Call Control and finishes it from the record", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    let clockNow = now;
+    const clock = { now: () => clockNow };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:t1", tenantId: "shop", providerCallId: "t1", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    await service.recordStarted({ eventId: "telnyx:t2", tenantId: "shop", providerCallId: "t2", fromNumber: CALLER, startedAt: now.toISOString() });
+    await service.saveIntake({ tenantId: "shop", providerCallId: "t1", fromNumber: CALLER, fields: { problemDescription: "Dripping faucet", callerName: "Jamie Rivers" } });
+    const hungUp: string[] = [];
+    const backstop = new PipelineTimeBackstop(store, service, async (id) => { hungUp.push(id); return "sent"; }, clock, () => undefined);
+    clockNow = new Date(now.getTime() + (PIPELINE_BACKSTOP_SECONDS - 5) * 1000);
+    expect(await backstop.runOnce()).toEqual({ closed: 0, failed: 0 });
+    clockNow = new Date(now.getTime() + (PIPELINE_BACKSTOP_SECONDS + 1) * 1000);
+    expect(await backstop.runOnce()).toEqual({ closed: 1, failed: 0 });
+    expect(hungUp).toEqual(["t1"]);
+    const call = await store.getCallByProviderId("t1") as CallRecord;
+    expect(call.endedAt).not.toBeNull();
+    expect(call.fields.callerName).toBe("Jamie Rivers");
+    expect(await store.getCallbackTaskForCall(call.id)).not.toBeNull();
+    expect((await store.getCallByProviderId("t2"))?.endedAt).toBeNull();
+    expect(await backstop.runOnce()).toEqual({ closed: 0, failed: 0 });
+  });
+
+  it("retries a hang-up that failed, and never finalizes before it", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    const clock = { now: () => new Date(now.getTime() + (PIPELINE_BACKSTOP_SECONDS + 1) * 1000) };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    await service.recordStarted({ eventId: "pipeline-start:t3", tenantId: "shop", providerCallId: "t3", fromNumber: CALLER, startedAt: now.toISOString(), pipeline: true });
+    let fail = true;
+    const backstop = new PipelineTimeBackstop(store, service, async () => { if (fail) throw new Error("Telnyx hangup failed with HTTP 503"); return "call_ended"; }, clock, () => undefined);
+    expect(await backstop.runOnce()).toEqual({ closed: 0, failed: 1 });
+    expect((await store.getCallByProviderId("t3"))?.endedAt).toBeNull();
+    fail = false;
+    expect(await backstop.runOnce()).toEqual({ closed: 1, failed: 0 });
   });
 });
 

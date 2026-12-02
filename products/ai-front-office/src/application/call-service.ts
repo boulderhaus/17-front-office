@@ -15,7 +15,8 @@ import { evaluateServiceArea, isInServiceArea, slotWithinBookableHours } from ".
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { triageEmergency } from "../domain/triage.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "../domain/call-transcript.js";
-import { isPipelineCall, PIPELINE_CALL_FLAG } from "../domain/pipeline-call.js";
+import { isPipelineCall, PIPELINE_CALL_FLAG, PIPELINE_FALLBACK_FLAG } from "../domain/pipeline-call.js";
+import { claimOnce } from "./claim-once.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
 import { buildCallPlan, EMERGENCY_GOODBYE_LINE, expectsForLine, nextStepFromFacts, type PlanExpects, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
@@ -178,6 +179,11 @@ export function firstMissingAsk(config: Pick<BusinessConfig, "callSteps" | "cust
  */
 const HEARD_ADDRESS = new Map<string, string>();
 const HEARD_ADDRESS_MAX = 500;
+
+/** A call that ended without its real end (closed blind, or taken over by the pipeline fallback): a later report repairs it. */
+function isRepairable(call: Pick<CallRecord, "qualityFlags">): boolean {
+  return call.qualityFlags.includes(BLIND_CLOSURE_FLAG) || call.qualityFlags.includes(PIPELINE_FALLBACK_FLAG);
+}
 
 /** "100 Main Street, Lakeview Springs" and "1100 Main St Lakeview Springs": same street, other house number. */
 export function sameStreetOtherNumber(heard: string, incoming: string): boolean {
@@ -514,9 +520,14 @@ export class CallService {
   async finalizeReported(input: CallSummaryInput): Promise<CallRecord | null> {
     const before = await this.store.getCallByProviderId(input.providerCallId);
     if (!before || before.tenantId !== input.tenantId) return null;
-    // Closed blind before this report came: the record is repaired from it (nobody is alerted twice).
-    if (before.endedAt !== null) return before.qualityFlags.includes(BLIND_CLOSURE_FLAG) ? this.finalizeFromProviderHistory(input, { mode: "repair" }) : null;
-    const summary = await this.callSummary(input);
+    // Closed blind, or taken over by the fallback, before this report came: the record is only repaired from it
+    // (nobody is alerted or texted twice, and no second follow-up is made).
+    if (before.endedAt !== null) return isRepairable(before) ? this.finalizeFromProviderHistory(input, { mode: "repair" }) : null;
+    // Two reports at once pay for one summary: the second waits for the first's (or goes without it).
+    const summary = await claimOnce(this.store, this.clock, {
+      providerCallId: input.providerCallId, key: "pipeline:summary", staleMs: 30_000, waitMs: this.#summaryTimeoutMs + 1_000,
+      run: () => this.callSummary(input), fallback: async () => null,
+    });
     const call = await this.store.withLock(`call:${input.providerCallId}`, async () => {
       const current = await this.store.getCallByProviderId(input.providerCallId);
       if (!current || current.tenantId !== input.tenantId || current.endedAt !== null) return null;
@@ -524,6 +535,26 @@ export class CallService {
     });
     if (call) await this.#usageAlerts.check(call.tenantId);
     return call;
+  }
+
+  /**
+   * The pipeline's stream dropped and the TeXML fallback took the call: a live pipeline call is closed now with no
+   * follow-up of its own (the fallback's record holds it) and PIPELINE_FALLBACK_FLAG, so its later end report only
+   * repairs the record. "has_follow_up" when the call already ended with its own callback task (the fallback then makes
+   * none), "closed" when this closed it, "none" when there is no such call.
+   */
+  async takeOverForFallback(tenantId: string, providerCallId: string): Promise<"closed" | "has_follow_up" | "ended" | "none"> {
+    return this.store.withLock(`call:${providerCallId}`, async () => {
+      const current = await this.store.getCallByProviderId(providerCallId);
+      if (!current || current.tenantId !== tenantId || !isPipelineCall(current)) return "none";
+      if (current.endedAt !== null || current.outcome !== "in_progress") {
+        if (current.qualityFlags.includes(PIPELINE_FALLBACK_FLAG)) return "closed";
+        return await this.store.getCallbackTaskForCall(current.id) ? "has_follow_up" : "ended";
+      }
+      const now = this.clock.now().toISOString();
+      await this.store.saveCall({ ...current, endedAt: now, outcome: "handoff_queued", qualityFlags: [...new Set([...current.qualityFlags, PIPELINE_FALLBACK_FLAG])], updatedAt: now });
+      return "closed";
+    });
   }
 
   /**
@@ -1028,7 +1059,7 @@ export class CallService {
     const call = await this.store.withLock(`call:${input.providerCallId}`, async () => {
       const current = await this.store.getCallByProviderId(input.providerCallId);
       if (!current || current.tenantId !== input.tenantId) return null;
-      const needsIt = options.mode === "recover" ? current.endedAt === null : current.qualityFlags.includes(BLIND_CLOSURE_FLAG);
+      const needsIt = options.mode === "recover" ? current.endedAt === null : isRepairable(current);
       // A backfill repairs days-old records: it never alerts anyone, not even about an emergency it uncovers.
       return needsIt ? this.finalizeClaimed(input, PROVIDER_HISTORY_FLAG, options.mode === "recover", summary) : null;
     });
@@ -1092,14 +1123,17 @@ export class CallService {
     if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
     const config = await this.store.getConfig(input.tenantId);
     // Already closed blind: the owner was alerted and the caller texted then. This pass only repairs the record.
-    const repair = existing?.qualityFlags.some((flag) => flag === BLIND_CLOSURE_FLAG || flag === REPAIRED_BLIND_FLAG) === true;
+    // Taken over by the pipeline fallback: the same, and the fallback's record holds the one follow-up.
+    const takenOver = existing?.qualityFlags.includes(PIPELINE_FALLBACK_FLAG) === true;
+    const repair = takenOver || existing?.qualityFlags.some((flag) => flag === BLIND_CLOSURE_FLAG || flag === REPAIRED_BLIND_FLAG) === true;
     // Where the record came from survives a later pass: a late real callback keeps the proof recovery ran.
     const provenanceFlags = [...new Set([
       ...(provenance ? [provenance] : []),
       ...(existing?.qualityFlags.includes(PROVIDER_HISTORY_FLAG) ? [PROVIDER_HISTORY_FLAG] : []),
-      ...(repair ? [REPAIRED_BLIND_FLAG] : []),
+      ...(repair && !takenOver ? [REPAIRED_BLIND_FLAG] : []),
       // A pipeline call stays one after it ends.
       ...(isPipelineCall(existing) ? [PIPELINE_CALL_FLAG] : []),
+      ...(takenOver ? [PIPELINE_FALLBACK_FLAG] : []),
     ])];
     let call = existing ?? await this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, false);
     // Until the callback task and owner alerts are queued, the stored call keeps its old end and flags: a pass that
@@ -1248,7 +1282,9 @@ export class CallService {
     // Where the record came from is kept on the call only: it is not a gap the owner has to resolve.
     call = { ...call, outcome, qualityFlags: [...qualityFlags, ...provenanceFlags], updatedAt: this.clock.now().toISOString() };
     await saveUnfinished(call);
-    if (outcome !== "booked") {
+    if (takenOver) {
+      // No follow-up here: the fallback's record has it.
+    } else if (outcome !== "booked") {
       await this.ensureCallbackTask(
         call,
         config,

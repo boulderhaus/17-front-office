@@ -37,6 +37,12 @@ const schema = z.object({
    * /pipeline/* and /tools/*. Unset: /pipeline/* answers 404 and nothing else changes.
    */
   PIPELINE_TOKEN: z.preprocess((value) => value === "" ? undefined : value, z.string().min(32).optional()),
+  /**
+   * The custom voice pipeline's rollout switch: the shops (tenant ids, comma-separated) whose calls it may start. Unset
+   * or empty: no shop, so /pipeline/calls/start answers 404 for every number and the token reaches no call.
+   */
+  PIPELINE_TENANT_IDS: z.preprocess((value) => value === undefined ? "" : value, z.string().max(4_000)
+    .transform((value) => [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))])),
   TELNYX_API_KEY: z.string().optional(),
   TELNYX_PUBLIC_KEY: z.preprocess(
     (value) => value === "" ? undefined : value,

@@ -64,6 +64,7 @@ import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSe
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { buildPipelinePrompt, buildPipelineTools } from "../voice/pipeline-prompt.js";
 import { PipelineConductors } from "../application/pipeline-conductors.js";
+import { claimOnce } from "../application/claim-once.js";
 import { conductorQuestions } from "../application/call-conductor.js";
 import { isPipelineCall } from "../domain/pipeline-call.js";
 import { isVoiceLabTenant } from "../application/voice-lab.js";
@@ -291,6 +292,8 @@ const pipelineEndedSchema = z.object({
 }).strip();
 /** The tool-ledger key that keeps the access a pipeline call was first given (a retried start gets the same). */
 const PIPELINE_ACCESS_KEY = "pipeline:access";
+/** How far the pipeline's started_at may be from our clock before it is ignored. */
+const PIPELINE_START_SKEW_MS = 2 * 60_000;
 /** Said, then the call ends: our own forwarding check reached the line. */
 const FORWARDING_CHECK_GREETING = "Forwarding check complete. Goodbye.";
 /** Said, then the call ends: this number already called REPEAT_CALLER_DAILY_LIMIT times today. */
@@ -5050,11 +5053,26 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     return header.trim().length > 0 && header.length <= MAX_PROVIDER_CALL_ID_LENGTH ? header : null;
   }
 
-  /** A pipeline tool call must name, in header and body alike, a live call the pipeline started. */
+  /** A pipeline tool call must name, in header and body alike, a call the pipeline started and let in. */
   async function requirePipelineToolCall(callId: string, rawBody: string): Promise<void> {
     if (signedToolCallId(rawBody) !== callId) throw new HttpError(401, "Call identifier does not match the tool payload");
     const call = await dependencies.store.getCallByProviderId(callId);
-    if (!call || !isPipelineCall(call)) throw new HttpError(403, "Not a voice pipeline call");
+    if (!call || !isPipelineCall(call) || await pipelineAccess(callId) !== "allowed") throw new HttpError(403, "Not a voice pipeline call");
+  }
+
+  /** The pipeline call with this id: 409 when there is none (never started here, or deleted). */
+  async function pipelineCall(callId: string): Promise<CallRecord> {
+    if (await dependencies.store.isProviderCallDeleted(callId)) throw new HttpError(409, "No pipeline call with that id");
+    const call = await dependencies.store.getCallByProviderId(callId);
+    if (!call || !isPipelineCall(call)) throw new HttpError(409, "No pipeline call with that id");
+    return call;
+  }
+
+  /** The access a pipeline call was given at start (claimOnce in pipelineStart), or null. */
+  async function pipelineAccess(callId: string): Promise<string | null> {
+    const entry = await dependencies.store.getToolResult(callId, PIPELINE_ACCESS_KEY).catch(() => null);
+    const value = entry?.status === "done" ? (entry.result as { value?: unknown } | null)?.value : null;
+    return typeof value === "string" ? value : null;
   }
 
   /**
@@ -5075,32 +5093,34 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function pipelineStart(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const input = pipelineStartSchema.parse(parseJson<unknown>(await readBody(request, 16_000)));
     const to = normalizeUsPhone(input.to) ?? (/^\+[1-9]\d{7,14}$/.test(input.to) ? input.to : null);
-    const tenantId = to ? await dependencies.store.getTenantIdByInboundNumber(to) : null;
+    const found = to ? await dependencies.store.getTenantIdByInboundNumber(to) : null;
+    // The rollout switch: only shops on PIPELINE_TENANT_IDS. Any other shop is answered as an unknown number, and since
+    // every other pipeline route needs a call started here, the token reaches no other shop's calls.
+    const tenantId = found && dependencies.env.PIPELINE_TENANT_IDS.includes(found) ? found : null;
     if (!tenantId) throw new HttpError(404, "Unknown number");
     const existing = await dependencies.store.getCallByProviderId(input.call_id);
     if (existing && (existing.tenantId !== tenantId || !isPipelineCall(existing))) throw new HttpError(409, "Call already belongs to another line");
+    if (await dependencies.store.isProviderCallDeleted(input.call_id)) throw new HttpError(409, "Call was deleted");
     const callerPhone = normalizeUsPhone(input.from) ?? (/^\+[1-9]\d{7,14}$/.test(input.from) ? input.from : UNKNOWN_CALLER);
-    // A retried start gets the answer the call was first given (later calls from the same number never change it).
-    const stored = existing ? await dependencies.store.getToolResult(input.call_id, PIPELINE_ACCESS_KEY) : null;
-    const storedAccess = stored?.status === "done" ? (stored.result as { access?: unknown } | null)?.access : undefined;
-    let admitted: Awaited<ReturnType<typeof admitCall>>;
-    if (existing && (storedAccess === "allowed" || storedAccess === "blocked_daily_limit")) {
-      await requireOperational(tenantId);
-      const config = await dependencies.store.getConfig(tenantId);
-      admitted = { access: storedAccess, config, call: existing, local: formatLocalCallContext(dependencies.clock.now(), config.timezone) };
-    } else {
-      admitted = await admitCall({
-        tenantId, callerPhone, callControlId: input.call_id, occurredAt: input.started_at ?? null,
+    // The pipeline's own clock only counts when it agrees with ours: an old started_at must not dodge the daily
+    // repeat-caller count or the stale-call windows.
+    const startedAt = input.started_at && Math.abs(Date.parse(input.started_at) - dependencies.clock.now().getTime()) <= PIPELINE_START_SKEW_MS ? input.started_at : null;
+    // Admitted once per call: a retried or concurrent start gets the access the call was first given (later calls from
+    // the same number never change it).
+    const access = await claimOnce(dependencies.store, dependencies.clock, {
+      providerCallId: input.call_id, key: PIPELINE_ACCESS_KEY, staleMs: 30_000, waitMs: 5_000,
+      run: async () => (await admitCall({
+        tenantId, callerPhone, callControlId: input.call_id, occurredAt: startedAt,
         eventId: `pipeline-start:${input.call_id}`, fromNumberVerified: false, pipeline: true,
-      });
-      if (admitted.access !== "forwarding_check") {
-        const at = dependencies.clock.now().toISOString();
-        const claim = await dependencies.store.claimToolResult(input.call_id, PIPELINE_ACCESS_KEY, at, at);
-        if (claim.status === "claimed") await dependencies.store.completeToolResult(input.call_id, PIPELINE_ACCESS_KEY, { access: admitted.access }, at);
-      }
-    }
-    const config = admitted.config;
-    const local = admitted.access === "forwarding_check" ? formatLocalCallContext(dependencies.clock.now(), config.timezone) : admitted.local;
+      })).access,
+      fallback: async () => { throw new HttpError(503, "Call start is still in progress"); },
+    });
+    if (access !== "forwarding_check") await requireOperational(tenantId);
+    const record = access === "forwarding_check" ? null : await dependencies.store.getCallByProviderId(input.call_id);
+    if (access !== "forwarding_check" && !record) throw new HttpError(409, "No pipeline call with that id");
+    const config = await dependencies.store.getConfig(tenantId);
+    const admitted = { access, config, call: record, local: formatLocalCallContext(dependencies.clock.now(), config.timezone) };
+    const local = admitted.local;
     const context = { callAccess: admitted.access, callerPhone, localDate: local.date, localTime: local.time, timezone: config.timezone };
     log({ level: "info", event: "pipeline_call_started", tenantId, access: admitted.access });
     sendJson(response, 200, {
@@ -5114,7 +5134,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       caller_phone: callerPhone,
       prompt: buildPipelinePrompt(config, context),
       tools: admitted.access === "allowed" ? buildPipelineTools(config) : [],
-      questions: admitted.access === "forwarding_check" ? [] : conductorQuestions(admitted.call, config),
+      questions: admitted.call ? conductorQuestions(admitted.call, config) : [],
       limits: { max_call_seconds: CALL_TIME_LIMIT_SECONDS, wrap_up_after_seconds: WRAP_UP_AFTER_SECONDS },
     });
   }
@@ -5122,10 +5142,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function pipelineUtterance(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const input = pipelineUtteranceSchema.parse(parseJson<unknown>(await readBody(request, 16_000)));
     if (!limiter.allow(`pipeline-utterance:${input.call_id}`, 240, 60_000)) throw new HttpError(429, "Too many pipeline requests");
-    const call = await dependencies.store.getCallByProviderId(input.call_id);
-    if (!call || !isPipelineCall(call)) throw new HttpError(409, "No pipeline call with that id");
+    const call = await pipelineCall(input.call_id);
+    // Only a call let in: a forwarding check or a blocked repeat caller has nothing to capture.
+    if (await pipelineAccess(input.call_id) !== "allowed") throw new HttpError(409, "This call was not let in");
     // Over (or handed off as spam): nothing left to capture.
     if (call.endedAt || call.billingDisposition === "spam_excluded") return sendJson(response, 200, {});
+    // The shop was paused or stopped taking calls mid-call: no more captures or alerts (402 or 503, as at start).
+    await requireOperational(call.tenantId);
     const config = await dependencies.store.getConfig(call.tenantId);
     sendJson(response, 200, await pipelineConductors.utterance({ call, config, role: input.role, text: input.text }));
   }
@@ -5133,8 +5156,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function pipelineEnded(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const rawBody = await readBody(request, 1_000_000);
     const input = pipelineEndedSchema.parse(parseJson<unknown>(rawBody));
-    const existing = await dependencies.store.getCallByProviderId(input.call_id);
-    if (!existing || !isPipelineCall(existing)) throw new HttpError(409, "No pipeline call with that id");
+    const existing = await pipelineCall(input.call_id);
     pipelineConductors.end(input.call_id);
     const from = normalizeUsPhone(input.from) ?? (/^\+[1-9]\d{7,14}$/.test(input.from) ? input.from : undefined);
     // The pipeline's history in the shape the Telnyx end-of-call event carries, read by the same summary code.
@@ -5617,7 +5639,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // caller's number to tap.
     const voicemailMessage = async (transcript: string | null, transcribed: boolean, whole: string | null = transcript): Promise<{ sms: string; emailSubject: string; emailText: string; emailHtml: string }> => {
       // The call keeps the whole message; the text carries the short piece.
-      const call = await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: whole, ...(url.searchParams.get("k") === "fallback" ? { fallback: true } : {}) });
+      const from = form.get("From")?.trim() || null;
+      const call = url.searchParams.get("k") === "fallback"
+        ? await recordDroppedPipelineCall(tenantId, callSid, from, whole)
+        : await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from, transcript: whole });
       const link = await ownerCallLink(dependencies.store, { publicBaseUrl: dependencies.env.PUBLIC_BASE_URL, tenantId, callId: call.id, now: dependencies.clock.now() });
       const email = voicemailEmailContent({ baseUrl: dependencies.env.PUBLIC_BASE_URL, shop: config.businessName, timeZone: config.timezone, call, transcript: whole, transcribed, note, link });
       return { sms: voicemailSms({ callerName: call.fields.callerName, transcript, transcribed, note, link }), emailSubject: email.subject, emailText: email.text, emailHtml: email.html };
@@ -5650,15 +5675,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /**
-   * The voice pipeline's stream dropped and its TeXML redirected here (Telnyx-signed, never the pipeline token): the
-   * caller hears that the owner will call back and can leave a message, taken by the grace-line voicemail callbacks.
-   * The owner gets a follow-up at once, message or not: a dropped-call record with an open follow-up, which the
-   * message's words fill in when they arrive.
+   * The voice pipeline's stream dropped and its TeXML redirected here. Signed exactly as /texml/voicemail is: a request
+   * with a Telnyx signature must verify, and one without only gets the TeXML (it names the shop the caller dialed and
+   * changes nothing). The caller hears that the owner will call back and can leave a message, taken by the grace-line
+   * voicemail callbacks (always signed). A signed fetch leaves the owner's follow-up at once, message or not.
    */
   async function handlePipelineFallback(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
     const rawBody = await readBody(request, 64_000);
-    requireProviderAuth(request, rawBody);
+    const signed = Boolean(request.headers["telnyx-signature-ed25519"]);
+    if (signed) requireProviderAuth(request, rawBody);
     enforceProviderRate(request, "texml:pipeline-fallback");
     const form = new URLSearchParams(rawBody);
     const sendTexml = (xml: string): void => {
@@ -5674,14 +5700,24 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       log({ level: "warn", event: "pipeline_fallback_unknown_number" });
       return sendTexml(renderHangupTexml("Sorry, we got cut off. Please call back. Goodbye."));
     }
-    // Always its own record with an open follow-up: the pipeline's call (if any) may end booked, with no callback due.
-    await recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from: form.get("From")?.trim() || null, transcript: null, fallback: true });
-    log({ level: "info", event: "pipeline_fallback_answered", tenantId });
+    if (signed) await recordDroppedPipelineCall(tenantId, callSid, form.get("From")?.trim() || null, null);
+    log({ level: "info", event: "pipeline_fallback_answered", tenantId, signed });
     const tokenSecret = dependencies.env.SESSION_SIGNING_KEY ?? dependencies.env.TOOL_TOKEN;
     return sendTexml(renderVoicemailTexml({
       businessName: config.businessName, publicBaseUrl: dependencies.env.PUBLIC_BASE_URL,
       tenantId, callSid, token: voicemailToken(tokenSecret, tenantId, callSid), fallback: true,
     }));
+  }
+
+  /**
+   * One dropped pipeline call leaves the owner one follow-up, never zero and never two. A live pipeline call is taken
+   * over (closed with no follow-up of its own, so its late end report only repairs it) and the dropped-call record holds
+   * the follow-up; a pipeline call that already ended with its own follow-up keeps it, and this record keeps only the
+   * message. Without a pipeline call on file, this record holds the follow-up.
+   */
+  async function recordDroppedPipelineCall(tenantId: string, callSid: string, from: string | null, transcript: string | null): Promise<CallRecord> {
+    const taken = await service.takeOverForFallback(tenantId, callSid);
+    return recordGraceVoicemail(dependencies.store, dependencies.clock, { tenantId, callSid, from, transcript, fallback: true, followUp: taken !== "has_follow_up" });
   }
 
   function requireProviderAuth(request: IncomingMessage, rawBody: string): void {

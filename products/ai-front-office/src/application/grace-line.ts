@@ -215,7 +215,7 @@ export const GRACE_VOICEMAIL_FLAG = "grace_voicemail";
  * in a text), what they said, and an open follow-up. Owner texts about it link to this call's call-back page.
  * Safe to call from both provider callbacks (recording, then transcript): the second fills in the words.
  */
-export async function recordGraceVoicemail(store: Store, clock: Clock, input: { tenantId: string; callSid: string; from: string | null; transcript: string | null; fallback?: boolean }): Promise<CallRecord> {
+export async function recordGraceVoicemail(store: Store, clock: Clock, input: { tenantId: string; callSid: string; from: string | null; transcript: string | null; fallback?: boolean; followUp?: boolean }): Promise<CallRecord> {
   const providerCallId = voicemailCallId(input.callSid);
   return store.withLock(`call:${providerCallId}`, async () => {
     const now = clock.now().toISOString();
@@ -224,6 +224,8 @@ export async function recordGraceVoicemail(store: Store, clock: Clock, input: { 
     const words = input.transcript?.replace(/\s+/g, " ").trim().slice(0, 4_000) || null;
     // The follow-up is made (or made again, if an earlier try saved the call and then failed) on every pass.
     const ensureTask = async (callId: string): Promise<void> => {
+      // A dropped pipeline call whose own record already holds the follow-up: this one keeps only the message.
+      if (input.followUp === false) return;
       if (await store.getCallbackTaskForCall(callId)) return;
       const config = await store.getConfig(input.tenantId);
       await store.saveCallbackTask({
