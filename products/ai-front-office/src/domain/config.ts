@@ -130,7 +130,10 @@ export function evaluateServiceArea(address: string | null, config: BusinessConf
   if (terms.length === 0) return { status: "unconfigured", matchedTerm: null };
   if (!address?.trim()) return { status: "incomplete", matchedTerm: null };
 
-  const rawComponents = address.split(",").map((component) => component.trim()).filter(Boolean)
+  // Gate (Dec 2): a spoken address has no commas: "42 Birch Lane in Lakeview" read as one street component
+  // and never matched "Lakeview". "<street> in <town>" is read as "<street>, <town>".
+  const spoken = !address.includes(",") ? address.replace(/^(.*\d.*?)\s+in\s+([a-z][a-z .'-]*)$/i, "$1, $2") : address;
+  const rawComponents = spoken.split(",").map((component) => component.trim()).filter(Boolean)
     .filter((component, index) => index === 0 || !/^(?:usa|us|u\.s\.a?\.?|united states(?: of america)?)$/i.test(component));
   // Walk 13 (Dec 1): "41 Palm Ave, Sarasota, Florida" never matched "Sarasota FL": a state written out at the end
   // of the address is read as its code ("sarasota florida" -> "sarasota fl").

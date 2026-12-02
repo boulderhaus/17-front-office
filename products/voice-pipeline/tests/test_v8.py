@@ -186,3 +186,25 @@ async def test_the_opener_waits_for_the_final_and_never_plays_into_a_withdraw(tm
 
 def test_no_backup_voice_unless_asked():
     assert Settings().tts_backup is False
+
+
+def test_take_care_of_is_not_a_goodbye():
+    # Gate run (realperson): "I can get the owner set up to take care of that for you. Who am I speaking with?"
+    # ended the call as a goodbye.
+    from bot import goals, pipeline, processors, style
+
+    line = "I can get the owner set up to take care of that for you. Who am I speaking with today?"
+    assert not pipeline._says_goodbye(line)
+    assert not processors._GOODBYE_WORDS.search(line)
+    assert not goals._CLOSE.search(line)
+    assert not style._BYE.search(line)
+    assert pipeline._says_goodbye("Take care, bye now.")
+    assert processors._GOODBYE_WORDS.search("Okay, take care.")
+
+
+def test_record_call_is_optional():
+    from bot.otto_api import CallStart
+
+    assert CallStart.from_json({}).record_call is False
+    assert CallStart.from_json({"record_call": True}).record_call is True
+    assert CallStart.from_json({"record_call": "yes"}).record_call is False

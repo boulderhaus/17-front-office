@@ -449,7 +449,7 @@ _WH_START = re.compile(r"^(?:and |so |oh |okay,? )?(?:who|what|what's|when|where
 _HOLD_PHRASE = re.compile(r"^(?:okay,? )?(?:one sec|just a sec|give me (?:one|a) sec|hang on|let me (?:check|look))\b[^.?!]*[.!]?$", re.I)
 _QUOTED = re.compile(r"[\"“]([^\"”]+)[\"”]")
 _CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a call|get back to you|reach out)\b", re.I)
-_BYE = re.compile(r"\b(bye|goodbye|take care|have a (?:good|great|nice) (?:one|day|night|evening)|see you)\b", re.I)
+_BYE = re.compile(r"\b(bye|goodbye|take care(?!\s+of)|have a (?:good|great|nice) (?:one|day|night|evening)|see you)\b", re.I)
 CLOSING_CALLBACK = "The owner will call you back soon."
 CLOSING_BYE = "Bye now."
 # A nonverbal the voice performs (Cartesia sonic-3): let through once a call, only

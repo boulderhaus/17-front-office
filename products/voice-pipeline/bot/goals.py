@@ -177,7 +177,7 @@ def caller_asked(text: str) -> bool:
     return bool(_CALLER_QUESTION.search(text.strip()))
 
 
-_CLOSE = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|night|evening)|see you|take care|thanks for calling)\b", re.I)
+_CLOSE = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|night|evening)|see you|take care(?!\s+of)|thanks for calling)\b", re.I)
 
 
 def needs_move(made_move: bool, had_tool_call: bool, caller_text: str, goals: Goals, ending: bool, spoken: str = "", news: bool = False) -> bool:

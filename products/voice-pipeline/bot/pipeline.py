@@ -180,9 +180,12 @@ def _iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
 
 
+_SAYS_GOODBYE = re.compile(r"bye|take care(?!\s+of)|have a good one|have a great day", re.I)
+
+
 def _says_goodbye(text: str) -> bool:
-    t = text.lower()
-    return any(w in t for w in ("bye", "take care", "have a good one", "have a great day"))
+    # "I'll get the owner set up to take care of that" is not a goodbye (gate, realperson run).
+    return bool(_SAYS_GOODBYE.search(text))
 
 
 @dataclass(eq=False)
@@ -1352,7 +1355,8 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
             if greeting is not None and session.greeting_job is None:
                 # No render yet for this number: render one now and play it the moment it's ready.
                 session.greeting_job = asyncio.create_task(session.render_and_play_greeting(cache, voice_key, renderer))
-        if lab_record_for(settings, start.tenant_id):
+        # The recordings add-on (server PR #160): the server says record this call; the lab switch still works.
+        if start.record_call or lab_record_for(settings, start.tenant_id):
             session._tasks.append(asyncio.create_task(control.record_start(call_id)))
         await _run_pipeline(pumped, settings, session, call_data)
     finally:

@@ -29,3 +29,12 @@ describe("walk 13: a state written out", () => {
     expect(evaluateServiceArea("1 Main St, New York, New York", ny).status).toBe("covered");
   });
 });
+
+describe("spoken addresses with the town after 'in' (gate, Dec 2)", () => {
+  it("reads '42 Birch Lane in Lakeview' as street, town", () => {
+    const config = { ...createDemoConfig("shop"), serviceAreaTerms: ["Lakeview IL"] };
+    expect(evaluateServiceArea("42 Birch Lane in Lakeview", config).status).toBe("covered");
+    expect(evaluateServiceArea("42 Birch Lane in Riverton", config).status).toBe("outside");
+    expect(evaluateServiceArea("12 Lakeview Drive in Riverton", config).status).toBe("outside");
+  });
+});

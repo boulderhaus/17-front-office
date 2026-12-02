@@ -312,7 +312,7 @@ def _extends(committed: str, final: str) -> bool:
     return len(wb) > len(wa) and wb[: len(wa)] == wa
 
 
-_GOODBYE_WORDS = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|night|evening)|take care)\b", re.I)
+_GOODBYE_WORDS = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|night|evening)|take care(?!\s+of))\b", re.I)
 
 
 class StyleEnforcer(FrameProcessor):

@@ -249,12 +249,15 @@ def pick_answer(scenario: str, otto_said: str) -> str:
     return FALLBACK_ANSWER
 
 
-async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
+async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path, otto: str | None = None, caller: str = "+15550100111") -> dict:
+    """otto: the server's debug base when it isn't the voice service's own fake (the pre-deploy gate's real
+    server, whose calendar is set per server, so no reset is sent). caller: the made-up caller's number."""
     steps = SCENARIOS[scenario]
     keys = {key for key, _ in steps if not key.startswith("@")} | {k for _, k in ANSWERS.get(scenario, [])} | ({FALLBACK_ANSWER} if scenario in ANSWERS else set())
     clips = {key: (cough_clip() if key == "cough" else read_wav(audio_dir / f"{key}.wav")) for key in keys}
     http_base = url.replace("ws://", "http://").rsplit("/ws", 1)[0]
-    if scenario in ANSWERS:
+    otto_base = (otto or http_base).rstrip("/")
+    if scenario in ANSWERS and not otto:
         import httpx
 
         async with httpx.AsyncClient(timeout=5) as client:
@@ -273,7 +276,7 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
                     "start": {
                         "call_control_id": call_id,
                         "client_state": None,
-                        "from": "+15550100111",
+                        "from": caller,
                         "to": "+15550100222",
                         "media_format": {"encoding": "PCMU", "sample_rate": 8000, "channels": 1},
                     },
@@ -289,11 +292,19 @@ async def run(url: str, scenario: str, audio_dir: Path, out_dir: Path) -> dict:
                 break
             if mode == "after_bot":
                 await wait_bot_done(sim, stop)
+            elif mode == "now":
+                pass
             else:
                 await wait_into_bot(sim, stop, mode[1])
+            if key.startswith("@pause:"):
+                # The caller says nothing for that long (thinking, or looking something up).
+                seconds = float(key.split(":", 1)[1])
+                sim.line_marks.append({"line": key, "mode": "action", "start": sim.now(), "end": sim.now() + seconds})
+                await asyncio.sleep(seconds)
+                continue
             if key == "@answer":
                 await asyncio.sleep(0.6)  # the agent line's utterance post lands
-                otto_said = await last_otto_line(http_base, call_id)
+                otto_said = await last_otto_line(otto_base, call_id)
                 key = pick_answer(scenario, otto_said)
                 sim.line_marks.append({"line": "@heard", "mode": "action", "start": sim.now(), "end": sim.now(), "otto": otto_said})
             if key.startswith("@voice:"):
@@ -384,8 +395,10 @@ def main() -> None:
     p.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
     p.add_argument("--audio", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--otto", default=None, help="the server's debug base, when not the voice service's own fake")
+    p.add_argument("--caller", default="+15550100111")
     a = p.parse_args()
-    print(json.dumps(asyncio.run(run(a.url, a.scenario, a.audio, a.out)), indent=2))
+    print(json.dumps(asyncio.run(run(a.url, a.scenario, a.audio, a.out, a.otto, a.caller)), indent=2))
 
 
 if __name__ == "__main__":

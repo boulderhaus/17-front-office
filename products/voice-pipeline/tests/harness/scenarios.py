@@ -98,8 +98,28 @@ SCENARIOS["gas"] = [("gas", "after_bot")] + [("@answer", "after_bot")] * 6
 SCENARIOS["slow"] = [("drip_slow", "after_bot")] + [("@answer", "after_bot")] * 9
 # A name with a pause in it ("My name is John... Smith") and the slow address.
 SCENARIOS["slowname"] = [("drip", "after_bot")] + [("@answer", "after_bot")] * 9
+# Pre-deploy gate scenarios (tools/gate.py), on the real server. Made-up callers only.
+# Name, town, problem and call-back number all volunteered in the first line, out of order.
+SCENARIOS["volunteer"] = [("volunteer", "after_bot")] + [("@answer", "after_bot")] * 8
+ANSWERS["volunteer"] = _ROUTINE_ANSWERS
+# Two real interruptions mid-sentence (each changes the facts).
+SCENARIOS["interrupt2"] = [("drip", "after_bot"), ("@answer", "after_bot"), ("cut_a", ("into_bot", 0.8)), ("@answer", "after_bot"), ("cut_b", ("into_bot", 0.8))] + [("@answer", "after_bot")] * 7
+ANSWERS["interrupt2"] = _ROUTINE_ANSWERS
+# Six seconds of silence mid-call, then the answer.
+SCENARIOS["silence"] = [("drip", "after_bot"), ("@answer", "after_bot"), ("@pause:6", "after_bot"), ("@answer", "now")] + [("@answer", "after_bot")] * 7
+ANSWERS["silence"] = _ROUTINE_ANSWERS
+# "Hi" said over the greeting.
+SCENARIOS["hi_over"] = [("hi", ("into_bot", 0.6)), ("drip", "after_bot")] + [("@answer", "after_bot")] * 8
+ANSWERS["hi_over"] = _ROUTINE_ANSWERS
+# A sincere "are you a real person?" mid-call.
+SCENARIOS["realperson"] = [("drip", "after_bot"), ("@answer", "after_bot"), ("realperson", "after_bot")] + [("@answer", "after_bot")] * 8
+ANSWERS["realperson"] = _ROUTINE_ANSWERS
+# The calendar lookup never answers in time (the gate's server sleeps past the budget).
+SCENARIOS["slowcal"] = list(SCENARIOS["notimes"])
+ANSWERS["slowcal"] = ANSWERS["notimes"]
+
 # The fake server's calendar per scenario (POST /debug/fake-otto/reset).
-FAKE_SETUP = {"notimes": {"availability": "none"}}
+FAKE_SETUP = {"notimes": {"availability": "none"}, "slowcal": {"availability": "timeout"}}
 
 # Per-scenario line conditions: steady background noise, or the bot's own audio
 # coming back down the line (delayed, attenuated) as a phone with poor echo
@@ -111,7 +131,7 @@ OPTIONS = {
 }
 
 # Lines that should cut the bot off; anything else that does is a false cut.
-CUT_LINES = {"cutin"}
+CUT_LINES = {"cutin", "cut_a", "cut_b"}
 
 LINES = {
     "leak": "Hi, yeah, my kitchen sink is leaking under the cabinet.",
@@ -137,6 +157,11 @@ LINES = {
     "outside": "Okay, we're outside now.",
     "okay": "Okay.",
     "name_slow": "My name is John,+Smith.",
+    "volunteer": "Hi, this is Jordan Ellis, I'm over in Lakeview, 42 Birch Lane, and my kitchen faucet keeps dripping. This number's the best one to call back.",
+    "cut_a": "Oh wait, sorry, it's actually the bathroom sink, not the kitchen.",
+    "cut_b": "Sorry, one more thing, it's dripping a lot faster since this morning.",
+    "hi": "Hi.",
+    "realperson": "Wait, are you a real person?",
 }
 
 
