@@ -203,7 +203,7 @@ def test_numerals_and_gate_flags(monkeypatch):
 
     monkeypatch.delenv("BASELINE_NUMERALS", raising=False)
     monkeypatch.delenv("BASELINE_BACKCHANNEL_GATE", raising=False)
-    assert not numerals_on() and backchannel_gate_on()
-    assert user_params(Settings.from_env()).user_turn_strategies is not None
-    monkeypatch.setenv("BASELINE_BACKCHANNEL_GATE", "off")
+    assert not numerals_on() and not backchannel_gate_on()
     assert user_params(Settings.from_env()).user_turn_strategies is None
+    monkeypatch.setenv("BASELINE_BACKCHANNEL_GATE", "on")
+    assert user_params(Settings.from_env()).user_turn_strategies is not None

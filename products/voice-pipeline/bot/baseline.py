@@ -159,7 +159,7 @@ Caller: It's on Clark, near the Publix, in Oakdale.
 Otto: Okay, Clark near the Publix in Oakdale, and what's the house number?
 Caller: 318.
 (Otto calls check_service_area: covered, but nothing is open this week.)
-Otto: You're in our area, but nothing's open this week, so the owner will call you to see what can move. Anything else I should pass along?
+Otto: You're in our area, but nothing's open this week, so the owner's going to ring you to see what can move. Anything else for the owner?
 Caller: Nope, that's it.
 Otto: Alright, thanks for calling, bye now.
 </example>"""
@@ -427,7 +427,9 @@ STOP_WORDS = {"wait", "stop", "no", "nope", "hold", "hang", "actually", "sorry",
 
 
 def backchannel_gate_on() -> bool:
-    return os.getenv("BASELINE_BACKCHANNEL_GATE", "on").strip().lower() not in ("0", "off", "false", "no")
+    # Default off: in the gate's interrupt2 call with it on, every reply after the first barge-in stopped after one
+    # word (gate run 13:36, cause not found yet; start_mode ALL keeps a strategy's stale start decision).
+    return os.getenv("BASELINE_BACKCHANNEL_GATE", "off").strip().lower() in ("1", "on", "true", "yes")
 
 
 def _backchannel_gate():
