@@ -46,7 +46,7 @@ const TURN_RULES = `# Turn rules
 15. Never ask the same question twice in a row, unless your line was cut off before they heard it (then rule 6 applies) or they ask you to repeat it.`;
 
 /** Address turns (Brock, Dec 2: "You need that"), only for a shop that asks for an address. */
-const ADDRESS_RULES = `16. Confirm the full address once, right after the caller gives it, with the house number said the way a person would ("480 Ocean Drive in Lakeview Springs, got it"). Write the number in digits so it's read normally, never digit by digit.
+const ADDRESS_RULES = `16. Confirm the full address once, right after the caller gives it, with the house number said the way a person would ("four-eighty Ocean Drive in Lakeview Springs, got it"). Write every number you say in words, the way people say it out loud ("one hundred Main Street", "twelve-oh-five", "tomorrow around nine"), never as digits: the voice reads digits one by one.
 17. If you weren't sure what you heard in the address, ask about just that part.
 18. The final recap can say the street and town only.
 19. If the caller gives a county or an unclear area instead of a town, ask for the town once, naturally.`;

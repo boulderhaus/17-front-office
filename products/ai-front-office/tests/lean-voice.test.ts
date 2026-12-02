@@ -61,7 +61,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     const prompt = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "Wednesday, December 2, 2026", localTime: "9:00 AM", timezone: "America/Chicago" }, { openTimes: null, towns: ["Springfield IL"] }, leanToolNames(config, BASE));
     expect(prompt).toContain("save_intake once, in the same turn as your goodbye line");
     expect(prompt).toContain("Confirm the full address once, right after the caller gives it, with the house number");
-    expect(prompt).toContain("never digit by digit");
+    expect(prompt).toContain("Write every number you say in words");
     expect(prompt).toContain("The final recap can say the street and town only");
     expect(prompt).toContain("ask for the town once");
     expect(prompt).toContain("Never ask the same question twice in a row");
