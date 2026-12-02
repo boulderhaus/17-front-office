@@ -106,6 +106,9 @@ def stall_fallback(owner: str | None) -> str:
     who = owner or "the owner"
     return f"Sorry, I'm having trouble on my end, so I'll have {who} call you right back. Bye now."
 GOODBYE_HANGUP_DELAY_S = 2.5
+# Voice v8: an eager line's post waits at most this long for Flux's final.
+HELD_POST_S = 0.8
+LOOKUP_WAIT_CAP_S = 3.0
 # Voice v7: no audio this long after a turn's release: step in (and again if still nothing).
 RELEASE_SILENCE_S = 2.5
 RELEASE_SECOND_S = 3.0
@@ -256,6 +259,9 @@ class CallSession:
     _answered: set = field(default_factory=set)
     _waiting_lookup: bool = False
     _turn_reply_done: bool = False
+    _held_post: tuple | None = None
+    _held_task: asyncio.Task | None = None
+    _posted_at: dict = field(default_factory=dict)
     _release_task: asyncio.Task | None = None
     last_release_mono: float = 0.0
     # The style enforcer: fixed lines enter the pipeline just past the model.
@@ -292,7 +298,40 @@ class CallSession:
             self._goodbye_task.cancel()
         if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
             self._tasks.append(asyncio.create_task(self._safety_backstop()))
+        if self.state.committed_by == "eager" and not caller_reports_danger(text):
+            # Voice v8 (call 11): one caller turn, one /utterance. A line released at the eager
+            # end of turn is posted when Flux's own final settles it (or it is withdrawn and
+            # the full line posts instead), not once early and again in full.
+            self._hold_post(text)
+            return
         await self._utterances.put(("user", text, _iso()))
+
+    def _hold_post(self, text: str) -> None:
+        self._drop_held_post()
+        self._held_post = (text, _iso())
+        self._held_task = asyncio.create_task(self._post_held_after(HELD_POST_S))
+
+    async def _post_held_after(self, delay: float) -> None:
+        try:
+            await asyncio.sleep(delay)
+            self.release_held_post()
+        except asyncio.CancelledError:
+            pass
+
+    def release_held_post(self, text: str | None = None) -> None:
+        """Flux's final settled an eager line (or the hold ran out): post it, once."""
+        held, self._held_post = self._held_post, None
+        if self._held_task and not self._held_task.done() and self._held_task is not asyncio.current_task():
+            self._held_task.cancel()
+        self._held_task = None
+        if held is not None:
+            self._utterances.put_nowait(("user", text or held[0], held[1]))
+
+    def _drop_held_post(self) -> None:
+        self._held_post = None
+        if self._held_task and not self._held_task.done() and self._held_task is not asyncio.current_task():
+            self._held_task.cancel()
+        self._held_task = None
 
     def _replace_user_line(self, partial: str, full: str) -> bool:
         for m in reversed(self.transcript.messages):
@@ -323,6 +362,10 @@ class CallSession:
             "own_questions_open": any(g.startswith("question_") for g in self.goals.open),
             "no_recap": wrapping and not known.get("booking", "").startswith("confirmed"),
             "known_snippets": snippets,
+            # Voice v8 (fix 2): goals the server has filled and no longer lists as open.
+            "filled_goals": tuple(g for g in ("name", "callback", "address", "problem") if known.get(g) and g not in self.goals.open),
+            # Voice v8 (fix 1): a dropped claim's move: the owner's call-back, with the reason.
+            "callback_line": f"{(self.owner or 'The owner')[:1].upper()}{(self.owner or 'The owner')[1:]} will call you to set up the visit.",
         }
 
     # -- voice v6: the early greeting -------------------------------------------------
@@ -358,6 +401,7 @@ class CallSession:
         server, and the caller's full line replaces the partial one."""
         s = self.state
         self._withdrawn_line = s.eager_release_text
+        self._drop_held_post()
         self._drop_next_assistant = True
         self._opener_pending = None
         self.metrics.withdrawn()
@@ -396,6 +440,10 @@ class CallSession:
         self.facts.add_caller(full)
         if caller_reports_danger(full) and self.state.emergency_level != "life_safety":
             self._tasks.append(asyncio.create_task(self._safety_backstop()))
+        if self._held_post is not None:
+            # The held early line was never posted: the full one goes instead, once.
+            self.release_held_post(full)
+            return
         await self._utterances.put(("user", full, _iso()))
 
     def before_tool(self) -> None:
@@ -443,6 +491,8 @@ class CallSession:
             role, text, at = await self._utterances.get()
             if self._utterances_stopped:
                 continue
+            if role == "user":
+                self._posted_at[_norm_line(text)] = time.monotonic()
             answer = await self.api.utterance(self.call_id, role, text, at)
             try:
                 await self.act_on(answer)
@@ -587,11 +637,25 @@ class CallSession:
                         self._answer_waits[key] = fut
                     self._waiting_lookup = True
                     started = time.monotonic()
+                    budget = self.settings.lookup_wait_s
                     try:
-                        await asyncio.wait_for(asyncio.shield(fut), timeout=self.settings.lookup_wait_s)
-                        logger.info(f"model request held {int((time.monotonic() - started) * 1000)} ms for the server's lookups")
-                    except TimeoutError:
-                        logger.info("server's lookups not back in time: the model goes on without them")
+                        # Voice v8 (fix 4): the budget runs from the line's post, not from a
+                        # speculative request made before the caller had finished (real call 10:
+                        # the wait ran out before the line was even sent).
+                        while not fut.done():
+                            posted = self._posted_at.get(key)
+                            limit = posted + budget if posted else started + budget + HELD_POST_S
+                            left = min(limit, started + LOOKUP_WAIT_CAP_S) - time.monotonic()
+                            if left <= 0:
+                                break
+                            try:
+                                await asyncio.wait_for(asyncio.shield(fut), timeout=min(left, 0.05))
+                            except TimeoutError:
+                                pass
+                        if fut.done():
+                            logger.info(f"model request held {int((time.monotonic() - started) * 1000)} ms for the server's lookups")
+                        else:
+                            logger.info("server's lookups not back in time: the model goes on without them (claims gated)")
                     finally:
                         self._waiting_lookup = False
         except Exception as e:  # noqa: BLE001 - never fail a turn over this
@@ -761,6 +825,9 @@ class CallSession:
         streak_done = self._asking_streak >= 3
         note = state_note(self.goals, self.ledger.already_said(), summary, self.callback_said, 0 if streak_done else 1)
         flags = self.reply_flags()
+        if not self.goals.known.get("calendar") and not self.goals.known.get("booking"):
+            # Voice v8 (fix 1c): an absent value is a labelled one the model can't fill.
+            note += "\nCalendar: UNKNOWN. Never say whether times are open, free or booked; the owner calls to set the visit."
         if flags["own_questions_open"]:
             note += "\nThe shop's own question comes before any wrap-up or \"anything else?\"."
         if flags["anything_else_asked"]:
@@ -1029,6 +1096,9 @@ class CallSession:
                     self._voice_attempts = 1
                     logger.warning("voice: no audio for sent text, reconnecting the same voice once")
                     await self._resend(reconnect=self.tts_primary)
+                elif decision.action == "switch" and self.tts_backup is None:
+                    self._voice_switched = True
+                    logger.error("voice: still no audio after a retry and no backup voice: fallback")
                 elif decision.action == "switch":
                     self._voice_switched = True
                     logger.error("voice: still no audio after a retry, switching this call to the Telnyx voice")
@@ -1380,6 +1450,7 @@ def wire_call(
     state.on_withdraw = session.on_withdraw
     # Voice v7: a released turn Pipecat still holds open can be ended, and every release arms the dead-air watchdog.
     state.force_turn_end = session.tap.force_stop
+    state.on_final_confirmed = session.release_held_post
     state.on_release = session.on_release
 
     session.voice_tap = VoiceTap(state)
@@ -1517,9 +1588,12 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     llm = providers.build_llm(settings, llm_choice, prompt)
     tts = providers.build_tts(settings, tts_choice)
     # The Telnyx voice the watchdog switches a call to if its voice dies.
-    backup = providers.build_tts(settings, providers.backup_tts(settings, tts_choice))
+    # Voice v8: the Telnyx backup voice is built only when settings ask for it (real call 11: built
+    # beside Cartesia, its idle socket was closed by the server and its failed reconnects pushed
+    # errors into the call). Without it, a dead voice goes to the fallback line and hang-up.
+    backup = providers.build_tts(settings, providers.backup_tts(settings, tts_choice)) if settings.tts_backup else None
     session.tts_primary, session.tts_backup = tts, backup
-    voice = ServiceSwitcher(services=[tts, backup], strategy_type=ServiceSwitcherStrategyManual)
+    voice = ServiceSwitcher(services=[tts, backup], strategy_type=ServiceSwitcherStrategyManual) if backup is not None else tts
 
     processors, context, user_agg, assistant_agg = wire_call(
         session, settings, stt=stt, llm=llm, voice=voice, acks=acks, input_proc=transport.input(), output_proc=transport.output(),

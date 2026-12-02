@@ -112,6 +112,7 @@ class CallState:
     recent_bot_lines: deque = field(default_factory=lambda: deque(maxlen=3))
     on_release: object | None = None
     force_turn_end: object | None = None
+    on_final_confirmed: object | None = None
     model_busy: bool = False
     # Voice v6 (G4): "anything else?" was asked on this call (it is asked once).
     anything_else_asked: bool = False

@@ -31,7 +31,7 @@ LONG_HARD_CAP = HARD_WORD_CAP
 # so the voice starts before the whole sentence exists.
 FIRST_CLAUSE_MIN_WORDS = 3
 # Voice v8 (fix 5a): no line under this many words goes to the voice on its own (backchannels excepted).
-MIN_UTTERANCE_WORDS = 4
+MIN_UTTERANCE_WORDS = 5  # "I'll make a note." (4) stood alone on real call 10
 
 # ---------------------------------------------------------------------------
 # Markdown and banned phrases
@@ -586,7 +586,7 @@ _NEGATED = re.compile(r"\b(?:not|n't|might be outside|outside|can't confirm|isn'
 _AVAILABILITY = re.compile(
     r"\b(?:wide open|(?:calendar|schedule|day|week|morning|afternoon|tomorrow|today)(?:'s| is| looks| looking)?(?: pretty| fairly| totally| completely| mostly| pretty much)? (?:open|free|clear|empty|light|packed|full|slammed)"
     r"|open(?:ings?)? (?:slots?|times?|spots?)|(?:any|some|plenty of|lots of|a few|no) (?:openings?|slots?|availability|open spots?)"
-    r"|(?:we're|we are|he's|she's|they're|[A-Z][a-z]+ is|[A-Z][a-z]+'s) (?:available|free|booked up|fully booked|slammed|wide open)"
+    r"|(?:we're|we are|he's|she's|they're|[A-Z][a-z]+ is|[A-Z][a-z]+'s)(?: pretty| fairly| totally| completely| mostly| pretty much)? (?:available|free|booked up|fully booked|slammed|wide open)"
     r"|(?:have|got|has) (?:a |an )?(?:slot|opening|spot|time) (?:open|free|available)|booked up|fully booked|nothing (?:open|available)|availability (?:is|looks))\b",
     re.I,
 )

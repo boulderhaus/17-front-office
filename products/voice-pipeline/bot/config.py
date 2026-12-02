@@ -119,7 +119,7 @@ class Settings:
     # and Flux hasn't decided. 0 = off.
     silence_commit_s: float = 0.45
     # Sampling for the spoken model (None = the provider's default).
-    llm_temperature: float | None = 0.65
+    llm_temperature: float | None = 0.75
     llm_top_p: float | None = None
     llm_frequency_penalty: float | None = None
     llm_presence_penalty: float | None = None
@@ -142,7 +142,7 @@ class Settings:
     # A short pre-rendered opener ("Oh, okay.") when no reply audio is ready
     # OPENER_WAIT_S after release.
     openers: bool = True
-    opener_wait_s: float = 0.06
+    opener_wait_s: float = 0.25
     # Telnyx mark frames: playout confirmation per reply and the stream round trip.
     playout_marks: bool = True
     # Output packet size to Telnyx (Telnyx takes 20 ms and up; Pipecat's default is 40).
@@ -155,10 +155,14 @@ class Settings:
     # A "still with you" clip when the model's first words aren't out this long after the opener ends.
     still_after_opener_s: float = 0.9
     # Wait this long for the server's lookups on a line that gives an address (G2).
-    lookup_wait_s: float = 1.0
+    lookup_wait_s: float = 1.5
     # G6: a dual-channel Telnyx recording of our leg, only for these shops (recording consent).
     # Voice v7: open the recognizer's socket at stream start.
     stt_preconnect: bool = True
+    # Voice v8: build the Telnyx backup voice beside the chosen one (off: never connected).
+    tts_backup: bool = False
+    # Voice v8: log the exact text, continue flag and timing sent to Cartesia (diagnostics).
+    cartesia_trace: bool = False
     lab_record: bool = False
     lab_record_tenant_ids: tuple = ()
     extra: dict = field(default_factory=dict)
@@ -204,7 +208,7 @@ class Settings:
             hold_open_s=_float("HOLD_OPEN_S", 0.0),
             hold_open_unfinished_s=_float("HOLD_OPEN_UNFINISHED_S", 0.4),
             silence_commit_s=_float("SILENCE_COMMIT_S", 0.45),
-            llm_temperature=_opt_float("LLM_TEMPERATURE", 0.65),
+            llm_temperature=_opt_float("LLM_TEMPERATURE", 0.75),
             llm_top_p=_opt_float("LLM_TOP_P", None),
             llm_frequency_penalty=_opt_float("LLM_FREQUENCY_PENALTY", None),
             llm_presence_penalty=_opt_float("LLM_PRESENCE_PENALTY", None),
@@ -217,14 +221,16 @@ class Settings:
             eager_release=_on("EAGER_RELEASE"),
             withdraw_window_s=_float("WITHDRAW_WINDOW_S", 0.7),
             openers=_on("OPENERS"),
-            opener_wait_s=_float("OPENER_WAIT_S", 0.06),
+            opener_wait_s=_float("OPENER_WAIT_S", 0.25),
             playout_marks=_on("PLAYOUT_MARKS"),
             out_chunk_ms=max(20, min(100, int(_float("OUT_CHUNK_MS", 20)) // 10 * 10)),
             first_piece_wait_s=max(0.0, _float("FIRST_PIECE_WAIT_MS", 200) / 1000),
             early_greeting=_on("EARLY_GREETING"),
             still_after_opener_s=_float("STILL_AFTER_OPENER_S", 0.9),
-            lookup_wait_s=_float("LOOKUP_WAIT_S", 1.0),
+            lookup_wait_s=_float("LOOKUP_WAIT_S", 1.5),
             stt_preconnect=_on("STT_PRECONNECT"),
+            tts_backup=_flag("TTS_BACKUP"),
+            cartesia_trace=_flag("CARTESIA_TRACE"),
             lab_record=_flag("LAB_RECORD"),
             lab_record_tenant_ids=tuple(t.strip() for t in _env("LAB_RECORD_TENANT_IDS").split(",") if t.strip()),
         )

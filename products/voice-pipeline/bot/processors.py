@@ -91,6 +91,8 @@ def squeeze_silence(pcm: bytes, sample_rate: int, held: list[bytes], voiced: boo
         voiced = True
     return bytes(out), voiced
 
+# Voice v8: the opener waits at most this long for Flux's final on an early-released line.
+OPENER_FINAL_WAIT_S = 0.6
 # An acknowledgement is suppressed when the real reply is ready within this (A4).
 ACK_SUPPRESS_S = 0.35
 # "One sec" waits this long after a lookup starts: a result back sooner needs no hold.
@@ -189,6 +191,8 @@ class CallerTap(FrameProcessor):
                 if _same_line(committed, text):
                     # Flux's own final for a line the silence fallback already committed.
                     logger.info("late final for a committed line dropped")
+                    if by == "eager" and callable(self._state.on_final_confirmed):
+                        self._state.on_final_confirmed()
                     # Voice v7 (real call 7): Flux's end of turn still goes on while that turn
                     # hasn't really ended: it is what lets Pipecat end it.
                     self._swallow_stop = not (self._state.user_turn_open and self._state.release_reported)
@@ -585,6 +589,12 @@ class VoiceOut(FrameProcessor):
         try:
             await asyncio.sleep(wait_s)
             s = self._state
+            # Voice v8 (fix 3): an early-released line whose Flux final hasn't come may still be
+            # withdrawn (real call 10/11: "Oh, okay." then a restart): wait for it, briefly.
+            waited = 0.0
+            while s.eager_release_mono and not s.user_turn_open and waited < OPENER_FINAL_WAIT_S:
+                await asyncio.sleep(0.05)
+                waited += 0.05
             why = (
                 "reply ready" if (self.reply_audio_this_turn or s.reply_text_started or s.reply_audio_first_mono)
                 else "caller has the floor" if (s.user_turn_open or s.caller_voiced_now(0.1))

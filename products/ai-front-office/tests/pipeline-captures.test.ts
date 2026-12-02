@@ -80,4 +80,25 @@ describe("voice v5 review fixes", () => {
     expect(hasPositivePreference("Prefers: after three")).toBe(true);
     expect(hasPositivePreference("Prefers: Whenever my wife is home")).toBe(true);
   });
+
+  it("v8 (real call 11): a name asked without the word name is still captured on a pipeline call", async () => {
+    const run = await runScript(CallConductor as never, { pipeline: {} });
+    void run;
+    const { CallConductor: C } = await import("../src/application/call-conductor.js");
+    const saves: Array<Record<string, unknown>> = [];
+    const conductor = new C({
+      callControlId: "v8:name", tenantId: "shop_script", config: { ...(await import("../src/domain/config.js")).createDemoConfig("shop_script"), customQuestions: [] },
+      messenger: { addSystemMessage: async () => "sent", addCallerNote: async () => "sent", hangUp: async () => "sent" },
+      scheduler: { set: () => ({}), clear: () => undefined, clock: () => 0 },
+      recorder: { saveIntake: async (input: Record<string, unknown>) => { saves.push(input); }, triage: async () => ({ emergency: false, severity: "routine" }), checkServiceArea: async () => ({ status: "covered" }), callerId: async () => "+15555550100", raiseSafetyAlert: async () => true },
+      loadFacts: async () => ({ call: null, toolEvents: [], booked: false }),
+      pipeline: {},
+    } as never);
+    const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+    conductor.onItem({ role: "assistant", text: "Thanks for calling, how can I help?" }); await settle();
+    conductor.onItem({ role: "user", text: "My kitchen faucet has a slow drip." }); await settle();
+    conductor.onItem({ role: "assistant", text: "Oh, a slow drip. Who should I say is calling?" }); await settle();
+    conductor.onItem({ role: "user", text: "It's Dana Reyes." }); await settle();
+    expect(saves.some((save) => (save.fields as { callerName?: string }).callerName === "Dana Reyes")).toBe(true);
+  });
 });

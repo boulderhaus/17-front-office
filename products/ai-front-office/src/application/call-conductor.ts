@@ -161,6 +161,8 @@ const AREA_HEARD: Readonly<Record<string, string>> = {
   unconfigured: "The owner will confirm the address is in the service area and call them back.",
 };
 /** The steps whose answers the server saves itself. */
+/** The voice asking who it is talking to without the word "name" (pipeline calls). */
+const PIPELINE_NAME_ASK = /\b(?:who (?:should i say|am i (?:speaking|talking) (?:with|to)|do i have|is (?:this|calling))|who'?s calling|and you are)\b/i;
 const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "problem", "address", "question_1", "question_2", "question_3"]);
 
 /**
@@ -523,7 +525,13 @@ export class CallConductor {
     if (this.#phase === "goodbye") { this.#arm(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_voice_item"); return; }
     if (this.#phase === "closing") { this.#arm(CALLER_ANSWER_MS, "closing"); return; }
     if (this.#loop(text)) return;
-    const asked = this.tracker.onAssistant(text);
+    let asked = this.tracker.onAssistant(text);
+    // Pipeline calls (voice v8, real call 11): the voice words its own questions, and "Who should I say is calling?"
+    // has no "name" in it, so the caller's "This is Sam Carter." was never taken as the answer.
+    if (this.input.pipeline && !asked && PIPELINE_NAME_ASK.test(text) && this.tracker.plan.some((step) => step.id === "name") && !this.tracker.done.has("name")) {
+      this.tracker.asked = "name";
+      asked = "name";
+    }
     if (this.#phase === "intake") {
       // Held a moment: a lookup right behind these words means the voice is still talking (see STEER_HOLD_MS).
       this.#dropHeld();

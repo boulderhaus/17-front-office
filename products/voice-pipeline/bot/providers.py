@@ -236,7 +236,7 @@ def build_tts(s: Settings, choice: TTSChoice):
         from pipecat.services.cartesia.tts import CartesiaTTSService, GenerationConfig
 
         gen = generation_config(s)
-        return CartesiaTTSService(
+        svc = CartesiaTTSService(
             api_key=s.cartesia_api_key,
             sample_rate=TTS_SAMPLE_RATE,
             settings=CartesiaTTSService.Settings(
@@ -245,6 +245,9 @@ def build_tts(s: Settings, choice: TTSChoice):
                 **({"generation_config": GenerationConfig(**gen)} if gen else {}),
             ),
         )
+        if s.cartesia_trace:
+            trace_cartesia(svc)
+        return svc
     from .telnyx_tts import TelnyxTTSService
 
     return TelnyxTTSService(api_key=s.telnyx_api_key, voice=choice.voice, sample_rate=TTS_SAMPLE_RATE)
@@ -339,3 +342,30 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
         return await to_8k(await render_clip(api_key=s.telnyx_api_key, voice=choice.voice, text=text, sample_rate=TTS_SAMPLE_RATE))
 
     return render
+
+
+def trace_cartesia(svc) -> None:
+    """CARTESIA_TRACE=on: log each message sent to Cartesia (text, continue flag, buffer,
+    context, ms since the context's first message). Diagnostics for one test turn."""
+    import json as _json
+    import time as _time
+
+    build = svc._build_msg
+    first: dict[str, float] = {}
+
+    def traced(*args, **kwargs):
+        msg = build(*args, **kwargs)
+        try:
+            d = _json.loads(msg)
+            ctx = str(d.get("context_id", ""))
+            now = _time.monotonic()
+            t0 = first.setdefault(ctx, now)
+            logger.info(
+                f"cartesia_send ctx={ctx[-6:]} +{int((now - t0) * 1000)}ms continue={d.get('continue')} "
+                f"max_buffer_delay_ms={d.get('max_buffer_delay_ms')} text={d.get('transcript', '')!r}"
+            )
+        except Exception:  # noqa: BLE001 - tracing never breaks a call
+            pass
+        return msg
+
+    svc._build_msg = traced
