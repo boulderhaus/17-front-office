@@ -23,15 +23,15 @@ class Endpointing:
 #
 # Voice v3 table (expects: threshold / force-end timeout):
 #   yes_no  0.6 / 500   a yes or no is short; a short backstop is right
-#   name    0.8 / 900   unchanged
-#   phone   0.8 / 900   unchanged (digit groups are held open by looks_unfinished)
-#   address 0.8 / 1200  was 900: people pause mid-address
-#   time    0.8 / 1200  was 900: "Thursday... morning, I guess"
+#   name    0.7 / 900   (v4: threshold 0.8 -> 0.7; a higher one only made Flux slower)
+#   phone   0.7 / 900   (digit groups are held open by looks_unfinished)
+#   address 0.7 / 1200  people pause mid-address
+#   time    0.7 / 1200  "Thursday... morning, I guess"
 #   free    0.7 / 1200  was 600: a free answer (the opening statement) was force-ended
 TIGHT = Endpointing(eot_threshold=0.6, eot_timeout_ms=500)
 DEFAULT = Endpointing(eot_threshold=0.7, eot_timeout_ms=1200)
-RELAXED = Endpointing(eot_threshold=0.8, eot_timeout_ms=900)
-SLOW = Endpointing(eot_threshold=0.8, eot_timeout_ms=1200)
+RELAXED = Endpointing(eot_threshold=0.7, eot_timeout_ms=900)
+SLOW = Endpointing(eot_threshold=0.7, eot_timeout_ms=1200)
 
 _BY_EXPECTS = {
     "yes_no": TIGHT,

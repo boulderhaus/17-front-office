@@ -12,6 +12,7 @@ quiet for 4 s the caller hears a holding line, then a fallback and a hang-up
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import re
 import time
@@ -54,6 +55,7 @@ from .endpointing import endpointing_for
 from .metrics import CallMetrics
 from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
 from .processors import CallerTap, StyleEnforcer, VoiceOut
+from .silence_feeder import SilenceFeeder
 from .state import CallState
 from .style import (
     FactBook,
@@ -99,6 +101,7 @@ def stall_fallback(owner: str | None) -> str:
     who = owner or "the owner"
     return f"Sorry, I'm having trouble on my end, so I'll have {who} call you right back. Bye now."
 GOODBYE_HANGUP_DELAY_S = 2.5
+EMPTY_REPLY_RECHECK_S = 0.3
 
 
 def _vad(settings: Settings):
@@ -172,6 +175,9 @@ class CallSession:
     context: object | None = None
     tools_in_flight: int = 0
     _group_ran: bool = False
+    _group_said: set = field(default_factory=set)
+    _lookups_said: set = field(default_factory=set)
+    _rechecked: bool = False
 
     @property
     def owner(self) -> str | None:
@@ -185,6 +191,7 @@ class CallSession:
         self._idle_count = 0
         self._asked_expects = False
         self._reprompts = 0
+        self.state.asked_since_caller = False
         if self._goodbye_task and not self._goodbye_task.done():
             self._goodbye_task.cancel()
         if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
@@ -292,6 +299,12 @@ class CallSession:
             await self.raise_emergency(answer.emergency_severity, answer.emergency_instruction)
             return
         if answer.hang_up:
+            if self.state.goodbye_said:
+                # T6: the goodbye was already said: no second one, just hang up after it plays.
+                self.state.hang_up_after_reply = True
+                if self._goodbye_task is None or self._goodbye_task.done():
+                    self._goodbye_task = asyncio.create_task(self._hang_up_after_goodbye(quiet_s=0.4, reason="server_hang_up"))
+                return
             # The goodbye is in next_question: the model says it, then the call ends.
             if answer.next_question and self.tap is not None:
                 self.state.hang_up_after_reply = True
@@ -348,11 +361,20 @@ class CallSession:
 
     async def on_tool_result(self, name: str, result: dict, ms: int, tool_call_id: str | None = None) -> FastReply | None:
         self.metrics.tool(name, ms)
+        if self.tools_in_flight == 0:
+            self._group_said = set()  # a result with no group start of its own
         self.tools_in_flight = max(0, self.tools_in_flight - 1)
         self.state.tool_running = self.tools_in_flight > 0
         self.facts.add_tool(name, result)
         await self.steer(result, result.get("expects"))
         fast = self.fast_reply(result)
+        said_key = (name, str(result.get("status")), json.dumps(result.get("slots") or result.get("windows") or [], sort_keys=True, default=str))
+        if fast is not None and (name in self._group_said or said_key in self._lookups_said):
+            # The same lookup with the same answer: its line is said once a call.
+            fast = None
+        elif fast is not None:
+            self._group_said.add(name)
+            self._lookups_said.add(said_key)
         if fast is None:
             self.state.tool_result_pending_reply = True
             if self.tools_in_flight == 0:
@@ -429,6 +451,7 @@ class CallSession:
     def on_tools_started(self, count: int) -> None:
         self.tools_in_flight = count
         self._group_ran = False
+        self._group_said = set()
         self.state.tool_running = True
 
     # -- what the model is sent, and the move check (voice v3) -------------------
@@ -451,6 +474,17 @@ class CallSession:
         except Exception as e:  # noqa: BLE001 - never fail a turn over this
             logger.warning(f"context shaping skipped: {type(e).__name__}")
 
+    async def _recheck_empty(self, asked: bool, made_move: bool) -> None:
+        await asyncio.sleep(EMPTY_REPLY_RECHECK_S)
+        s = self.state
+        if s.tool_running or self.tools_in_flight or s.response_has_tool_call or s.reply_text_started:
+            return
+        self._rechecked = True
+        try:
+            await self.on_reply_done(asked, made_move, "")
+        finally:
+            self._rechecked = False
+
     async def on_reply_done(self, asked: bool, made_move: bool, spoken: str) -> None:
         """A reply ended. A reply that reacted but moved nothing on, with a goal still
         open, gets one more model pass ("you reacted but didn't move"); if that one
@@ -458,6 +492,15 @@ class CallSession:
         s = self.state
         if spoken:
             self._asking_streak = self._asking_streak + 1 if asked else 0
+        if not spoken.strip() and not getattr(self, "_rechecked", False):
+            # An empty reply may be a tool call whose start arrives just after the end of
+            # its text: look again shortly (in the background) before repairing it; a
+            # bank question once landed on top of the model's own follow-up.
+            self._tasks.append(asyncio.create_task(self._recheck_empty(asked, made_move)))
+            return
+        if s.asked_since_caller or s.user_turn_open or s.caller_speaking or s.goodbye_said:
+            # A question this turn already went out, or the caller has the floor: never another.
+            return
         if not needs_move(made_move, s.response_has_tool_call, s.last_user_text, self.goals, s.closing() or s.emergency_active, spoken):
             return
         if self._reprompts == 0 and self.tap is not None:
@@ -797,7 +840,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
 
     session.voice_tap = VoiceTap(state)
     pipeline = Pipeline(
-        [transport.input(), stt, session.tap, user_agg, llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
+        [transport.input(), SilenceFeeder(), stt, session.tap, user_agg, llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
     )
     worker = PipelineWorker(
         pipeline,
@@ -806,7 +849,27 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     session.worker = worker
 
     session.assistant_agg = assistant_agg
-    register_tools(llm, session.api, start.tools, session.call_id, session.transcript, session.on_tool_result, session.run_model_now)
+    register_tools(
+        llm, session.api, start.tools, session.call_id, session.transcript, session.on_tool_result, session.run_model_now,
+        spoke_already=lambda: state.model_text_this_response,
+    )
+
+    gate = getattr(llm, "_speculation_gate", None)
+    if gate is not None:
+        gate_process = gate.process
+
+        def watched(frame, direction):
+            # T9: the model's first words of a reply, held (speculative) or not.
+            if isinstance(frame, LLMTextFrame) and frame.text.strip():
+                now = time.monotonic()
+                if gate.is_speculating:
+                    if not state.spec_text_mono:
+                        state.spec_text_mono = now
+                else:
+                    session.metrics.model_text(now)
+            return gate_process(frame, direction)
+
+        gate.process = watched
 
     @llm.event_handler("on_before_process_frame")
     async def _on_llm_frame(_llm, frame):

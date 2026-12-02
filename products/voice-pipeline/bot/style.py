@@ -28,7 +28,7 @@ LONG_SOFT_CAP = SOFT_WORD_CAP
 LONG_HARD_CAP = HARD_WORD_CAP
 # The first chunk of a turn may be cut at a comma once it has this many words,
 # so the voice starts before the whole sentence exists.
-FIRST_CLAUSE_MIN_WORDS = 4
+FIRST_CLAUSE_MIN_WORDS = 3
 
 # ---------------------------------------------------------------------------
 # Markdown and banned phrases
@@ -682,6 +682,13 @@ _SAFETY_INSTRUCTION = re.compile(
     r"\b(?:leave (?:the|your) (?:house|home|building|place)|get (?:everyone )?out|evacuat\w*|call (?:9[\s-]?1[\s-]?1|nine one one)|9[\s-]?1[\s-]?1|nine one one|gas (?:utility|company))\b",
     re.I,
 )
+def _is_echo(reply: str, caller: str) -> bool:
+    """The reply is only the caller's own words said back ("One small dog.")."""
+    r = re.findall(r"[a-z0-9']+", reply.lower())
+    c = set(re.findall(r"[a-z0-9']+", caller.lower()))
+    return len(r) >= 2 and all(w in c for w in r)
+
+
 _SELF_PREFERENCE = re.compile(r"\b(?:works? (?:best |better )?for me|i'?d (?:go with|pick|suggest|recommend)|my (?:pick|preference)|i prefer)\b", re.I)
 _GARBAGE = re.compile(
     r"[\u0370-\u1fff\u2e80-\uffff]|\d{9,}|[^\s]{30,}|\bSTATE\b|for you only|never read (?:it )?out|office notes|\b(?:Known|Open|Goal|Still open|Already said|Move on next)\s*:",
@@ -793,6 +800,8 @@ class TurnShaper:
     callback_said: bool = False
     # The call is an emergency: the goodbye's callback is the emergency one.
     emergency: bool = False
+    # The caller's last line: a reply that only says it back is not a reply (T6c).
+    last_caller: str = ""
 
     _buf: str = ""
     _words: int = 0
@@ -986,6 +995,9 @@ class TurnShaper:
         if safety_here:
             self._skip_sentence = False
             return self._emit_sentence(text, is_question, is_sentence_end)
+        if self.last_caller and _is_echo(text, self.last_caller):
+            self._count("echo_dropped")
+            return []
         if self._skip_sentence:
             # The rest of a sentence whose start was blocked: not said either.
             self._skip_sentence = not is_sentence_end

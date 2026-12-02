@@ -107,7 +107,7 @@ class Settings:
     # Extra end-of-turn wait when the server expects a name, number, address, time
     # or free answer; longer when the transcript so far looks unfinished.
     hold_open_s: float = 0.0
-    hold_open_unfinished_s: float = 0.9
+    hold_open_unfinished_s: float = 0.4
     # Silence fallback (voice v3, step A): end the turn after this much real silence
     # (after a yes/no question; longer for a name, longest for a free statement,
     # address or time: turns.silence_commit_for) when the transcript reads complete
@@ -169,7 +169,7 @@ class Settings:
             vad_barge_in_s=_float("VAD_BARGE_IN_S", 0.2),
             barge_confirm_s=_float("BARGE_CONFIRM_S", 0.15),
             hold_open_s=_float("HOLD_OPEN_S", 0.0),
-            hold_open_unfinished_s=_float("HOLD_OPEN_UNFINISHED_S", 0.9),
+            hold_open_unfinished_s=_float("HOLD_OPEN_UNFINISHED_S", 0.4),
             silence_commit_s=_float("SILENCE_COMMIT_S", 0.45),
             llm_temperature=_opt_float("LLM_TEMPERATURE", 0.65),
             llm_top_p=_opt_float("LLM_TOP_P", None),

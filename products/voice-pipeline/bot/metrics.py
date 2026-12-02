@@ -50,6 +50,11 @@ class TurnRecord:
     final_eot: float | None = None
     any_audio: float | None = None
     content_overlap: bool | None = None
+    # T9: whether a speculative reply's words were ready at release, when the model's
+    # first words came (speculative or not), and why the release was held, if it was.
+    spec_ready: bool | None = None
+    model_first_text: float | None = None
+    hold_reason: str | None = None
 
     def summary(self) -> dict:
         return {
@@ -73,6 +78,10 @@ class TurnRecord:
             "final_eot_after_speech_ms": _ms(self.speech_end, self.final_eot),
             "release_after_speech_ms": _ms(self.speech_end, self.eot),
             "content_overlap": self.content_overlap,
+            "spec_ready": self.spec_ready,
+            "hold_reason": self.hold_reason,
+            "model_first_token_after_release_ms": _ms(self.eot, self.model_first_text),
+            "first_audio_after_release_ms": _ms(self.eot, self.any_audio),
         }
 
 
@@ -113,6 +122,8 @@ class CallMetrics:
         speech_end: float | None = None,
         eager_eot: float | None = None,
         final_eot: float | None = None,
+        spec_text: float | None = None,
+        hold_reason: str | None = None,
     ) -> TurnRecord:
         self.close_turn()
         eot = now or time.monotonic()
@@ -124,8 +135,16 @@ class CallMetrics:
             speech_end=speech_end if speech_end and speech_end <= eot else None,
             eager_eot=eager_eot,
             final_eot=final_eot,
+            spec_ready=bool(spec_text and spec_text <= eot),
+            model_first_text=spec_text if spec_text and spec_text <= eot else None,
+            hold_reason=hold_reason,
         )
         return self.current
+
+    def model_text(self, now: float) -> None:
+        """The model's first words of this turn's reply (before any gate or enforcer)."""
+        if self.current is not None and self.current.model_first_text is None:
+            self.current.model_first_text = now
 
     def audio_out(self, now: float) -> None:
         """Any reply audio (live voice, a fast-path line, a hold clip) handed to the transport."""

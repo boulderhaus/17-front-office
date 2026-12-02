@@ -73,6 +73,13 @@ class CallState:
     eager_eot_mono: float = 0.0
     final_eot_mono: float = 0.0
     turn_open_mono: float = 0.0
+    # Why the end of this turn was held after Flux's final (T9), or None.
+    hold_reason: str | None = None
+    # A speculative reply's text was ready before the turn was released (T3/T9).
+    spec_text_mono: float = 0.0
+    # Since the caller's last line: a reply asked something (T6: one question per turn).
+    asked_since_caller: bool = False
+    stable_speculations: int = 0
     silence_commits: int = 0
     # The caller line the silence fallback committed: Flux's own late final for it is dropped.
     committed_text: str = ""

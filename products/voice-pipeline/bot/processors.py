@@ -258,6 +258,9 @@ def _extends(committed: str, final: str) -> bool:
     return len(wb) > len(wa) and wb[: len(wa)] == wa
 
 
+_GOODBYE_WORDS = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|night|evening)|take care)\b", re.I)
+
+
 class StyleEnforcer(FrameProcessor):
     def __init__(
         self,
@@ -279,6 +282,7 @@ class StyleEnforcer(FrameProcessor):
         self._cm = metrics
         self._llm = llm
         self.shaper = TurnShaper(comma_trim=comma_trim, owner=owner, allow_laughter=laughter, facts=facts, ledger=ledger)
+        self._after_question = False
         self._on_reply_done = on_reply_done
         self._closed = True  # the current response already ended (cap reached or end seen)
         self._prosody = prosody
@@ -301,9 +305,17 @@ class StyleEnforcer(FrameProcessor):
             )
             self._closed = False
             self._tagged = False
+            # T6: one question per caller turn. A reply after this turn's question was
+            # asked (a second pass, a glued "one thing before I let you go") is not said,
+            # unless it is safety or the goodbye.
+            self._after_question = self._state.asked_since_caller and not exempt and not self._state.hang_up_after_reply
+            self.shaper.last_caller = self._state.last_user_text
             await self.push_frame(frame, direction)
         elif isinstance(frame, LLMTextFrame):
             if self._closed:
+                return
+            if self._after_question and not self._state.emergency_active:
+                self.shaper.rules["after_question_dropped"] = self.shaper.rules.get("after_question_dropped", 0) + 1
                 return
             if self._state.goodbye_said:
                 # The goodbye has been said: nothing more is spoken on this call.
@@ -329,9 +341,12 @@ class StyleEnforcer(FrameProcessor):
             await self._speak(chunk)
         self._closed = True
         self._state.last_turn_asked = self.shaper.asked
-        if self.shaper.closing and self.shaper.spoken and not self._state.response_has_tool_call:
+        if self.shaper.spoken and (self.shaper.closing or _GOODBYE_WORDS.search(self.shaper.spoken)):
+            # T6: one goodbye a call, from one source: any spoken goodbye counts,
+            # with or without a save in the same reply.
             self._state.goodbye_said = True
         if self.shaper.asked:
+            self._state.asked_since_caller = True
             self._state.pending_next_question = None
             question = next((t for t in reversed(self.shaper._emitted) if t.rstrip().endswith("?")), "")
             if question and self._on_asked is not None:
@@ -478,9 +493,13 @@ class VoiceOut(FrameProcessor):
                 speech_end=s.last_loud_mono or None,
                 eager_eot=s.eager_eot_mono or None,
                 final_eot=s.final_eot_mono or None,
+                spec_text=s.spec_text_mono or None,
+                hold_reason=s.hold_reason,
             )
             s.eager_eot_mono = 0.0
             s.final_eot_mono = 0.0
+            s.spec_text_mono = 0.0
+            s.hold_reason = None
             self._state.ack_played_this_turn = False
             self._state.reply_text_started = False
             self._state.hold_played_this_response = False

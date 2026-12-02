@@ -1,0 +1,68 @@
+"""T4: the first piece of a reply is flushed at once; the rest within a flush budget; only the
+end-of-reply Flushed closes the reply; a refused flush is not waited for."""
+
+import json
+
+from bot import deepgram_tts
+from bot.deepgram_tts import FLUSH_BUDGET, FlushingDeepgramTTSService
+
+
+class FakeWS:
+    state = None
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, msg):
+        self.sent.append(json.loads(msg))
+
+
+def tts_with_ws():
+    tts = FlushingDeepgramTTSService(api_key="x", sample_rate=16000)
+    ws = FakeWS()
+    tts._websocket = ws
+    tts._get_websocket = lambda: ws
+    closed = []
+
+    async def remove(ctx_id):
+        closed.append(ctx_id)
+
+    async def append(ctx_id, frame):
+        pass
+
+    tts.remove_audio_context = remove
+    tts.append_to_audio_context = append
+    tts.get_active_audio_context_id = lambda: "ctx"
+    return tts, ws, closed
+
+
+async def speak(tts, text):
+    async for _ in tts.run_tts(text, "ctx"):
+        pass
+
+
+async def test_pieces_are_flushed_early_and_only_the_last_ack_ends_the_reply():
+    tts, ws, closed = tts_with_ws()
+    await speak(tts, "A slow drip in the kitchen,")
+    await speak(tts, "that'll nag at you.")
+    assert [m["type"] for m in ws.sent] == ["Speak", "Flush", "Speak", "Flush"]
+    for _ in range(2):
+        await tts.handle_message(json.dumps({"type": "Flushed"}))
+    assert closed == []
+    await tts.handle_message(json.dumps({"type": "Flushed"}))  # the end-of-reply flush
+    assert closed == ["ctx"]
+
+
+async def test_the_flush_budget_holds_and_a_refused_flush_is_not_waited_for():
+    tts, ws, closed = tts_with_ws()
+    for i in range(FLUSH_BUDGET + 5):
+        await speak(tts, f"piece {i}.")
+    flushes = sum(m["type"] == "Flush" for m in ws.sent)
+    assert flushes <= FLUSH_BUDGET
+    # Deepgram refuses one: that ack never comes, and early flushes rest.
+    tts2, ws2, closed2 = tts_with_ws()
+    await speak(tts2, "One sec.")
+    await tts2.handle_message(json.dumps({"type": "Warning", "warn_msg": "Rate limit exceeded for flushes. Please try again later."}))
+    assert tts2._extra_flushes == 0 and not tts2.may_flush_early(True)
+    await tts2.handle_message(json.dumps({"type": "Flushed"}))
+    assert closed2 == ["ctx"]

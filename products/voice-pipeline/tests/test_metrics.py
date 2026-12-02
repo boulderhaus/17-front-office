@@ -6,7 +6,8 @@ TURN_KEYS = {
     "turn", "expects", "caller_stop_ms", "ack_start_ms", "llm_first_token_ms", "first_audio_ms",
     "tts_first_byte_ms", "tool_name", "tool_ms", "barge_in_cut_ms", "words_spoken", "chars_spoken",
     "enforcer_rules", "fast_say", "audible_gap_ms", "eager_eot_after_speech_ms", "final_eot_after_speech_ms",
-    "release_after_speech_ms", "content_overlap",
+    "release_after_speech_ms", "content_overlap", "spec_ready", "hold_reason",
+    "model_first_token_after_release_ms", "first_audio_after_release_ms",
 }
 CALL_KEYS = {"duration_s", "turns", "tool_calls", "chars_spoken", "stt_seconds", "llm_tokens_in", "llm_tokens_out", "level_dbfs"}
 
@@ -56,3 +57,18 @@ def test_call_line_schema():
     m = CallMetrics(started=0.0)
     m.turn_ended(1.0)
     assert set(m.totals(42.0)) == CALL_KEYS
+
+
+def test_v4_t9_turn_line_says_whether_a_speculative_reply_was_ready():
+    m = CallMetrics(started=100.0)
+    m.turn_ended(101.0, speech_end=100.6, eager_eot=100.8, final_eot=100.95, spec_text=100.9, hold_reason=None)
+    m.audio_out(101.12)
+    m.close_turn()
+    line = m.logged[0]
+    assert line["spec_ready"] is True and line["model_first_token_after_release_ms"] == -100
+    assert line["first_audio_after_release_ms"] == 120 and line["hold_reason"] is None
+    m.turn_ended(102.0, speech_end=101.9, hold_reason="unfinished")
+    m.model_text(102.4)
+    m.close_turn()
+    assert m.logged[1]["spec_ready"] is False and m.logged[1]["model_first_token_after_release_ms"] == 400
+    assert m.logged[1]["hold_reason"] == "unfinished"
