@@ -174,7 +174,11 @@ def check_transcript(out: Outcome, requests: list[dict], call_id: str, result: d
         if prev is not None and (words[: len(prev[0])] == prev[0] or prev[0][: len(words)] == words) and at - prev[1] < 2.5:
             doubles.append(f"{' '.join(words)} (+{at - prev[1]:.1f} s)")
         prev = (words, at)
-    out.add("one_post_per_caller_turn", not doubles and len(heard) <= len(spoken), f"posts={len(heard)} lines={len(spoken)} doubles={doubles}")
+    # E0: duplicates (the same words posted twice) must be 0; splits (one spoken line arriving as two or more
+    # posts) are reported, not failed: whether Otto answered half a thought is judged from the recording.
+    out.add("no_duplicate_post", not doubles, "; ".join(doubles))
+    out.numbers["post_splits"] = max(0, len(heard) - len(spoken))
+    out.numbers["duplicates"] = len(doubles)
 
     # Scenario-specific wording.
     def reply_after(pattern: re.Pattern) -> str:
@@ -202,8 +206,49 @@ def check_log(out: Outcome, voice_log: Path) -> None:
     out.add("real_stack", all(stack.values()) and not fell_back, " ".join(k for k, v in stack.items() if not v) + " ".join(fell_back[:2]))
 
 
-def check_audio(out: Outcome, stereo: Path) -> None:
+def clip_intervals(voice_log: Path, t0: float) -> list[tuple[float, float]]:
+    """When the opener (and "still with you") clips played, in the call's own seconds, from the voice log."""
+    from datetime import datetime
+
+    spans = []
+    for line in voice_log.read_text(errors="replace").splitlines() if voice_log.exists() else []:
+        m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}).*(?:opener played \((\d+) ms\)|(still-with-you clip played))", line)
+        if not m:
+            continue
+        at = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f").timestamp() - t0
+        dur = int(m.group(2)) / 1000 if m.group(2) else 0.6
+        # The clip is written just before the log line; allow for the write and the phone's playout cursor.
+        spans.append((at - 0.15, at + dur + 0.15))
+    return spans
+
+
+def without_clips(stereo: Path, spans: list[tuple[float, float]], dest: Path) -> Path:
+    """The stereo file with Otto's channel silenced over each clip: what is left is Otto's real content."""
+    import array
+    import wave
+
+    with wave.open(str(stereo), "rb") as w:
+        rate, frames = w.getframerate(), array.array("h", w.readframes(w.getnframes()))
+    for a, b in spans:
+        for i in range(max(0, int(a * rate)), min(len(frames) // 2, int(b * rate))):
+            frames[2 * i + 1] = 0
+    with wave.open(str(dest), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames.tobytes())
+    return dest
+
+
+def check_audio(out: Outcome, stereo: Path, voice_log: Path | None = None, t0: float | None = None) -> None:
     m = measure(str(stereo), 1)  # the harness's file: caller left, Otto right
+    # E0: first CONTENT, the opener clips taken out (they are not the reply); first sound stays as a number.
+    spans = clip_intervals(voice_log, t0) if voice_log is not None and t0 is not None else []
+    content = measure(str(without_clips(stereo, spans, stereo.with_name("content_stereo.wav"))), 1) if spans else m
+    firstc = [x * 1000 for x in content["first_sound"] if x >= 0]
+    out.numbers["first_content_median_ms"] = round(statistics.median(firstc)) if firstc else None
+    out.numbers["first_content_p95_ms"] = round(pct(firstc, 0.95)) if firstc else None
+    out.numbers["openers"] = len(spans)
     first = [x * 1000 for x in m["first_sound"] if x >= 0]
     median = statistics.median(first) if first else 0.0
     p95 = pct(first, 0.95) if first else 0.0
@@ -218,9 +263,45 @@ def check_audio(out: Outcome, stereo: Path) -> None:
         longest_turn_s=round(m["longest_turn_s"], 1),
     )
     out.add("no_fragment", not m["fragments"], ", ".join(f"{a:.1f}s ({d:.2f}s)" for a, d in m["fragments"]))
-    out.add("first_sound", bool(first) and median <= FIRST_MEDIAN_MS and p95 <= FIRST_P95_MS, f"median {median:.0f} ms (<= {FIRST_MEDIAN_MS:.0f}), p95 {p95:.0f} ms (<= {FIRST_P95_MS:.0f}), n={len(first)}")
+    cm, cp = out.numbers["first_content_median_ms"] or 0, out.numbers["first_content_p95_ms"] or 0
+    out.add("first_content", bool(firstc) and cm <= FIRST_MEDIAN_MS and cp <= FIRST_P95_MS, f"median {cm} ms (<= {FIRST_MEDIAN_MS:.0f}), p95 {cp} ms (<= {FIRST_P95_MS:.0f}), n={len(firstc)}; first sound {median:.0f}/{p95:.0f} ms")
     out.add("in_turn_silence", inner <= INNER_SILENCE_MS, f"max {inner:.0f} ms (<= {INNER_SILENCE_MS:.0f})")
     out.add("turn_length", m["longest_turn_s"] <= LONGEST_TURN_S, f"longest Otto turn {m['longest_turn_s']:.1f} s (<= {LONGEST_TURN_S:.0f})")
+
+
+# List prices fetched 2026-12-02 (Telnyx /v2/ai/models for the talkers; Telnyx voice, Deepgram and Cartesia pages).
+LLM_PRICES = {  # $ per 1M tokens: input, output
+    "zai-org/GLM-5.3-Flash": (0.135, 0.45),
+    "meta-llama/Llama-3.3-70B-Instruct": (0.60, 0.60),
+    "deepseek-ai/DeepSeek-V4.1-Flash": (0.30, 1.20),
+    "anthropic/claude-haiku-4-5": (1.0, 5.0),
+    "openai/gpt-4.1": (2.0, 8.0),
+}
+TELNYX_PER_MIN = 0.0087  # inbound + SIP + media streaming
+FLUX_PER_MIN = 0.0065
+CARTESIA_PER_CHAR = 0.0000425  # about 2.6 cents at 622 chars/min
+
+
+def cost_per_min(voice_log: Path, model: str) -> dict:
+    """$/call-minute from the call's own call_metrics line (uncached LLM input: an upper bound)."""
+    line = next((l for l in (voice_log.read_text(errors="replace").splitlines() if voice_log.exists() else []) if "call_metrics" in l), "")
+    if not line:
+        return {}
+    cm = json.loads(line.split("call_metrics ", 1)[1])
+    minutes = max(cm.get("duration_s", 0) / 60, 1e-6)
+    pin, pout = LLM_PRICES.get(model, (None, None))
+    if pin is None:
+        pin, pout = PRICE_OVERRIDE.get(model, (None, None))
+    llm = (cm.get("llm_tokens_in", 0) * pin + cm.get("llm_tokens_out", 0) * pout) / 1e6 if pin is not None else None
+    other = TELNYX_PER_MIN * minutes + FLUX_PER_MIN * cm.get("stt_seconds", 0) / 60 + CARTESIA_PER_CHAR * cm.get("chars_spoken", 0)
+    return {
+        "llm_tokens_in_per_min": round(cm.get("llm_tokens_in", 0) / minutes),
+        "usd_per_min": round((other + llm) / minutes, 4) if llm is not None else None,
+        "usd_per_min_without_llm": round(other / minutes, 4),
+    }
+
+
+PRICE_OVERRIDE: dict = {}
 
 
 # ---------------------------------------------------------------- running
@@ -287,7 +368,8 @@ async def run_scenario(name: str, calendar: str, index: int, work: Path, audio: 
                 p.kill()
     check_transcript(out, requests, result["call_id"], result)
     check_log(out, sdir / "voice.log")
-    check_audio(out, sdir / "call_stereo_caller_left_bot_right.wav")
+    check_audio(out, sdir / "call_stereo_caller_left_bot_right.wav", sdir / "voice.log", result.get("wall_t0"))
+    out.numbers.update(cost_per_min(sdir / "voice.log", env.get("LLM_MODEL") or "zai-org/GLM-5.3-Flash"))
     try:
         from turn_latency import table
 
