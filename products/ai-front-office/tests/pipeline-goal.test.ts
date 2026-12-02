@@ -64,6 +64,10 @@ describe("review V1/V2: booking status and the times goal", () => {
     const preferred = pipelineGoals({ config, call: { fields: { ...ready, accessNotes: "Prefers: Thursday morning" }, emergency: null } as never, questions: [], toolEvents: [covered, { tool: "calendar.availability", result: "success" as const, metadata: { count: 0 } }], owner: "Dale" });
     expect(preferred.goal.id).not.toBe("times");
     expect(preferred.known.preferred_time).toBeTruthy();
+    // Voice v5 review: a rejection alone is noted but leaves the times goal open.
+    const rejected = pipelineGoals({ config, call: { fields: { ...ready, accessNotes: "Side gate. Prefers: not Tuesday" }, emergency: null } as never, questions: [], toolEvents: [covered, { tool: "calendar.availability", result: "success" as const, metadata: { count: 0 } }], owner: "Dale" });
+    expect(rejected.goal.id).toBe("times");
+    expect(rejected.known.preferred_time).toBeUndefined();
   });
 
   it("V1: only a confirmed booking is booked; pending says Dale confirms it", () => {

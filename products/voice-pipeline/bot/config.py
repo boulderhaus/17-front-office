@@ -147,8 +147,6 @@ class Settings:
     playout_marks: bool = True
     # Output packet size to Telnyx (Telnyx takes 20 ms and up; Pipecat's default is 40).
     out_chunk_ms: int = 20
-    # The talking model may call save_intake (off: the server takes the notes).
-    save_intake_tool: bool = False
     # The model's first words go to the voice this long after its first token when no
     # clause boundary has come yet (0 = wait for the clause).
     first_piece_wait_s: float = 0.2
@@ -222,7 +220,6 @@ class Settings:
             opener_wait_s=_float("OPENER_WAIT_S", 0.06),
             playout_marks=_on("PLAYOUT_MARKS"),
             out_chunk_ms=max(20, min(100, int(_float("OUT_CHUNK_MS", 20)) // 10 * 10)),
-            save_intake_tool=_flag("SAVE_INTAKE_TOOL"),
             first_piece_wait_s=max(0.0, _float("FIRST_PIECE_WAIT_MS", 200) / 1000),
             early_greeting=_on("EARLY_GREETING"),
             still_after_opener_s=_float("STILL_AFTER_OPENER_S", 0.9),

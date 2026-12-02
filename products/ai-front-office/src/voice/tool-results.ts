@@ -114,6 +114,23 @@ function fallback(tool: VoiceToolName, owner: string | null | undefined): { say:
   }
 }
 
+/**
+ * Voice v5: the pipeline's talking model has no save_intake (the server takes its notes from the caller's own words), so
+ * its instructions never ask for one. The other voices keep theirs word for word.
+ */
+const PIPELINE_FAILURE_INSTRUCTION: Partial<Record<VoiceToolName, string>> = {
+  check_availability: "Do not call check_availability again. Never invent or suggest a time. Ask when suits them (the office notes it) and continue.",
+  book_slot: "Do not call book_slot again and never say the job is booked. The office notes the time they wanted; continue.",
+  get_approved_answer: "Do not quote a price or policy. The office passes the question on; continue.",
+  request_human: "Do not call request_human again and do not transfer. The office passes on that they asked for a person; continue.",
+};
+const PIPELINE_OFF_INSTRUCTION: Partial<Record<ToolStepKey, string>> = {
+  screenSalesCalls: "This shop takes a message from every caller. The call was not marked as spam: do not call mark_spam_call again, and do not hang up on a live person. Take a name, a number and a short message (the office notes it).",
+  offerTimes: "This shop does not book over the phone. Do not call check_availability or book_slot again, and never offer, suggest or confirm a time. The office notes what they said; continue.",
+  quotePrices: "This shop does not quote prices over the phone. Never quote or estimate a price and do not ask get_approved_answer for one again. The office passes the question on; continue.",
+  answerQuestions: "This shop takes a message for questions like this. Do not answer it and do not ask get_approved_answer for an answer again. The office passes the question on; continue.",
+};
+
 /** The failure answer's reason, for its spoken variants (pipeline voice). */
 const FALLBACK_REASON: Partial<Record<VoiceToolName, CallbackReason>> = {
   check_availability: "calendar_down",
@@ -144,7 +161,8 @@ export interface ToolVoice {
 export function toolFailure(tool: VoiceToolName, voice: ToolVoice = {}): ToolFailure {
   const base = fallback(tool, voice.owner);
   const say = voice.pipeline ? base.say : LEGACY_FAILURE_SAY[tool];
-  return { ok: false, status: "unavailable", say, instruction: base.instruction, ...(voice.speechToSpeech && tool === "save_intake" ? { say: S2S_SAVED_SAY } : {}) };
+  const instruction = voice.pipeline ? PIPELINE_FAILURE_INSTRUCTION[tool] ?? base.instruction : base.instruction;
+  return { ok: false, status: "unavailable", say, instruction, ...(voice.speechToSpeech && tool === "save_intake" ? { say: S2S_SAVED_SAY } : {}) };
 }
 
 /** Spoken variants of a failure answer's say line (the pipeline voice says one it hasn't said yet). */
@@ -160,7 +178,7 @@ export function toolLimitReached(tool: VoiceToolName, voice: ToolVoice = {}): To
     status: "limit_reached",
     say: tool === "save_intake" ? (voice.speechToSpeech ? S2S_SAVED_SAY : "Got it.") : voice.pipeline ? callbackLine("limit", voice.owner) : LEGACY_LIMIT_SAY,
     instruction: voice.pipeline
-      ? `Do not call ${tool} again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up on it and why, and wrap up.`
+      ? `Do not call ${tool} again on this call. Never invent times, prices or answers. Take a message: tell the caller the owner will follow up on it and why, and wrap up.`
       : LEGACY_LIMIT_INSTRUCTION(tool),
   };
 }
@@ -225,7 +243,8 @@ function switchedOffLine(step: ToolStepKey, owner: string | null | undefined): {
 export function toolSwitchedOff(step: ToolStepKey, voice: ToolVoice = {}): ToolFailure {
   const line = switchedOffLine(step, voice.owner);
   const say = voice.pipeline ? line.say : LEGACY_SWITCHED_OFF_SAY[step];
-  return { ok: false, status: SWITCHED_OFF_STATUS, say, instruction: line.instruction, ...(voice.speechToSpeech && step === "checkServiceArea" ? { say: "The owner will confirm the address." } : {}) };
+  const instruction = voice.pipeline ? PIPELINE_OFF_INSTRUCTION[step] ?? line.instruction : line.instruction;
+  return { ok: false, status: SWITCHED_OFF_STATUS, say, instruction, ...(voice.speechToSpeech && step === "checkServiceArea" ? { say: "The owner will confirm the address." } : {}) };
 }
 
 /**

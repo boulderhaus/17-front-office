@@ -225,6 +225,8 @@ export class PipelineConductors {
       addCallerNote: async () => "sent",
       hangUp: async () => { entry.hangUp = true; return "sent"; },
     };
+    let owner: string | null = null;
+    void this.deps.ownerName?.(call.tenantId).then((name) => { owner = name; }, () => undefined);
     const conductor = new CallConductor({
       callControlId: call.providerCallId,
       tenantId: call.tenantId,
@@ -234,6 +236,8 @@ export class PipelineConductors {
       loadFacts: () => track(facts()),
       recorder,
       questions: conductorQuestions(call, config),
+      // Voice v5: the pipeline's captures (a name in passing, the preferred visit time); never the shop's or owner's name.
+      pipeline: { notCallerNames: () => [config.businessName, owner ?? ""].filter(Boolean) },
       ...(this.deps.log ? { log: this.deps.log } : {}),
     });
     const announced = call.emergency?.emergency ? call.emergency.severity : "routine";

@@ -158,10 +158,10 @@ def _norm_line(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9']+", str(text).lower()))
 
 
-def tools_for_talker(tools: list, save_intake: bool = False) -> list:
-    """Voice v5: the talking model keeps only the tools the caller waits on."""
-    keep = TALK_TOOLS | ({"save_intake"} if save_intake else set())
-    return [t for t in tools if t.name in keep]
+def tools_for_talker(tools: list) -> list:
+    """Voice v5: the talking model keeps only the tools the caller waits on (the server
+    also sends only those now; this guards an older server)."""
+    return [t for t in tools if t.name in TALK_TOOLS]
 
 
 def _vad(settings: Settings):
@@ -1317,7 +1317,7 @@ def wire_call(
     state = session.state
     tts_choice_cartesia = laughter
     # Voice v5: the talking model gets only the tools the caller waits on; the server takes the notes.
-    talk_tools = tools_for_talker(start.tools, settings.save_intake_tool)
+    talk_tools = tools_for_talker(start.tools)
     if len(talk_tools) != len(start.tools):
         logger.info(f"talking model tools: {', '.join(t.name for t in talk_tools) or 'none'} (notes are the server's)")
     context = LLMContext(tools=tools_schema(talk_tools)) if talk_tools else LLMContext()

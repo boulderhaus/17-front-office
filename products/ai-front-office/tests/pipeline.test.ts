@@ -14,8 +14,8 @@ import { PIPELINE_FALLBACK_GREETING, PIPELINE_FALLBACK_REASON } from "../src/app
 import { PIPELINE_BACKSTOP_SECONDS, PipelineTimeBackstop } from "../src/application/pipeline-backstop.js";
 import { buildPipelinePrompt, buildPipelineTools, PIPELINE_PROMPT_TARGET_CHARS } from "../src/voice/pipeline-prompt.js";
 import { buildTelnyxTools } from "../src/voice/system-prompt.js";
-import { pipelineMessage } from "../src/voice/pipeline-say.js";
-import { CALENDAR_UNAVAILABLE_MESSAGE, NO_SLOTS_MESSAGE, TIMES_OFF_MESSAGE } from "../src/application/call-service.js";
+import { PIPELINE_CALENDAR_UNAVAILABLE_MESSAGE, PIPELINE_NO_SLOTS_MESSAGE, PIPELINE_TIMES_OFF_MESSAGE } from "../src/application/call-service.js";
+import { toolFailure, toolLimitReached, toolSwitchedOff, TOOL_ROUTES } from "../src/voice/tool-results.js";
 
 const now = new Date("2026-12-01T15:00:00.000Z");
 const TOKEN = "pipeline-token-abcdefghijklmnopqrstuvwxyz-0123";
@@ -660,13 +660,13 @@ describe("buildPipelinePrompt and buildPipelineTools", () => {
     expect(prompt).toMatch(/Don't read an address back/);
   });
 
-  it("derives its tools from the Telnyx assistant's, without hang-up or transfer", () => {
+  it("derives its tools from the Telnyx assistant's: only those a caller waits on (voice v5)", () => {
     const config = createDemoConfig("shop");
     const telnyx = buildTelnyxTools(config, "https://x.example").filter((tool) => tool.type === "webhook").map((tool) => (tool.webhook as { name: string }).name);
     const tools = buildPipelineTools(config);
-    expect(tools.map((tool) => tool.name)).toEqual(telnyx);
-    expect(tools.find((tool) => tool.name === "save_intake")?.path).toBe("/tools/save-intake");
+    expect(tools.map((tool) => tool.name)).toEqual(telnyx.filter((name) => ["check_service_area", "check_availability", "book_slot", "get_approved_answer", "request_human"].includes(name)));
     expect(tools.map((tool) => tool.name)).not.toEqual(expect.arrayContaining(["hangup"]));
+    expect(tools.some((tool) => tool.name === "save_intake")).toBe(false);
   });
 });
 
@@ -697,12 +697,27 @@ describe("the owner's name and the voice's say lines (voice v2)", () => {
   });
 });
 
-describe("voice v5: lookup instructions without save_intake", () => {
-  it("never tells the pipeline's model to call a save it no longer has", () => {
-    for (const message of [CALENDAR_UNAVAILABLE_MESSAGE, NO_SLOTS_MESSAGE, TIMES_OFF_MESSAGE]) {
-      const out = pipelineMessage(message);
-      expect(out).not.toMatch(/save_intake|access_notes/);
-      expect(out).toMatch(/office notes/);
+describe("voice v5: nothing sent on a pipeline call mentions save_intake", () => {
+  it("the start answer (prompt, tools), lookup answers and every failure, limit and switched-off answer", async () => {
+    const { post } = await start({ config: { customQuestions: ["Do you have any pets?"] } });
+    const { callId, response } = await startCall(post);
+    const started = await response.json() as { tools: Array<{ name: string }> };
+    expect(JSON.stringify(started)).not.toMatch(/save_intake/);
+    expect(started.tools.map((tool) => tool.name).sort()).toEqual(["book_slot", "check_availability", "check_service_area", "get_approved_answer", "request_human"].filter((name) => started.tools.some((tool) => tool.name === name)).sort());
+    const headers = { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId };
+    const lookups = [
+      ["/tools/check-availability", { provider_call_id: callId, window_start: now.toISOString(), window_end: new Date(now.getTime() + 86_400_000).toISOString() }],
+      ["/tools/check-service-area", { provider_call_id: callId, address: "100 Main Street, Springfield IL 62701" }],
+    ] as const;
+    for (const [path, body] of lookups) expect(JSON.stringify(await (await post(path, body, headers)).json()), path).not.toMatch(/save_intake/);
+    for (const message of [PIPELINE_CALENDAR_UNAVAILABLE_MESSAGE, PIPELINE_NO_SLOTS_MESSAGE, PIPELINE_TIMES_OFF_MESSAGE]) expect(message).not.toMatch(/save_intake/);
+    for (const tool of Object.values(TOOL_ROUTES)) {
+      if (tool === "save_intake") continue;
+      expect(JSON.stringify(toolFailure(tool, { pipeline: true })), tool).not.toMatch(/save_intake/);
+      expect(JSON.stringify(toolLimitReached(tool, { pipeline: true })), tool).not.toMatch(/save_intake/);
+    }
+    for (const step of ["screenSalesCalls", "checkServiceArea", "offerTimes", "quotePrices", "answerQuestions"] as const) {
+      expect(JSON.stringify(toolSwitchedOff(step, { pipeline: true })), step).not.toMatch(/save_intake/);
     }
   });
 });

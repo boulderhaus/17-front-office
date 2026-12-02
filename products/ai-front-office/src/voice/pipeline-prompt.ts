@@ -130,9 +130,16 @@ export interface PipelineTool {
  * Hang-up and transfer are the pipeline's own. Every body also needs provider_call_id (the call's id), which the
  * pipeline adds; from_number may be left out (the server uses the number the call came from).
  */
+/**
+ * Voice v5: the pipeline's talking model gets only the tools a caller waits on. Notes (save_intake), triage and spam
+ * marking are the server's own, from the lines it is sent (application/pipeline-conductors.ts).
+ */
+export const PIPELINE_TALK_TOOLS: ReadonlySet<string> = new Set(["check_service_area", "check_availability", "book_slot", "get_approved_answer", "request_human"]);
+
 export function buildPipelineTools(config: BusinessConfig): PipelineTool[] {
   return buildTelnyxTools(config, "https://pipeline.invalid").flatMap((tool) => {
     if (tool.type !== "webhook") return [];
+    if (!PIPELINE_TALK_TOOLS.has((tool.webhook as { name: string }).name)) return [];
     const webhook = tool.webhook as { name: string; description: string; url: string; body_parameters: Record<string, unknown> };
     return [{ name: webhook.name, description: webhook.description, parameters: webhook.body_parameters, path: new URL(webhook.url).pathname }];
   });

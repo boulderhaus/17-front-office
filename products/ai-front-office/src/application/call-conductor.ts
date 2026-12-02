@@ -1,7 +1,8 @@
 import type { BusinessConfig, CallRecord, CollectedCallFields, ToolEvent } from "../domain/models.js";
 import { askedQuestions } from "../domain/call-steps.js";
 import { CALLER_GOODBYE_CUE, callerIsDone, EMERGENCY_GOODBYE_LINE, GOODBYE_LINE, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, givesSafetyInstruction, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
-import { answerForStep, extractName, isNonAnswer, problemFromOpening, problemWords } from "../domain/intake-extract.js";
+import { answerForStep, isNonAnswer, problemFromOpening, problemWords } from "../domain/intake-extract.js";
+import { asksVisitTime, nameAnswerOk, nameInPassing, namesDayOrTime, withPreference } from "../domain/pipeline-captures.js";
 import { voiceAscii } from "../voice/voice-ascii.js";
 import { redactError } from "./retry.js";
 
@@ -160,10 +161,6 @@ const AREA_HEARD: Readonly<Record<string, string>> = {
   unconfigured: "The owner will confirm the address is in the service area and call them back.",
 };
 /** The steps whose answers the server saves itself. */
-/** The voice asks what day or time suits the caller (no slot to offer, or none picked). */
-const PREFERRED_TIME_ASK = /\b(?:what|which) (?:day|days|time|times)\b|\bwhen (?:works|would|is good|suits|is best)\b|\bmorning or (?:the )?afternoon\b|\b(?:does|do) (?:either|that|those|one of those) (?:one )?work\b|\bwhich (?:one )?works\b|\bwhat works (?:best|better)\b|\bday (?:works|is best)\b/i;
-/** A day or a time in the caller's answer. */
-const PREFERRED_TIME_WORDS = /\b(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|weekday|next week|this week|morning|afternoon|evening|noon|anytime|any time|whenever|asap|first thing|o'clock|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))\b/i;
 const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "problem", "address", "question_1", "question_2", "question_3"]);
 
 /**
@@ -211,8 +208,8 @@ export class CallConductor {
   #loopBlocked: PlanStepId | "goodbye" | null = null;
   readonly #spoken = new Map<string, number>();
   readonly #reasked = new Set<PlanStepId>();
-  /** The voice's last words asked what day or time suits the caller: their answer is their preferred time. */
-  #timeAsked = false;
+  /** Pipeline calls: the voice's last question asked when the visit should be; the caller's answer is their preference. */
+  #visitTimeAsked = false;
   #addressPending: string | null = null;
   /** Times the city was asked for (an address with no city or zip code). */
   #cityAsks = 0;
@@ -243,6 +240,11 @@ export class CallConductor {
       log?: (entry: Record<string, unknown>) => void;
       /** The questions this call started with (the call record keeps them); default: the shop's list now. */
       questions?: readonly string[];
+      /**
+       * A custom-voice-pipeline call (voice v5): its talking model has no save_intake, so the server also takes down a
+       * name given in passing and the preferred visit time. Absent: exactly the conductor every other voice has.
+       */
+      pipeline?: { notCallerNames?: () => readonly string[] };
     },
   ) {
     this.tracker = new CallPlanTracker(input.config, input.questions);
@@ -412,25 +414,28 @@ export class CallConductor {
   }
 
   /**
-   * What the caller gave without being asked for it, saved the same way (voice v5: the custom pipeline's talking model
-   * no longer calls save_intake, so the server's notes must hold everything it used to): a name given in passing ("my
-   * name is Sam"), and the day or time they prefer, answered to the voice's "what day works best?".
+   * Pipeline calls only (voice v5): what the caller gave that the talking model's save_intake used to hold. A name in
+   * first-person self-identification, and their answer to the voice's question about when the visit should be (their own
+   * words after "Prefers:", added to the access notes already there).
    */
   #volunteered(text: string, asked: PlanStepId | null): void {
-    if (!this.input.recorder || this.tracker.mode !== "normal") return;
-    const intro = /\b(?:my name is|my name's|the name is|the name's)\s+([^,.;!?]+?)(?=\s+(?:and|but|so|from|calling|i|i'm|my|we|it|it's)\b|[,.;!?]|$)/i.exec(text);
-    if (asked !== "name" && !this.tracker.done.has("name") && intro) {
-      const name = extractName(`my name is ${intro[1]}`);
+    const pipeline = this.input.pipeline;
+    if (!pipeline || !this.input.recorder || this.tracker.mode !== "normal") return;
+    if (asked !== "name" && !this.tracker.done.has("name")) {
+      const name = nameInPassing(text, pipeline.notCallerNames?.() ?? []);
       if (name) {
         this.tracker.done.add("name");
         void this.#record("name", (recorder) => recorder.saveIntake({ fields: { callerName: name } }));
       }
     }
-    if (this.#timeAsked && !/\?\s*$/.test(text) && PREFERRED_TIME_WORDS.test(text)) {
-      this.#timeAsked = false;
-      const notes = `Prefers: ${text.replace(/\s+/g, " ").trim().slice(0, 160)}`;
-      void this.#record("times", (recorder) => recorder.saveIntake({ fields: { accessNotes: notes } }));
-    }
+    if (!this.#visitTimeAsked || isNonAnswer(text)) return;
+    // A question back is a preference when it names a time ("Could you do Friday?"); any other question waits.
+    if (/\?\s*$/.test(text) && !namesDayOrTime(text)) return;
+    this.#visitTimeAsked = false;
+    void this.#record("times", async (recorder) => {
+      const facts = await this.input.loadFacts?.().catch(() => null);
+      await recorder.saveIntake({ fields: { accessNotes: withPreference(facts?.call?.fields.accessNotes ?? null, text) } });
+    });
   }
 
   /** The caller's words about the problem so far, without fillers or bare asks for help (domain/intake-extract.ts). */
@@ -509,7 +514,7 @@ export class CallConductor {
   #onVoice(text: string): void {
     // The voice's words arrive when the caller starts to answer (or a lookup starts): the caller is talking now.
     this.#voiceSpeaking = false;
-    this.#timeAsked = PREFERRED_TIME_ASK.test(text);
+    if (this.input.pipeline) this.#visitTimeAsked = this.#asksVisit(text);
     if (this.#phase === "intake") this.#voiceSafety(text);
     // Its goodbye on the stream means the caller started to talk: the hang-up waits for their words.
     if (saysGoodbye(text) && this.#closingReached()) return this.#heardGoodbye(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_goodbye_item");
@@ -532,6 +537,12 @@ export class CallConductor {
       }, STEER_HOLD_MS);
     }
     if (this.#phase === "intake") this.#arm(CALLER_ANSWER_MS, "caller_answering");
+  }
+
+  /** The voice asks when the visit should be, and this call can still take a time (pipeline calls). */
+  #asksVisit(text: string): boolean {
+    const times = this.tracker.plan.some((step) => step.id === "times");
+    return times && this.tracker.mode === "normal" && !this.tracker.timesBlocked && asksVisitTime(text);
   }
 
   /** The plan is done (or the call is closing) and the voice may say goodbye. */
@@ -640,7 +651,9 @@ export class CallConductor {
     try {
       const callerId = await recorder.callerId();
       const pending = step === "address" ? this.#addressPending : null;
-      const answer = answerForStep(step, text, { callerId, pendingAddress: pending });
+      let answer = answerForStep(step, text, { callerId, pendingAddress: pending });
+      // Pipeline calls (voice v5): a business's name, reported speech or the shop's own name is no answer to "your name?".
+      if (this.input.pipeline && answer?.callerName && !nameAnswerOk(text, answer.callerName, this.input.pipeline.notCallerNames?.() ?? [])) answer = null;
       if (!answer || answer.callbackDeclined) {
         if (answer?.callbackDeclined) this.tracker.callbackDeclined = true;
         // Nothing to pass on is an answer to "What should I tell the owner?"; any other step is asked once more.

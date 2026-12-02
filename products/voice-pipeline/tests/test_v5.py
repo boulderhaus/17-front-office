@@ -335,8 +335,6 @@ def test_the_talking_model_keeps_only_tools_the_caller_waits_on():
     )]
     kept = {t.name for t in tools_for_talker(tools)}
     assert kept == TALK_TOOLS
-    assert "save_intake" in {t.name for t in tools_for_talker(tools, save_intake=True)}
-    assert not Settings().save_intake_tool
 
 
 # -- 4. playout marks -------------------------------------------------------------------
