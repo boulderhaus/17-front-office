@@ -34,17 +34,17 @@ describe("the owner's name on the call", () => {
           expect(line, line).not.toMatch(/\b(he|she|him|her|his)\b/i);
           // No pronoun after the name ("Mike sets the schedule, so they'll call you" read wrong on a call).
           expect(line, line).not.toMatch(/\b(they|they'll|them|their)\b/i);
-          if (reason !== "emergency_close" && reason !== "handoff" && reason !== "limit") expect(line, line).toMatch(/\bso\b|depends|sets the schedule|confirms every visit|right now|in a minute|can answer that best|that's one for|full for now|since it depends/i);
+          if (reason !== "emergency_close" && reason !== "handoff" && reason !== "limit") expect(line, line).toMatch(/\bso\b|depends|sets the schedule|confirms every visit|right now|in a minute|can answer that best|that's one for|full for now|pricing|the price/i);
         }
       }
     }
   });
 
   it("tool answers say the name and the reason when they have one", () => {
-    expect(toolFailure("check_availability", { owner: "Dale" }).say).toBe("I can't pull up the calendar right now, so Dale will call you to set a time.");
-    expect(toolSwitchedOff("offerTimes", { owner: "Dale" }).say).toBe("Dale sets the schedule and will call you to pick a time that works.");
-    expect(toolSwitchedOff("quotePrices").say).toBe("Price depends on the job, so the owner will go over it on the call back.");
-    expect(toolLimitReached("check_availability", { owner: "Dale" }).say).toBe("Let me have Dale follow up on that on the call back.");
+    expect(toolFailure("check_availability", { owner: "Dale", pipeline: true }).say).toBe("I can't pull up the calendar right now, so Dale will call you to set a time.");
+    expect(toolSwitchedOff("offerTimes", { owner: "Dale", pipeline: true }).say).toBe("Dale sets the schedule and will call you to pick a time that works.");
+    expect(toolSwitchedOff("quotePrices", { pipeline: true }).say).toBe("The owner goes over pricing on the call back.");
+    expect(toolLimitReached("check_availability", { owner: "Dale", pipeline: true }).say).toBe("Let me have Dale follow up on that on the call back.");
   });
 });
 
@@ -105,5 +105,25 @@ describe("pipeline prompt with the owner's name", () => {
     const plain = buildPipelinePrompt(createDemoConfig("shop"), context);
     expect(plain).toContain('Call the owner "the owner", never he or she.');
     expect(plain).not.toContain("Dale");
+  });
+});
+
+describe("review V4/V5", () => {
+  const now = new Date("2026-12-01T15:00:00.000Z");
+  it("V5: no word of the shop's name and no trade or office word becomes the owner's name", () => {
+    expect(spokenOwnerName("Acme Plumbing", "The Acme Plumbing")).toBeNull();
+    expect(spokenOwnerName("Office", "Shop")).toBeNull();
+    expect(spokenOwnerName("Admin Team", "Shop")).toBeNull();
+    expect(spokenOwnerName("Roofing Pros", "Shop")).toBeNull();
+    expect(spokenOwnerName("Dale Hartley", "Maple Leaf Plumbing")).toBe("Dale");
+    expect(spokenOwnerName("Mike Dunn", "Mike's Plumbing")).toBe("Mike");
+  });
+
+  it("V4: a shop with no area set is never 'outside our usual area'", () => {
+    const opts = { owner: "Dale", timeZone: "America/Chicago", now };
+    expect(pipelineSay("check_availability", { status: "pending", message: OUTSIDE_AREA_TIMES_MESSAGE }, { ...opts, coverage: "unconfigured" })?.say).not.toMatch(/outside/);
+    expect(pipelineSay("check_availability", { status: "pending", message: OUTSIDE_AREA_TIMES_MESSAGE }, { ...opts, coverage: null })?.say).not.toMatch(/outside/);
+    expect(pipelineSay("check_availability", { status: "pending", message: OUTSIDE_AREA_TIMES_MESSAGE }, { ...opts, coverage: "outside" })?.say).toMatch(/outside/);
+    expect(pipelineSay("check_service_area", { status: "unconfigured" }, opts)?.say).not.toMatch(/outside/);
   });
 });

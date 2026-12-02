@@ -10,7 +10,7 @@
  * The plan, its tracker and its order are the same as every other voice's (domain/call-plan.ts); only the shop's own
  * questions move to the end ("just so Mike knows before coming out"), and the Telnyx assistant's answers are unchanged.
  */
-import type { BusinessConfig, CallRecord, ToolEvent } from "../domain/models.js";
+import type { BookingRecord, BusinessConfig, CallRecord, ToolEvent } from "../domain/models.js";
 import { CallPlanTracker, expectsFor, type PlanExpects, type PlanMode, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
 import { ownerRef } from "./owner-words.js";
 
@@ -92,15 +92,23 @@ export function pipelineGoals(input: {
   call: Pick<CallRecord, "fields" | "emergency">;
   questions: readonly string[];
   toolEvents: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">>;
-  booked: boolean;
+  /** Older callers: whether any booking exists. Prefer `booking`, which carries its real status. */
+  booked?: boolean;
+  booking?: Pick<BookingRecord, "status"> | null;
   owner: string | null;
 }): PipelineGoals {
   const owner = ownerRef(input.owner);
+  const status = input.booking?.status ?? (input.booked ? "confirmed" : null);
+  const chosen = status === "confirmed" || status === "pending" || status === "checking";
   const tracker = new CallPlanTracker(input.config, input.questions);
   tracker.applyFacts({
     fields: input.call.fields, toolEvents: input.toolEvents, emergency: input.call.emergency?.emergency === true,
-    lifeSafety: input.call.emergency?.severity === "life_safety", booked: input.booked,
+    lifeSafety: input.call.emergency?.severity === "life_safety", booked: chosen,
   });
+  // Times are done when a time was chosen (a booking that stands) or the caller's preference was taken down for the
+  // owner, never just because a lookup ran: two slots offered and no pick yet, or nothing open on a first look, keep
+  // the times goal open (the plan's own tracker counts any lookup, which the other voices need).
+  if (!chosen && !prefers(input.call.fields)) tracker.done.delete("times");
   // The safety line is the voice's own (the utterance answer's emergency): not a goal it waits on.
   tracker.done.add("safety");
   const open = tracker.plan.filter((step) => !tracker.done.has(step.id) && !(step.id === "times" && tracker.timesBlocked));
@@ -112,12 +120,31 @@ export function pipelineGoals(input: {
   return {
     goal: next ? goalFor(next, owner, index(next)) : GOODBYE(owner),
     open: work.length ? work.map((step) => step.id) : ["goodbye"],
-    known: knownFacts(input.call.fields, input.toolEvents, input.booked),
+    known: knownFacts(input.call.fields, input.toolEvents, status, owner),
     mode: tracker.mode,
   };
 }
 
-function knownFacts(fields: CallRecord["fields"], toolEvents: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">>, booked: boolean): Record<string, string> {
+function prefers(fields: CallRecord["fields"]): boolean {
+  return /\bprefers?\b/i.test(fields.accessNotes ?? "");
+}
+
+/** What the booking's real status lets Otto say. Only "confirmed" is booked. */
+function bookingWords(status: string, owner: string): string {
+  switch (status) {
+    case "confirmed":
+      return "confirmed on the calendar";
+    case "pending":
+    case "checking":
+      return `requested, not confirmed: say you've put in the request and ${owner} confirms it; never "you're booked"`;
+    case "conflict":
+      return "that time was just taken: offer the other one or take down what day is best; never say it's booked";
+    default:
+      return `not confirmed: say ${owner} will confirm the time; never "you're booked"`;
+  }
+}
+
+function knownFacts(fields: CallRecord["fields"], toolEvents: ReadonlyArray<Pick<ToolEvent, "tool" | "result" | "metadata">>, status: string | null, owner: string): Record<string, string> {
   const known: Record<string, string> = {};
   const clip = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 160);
   if (fields.problemDescription?.trim()) known.problem = clip(fields.problemDescription);
@@ -126,10 +153,11 @@ function knownFacts(fields: CallRecord["fields"], toolEvents: ReadonlyArray<Pick
   if (fields.address?.trim()) known.address = clip(fields.address);
   for (const item of fields.extraAnswers ?? []) known[`answer: ${clip(item.question)}`] = clip(item.answer);
   const coverage = [...toolEvents].reverse().find((event) => event.tool === "coverage.check" && event.result === "success");
-  const status = coverage?.metadata?.status;
-  if (typeof status === "string") known.coverage = status;
+  const covered = coverage?.metadata?.status;
+  if (typeof covered === "string") known.coverage = covered;
   const looks = toolEvents.filter((event) => event.tool === "calendar.availability" && event.result === "success");
   if (looks.length) known.calendar = (looks.at(-1)?.metadata?.count ?? 0) === 0 ? "looked: nothing open" : "looked: times offered";
-  if (booked) known.booking = "booked";
+  if (status) known.booking = bookingWords(status, owner);
+  if (prefers(fields)) known.preferred_time = "taken down for the owner";
   return known;
 }

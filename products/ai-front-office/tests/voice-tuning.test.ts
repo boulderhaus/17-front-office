@@ -130,7 +130,7 @@ describe("tool results the model can always read", () => {
     expect(third.status).toBe(200);
     const body = await third.json() as Record<string, unknown>;
     expect(body).toMatchObject({ ok: false, status: "limit_reached" });
-    expect(String(body.say)).toMatch(/owner follow up/i);
+    expect(String(body.say)).toMatch(/owner will/i);
     expect(String(body.instruction)).toMatch(/Do not call check_availability again/);
     expect(body).not.toHaveProperty("slots");
     // Another call has its own budget.
@@ -149,7 +149,7 @@ describe("tool results the model can always read", () => {
     const response = await availability("broken-call");
     expect(response.status).toBe(200);
     const body = await response.json() as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: false, status: "unavailable", say: "I can't pull up the calendar right now, so the owner will call you to set a time." });
+    expect(body).toMatchObject({ ok: false, status: "unavailable", say: "I can't see the calendar right now; the owner will confirm a time with you." });
     expect(String(body.instruction)).toMatch(/Never invent/);
   });
 

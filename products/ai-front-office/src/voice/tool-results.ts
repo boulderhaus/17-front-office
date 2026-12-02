@@ -58,6 +58,31 @@ export interface ToolFailure {
   instruction: string;
 }
 
+/**
+ * The Telnyx assistant's (and speech-to-speech voice's) say lines, exactly as before voice v2/v3 except that no
+ * pronoun follows "the owner" (old-stack-main.json pins them). The pipeline voice's lines are in owner-words.ts.
+ */
+const LEGACY_FAILURE_SAY: Readonly<Record<VoiceToolName, string>> = {
+  check_availability: "I can't see the calendar right now; the owner will confirm a time with you.",
+  book_slot: "I can't lock that time in right now; the owner will confirm it with you.",
+  check_service_area: "I'll have the owner confirm you're in our area.",
+  get_approved_answer: "I don't have that answer handy; the owner will get back to you on it.",
+  triage_call: "Okay, let me get a few details for the owner.",
+  request_human: "I'll pass this to the owner for a call back.",
+  mark_spam_call: "Sorry about that. How can we help today?",
+  save_intake: "Got it.",
+};
+const LEGACY_LIMIT_SAY = "Let me have the owner follow up on that; the owner will get back to you.";
+const LEGACY_LIMIT_INSTRUCTION = (tool: VoiceToolName) =>
+  `Do not call ${tool} again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up.`;
+const LEGACY_SWITCHED_OFF_SAY: Readonly<Record<ToolStepKey, string>> = {
+  screenSalesCalls: "Sorry about that. How can I help?",
+  checkServiceArea: "Okay.",
+  offerTimes: "The owner will call you back to set up a time.",
+  quotePrices: "The owner will go over pricing on the call back.",
+  answerQuestions: "The owner will answer that on the call back.",
+};
+
 /** Each tool's failure answer. A line that promises a callback says why first (owner-words.ts). */
 function fallback(tool: VoiceToolName, owner: string | null | undefined): { say: string; instruction: string } {
   switch (tool) {
@@ -111,11 +136,15 @@ const S2S_SAVED_SAY = "Got it, I've noted that.";
 export interface ToolVoice {
   speechToSpeech?: boolean;
   owner?: string | null;
+  /** A custom voice pipeline call: its own wording (owner's name, a reason). Others get the legacy lines. */
+  pipeline?: boolean;
 }
 
 /** The result for any failed tool request. */
 export function toolFailure(tool: VoiceToolName, voice: ToolVoice = {}): ToolFailure {
-  return { ok: false, status: "unavailable", ...fallback(tool, voice.owner), ...(voice.speechToSpeech && tool === "save_intake" ? { say: S2S_SAVED_SAY } : {}) };
+  const base = fallback(tool, voice.owner);
+  const say = voice.pipeline ? base.say : LEGACY_FAILURE_SAY[tool];
+  return { ok: false, status: "unavailable", say, instruction: base.instruction, ...(voice.speechToSpeech && tool === "save_intake" ? { say: S2S_SAVED_SAY } : {}) };
 }
 
 /** Spoken variants of a failure answer's say line (the pipeline voice says one it hasn't said yet). */
@@ -129,8 +158,10 @@ export function toolLimitReached(tool: VoiceToolName, voice: ToolVoice = {}): To
   return {
     ok: false,
     status: "limit_reached",
-    say: tool === "save_intake" ? (voice.speechToSpeech ? S2S_SAVED_SAY : "Got it.") : callbackLine("limit", voice.owner),
-    instruction: `Do not call ${tool} again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up on it and why, and wrap up.`,
+    say: tool === "save_intake" ? (voice.speechToSpeech ? S2S_SAVED_SAY : "Got it.") : voice.pipeline ? callbackLine("limit", voice.owner) : LEGACY_LIMIT_SAY,
+    instruction: voice.pipeline
+      ? `Do not call ${tool} again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up on it and why, and wrap up.`
+      : LEGACY_LIMIT_INSTRUCTION(tool),
   };
 }
 
@@ -192,7 +223,9 @@ function switchedOffLine(step: ToolStepKey, owner: string | null | undefined): {
  * the same ok=false shape, with a line to say and what to do next. Its status is not a failed one: nothing broke.
  */
 export function toolSwitchedOff(step: ToolStepKey, voice: ToolVoice = {}): ToolFailure {
-  return { ok: false, status: SWITCHED_OFF_STATUS, ...switchedOffLine(step, voice.owner), ...(voice.speechToSpeech && step === "checkServiceArea" ? { say: "The owner will confirm the address." } : {}) };
+  const line = switchedOffLine(step, voice.owner);
+  const say = voice.pipeline ? line.say : LEGACY_SWITCHED_OFF_SAY[step];
+  return { ok: false, status: SWITCHED_OFF_STATUS, say, instruction: line.instruction, ...(voice.speechToSpeech && step === "checkServiceArea" ? { say: "The owner will confirm the address." } : {}) };
 }
 
 /**

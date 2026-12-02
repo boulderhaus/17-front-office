@@ -79,7 +79,7 @@ function capitalized(text: string): string {
 export function pipelineSay(
   tool: "check_service_area" | "check_availability",
   result: { status?: unknown; message?: unknown; slots?: unknown },
-  options: { owner: string | null; timeZone: string; now: Date; widened?: boolean },
+  options: { owner: string | null; timeZone: string; now: Date; widened?: boolean; coverage?: string | null },
 ): PipelineSay | null {
   if (tool === "check_service_area") {
     if (result.status === "covered") {
@@ -97,6 +97,7 @@ export function pipelineSay(
   if (result.message === NO_SLOTS_MESSAGE) return options.widened ? sayWithVariants("no_times", options.owner) : null;
   if (result.message === CALENDAR_UNAVAILABLE_MESSAGE) return sayWithVariants("calendar_down", options.owner);
   if (result.message === TIMES_OFF_MESSAGE) return sayWithVariants("times_off", options.owner);
-  if (result.message === OUTSIDE_AREA_TIMES_MESSAGE) return sayWithVariants("outside_area", options.owner);
+  // Not confirmed in the area: "outside" only when the check said outside. A shop with no area set is unconfirmed.
+  if (result.message === OUTSIDE_AREA_TIMES_MESSAGE) return sayWithVariants(options.coverage === "outside" ? "outside_area" : "area_unconfirmed", options.owner);
   return null;
 }

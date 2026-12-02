@@ -843,7 +843,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       : [undefined, false];
     const pipeline = Boolean(callId && pipelineToolRequests.has(request));
     const owner = pipeline && callId ? await withinMs(ownerNameForCall(callId), TOOL_NEXT_QUESTION_MS) ?? null : null;
-    const voice = { speechToSpeech: ascii === true, owner };
+    const voice = { speechToSpeech: ascii === true, owner, pipeline };
     const failure = error instanceof ToolLimitError ? toolLimitReached(tool, voice) : toolFailure(tool, voice);
     // A pipeline call's say line is only the failure's own words: its model asks what comes next, in its own words
     // (the question rides along as a hint, with the call's goals). Other voices get the question glued on as before.
@@ -1559,7 +1559,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const pipelineCall = Boolean(dependencies.env.PIPELINE_TOKEN) && isPipelineCall(await dependencies.store.getCallByProviderId(providerCallId).catch(() => null));
     const speechToSpeech = isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId) || pipelineCall;
     const owner = pipelineCall ? await ownerNameFor(tenantId).catch(() => null) : null;
-    const off = toolSwitchedOff(step, { speechToSpeech, owner });
+    const off = toolSwitchedOff(step, { speechToSpeech, owner, pipeline: pipelineCall });
     const next = await service.nextQuestionForCall(providerCallId);
     // A pipeline call's say line stays the switch's own words (its model words the next question); others as before.
     return { ...(pipelineCall ? withNextQuestionHint(off, next) : withNextQuestion(off, next)), wrap_up: await service.wrapUp(providerCallId) };
@@ -5124,7 +5124,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ]);
       // Nothing open on an earlier look too (this one is already on the record): say so now, with the reason.
       const emptyLooks = events.filter((event) => event.tool === "calendar.availability" && event.result === "success" && (event.metadata?.count ?? 0) === 0).length;
-      const say = pipelineSay(tool, result, { owner: owner ?? null, timeZone: config.timezone, now: dependencies.clock.now(), widened: emptyLooks >= 2 });
+      const coverage = [...events].reverse().find((event) => event.tool === "coverage.check" && event.result === "success")?.metadata?.status;
+      const say = pipelineSay(tool, result, { owner: owner ?? null, timeZone: config.timezone, now: dependencies.clock.now(), widened: emptyLooks >= 2, coverage: typeof coverage === "string" ? coverage : null });
       return say ? { ...result, ...say } : answer;
     } catch {
       return answer;

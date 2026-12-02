@@ -15,7 +15,10 @@
 const NOT_A_NAME = new Set([
   "owner", "shop", "admin", "office", "test", "demo", "team", "manager", "boss", "user", "info", "contact", "service",
   "services", "plumbing", "plumber", "hvac", "heating", "cooling", "air", "electric", "electrical", "company", "llc", "inc",
-  "the", "mr", "mrs", "ms", "dr",
+  "the", "mr", "mrs", "ms", "dr", "roofing", "roofer", "electrician", "hvacr", "handyman", "repair", "repairs", "home",
+  "homes", "pro", "pros", "group", "corp", "co", "enterprises", "solutions", "contractor", "contractors", "construction",
+  "mechanical", "drain", "drains", "sewer", "septic", "appliance", "appliances", "pest", "lawn", "garage", "door", "doors",
+  "staff", "support", "reception", "frontdesk", "billing", "sales", "dispatch", "account", "accounts", "business",
 ]);
 
 function letters(text: string): string {
@@ -32,7 +35,8 @@ export function spokenOwnerName(displayName: string | null | undefined, business
   const lower = first.toLowerCase();
   if (NOT_A_NAME.has(lower)) return null;
   const shop = businessName.trim();
-  if (shop && (letters(shop) === lower || letters(shop.split(/\s+/)[0] ?? "") === lower)) return null;
+  // Any word of the shop's name is not a person's name ("Acme" from "The Acme Plumbing"); "Mike's" stays Mike's.
+  if (shop && (letters(shop) === lower || shop.split(/\s+/).some((word) => letters(word) === lower))) return null;
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
 
@@ -80,8 +84,8 @@ export function callbackLines(reason: CallbackReason, owner?: string | null): st
       ];
     case "price_off":
       return [
-        `Price depends on the job, so ${o} will go over it on the call back.`,
-        `${O} will go over the price on the call back, since it depends on the job.`,
+        `${O} goes over pricing on the call back.`,
+        `${O} will go over the price with you on the call back.`,
       ];
     case "answer_off":
       return [

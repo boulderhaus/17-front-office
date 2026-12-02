@@ -1,0 +1,357 @@
+{
+ "failure:save_intake": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Got it.",
+  "instruction": "Saving failed; do not retry save_intake right now. Keep going and finish the call normally."
+ },
+ "failure_s2s:save_intake": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Got it, I've noted that.",
+  "instruction": "Saving failed; do not retry save_intake right now. Keep going and finish the call normally."
+ },
+ "limit:save_intake": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Got it.",
+  "instruction": "Do not call save_intake again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:save_intake": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Got it. Can I get your name?",
+  "instruction": "Saving failed; do not retry save_intake right now. Keep going and finish the call normally.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "failure:get_approved_answer": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I don't have that answer handy; the owner will get back to you on it.",
+  "instruction": "Do not quote a price or policy. Note the question with save_intake and continue."
+ },
+ "failure_s2s:get_approved_answer": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I don't have that answer handy; the owner will get back to you on it.",
+  "instruction": "Do not quote a price or policy. Note the question with save_intake and continue."
+ },
+ "limit:get_approved_answer": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Let me have the owner follow up on that; the owner will get back to you.",
+  "instruction": "Do not call get_approved_answer again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:get_approved_answer": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I don't have that answer handy; the owner will get back to you on it. Can I get your name?",
+  "instruction": "Do not quote a price or policy. Note the question with save_intake and continue.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "failure:check_service_area": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I'll have the owner confirm you're in our area.",
+  "instruction": "Do not call check_service_area again. Do not promise coverage or book; continue the intake."
+ },
+ "failure_s2s:check_service_area": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I'll have the owner confirm you're in our area.",
+  "instruction": "Do not call check_service_area again. Do not promise coverage or book; continue the intake."
+ },
+ "limit:check_service_area": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Let me have the owner follow up on that; the owner will get back to you.",
+  "instruction": "Do not call check_service_area again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:check_service_area": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I'll have the owner confirm you're in our area. Can I get your name?",
+  "instruction": "Do not call check_service_area again. Do not promise coverage or book; continue the intake.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "failure:check_availability": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I can't see the calendar right now; the owner will confirm a time with you.",
+  "instruction": "Do not call check_availability again. Never invent or suggest a time. Save the caller's preferred time with save_intake and continue the intake."
+ },
+ "failure_s2s:check_availability": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I can't see the calendar right now; the owner will confirm a time with you.",
+  "instruction": "Do not call check_availability again. Never invent or suggest a time. Save the caller's preferred time with save_intake and continue the intake."
+ },
+ "limit:check_availability": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Let me have the owner follow up on that; the owner will get back to you.",
+  "instruction": "Do not call check_availability again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:check_availability": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I can't see the calendar right now; the owner will confirm a time with you. Can I get your name?",
+  "instruction": "Do not call check_availability again. Never invent or suggest a time. Save the caller's preferred time with save_intake and continue the intake.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "failure:triage_call": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Okay, let me get a few details for the owner.",
+  "instruction": "Triage is unavailable. Follow the SAFETY rules yourself: for gas, carbon monoxide, smoke, fire or danger, tell the caller to leave and call 911 or the gas utility. Otherwise continue the intake."
+ },
+ "failure_s2s:triage_call": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Okay, let me get a few details for the owner.",
+  "instruction": "Triage is unavailable. Follow the SAFETY rules yourself: for gas, carbon monoxide, smoke, fire or danger, tell the caller to leave and call 911 or the gas utility. Otherwise continue the intake."
+ },
+ "limit:triage_call": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Let me have the owner follow up on that; the owner will get back to you.",
+  "instruction": "Do not call triage_call again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:triage_call": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Okay, let me get a few details for the owner. Can I get your name?",
+  "instruction": "Triage is unavailable. Follow the SAFETY rules yourself: for gas, carbon monoxide, smoke, fire or danger, tell the caller to leave and call 911 or the gas utility. Otherwise continue the intake.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "failure:book_slot": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I can't lock that time in right now; the owner will confirm it with you.",
+  "instruction": "Do not call book_slot again and never say the job is booked. Save the preferred time with save_intake and continue."
+ },
+ "failure_s2s:book_slot": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I can't lock that time in right now; the owner will confirm it with you.",
+  "instruction": "Do not call book_slot again and never say the job is booked. Save the preferred time with save_intake and continue."
+ },
+ "limit:book_slot": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Let me have the owner follow up on that; the owner will get back to you.",
+  "instruction": "Do not call book_slot again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:book_slot": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I can't lock that time in right now; the owner will confirm it with you. Can I get your name?",
+  "instruction": "Do not call book_slot again and never say the job is booked. Save the preferred time with save_intake and continue.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "failure:request_human": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I'll pass this to the owner so they can call you back.",
+  "instruction": "Do not call request_human again and do not transfer. Save the intake with human_requested=true and continue."
+ },
+ "failure_s2s:request_human": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I'll pass this to the owner so they can call you back.",
+  "instruction": "Do not call request_human again and do not transfer. Save the intake with human_requested=true and continue."
+ },
+ "limit:request_human": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Let me have the owner follow up on that; the owner will get back to you.",
+  "instruction": "Do not call request_human again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:request_human": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "I'll pass this to the owner so they can call you back. Can I get your name?",
+  "instruction": "Do not call request_human again and do not transfer. Save the intake with human_requested=true and continue.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "failure:mark_spam_call": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Sorry about that. How can we help today?",
+  "instruction": "The call was not marked as spam. Do not hang up; continue the normal intake."
+ },
+ "failure_s2s:mark_spam_call": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Sorry about that. How can we help today?",
+  "instruction": "The call was not marked as spam. Do not hang up; continue the normal intake."
+ },
+ "limit:mark_spam_call": {
+  "ok": false,
+  "status": "limit_reached",
+  "say": "Let me have the owner follow up on that; the owner will get back to you.",
+  "instruction": "Do not call mark_spam_call again on this call. Never invent times, prices or answers. Take a message: save the intake, tell the caller the owner will follow up, and wrap up."
+ },
+ "failure_next:mark_spam_call": {
+  "ok": false,
+  "status": "unavailable",
+  "say": "Sorry about that. How can we help today? Can I get your name?",
+  "instruction": "The call was not marked as spam. Do not hang up; continue the normal intake.",
+  "next_question": "Ask the caller next, in these words: \"Can I get your name?\""
+ },
+ "off:screenSalesCalls": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "Sorry about that. How can I help?",
+  "instruction": "This shop takes a message from every caller. The call was not marked as spam: do not call mark_spam_call again, and do not hang up on a live person. Take a name, a number and a short message, and save it with save_intake. Only a recording with no live person on the line gets a short goodbye and the built-in hangup."
+ },
+ "off_s2s:screenSalesCalls": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "Sorry about that. How can I help?",
+  "instruction": "This shop takes a message from every caller. The call was not marked as spam: do not call mark_spam_call again, and do not hang up on a live person. Take a name, a number and a short message, and save it with save_intake. Only a recording with no live person on the line gets a short goodbye and the built-in hangup."
+ },
+ "off:checkServiceArea": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "Okay.",
+  "instruction": "This shop does not check its service area. Do not call check_service_area again and never say an address is outside the area; continue the intake."
+ },
+ "off_s2s:checkServiceArea": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "The owner will confirm the address.",
+  "instruction": "This shop does not check its service area. Do not call check_service_area again and never say an address is outside the area; continue the intake."
+ },
+ "off:offerTimes": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "The owner will call you back to set up a time.",
+  "instruction": "This shop does not book over the phone. Do not call check_availability or book_slot again, and never offer, suggest or confirm a time. Save the details with save_intake and continue."
+ },
+ "off_s2s:offerTimes": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "The owner will call you back to set up a time.",
+  "instruction": "This shop does not book over the phone. Do not call check_availability or book_slot again, and never offer, suggest or confirm a time. Save the details with save_intake and continue."
+ },
+ "off:quotePrices": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "The owner will go over pricing when they call you back.",
+  "instruction": "This shop does not quote prices over the phone. Never quote or estimate a price and do not ask get_approved_answer for one again. Note the question with save_intake and continue."
+ },
+ "off_s2s:quotePrices": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "The owner will go over pricing when they call you back.",
+  "instruction": "This shop does not quote prices over the phone. Never quote or estimate a price and do not ask get_approved_answer for one again. Note the question with save_intake and continue."
+ },
+ "off:answerQuestions": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "The owner will answer that when they call you back.",
+  "instruction": "This shop takes a message for questions like this. Do not answer it and do not ask get_approved_answer for an answer again. Note the question with save_intake and continue."
+ },
+ "off_s2s:answerQuestions": {
+  "ok": false,
+  "status": "switched_off",
+  "say": "The owner will answer that when they call you back.",
+  "instruction": "This shop takes a message for questions like this. Do not answer it and do not ask get_approved_answer for an answer again. Note the question with save_intake and continue."
+ },
+ "plan:normal": [
+  {
+   "id": "name",
+   "kind": "ask",
+   "question": "Can I get your name?",
+   "action": "ask: \"Can I get your name?\""
+  },
+  {
+   "id": "callback",
+   "kind": "ask",
+   "question": "Is the number you're calling from the best callback number?",
+   "action": "ask: \"Is the number you're calling from the best callback number?\""
+  },
+  {
+   "id": "address",
+   "kind": "ask",
+   "question": "What's the address where you need the service?",
+   "action": "ask: \"What's the address where you need the service?\""
+  },
+  {
+   "id": "area",
+   "kind": "check",
+   "action": "have the office check the service area for the address the caller gave and tell them the result"
+  },
+  {
+   "id": "question_1",
+   "kind": "ask",
+   "question": "Do you have pets?",
+   "action": "ask: \"Do you have pets?\""
+  },
+  {
+   "id": "times",
+   "kind": "check",
+   "action": "check the schedule for open times and offer them; if there are none, ask what day and time suits them and say the owner will confirm"
+  },
+  {
+   "id": "recap",
+   "kind": "recap",
+   "action": "give a one-sentence recap of what you took down, then ask: \"Anything else?\""
+  }
+ ],
+ "plan:emergency": [
+  {
+   "id": "safety",
+   "kind": "say",
+   "action": "tell the caller to leave the building now and call 911 or the gas utility from outside"
+  },
+  {
+   "id": "name",
+   "kind": "ask",
+   "question": "Can I get your name?",
+   "action": "ask: \"Can I get your name?\""
+  },
+  {
+   "id": "callback",
+   "kind": "ask",
+   "question": "Is the number you're calling from the best callback number?",
+   "action": "ask: \"Is the number you're calling from the best callback number?\""
+  },
+  {
+   "id": "address",
+   "kind": "ask",
+   "question": "What's the address where you are?",
+   "action": "ask: \"What's the address where you are?\""
+  }
+ ],
+ "plan:human": [
+  {
+   "id": "name",
+   "kind": "ask",
+   "question": "Can I get your name?",
+   "action": "ask: \"Can I get your name?\""
+  },
+  {
+   "id": "callback",
+   "kind": "ask",
+   "question": "Is the number you're calling from the best callback number?",
+   "action": "ask: \"Is the number you're calling from the best callback number?\""
+  },
+  {
+   "id": "problem",
+   "kind": "ask",
+   "question": "What should I tell the owner it's about?",
+   "action": "ask: \"What should I tell the owner it's about?\""
+  },
+  {
+   "id": "recap",
+   "kind": "recap",
+   "action": "say the owner will call them back, then ask: \"Anything else?\""
+  }
+ ],
+ "message:CALENDAR_UNAVAILABLE_MESSAGE": "No calendar time can be offered. Never suggest a time. Ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say the owner will confirm it.",
+ "message:NO_SLOTS_MESSAGE": "Nothing open then. If you have not yet, call check_availability once more with a window from the next day to a week out, and offer those. If still none, never suggest a time: ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say the owner will confirm it.",
+ "message:TIMES_OFF_MESSAGE": "This shop does not book over the phone. Never offer, suggest or confirm a time. Put when they'd like it in save_intake access_notes (\"Prefers: ...\") and say the owner will call back to set it up.",
+ "message:OUTSIDE_AREA_TIMES_MESSAGE": "The address is not confirmed inside the service area. Do not offer or take a time: say the owner will confirm the area and call them back."
+}

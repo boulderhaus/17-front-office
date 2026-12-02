@@ -51,11 +51,11 @@ const OFFER_GRACE_MINUTES = 10;
 /** Per try; see checkAvailability. */
 export const AVAILABILITY_TRY_TIMEOUT_MS = 1_700;
 /** No calendar connected, or it failed: take the details, never a time. */
-export const CALENDAR_UNAVAILABLE_MESSAGE = "No calendar time can be offered. Never suggest a time. Ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say why the owner will call: the calendar can't be read right now, so the owner will call to set a time.";
-export const NO_SLOTS_MESSAGE = "Nothing open then. If you have not yet, call check_availability once more with a window from the next day to a week out, and offer those. If still none, never suggest a time: ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say why the owner will call: nothing is open, so the owner will see what can move and call to lock in a time.";
+export const CALENDAR_UNAVAILABLE_MESSAGE = "No calendar time can be offered. Never suggest a time. Ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say the owner will confirm it.";
+export const NO_SLOTS_MESSAGE = "Nothing open then. If you have not yet, call check_availability once more with a window from the next day to a week out, and offer those. If still none, never suggest a time: ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say the owner will confirm it.";
 
 /** check_availability or book_slot for a shop that switched "Offer open times" off ("What Otto does on a call"). */
-export const TIMES_OFF_MESSAGE = "This shop does not book over the phone. Never offer, suggest or confirm a time. Put when they'd like it in save_intake access_notes (\"Prefers: ...\") and say why the owner will call: the owner sets the schedule, so they will call to pick a time.";
+export const TIMES_OFF_MESSAGE = "This shop does not book over the phone. Never offer, suggest or confirm a time. Put when they'd like it in save_intake access_notes (\"Prefers: ...\") and say the owner will call back to set it up.";
 /** Why a picked time waits for the owner when the fee question is on and "Give your prices" is off. */
 const FEE_NOT_READ_REASON = "The service-call fee was not read on the call (prices are off); confirm the time and the fee with the caller";
 /** The calendar event's place for a shop that takes no address: left empty, never a made-up one. */
@@ -138,7 +138,7 @@ export const VOICE_SAFETY_DECISION: EmergencyDecision = {
 };
 
 /** check_availability after the address was found outside the area (or with no area set): no times, the owner confirms. */
-export const OUTSIDE_AREA_TIMES_MESSAGE = "The address is not confirmed inside the service area. Do not offer or take a time: say the address may be outside the usual area, so the owner will check and call them back.";
+export const OUTSIDE_AREA_TIMES_MESSAGE = "The address is not confirmed inside the service area. Do not offer or take a time: say the owner will confirm the area and call them back.";
 
 /** save_intake's answer when the server's own triage finds an emergency (the owner alert is already queued). */
 export const INTAKE_EMERGENCY_INSTRUCTION = "This is an emergency and the owner has been alerted. Stop booking. Tell the caller the owner will call back as soon as possible; never promise a time.";
@@ -525,7 +525,7 @@ export class CallService {
       this.store.listToolEvents(call.id).catch(() => []),
       this.store.getBookingForCall(call.id).catch(() => null),
     ]);
-    return pipelineGoals({ config, call, questions: askedQuestions(call.fields, config), toolEvents, booked: Boolean(booking), owner });
+    return pipelineGoals({ config, call, questions: askedQuestions(call.fields, config), toolEvents, booking, owner });
   }
 
   /**
@@ -892,7 +892,7 @@ export class CallService {
     const gate = feeGate(config);
     if (gate === "owner") {
       await this.queuePendingBooking(call, input.slotStart, config, FEE_NOT_READ_REASON);
-      return { status: "pending", message: "The requested time is saved for the owner to confirm. Do not say it is booked and never state a fee: say the owner confirms every visit, so they will call to lock in the time." };
+      return { status: "pending", message: "The requested time is saved for the owner to confirm. Do not say it is booked and never state a fee: say the owner will confirm the time." };
     }
     const feeRequired = gate === "ask";
     if (feeRequired && config.priceSnippets.length === 0) {
@@ -937,7 +937,7 @@ export class CallService {
       ? `The appointment is confirmed for ${formatLocalDateTime(booking.requestedStart!, config.timezone)}.`
       : booking.status === "conflict"
         ? "That time is no longer available. Do not promise it; offer another slot or queue owner follow-up."
-        : "The calendar result could not be confirmed. Tell the caller the booking could not be confirmed, so the owner will call to confirm the time.";
+        : "The calendar result could not be confirmed. Tell the caller the owner will follow up.";
     const result: BookSlotResult = { status: booking.status === "checking" ? "pending" : booking.status, message };
     if (booking.status === "pending" || booking.status === "checking") {
       // Nothing reached the calendar, so a retry may try again.
@@ -1041,7 +1041,7 @@ export class CallService {
     return {
       status: "handoff_queued",
       transferAvailable,
-      message: "An immediate owner alert was queued. Tell the caller you are passing this to the owner right now so they can call back; do not promise an exact time.",
+      message: "An immediate owner alert was queued. Tell the caller the owner will call back; do not promise an exact time.",
     };
   }
 

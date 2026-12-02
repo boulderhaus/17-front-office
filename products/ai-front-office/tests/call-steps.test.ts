@@ -393,8 +393,8 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
       expect(String(answer.say).length, name).toBeGreaterThan(3);
     }
     expect(answers.spam!.instruction).toContain("do not hang up on a live person");
-    expect(answers.times!.say).toBe("The owner sets the schedule and will call you to pick a time that works.");
-    expect(answers.price!.say).toBe("Price depends on the job, so the owner will go over it on the call back.");
+    expect(answers.times!.say).toBe("The owner will call you back to set up a time.");
+    expect(answers.price!.say).toBe("The owner will go over pricing on the call back.");
     expect(JSON.stringify(answers)).not.toContain("$89");
     expect(JSON.stringify(answers)).not.toContain("All major brands");
     // Nothing happened: not spam, no booking, no calendar event, no lookup, no area check, no failed-tool row.
@@ -513,7 +513,7 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
     for (const accepted of [false, true]) {
       const answer = await post("/tools/book", { provider_call_id: id, ...booking, address, diagnostic_fee_accepted: accepted });
       expect(answer, String(accepted)).toMatchObject({ status: "pending" });
-      expect(answer.message).toContain("the owner confirms every visit, so they will call to lock in the time");
+      expect(answer.message).toContain("the owner will confirm the time");
     }
     expect(calendar.events).toHaveLength(0);
     let call = (await store.getCallByProviderId(id))!;

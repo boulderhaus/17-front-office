@@ -42,12 +42,40 @@ describe("pipeline goals (voice v3)", () => {
 
   it("asks the shop's question near the end, with a reason, and says goodbye when all is done", () => {
     const pets = pipelineGoals({
-      config, call: { fields: fields({ callerName: "Sam", callbackNumber: "+15550100111", address: "12 Elm" }), emergency: null } as never,
+      config, call: { fields: fields({ callerName: "Sam", callbackNumber: "+15550100111", address: "12 Elm", accessNotes: "Prefers: Thursday morning" }), emergency: null } as never,
       questions, toolEvents: [{ tool: "coverage.check", result: "success", metadata: { status: "covered" } }, { tool: "calendar.availability", result: "success", metadata: { count: 0 } }], booked: false, owner: null,
     });
     expect(pets.goal).toMatchObject({ id: "question_1", when: "near_end" });
     expect(pets.goal.why).toMatch(/so the owner knows before coming out/);
     expect(pets.known.calendar).toBe("looked: nothing open");
+  });
+});
+
+describe("review V1/V2: booking status and the times goal", () => {
+  const config = { ...createDemoConfig("shop"), customQuestions: [] as string[] };
+  const ready = fields({ callerName: "Sam", callbackNumber: "+15550100111", address: "12 Elm Street, Lakeview" });
+  const covered = { tool: "coverage.check", result: "success" as const, metadata: { status: "covered" } };
+
+  it("V2: offering two times, or an empty first look, does not finish the times goal", () => {
+    for (const count of [2, 0]) {
+      const g = pipelineGoals({ config, call: { fields: ready, emergency: null } as never, questions: [], toolEvents: [covered, { tool: "calendar.availability", result: "success" as const, metadata: { count } }], owner: "Dale" });
+      expect(g.goal.id, String(count)).toBe("times");
+    }
+    const preferred = pipelineGoals({ config, call: { fields: { ...ready, accessNotes: "Prefers: Thursday morning" }, emergency: null } as never, questions: [], toolEvents: [covered, { tool: "calendar.availability", result: "success" as const, metadata: { count: 0 } }], owner: "Dale" });
+    expect(preferred.goal.id).not.toBe("times");
+    expect(preferred.known.preferred_time).toBeTruthy();
+  });
+
+  it("V1: only a confirmed booking is booked; pending says Dale confirms it", () => {
+    const at = (status: "confirmed" | "pending" | "conflict" | "unknown") =>
+      pipelineGoals({ config, call: { fields: ready, emergency: null } as never, questions: [], toolEvents: [covered], booking: { status }, owner: "Dale" });
+    expect(at("confirmed").known.booking).toMatch(/confirmed/);
+    expect(at("pending").known.booking).toMatch(/put in the request and Dale confirms it/);
+    expect(at("pending").known.booking).toMatch(/never "you're booked"/);
+    expect(at("pending").goal.id).not.toBe("times");
+    expect(at("conflict").known.booking).toMatch(/taken/);
+    expect(at("conflict").goal.id).toBe("times");
+    expect(at("unknown").known.booking).not.toMatch(/^confirmed/);
   });
 });
 
