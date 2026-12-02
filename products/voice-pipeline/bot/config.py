@@ -142,7 +142,7 @@ class Settings:
     # A short pre-rendered opener ("Oh, okay.") when no reply audio is ready
     # OPENER_WAIT_S after release.
     openers: bool = True
-    opener_wait_s: float = 0.12
+    opener_wait_s: float = 0.06
     # Telnyx mark frames: playout confirmation per reply and the stream round trip.
     playout_marks: bool = True
     # Output packet size to Telnyx (Telnyx takes 20 ms and up; Pipecat's default is 40).
@@ -152,6 +152,15 @@ class Settings:
     # The model's first words go to the voice this long after its first token when no
     # clause boundary has come yet (0 = wait for the clause).
     first_piece_wait_s: float = 0.2
+    # Voice v6. The greeting plays straight to Telnyx from a cached render at stream start.
+    early_greeting: bool = True
+    # A "still with you" clip when the model's first words aren't out this long after the opener ends.
+    still_after_opener_s: float = 0.9
+    # Wait this long for the server's lookups on a line that gives an address (G2).
+    lookup_wait_s: float = 1.0
+    # G6: a dual-channel Telnyx recording of our leg, only for these shops (recording consent).
+    lab_record: bool = False
+    lab_record_tenant_ids: tuple = ()
     extra: dict = field(default_factory=dict)
 
     @property
@@ -160,7 +169,8 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        eager = _env("FLUX_EAGER_EOT_THRESHOLD", "0.4").lower()
+        # FLUX_EAGER_THRESHOLD is the short name (voice v6); FLUX_EAGER_EOT_THRESHOLD still works.
+        eager = (_env("FLUX_EAGER_THRESHOLD") or _env("FLUX_EAGER_EOT_THRESHOLD", "0.4")).lower()
         return cls(
             pipeline_token=_env("PIPELINE_TOKEN"),
             otto_api_base=_env("OTTO_API_BASE", "https://callotto.co").rstrip("/"),
@@ -207,9 +217,14 @@ class Settings:
             eager_release=_on("EAGER_RELEASE"),
             withdraw_window_s=_float("WITHDRAW_WINDOW_S", 0.7),
             openers=_on("OPENERS"),
-            opener_wait_s=_float("OPENER_WAIT_S", 0.12),
+            opener_wait_s=_float("OPENER_WAIT_S", 0.06),
             playout_marks=_on("PLAYOUT_MARKS"),
             out_chunk_ms=max(20, min(100, int(_float("OUT_CHUNK_MS", 20)) // 10 * 10)),
             save_intake_tool=_flag("SAVE_INTAKE_TOOL"),
             first_piece_wait_s=max(0.0, _float("FIRST_PIECE_WAIT_MS", 200) / 1000),
+            early_greeting=_on("EARLY_GREETING"),
+            still_after_opener_s=_float("STILL_AFTER_OPENER_S", 0.9),
+            lookup_wait_s=_float("LOOKUP_WAIT_S", 1.0),
+            lab_record=_flag("LAB_RECORD"),
+            lab_record_tenant_ids=tuple(t.strip() for t in _env("LAB_RECORD_TENANT_IDS").split(",") if t.strip()),
         )

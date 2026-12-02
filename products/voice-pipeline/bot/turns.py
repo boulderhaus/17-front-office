@@ -128,7 +128,7 @@ def hold_open_s(text: str, expects: str | None, base_s: float, unfinished_s: flo
     return base_s
 
 
-_FILLER_WORDS = set("hi hello hey um uh uhm so well yeah yes yep okay ok oh right sure and alright".split())
+_FILLER_WORDS = set("hi hello hey um uh uhm so well yeah yes yep okay ok oh right sure and alright wait sorry hold on actually hmm".split())
 
 
 def eager_release_ok(text: str, expects: str | None) -> bool:

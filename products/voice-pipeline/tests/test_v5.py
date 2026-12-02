@@ -222,32 +222,26 @@ def test_opener_class_follows_what_the_caller_did():
     assert opener_class("How much does that cost?", "free") == "question"
     assert opener_class("Yeah.", "yes_no") == "yes_no"
     assert opener_class("Sam Carter.", "name") == "name"
+    assert opener_class("Sam.", "free") == "name"  # G3a: a name never gets an "Oh"
+    assert opener_class("Okay sounds good to me then.", "free") == "ack"
     assert opener_class("It's 42 Birch Lane.", "free") == "address"
     assert opener_class("Tomorrow morning.", "time") == "time"
     assert opener_class("My kitchen faucet has a slow drip, it's not urgent.", "name") == "problem"
 
 
-def test_opener_planned_in_the_request_played_once_never_repeated_two_turns_in_three(tmp_path):
+def test_opener_whenever_the_reply_isnt_ready_never_repeated_skipped_when_the_class_runs_out(tmp_path):
+    """Voice v6 (G3b): no two-in-three cap."""
     s = session(tmp_path)
     played = []
-    lines = ["the faucet drips", "it's under the sink", "it started last week", "it's getting worse", "and it squeaks"]
-    for line in lines:
-        s.state.turn_open_mono = time.monotonic()
+    for i in range(8):
+        line = f"the faucet drips under the sink number {i}"
         s.state.last_user_text = line
-        planned = s.plan_opener(line)
-        s.plan_opener(line)  # a second request for the same turn reuses the decision
-        s.metrics.turn_ended(time.monotonic())
-        if planned:
-            picked = s.take_opener()
-            s.metrics.opener(picked[0], time.monotonic())
-            played.append(picked[0])
-        else:
-            played.append(None)
-        time.sleep(0.002)
-    # never three in a row, never the same wording twice
-    assert all(not (a and b and c) for a, b, c in zip(played, played[1:], played[2:]))
-    words = [p for p in played if p]
-    assert len(words) == len(set(words)) and len(words) >= 2
+        if s.plan_opener(line):
+            played.append(s.take_opener()[0])
+    from bot.acks import OPENER_CLASSES
+
+    assert len(played) == len(OPENER_CLASSES["problem"])  # every turn until the class is used up
+    assert len(set(played)) == len(played)
 
 
 def test_no_opener_on_the_safety_path_or_the_goodbye(tmp_path):
@@ -273,7 +267,7 @@ def test_the_request_is_told_its_reply_began_with_the_opener(tmp_path):
     s.shape(ctx)
     planned = s._opener_plan[1]
     note = next(m["content"] for m in ctx.msgs if m.get("role") == "system")
-    assert planned and f'already begun out loud with "{planned}"' in note
+    assert planned and f'You already said "{planned}" out loud: just a small reaction' in note
     # Played: the opener heads that assistant turn in the next request's context.
     s.state.last_user_text = "my faucet drips"
     s.take_opener()

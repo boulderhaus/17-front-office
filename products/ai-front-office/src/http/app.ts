@@ -694,7 +694,17 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     log: (entry) => log(entry),
   });
   /** Live custom-voice-pipeline calls' conductors (/pipeline/calls/utterance); only with PIPELINE_TOKEN set. */
-  const pipelineConductors = new PipelineConductors({ store: dependencies.store, service, ownerName: (tenantId) => ownerNameFor(tenantId), ...(dependencies.logger ? { log: dependencies.logger } : {}) });
+  const pipelineConductors = new PipelineConductors({
+    store: dependencies.store, service, ownerName: (tenantId) => ownerNameFor(tenantId), ...(dependencies.logger ? { log: dependencies.logger } : {}),
+    // Voice v6: the server's own lookups on a pipeline call, answered exactly as the tool routes answer them.
+    lookups: {
+      answer: async (tool, callId, result) => withGoals(callId, await withExpects(callId, await withPipelineSay(tool, callId, { ...result, wrap_up: await service.wrapUp(callId) }))),
+      availability: async (tenantId, callId) => {
+        const now = dependencies.clock.now();
+        return { ...await service.checkAvailability({ tenantId, providerCallId: callId, windowStart: now.toISOString(), windowEnd: new Date(now.getTime() + 7 * 24 * 60 * 60_000).toISOString() }) };
+      },
+    },
+  });
   const vapid = dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY ? { publicKey: dependencies.env.VAPID_PUBLIC_KEY } : null;
   /** Automated emergency calls to the owner: offered when configured; on only with recorded consent. */
   const urgentCallsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; disclosure: string; held: boolean }> => {
@@ -5298,12 +5308,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    */
   async function handlePipeline(request: IncomingMessage, response: ServerResponse, url: URL, token: string): Promise<void> {
     const route = url.pathname.slice("/pipeline/".length);
-    if (request.method !== "POST" || !["calls/start", "calls/ended", "calls/utterance"].includes(route)) throw new HttpError(404, "Not found");
+    if (request.method !== "POST" || !["calls/start", "calls/ended", "calls/utterance", "greetings"].includes(route)) throw new HttpError(404, "Not found");
     if (!bearerMatches(request, token)) throw new HttpError(401, "Invalid pipeline credentials");
     // One shared secret from one service: a generous global cap, per route.
     if (!limiter.allow(`pipeline:${route}`, 3_000, 60_000)) throw new HttpError(429, "Too many pipeline requests");
     if (route === "calls/start") return pipelineStart(request, response);
     if (route === "calls/utterance") return pipelineUtterance(request, response);
+    if (route === "greetings") return pipelineGreetingList(response);
     return pipelineEnded(request, response);
   }
 
@@ -5359,6 +5370,22 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       questions: admitted.call ? conductorQuestions(admitted.call, config) : [],
       limits: { max_call_seconds: CALL_TIME_LIMIT_SECONDS, wrap_up_after_seconds: WRAP_UP_AFTER_SECONDS },
     });
+  }
+
+  /**
+   * Voice v6: the greeting wordings of every shop on PIPELINE_TENANT_IDS, by the number callers dial, so the voice can
+   * render them before a call and play one the moment the stream starts. Only the allow-listed shops; no call is made.
+   */
+  async function pipelineGreetingList(response: ServerResponse): Promise<void> {
+    const greetings: Array<{ to: string; variants: string[] }> = [];
+    for (const tenantId of dependencies.env.PIPELINE_TENANT_IDS) {
+      const to = await dependencies.store.getIntegrationSecret(tenantId, "telnyx", "inbound_number").catch(() => null);
+      if (!to) continue;
+      const config = await dependencies.store.getConfig(tenantId).catch(() => null);
+      if (!config) continue;
+      greetings.push({ to, variants: pipelineGreetings(buildTelnyxGreeting(config)) });
+    }
+    sendJson(response, 200, { greetings });
   }
 
   async function pipelineUtterance(request: IncomingMessage, response: ServerResponse): Promise<void> {

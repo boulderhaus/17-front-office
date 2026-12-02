@@ -6,6 +6,15 @@ import json
 from bot import deepgram_tts
 from bot.deepgram_tts import FLUSH_BUDGET, FlushingDeepgramTTSService
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fresh_process_memory():
+    deepgram_tts._LAST_REFUSED = 0.0
+    yield
+    deepgram_tts._LAST_REFUSED = 0.0
+
 
 class FakeWS:
     state = None
@@ -91,3 +100,17 @@ async def test_a_refused_end_of_reply_flush_is_sent_again_and_early_flushes_stay
     assert not tts.may_flush_early(True, now=10_000.0)
     await speak(tts, "Next reply.")
     assert [m["type"] for m in ws.sent][-1] == "Speak"
+
+
+async def test_a_refusal_is_remembered_by_the_next_call_for_ten_minutes():
+    """Voice v6 (G8): the next call sends each reply as one flush from the start."""
+    tts, ws, _ = tts_with_ws()
+    await speak(tts, "One sec.")
+    await tts.handle_message(json.dumps({"type": "Warning", "warn_msg": "Rate limit exceeded for flushes. Please try again later."}))
+    next_call, ws2, _ = tts_with_ws()
+    assert not next_call.may_flush_early(True)
+    await speak(next_call, "Hi there.")
+    assert [m["type"] for m in ws2.sent] == ["Speak"]
+    import time
+
+    assert next_call.may_flush_early(True, now=time.monotonic() + deepgram_tts.REFUSED_MEMORY_S + 1)

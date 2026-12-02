@@ -35,6 +35,18 @@ WINDOW_S = 60.0
 END_FLUSH_RETRY_S = (0.8, 1.6, 3.2, 6.4)
 
 
+# Voice v6 (G8): a refused flush is remembered for the whole process for this long, so
+# the next calls send each reply as one flush from the start instead of finding the
+# limit again mid-call.
+REFUSED_MEMORY_S = 600.0
+_LAST_REFUSED = 0.0
+
+
+def early_flushes_refused_recently(now: float | None = None) -> bool:
+    now = time.monotonic() if now is None else now
+    return bool(_LAST_REFUSED) and now - _LAST_REFUSED < REFUSED_MEMORY_S
+
+
 class FlushingDeepgramTTSService(DeepgramTTSService):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -60,9 +72,9 @@ class FlushingDeepgramTTSService(DeepgramTTSService):
         return len(self._flush_times)
 
     def may_flush_early(self, first_piece: bool, now: float | None = None) -> bool:
-        if self._early_off:
-            return False
         now = time.monotonic() if now is None else now
+        if self._early_off or early_flushes_refused_recently(now):
+            return False
         used = self._used(now)
         # The end-of-reply flush must always fit: keep a margin for it.
         limit = FLUSH_BUDGET if first_piece else FLUSH_BUDGET - 4
@@ -147,6 +159,8 @@ class FlushingDeepgramTTSService(DeepgramTTSService):
             text = msg.get("warn_msg") or msg.get("description") or "unknown"
             logger.warning(f"{self} warning: {text}")
             if "flush" in text.lower():
+                global _LAST_REFUSED
+                _LAST_REFUSED = time.monotonic()
                 which = self._pending.popleft() if self._pending else None
                 if not self._early_off:
                     self._early_off = True

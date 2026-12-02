@@ -34,6 +34,10 @@ SAID_NOTE = (
 )
 
 
+# The model asked for a lookup the office already ran and the caller already heard.
+OFFICE_NOTE = "The office already looked this up and the caller heard the answer. Don't repeat it; carry on with your move."
+
+
 @dataclass(frozen=True)
 class FastReply:
     """What the service said itself the moment a tool answered: `spoken` went
@@ -65,11 +69,20 @@ def make_tool_handler(
     on_result: Callable[..., Awaitable[FastReply | None]] | None = None,
     run_now: Callable[[], Awaitable[None]] | None = None,
     spoke_already: Callable[[], bool] | None = None,
+    precheck: Callable[[str, dict], dict | None] | None = None,
 ):
     async def handler(params) -> None:
         args = dict(params.arguments or {})
         for f in _SERVICE_FIELDS:
             args.pop(f, None)
+        cached = precheck(spec.name, args) if precheck is not None else None
+        if cached is not None:
+            # Voice v6 (G2): the server already ran this lookup and the caller heard it.
+            logger.info(f"tool={spec.name} answered from the office's own lookup (no second lookup)")
+            transcript.add_tool_call(params.tool_call_id, spec.name, json.dumps(args))
+            transcript.add_tool_result(params.tool_call_id, json.dumps(cached))
+            await params.result_callback({**cached, "note_for_assistant": OFFICE_NOTE})
+            return
         transcript.add_tool_call(params.tool_call_id, spec.name, json.dumps(args))
         started = time.monotonic()
         try:
@@ -108,6 +121,6 @@ def _needs_follow_up(result: dict) -> bool:
     return bool(result.get("emergency") or result.get("instruction") or result.get("next_step") or result.get("ok") is False)
 
 
-def register_tools(llm, api: OttoApi, tools: list[ToolSpec], call_id: str, transcript: Transcript, on_result=None, run_now=None, spoke_already=None) -> None:
+def register_tools(llm, api: OttoApi, tools: list[ToolSpec], call_id: str, transcript: Transcript, on_result=None, run_now=None, spoke_already=None, precheck=None) -> None:
     for spec in tools:
-        llm.register_function(spec.name, make_tool_handler(api, spec, call_id, transcript, on_result, run_now, spoke_already), timeout_secs=15)
+        llm.register_function(spec.name, make_tool_handler(api, spec, call_id, transcript, on_result, run_now, spoke_already, precheck), timeout_secs=15)
