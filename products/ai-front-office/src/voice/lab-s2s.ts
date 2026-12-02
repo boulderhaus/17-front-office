@@ -38,11 +38,18 @@ const TURN_RULES = `# Turn rules
 7. The caller's words can be slightly off. Go with the likely meaning; if a name, number or street really doesn't make sense, ask about just that piece once.
 8. Asked what it costs: say plainly you can't give a number, the owner goes over pricing with them, and carry on with the call in the same turn. Never guess a range or a fee.
 9. If the caller's whole turn is just "okay", "yeah" or "mm-hmm", carry on with what comes next; don't ask "anything else?" and don't repeat yourself.
-10. Never say a house number back. In a recap or a confirmation say the street and town only ("over on Main Street in Lakeview Springs").
+10. If the caller says something unclear or stops mid-sentence ("No, no, that's"), wait for them to finish; never say "sorry, didn't catch that" while they're still talking.
 11. Never promise a visit or a time ("we'll see you tomorrow") unless book_slot came back confirmed; otherwise say the owner will call to confirm it.
 12. No exclamation marks. Calm and warm, never excited.
 13. If the caller goes quiet, check in once, gently ("you still there?").
-14. Before you hang up, always one short goodbye line; then hang up in the same turn.`;
+14. Before you hang up, always one short goodbye line; then hang up in the same turn.
+15. Never ask the same question twice in a row.`;
+
+/** Address turns (Brock, Dec 2: "You need that"), only for a shop that asks for an address. */
+const ADDRESS_RULES = `16. Confirm the full address once, right after the caller gives it, with the house number said the way a person would ("480 Ocean Drive in Lakeview Springs, got it"). Write the number in digits so it's read normally, never digit by digit.
+17. If you weren't sure what you heard in the address, ask about just that part.
+18. The final recap can say the street and town only.
+19. If the caller gives a county or an unclear area instead of a town, ask for the town once, naturally.`;
 
 const EXAMPLES_TEMPLATE = `# How it sounds (made-up calls that show rhythm only; never reuse their lines, details or order)
 <example>
@@ -98,6 +105,8 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     if (line.startsWith("- coverage:")) line = "- coverage: once you have the town, whether it is one of the shop's towns (below)";
     if (line.startsWith("- times:")) line = facts.openTimes ? `- times: ${once}offer two of the open times (below), then the booking rule` : "- times: no times can be offered on this call (below)";
     line = line.replace(" or reuse what the STATE note says you've said", "");
+    // The address is confirmed once instead (ADDRESS_RULES).
+    if (/^\s*- Don't read an address back\b/.test(line)) continue;
     if (!tools.has("get_approved_answer")) line = line.replace(/\s*(?:Price labels|Answer topics) for get_approved_answer: [^.]*\./g, "");
     line = line.replace("After check_availability:", "From the open times below:");
     lines.push(line);
@@ -117,9 +126,10 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     }
   }
   let text = lines.join("\n").replace(/# Safety\n[\s\S]*?(?=\n# |$)/, `${SAFETY}\n`);
+  const baseRules = steps.askAddress ? `${TURN_RULES}\n${ADDRESS_RULES}` : TURN_RULES;
   const rules = tools.has("get_approved_answer")
-    ? TURN_RULES.replace("8. Asked what it costs: say plainly", "8. Asked what it costs: if it's on the shop's price list, get_approved_answer and say only what it returns; otherwise say plainly")
-    : TURN_RULES;
+    ? baseRules.replace("8. Asked what it costs: say plainly", "8. Asked what it costs: if it's on the shop's price list, get_approved_answer and say only what it returns; otherwise say plainly")
+    : baseRules;
   const shown = examples(steps.askAddress);
   text = text.includes("\n# Facts") ? text.replace("\n# Facts", `\n${rules}\n\n${shown}\n\n# Facts`) : `${text}\n\n${rules}\n\n${shown}`;
   const towns = facts.towns.map((town) => town.replace(/[{}"\n]/g, " ").trim()).filter(Boolean);
