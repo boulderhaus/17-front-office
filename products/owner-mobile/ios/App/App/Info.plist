@@ -64,6 +64,12 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<!-- Map on a call: offer Google Maps and Waze only when installed (canOpenURL). -->
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>comgooglemaps</string>
+		<string>waze</string>
+	</array>
 	<!-- HTTPS only; no custom encryption, so no export-compliance question on each upload. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

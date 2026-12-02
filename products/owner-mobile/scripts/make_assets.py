@@ -1,53 +1,32 @@
-"""App icon and splash for Call Otto, drawn from the brand mark (the yellow "CO" tile at callotto.co/assets/icon-512.png).
+"""App icon (light, dark and tinted on iOS; adaptive and themed on Android) and splash for Call Otto, from the in-app
+logo: "CO" in Geist Black on the brand yellow. Masters in assets/ come from scripts/render-icons.sh.
 
 Run after `npx cap add ios` / `npx cap add android`: every template icon and splash PNG is redrawn at its own size.
 Brand: yellow #e9f447, ink #0b2545, paper #faf8f1 (web/src/index.css).
 """
+import json
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 YELLOW, INK, PAPER = (0xE9, 0xF4, 0x47), (0x0B, 0x25, 0x45), (0xFA, 0xF8, 0xF1)
-FONTS = ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/Helvetica.ttc", "/Library/Fonts/Arial Bold.ttf"]
+def master(name: str) -> Image.Image:
+    """The icon masters (scripts/render-icons.sh): the in-app "CO" logo in Geist Black."""
+    return Image.open(ROOT / "assets" / name)
 
 
-def font(size: int) -> ImageFont.FreeTypeFont:
-    for path in FONTS:
-        try:
-            return ImageFont.truetype(path, size, index=1 if path.endswith(".ttc") else 0)
-        except OSError:
-            continue
-    raise SystemExit("No bold sans font found")
-
-
-def mark(size: int, background, letters_scale: float = 0.44) -> Image.Image:
-    """The CO mark centred on a square of `background` (no rounding: iOS and Android mask the corners)."""
-    scale = 4  # draw big, shrink: crisp edges at every size
-    big = size * scale
-    image = Image.new("RGB", (big, big), background)
-    draw = ImageDraw.Draw(image)
-    face = font(int(big * letters_scale))
-    box = draw.textbbox((0, 0), "CO", font=face)
-    width, height = box[2] - box[0], box[3] - box[1]
-    draw.text(((big - width) / 2 - box[0], (big - height) / 2 - box[1]), "CO", font=face, fill=INK)
-    return image.resize((size, size), Image.LANCZOS)
+def mark(size: int) -> Image.Image:
+    """The App Store / launcher icon: opaque square (iOS and Android mask the corners)."""
+    return master("icon-1024.png").convert("RGB").resize((size, size), Image.LANCZOS)
 
 
 def foreground(size: int) -> Image.Image:
-    """Android adaptive icon foreground: letters only, inside the 66% safe zone, on transparent."""
-    scale = 4
-    big = size * scale
-    image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    face = font(int(big * 0.30))
-    box = draw.textbbox((0, 0), "CO", font=face)
-    width, height = box[2] - box[0], box[3] - box[1]
-    draw.text(((big - width) / 2 - box[0], (big - height) / 2 - box[1]), "CO", font=face, fill=INK + (255,))
-    return image.resize((size, size), Image.LANCZOS)
+    """Android adaptive icon foreground (and themed-icon monochrome): letters inside the safe zone, transparent."""
+    return master("icon-foreground-1024.png").convert("RGBA").resize((size, size), Image.LANCZOS)
 
 
 def round_icon(size: int) -> Image.Image:
-    square = mark(size, YELLOW).convert("RGBA")
+    square = mark(size).convert("RGBA")
     mask = Image.new("L", (size * 4, size * 4), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
     square.putalpha(mask.resize((size, size), Image.LANCZOS))
@@ -58,7 +37,7 @@ def splash(width: int, height: int) -> Image.Image:
     """Paper background with the yellow CO tile in the middle, a third of the short side."""
     image = Image.new("RGB", (width, height), PAPER)
     tile_size = max(48, min(width, height) // 4)
-    tile = mark(tile_size, YELLOW).convert("RGBA")
+    tile = mark(tile_size).convert("RGBA")
     radius = tile_size * 4 // 5
     mask = Image.new("L", (tile_size * 4, tile_size * 4), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, tile_size * 4 - 1, tile_size * 4 - 1), radius=radius, fill=255)
@@ -68,29 +47,38 @@ def splash(width: int, height: int) -> Image.Image:
 
 
 def main() -> None:
-    master = mark(1024, YELLOW)
-    (ROOT / "assets").mkdir(exist_ok=True)
-    master.save(ROOT / "assets" / "icon-1024.png")
     splash(2732, 2732).save(ROOT / "assets" / "splash-2732.png")
 
     ios = ROOT / "ios/App/App/Assets.xcassets"
     if ios.exists():
-        master.save(ios / "AppIcon.appiconset/AppIcon-512@2x.png")  # App Store rejects alpha in the icon: RGB only
+        icons = ios / "AppIcon.appiconset"
+        # One 1024 per appearance; Xcode makes every size. The light one is opaque (the App Store rejects alpha).
+        mark(1024).save(icons / "AppIcon-512@2x.png")
+        master("icon-dark-1024.png").save(icons / "AppIcon-Dark-1024.png")
+        master("icon-tinted-1024.png").convert("LA").save(icons / "AppIcon-Tinted-1024.png")
+        (icons / "Contents.json").write_text(json.dumps({"images": [
+            {"filename": "AppIcon-512@2x.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"},
+            {"appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "AppIcon-Dark-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"},
+            {"appearances": [{"appearance": "luminosity", "value": "tinted"}], "filename": "AppIcon-Tinted-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"},
+        ], "info": {"author": "xcode", "version": 1}}, indent=2) + "\n")
         for path in (ios / "Splash.imageset").glob("*.png"):
             splash(*Image.open(path).size).save(path)
 
     res = ROOT / "android/app/src/main/res"
     if res.exists():
         for path in res.glob("mipmap-*/ic_launcher.png"):
-            mark(Image.open(path).size[0], YELLOW).save(path)
+            mark(Image.open(path).size[0]).save(path)
         for path in res.glob("mipmap-*/ic_launcher_round.png"):
             round_icon(Image.open(path).size[0]).save(path)
         for path in res.glob("mipmap-*/ic_launcher_foreground.png"):
             foreground(Image.open(path).size[0]).save(path)
         for path in res.glob("drawable*/splash.png"):
             splash(*Image.open(path).size).save(path)
-        background = res / "values/ic_launcher_background.xml"
-        background.write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#E9F447</color>\n</resources>\n')
+        (res / "values/ic_launcher_background.xml").write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#E9F447</color>\n</resources>\n')
+        # Adaptive icon with a monochrome layer, so Android 13+ themed icons show the letters too.
+        adaptive = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n    <monochrome android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n'
+        for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+            (res / "mipmap-anydpi-v26" / name).write_text(adaptive)
     print("icons and splash written")
 
 

@@ -10,6 +10,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { CallAlertsCard } from "@/components/app/call-alerts"
+import { MapsAppSetting } from "@/components/app/maps-chooser"
 import { cents, monthlyOf, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/components/app/plan-picker"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { api, ApiError } from "@/lib/api"
@@ -1192,6 +1193,7 @@ export function AlertsSection() {
       {/* Phone notifications after texts and email: they're the only alerts that need the Home Screen app on an
           iPhone, and nothing else on this page does (walk 11-30). */}
       <CallAlertsCard className="my-6 p-4 md:p-5" reach={{ texts: texts.live && texts.on && eachCall, email: i.weeklyEmailAvailable && eachCall, textsAvailable: texts.live }} />
+      <MapsAppSetting className="-mt-2 mb-6" />
       <SettingsCard title="Running low on calls" description={settings.plan.unlimited && settings.plan.unlimitedOffer ? `One alert when you reach this share of your ${settings.plan.unlimitedOffer.fairUseCalls.toLocaleString("en-US")} calls a month, and one if you use them all.` : `One alert when you reach this share of your ${settings.plan.includedCalls} calls, and one if you use them all.`}>
         <Field label="Alert me" className="sm:max-w-60">
           <NativeSelect {...bind("usageAlertPercent")}>

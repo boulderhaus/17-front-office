@@ -7,6 +7,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import type { Tone } from "@/lib/derive"
 import { callerLabel, formatPhone, mapsUrl, visitWords } from "@/lib/format"
 import { nativePlatform } from "@/lib/native"
+import { openAddressInMaps } from "@/lib/maps-native"
 import { smsDraft, smsHref } from "@/lib/sms-draft"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -148,7 +149,11 @@ export function ActionBar({ call, extra = [], reachNote, confirming = false }: {
     const href = textHref(call, dashboard?.shop.businessName ?? null, dashboard?.shop.timezone ?? "America/New_York", confirming)!
     actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...(preview ? { onClick: demo("texts") } : { href }), group: "reach" })
   }
-  if (address && !spam) actions.push({ key: "map", label: "Map", icon: <MapPin />, href: mapsUrl(address, nativePlatform()), external: true, group: "look" })
+  // Map: the iPhone app asks once which maps app (Google Maps, Waze, Apple Maps) and remembers it; Android opens
+  // the phone's default maps app (geo:); a browser opens Google Maps.
+  if (address && !spam) actions.push(nativePlatform() === "ios"
+    ? { key: "map", label: "Map", icon: <MapPin />, onClick: () => void openAddressInMaps(address), group: "look" }
+    : { key: "map", label: "Map", icon: <MapPin />, href: mapsUrl(address, nativePlatform()), external: true, group: "look" })
   actions.push(...extra)
   if (!actions.length) return null
   const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"
