@@ -269,32 +269,26 @@ describe("8, 12, 13. pricing and plain words", () => {
 
   it("says the cap plainly, with no Fair use or ADD-ON jargon", () => {
     expect(FAIR_USE_LINE).toBe("No extra-call charges up to 3× your plan’s calls.");
-    // Walk 12: with the add-on on, Solo's card says the calls it gives (180), and the add-on is named Busy season boost.
-    expect(html).toContain("<strong>180 answered calls a month</strong><small>About 6 a day, with Busy season boost</small>");
+    // Not sold to new shops since 2026-12-02: the pricing page shows each plan's own calls and never the add-on.
+    expect(html).toContain("<strong>60 answered calls a month</strong><small>About 2 a day</small>");
+    expect(html).not.toContain("Busy season boost");
     expect(html).not.toMatch(/fair use/i);
     expect(html).not.toContain(">Add-on<");
-    expect(html).toContain('<span class="unl-label">Busy season boost</span>');
     expect(web("components/app/plan-picker.tsx")).not.toContain(">Add-on<");
     expect(web("lib/format.ts")).toContain(`export const FAIR_USE_LINE = "${FAIR_USE_LINE}"`);
   });
 
-  it("signup's plan cards say the cap plainly with Unlimited on, never \"Unlimited calls, up to\"", async () => {
-    const { renderOwnerSignup } = await import("../src/admin/render.js");
+  it("signup's plan cards never offer the add-on, and never say \"Unlimited calls, up to\"", async () => {
     const source = readFileSync(new URL("../src/admin/render.ts", import.meta.url), "utf8");
-    expect(typeof renderOwnerSignup).toBe("function");
-    expect(source).toContain('&nbsp;calls&nbsp;a&nbsp;month, no&nbsp;extra&nbsp;charge</span>');
     expect(source).not.toContain("Unlimited calls, up&nbsp;to");
-    expect(source).toContain('<span class="addonhead">Optional</span>');
+    expect(source).not.toContain('<span class="addonhead">Optional</span>');
+    expect(source).not.toContain('id="unlimited"');
   });
 
-  it("says the extra-call price once with the add-on on, and the add-on box has one note that never changes height", () => {
+  it("says the extra-call price once, in one sentence", () => {
     const pricing = html.slice(html.indexOf('<section class="price-section"'), html.indexOf("</section>", html.indexOf('<section class="price-section"')));
-    expect(pricing.match(/<span class="unl">[^<]*75¢[^<]*<\/span>/g)).toHaveLength(1);
-    // Walk 12 (P12): the note's two lines share one spot (stacked, one shown at a time), so its height never changes;
-    // the second says what flipping the switch changed, for a phone where the cards are off-screen above it.
-    expect(pricing).toMatch(/<p class="unl-note"><span class="std">Busy season\? [^<]* a month\. Off anytime\.<\/span><span class="unl">New totals: [^<]* a month\.<\/span><\/p>/);
-    expect(html).toContain(".unl-note>span,.extras p>span{grid-area:1/1;display:block}");
-    expect(html).toContain(".unl-note>span.unl,.extras p>span.unl{visibility:hidden}");
+    expect(pricing.match(/each extra call is&nbsp;75¢/g)).toHaveLength(1);
+    expect(pricing).not.toContain("unl-note");
   });
 
   it("counts three steps on the homepage, names the real cancel path, and offers Team to a five-person shop", () => {

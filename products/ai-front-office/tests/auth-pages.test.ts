@@ -77,46 +77,44 @@ describe("public page system", () => {
     expect(page.slice(button, page.indexOf("</form>")).match(/<p class="/g)).toEqual(['<p class="']);
   });
 
-  it("signup: Unlimited is a switch in its own add-on box, and the summary has a line for each plan with and without it", () => {
-    const unlimited = (planCents: number, addOnCents: number) => ({ addOnCents, priceCents: planCents + addOnCents, firstMonthCents: firstMonthCents(planCents + addOnCents, 50), fairUseCalls: 180, priceId: null });
-    const solo = { id: "solo", label: "Solo", priceCents: 4_999, firstMonthCents: 2_499, includedCalls: 60, blurb: "", who: "One person", chargeNote: "", unlimited: unlimited(4_999, 5_000) };
-    const team = { ...solo, id: "team", label: "Team", priceCents: DEFAULT_PLANS.team.priceCents, firstMonthCents: firstMonthCents(DEFAULT_PLANS.team.priceCents, 50), includedCalls: 250, who: "About 5 people", unlimited: unlimited(DEFAULT_PLANS.team.priceCents, 7_500) };
+  it("signup offers no add-on, even when asked for one, and the summary has one line per plan", () => {
+    const solo = { id: "solo", label: "Solo", priceCents: 4_999, firstMonthCents: 2_499, includedCalls: 60, blurb: "", who: "One person", chargeNote: "" };
+    const team = { ...solo, id: "team", label: "Team", priceCents: DEFAULT_PLANS.team.priceCents, firstMonthCents: firstMonthCents(DEFAULT_PLANS.team.priceCents, 50), includedCalls: 250, who: "About 5 people" };
     const page = renderOwnerSignup("", { unlimited: "yes", plan: "team" }, { plans: [solo, team], verified: { email: "owner@synthetic.example", provider: "google" } });
-    expect(page).toMatch(/<div class="addon"><span class="addonhead">Optional<\/span><label class="unltoggle" for="unlimited"><input type="checkbox" role="switch" id="unlimited" name="unlimited" value="yes" checked>/);
+    expect(page).not.toContain("unlimited");
+    expect(page).not.toContain("addon");
+    expect(page).not.toContain("Busy season boost");
+    expect(page).not.toContain("3× your plan");
     expect(page).toMatch(/<input type="radio" name="plan" id="plan-team" value="team" checked>/);
-    for (const key of ["solo", "solo+unlimited", "team", "team+unlimited"]) expect(page).toContain(`<div class="quote" data-plan="${key}">`);
-    // Team with Unlimited: $224.99 a month, half off today ($112.49, as the coupon rounds).
-    expect(page).toMatch(/data-plan="team\+unlimited"><span class="qlabel">Today · First month half off<\/span><span class="qbig"><b>\$112\.49<\/b><s>\$224\.99<\/s>/);
-    // CSS picks the one summary that matches the checked plan and switch: no script needed.
-    expect(page).toContain('.publicform:has(#plan-team:checked):has(#unlimited:checked) .quote[data-plan="team+unlimited"]{display:grid}');
+    expect(page.match(/<div class="quote" data-plan="/g)).toHaveLength(2);
+    for (const key of ["solo", "team"]) expect(page).toContain(`<div class="quote" data-plan="${key}">`);
+    // Team: $149.99 a month, half off today ($74.99, as the coupon rounds).
+    expect(page).toMatch(/data-plan="team"><span class="qlabel">Today · First month half off<\/span><span class="qbig"><b>\$74\.99<\/b><s>\$149\.99<\/s>/);
+    // CSS picks the one summary that matches the checked plan: no script needed.
+    expect(page).toContain('.publicform:has(#plan-team:checked) .quote[data-plan="team"]{display:grid}');
     expect(page).not.toContain("Bigger shop");
-    // Each plan card's price follows the switch too, so a $149.99 card never sits beside a $224.99 total (walk 11-26),
-    // and shows what they pay today, the same number as the summary (walk 11-30).
-    expect(page).toContain('<span class="price"><span class="std"><span class="now"><b>$74.99</b><s><span class="vh">Regular price </span>$149.99</s></span><small>then $149.99/mo</small></span><span class="unl"><span class="now"><b>$112.49</b><s><span class="vh">Regular price </span>$224.99</s></span><small>then $224.99/mo</small></span></span>');
+    // Each plan card shows what they pay today, the same number as the summary (walk 11-30).
+    expect(page).toContain('<span class="price"><span><span class="now"><b>$74.99</b><s><span class="vh">Regular price </span>$149.99</s></span><small>then $149.99/mo</small></span></span><span class="calls">250 answered calls a month</span>');
   });
 
   it("walk 11-30: each plan card, the summary and the button all show the same price for today, Stripe's (priceQuote)", () => {
-    const unlimited = (planCents: number, addOnCents: number) => ({ addOnCents, priceCents: planCents + addOnCents, firstMonthCents: firstMonthCents(planCents + addOnCents, 50), fairUseCalls: 180, priceId: null });
-    const solo = { id: "solo", label: "Solo", priceCents: 4_999, firstMonthCents: 2_499, includedCalls: 60, blurb: "", who: "One person", chargeNote: "Today: $24.99.", unlimited: unlimited(4_999, 5_000) };
-    const team = { ...solo, id: "team", label: "Team", priceCents: DEFAULT_PLANS.team.priceCents, firstMonthCents: firstMonthCents(DEFAULT_PLANS.team.priceCents, 50), includedCalls: 250, who: "About 5 people", unlimited: unlimited(DEFAULT_PLANS.team.priceCents, 7_500) };
+    const solo = { id: "solo", label: "Solo", priceCents: 4_999, firstMonthCents: 2_499, includedCalls: 60, blurb: "", who: "One person", chargeNote: "Today: $24.99." };
+    const team = { ...solo, id: "team", label: "Team", priceCents: DEFAULT_PLANS.team.priceCents, firstMonthCents: firstMonthCents(DEFAULT_PLANS.team.priceCents, 50), includedCalls: 250, who: "About 5 people" };
     const page = renderOwnerSignup("", {}, { plans: [solo, team], chargeNote: solo.chargeNote, verified: { email: "owner@synthetic.example", provider: "google" } });
     const now = new Date();
     for (const plan of [solo, team]) {
-      for (const on of [false, true]) {
-        const quote = priceQuote({ plan, unlimited: on, now });
-        const today = `$${(quote.todayCents / 100).toFixed(2)}`;
-        const monthly = `$${(quote.monthlyCents / 100).toFixed(2)}`;
-        const key = `${plan.id}${on ? "+unlimited" : ""}`;
-        // The card, the summary line and the button's words for this plan and switch.
-        expect(page).toContain(`<span class="${on ? "unl" : "std"}"><span class="now"><b>${today}</b><s><span class="vh">Regular price </span>${monthly}</s></span><small>then ${monthly}/mo</small></span>`);
-        expect(page).toContain(`<div class="quote" data-plan="${key}"><span class="qlabel">Today · First month half off</span><span class="qbig"><b>${today}</b>`);
-        expect(page).toContain(`<span class="btnprice" data-plan="${key}"> · ${today} today</span>`);
-      }
+      const quote = priceQuote({ plan: { ...plan, unlimited: null }, unlimited: false, now });
+      const today = `$${(quote.todayCents / 100).toFixed(2)}`;
+      const monthly = `$${(quote.monthlyCents / 100).toFixed(2)}`;
+      // The card, the summary line and the button's words for this plan.
+      expect(page).toContain(`<span class="price"><span><span class="now"><b>${today}</b><s><span class="vh">Regular price </span>${monthly}</s></span><small>then ${monthly}/mo</small></span></span>`);
+      expect(page).toContain(`<div class="quote" data-plan="${plan.id}"><span class="qlabel">Today · First month half off</span><span class="qbig"><b>${today}</b>`);
+      expect(page).toContain(`<span class="btnprice" data-plan="${plan.id}"> · ${today} today</span>`);
     }
     expect(page).toContain('<button>Continue to card<span class="btnprice" data-plan="solo"> · $24.99 today</span>');
-    // CSS shows the button's price for the checked plan and switch, the same rule as the summary (no script).
-    expect(page).toContain('.publicform:has(#plan-team:checked):has(#unlimited:checked) .btnprice[data-plan="team+unlimited"]{display:inline}');
-    expect(page).toContain('.publicform:has(#plan-solo:checked):not(:has(#unlimited:checked)) .btnprice[data-plan="solo"]{display:inline}');
+    // CSS shows the button's price for the checked plan, the same rule as the summary (no script).
+    expect(page).toContain('.publicform:has(#plan-team:checked) .btnprice[data-plan="team"]{display:inline}');
+    expect(page).toContain('.publicform:has(#plan-solo:checked) .btnprice[data-plan="solo"]{display:inline}');
     // The SMS opt-in is untouched.
     expect(page).toContain(SMS_OPT_IN_LABEL);
     expect(page).toContain(SMS_OPT_IN_DISCLOSURE);

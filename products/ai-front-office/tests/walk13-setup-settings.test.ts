@@ -109,11 +109,11 @@ describe("walk 13: the add-on is Busy season boost (it has a cap, so never Unlim
     expect(WEB_ADDON_LINE).toBe(ADDON_LINE);
   });
 
-  it("shows the line under the name in the app, and the name on the pricing page and signup", () => {
+  it("shows the line under the name in the app (shops that already have it), and never on the pricing page or signup", () => {
     expect(web("components/app/plan-picker.tsx")).toContain("{ADDON_NAME}<span className=\"text-[14px] font-medium text-muted-foreground\">{ADDON_LINE}</span>");
     const plans = planCatalog(demoEnvironment({}));
-    expect(renderMarketing(createDemoConfig("demo"), [], { plans })).toContain('<span class="unl-label">Busy season boost</span>');
-    expect(renderOwnerSignup("", {}, { plans: plans.map((plan) => ({ ...plan, chargeNote: "" })), verified: { email: "owner@synthetic.example", provider: "google" } })).toContain('<span class="unlname">Busy season boost</span>');
+    expect(renderMarketing(createDemoConfig("demo"), [], { plans })).not.toContain("Busy season boost");
+    expect(renderOwnerSignup("", {}, { plans: plans.map((plan) => ({ ...plan, chargeNote: "" })), verified: { email: "owner@synthetic.example", provider: "google" } })).not.toContain("Busy season boost");
   });
 
   it("leaves no 'Triple calls' or 'Unlimited' name where owners read it", () => {

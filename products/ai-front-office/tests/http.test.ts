@@ -1140,8 +1140,10 @@ describe("HTTP boundary", () => {
     expect(landingHtml).toMatch(/prefers-reduced-motion:reduce\)\{[^}]*\}[^@]*\.frame\{position:static;opacity:1;animation:none/);
     for (const question of ["Will it sound like a robot?", "Do I keep my number?", "What if it’s an emergency?", "Can I cancel anytime?", "What if I cancel?"]) expect(landingHtml).toContain(question);
     expect(landingHtml).toContain("Your Call Otto number keeps taking messages for 30 days and sends them to you, so no customer hits a dead line. You can export your calls anytime.");
-    // "Unlimited" only ever appears as the add-on, with its fair-use limit right next to the toggle.
-    expect(landingHtml).toContain("No extra-call charges up to 3× your plan’s calls.");
+    // The add-on is not sold to new shops (2026-12-02): the homepage never offers it.
+    expect(landingHtml).not.toContain("Busy season boost");
+    expect(landingHtml).not.toContain("No extra-call charges up to 3× your plan’s calls.");
+    expect(landingHtml).not.toContain("unlimited");
     expect(landingHtml).not.toMatch(/fair use/i);
     expect(landingHtml).not.toMatch(/unlimited (minutes|answering)/i);
     expect(landingHtml).not.toContain("Coastal Highway");
