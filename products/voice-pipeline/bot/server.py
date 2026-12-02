@@ -39,9 +39,17 @@ async def lifespan(_app: FastAPI):
     warm = asyncio.create_task(_warm_greetings(tts)) if settings.early_greeting and settings.pipeline_token else None
     # Where this replica runs and how far each provider is (Railway geography check).
     net = asyncio.create_task(log_network(settings.otto_api_base))
+    # BOT_MODE=s2s: the greetings in the speech-to-speech model's own voice (bot/s2s.py).
+    s2s_warm = None
+    if os.getenv("BOT_MODE", "").strip().lower() == "s2s" and settings.early_greeting and settings.pipeline_token:
+        from .s2s import warm_greetings
+
+        s2s_warm = asyncio.create_task(warm_greetings(settings))
     yield
     if warm:
         warm.cancel()
+    if s2s_warm:
+        s2s_warm.cancel()
     net.cancel()
     # SIGTERM: uvicorn stops accepting new connections and waits for open calls
     # (--timeout-graceful-shutdown, set to the longest call in the Dockerfile).
@@ -97,6 +105,12 @@ async def texml(request: Request):
 @app.websocket("/ws")
 async def ws(websocket: WebSocket):
     await websocket.accept()
+    if os.getenv("BOT_MODE", "").strip().lower() == "s2s":
+        # Speech to speech (bot/s2s.py): Gemini Live hears, decides and speaks. Only when asked for.
+        from .s2s import run_call as run_s2s
+
+        await run_s2s(websocket, settings)
+        return
     if os.getenv("BOT_MODE", "").strip().lower() == "baseline":
         # E2 baseline-0 (bot/baseline.py): the plain bot, only when asked for. Default: the full bot below.
         from .baseline import run_call as run_baseline

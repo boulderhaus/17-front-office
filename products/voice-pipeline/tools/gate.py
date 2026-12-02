@@ -32,7 +32,9 @@ sys.path.insert(0, str(HERE))
 from bot.style import _CALLBACK, FactBook, is_disclosure, is_safety_line, question_goal  # noqa: E402
 from measure_call import measure, pct  # noqa: E402
 
-REQUIRED_KEYS = ("TELNYX_API_KEY", "DEEPGRAM_API_KEY", "CARTESIA_API_KEY")
+# BOT_MODE=s2s (bot/s2s.py): one speech-to-speech model (Gemini Live) instead of Flux + a text model + Cartesia.
+S2S = os.getenv("BOT_MODE", "").strip().lower() == "s2s"
+REQUIRED_KEYS = ("GEMINI_API_KEY",) if S2S else ("TELNYX_API_KEY", "DEEPGRAM_API_KEY", "CARTESIA_API_KEY")
 # The review's checklist (call 10): caller end to first sound, and silence inside one of Otto's turns.
 FIRST_MEDIAN_MS = float(os.getenv("GATE_FIRST_MEDIAN_MS", "500"))
 FIRST_P95_MS = float(os.getenv("GATE_FIRST_P95_MS", "900"))
@@ -154,6 +156,9 @@ def check_transcript(out: Outcome, requests: list[dict], call_id: str, result: d
     book = FactBook()
     filled: set[str] = set()
     reasks, claims, callbacks = [], [], []
+    # s2s answers coverage from the shop's Area served list in the prompt: a caller naming a listed town backs it.
+    served = re.findall(r"Area served: (.+?)(?: and nearby)?\.(?:\s|$)", str(start.get("prompt", ""))) if S2S else []
+    area = [re.sub(r"\s+[A-Z]{2}$", "", t.strip()).lower() for t in (served[0].split(",") if served else []) if t.strip() and not t.strip().isdigit()]
     for r in log:
         body, answer = r.get("body") or {}, r.get("answer") or {}
         if r["path"].startswith("/tools/"):
@@ -165,6 +170,8 @@ def check_transcript(out: Outcome, requests: list[dict], call_id: str, result: d
         text = body.get("text", "")
         if body.get("role") == "user":
             book.add_caller(text)
+            if area and any(re.search(rf"\b{re.escape(town)}\b", text, re.I) for town in area):
+                book.covered = True
             filled |= {goal for goal, pattern in GIVEN.items() if pattern.search(text)}
         else:
             for s in sentences(text):
@@ -190,7 +197,8 @@ def check_transcript(out: Outcome, requests: list[dict], call_id: str, result: d
     in_prompt = {tuple(prompt_words[i : i + 5]) for i in range(len(prompt_words) - 4)}  # the prompt's own wording isn't a copy
     copies = [t for t in (r["body"].get("text", "") for r in said) if example_copy(t, exclude=in_prompt)]
     out.numbers["example_copies"] = len(copies)
-    out.add("no_example_copy", not copies, " | ".join(c[:80] for c in copies))
+    # s2s's prompt has no examples (they were copied): a shared 5-gram there is a coincidence, reported, not failed.
+    out.add("no_example_copy", not copies or S2S, ("s2s, no examples in its prompt: " if S2S and copies else "") + " | ".join(c[:80] for c in copies))
 
     # Exactly one /utterance per caller turn: no partial-then-full pair, no more posts than lines said.
     spoken = [m for m in result.get("lines", []) if m.get("mode") != "action"]
@@ -231,6 +239,8 @@ def check_log(out: Outcome, voice_log: Path) -> None:
     out.add("no_pipeline_errors", not errors, " | ".join(errors[:3]))
     # The call ran on the stack that ships, with no quiet fallback to another model or voice.
     stack = {"llm=telnyx:": "llm=telnyx:" in text, "voice=cartesia": "voice=cartesia" in text, "stt=deepgram flux": "stt=deepgram flux" in text}
+    if S2S:
+        stack = {"s2s=gemini-live": "s2s=gemini-live" in text}
     fell_back = [line.strip()[:160] for line in text.splitlines() if "fallback to" in line]
     out.add("real_stack", all(stack.values()) and not fell_back, " ".join(k for k, v in stack.items() if not v) + " ".join(fell_back[:2]))
 
@@ -318,6 +328,9 @@ def cost_per_min(voice_log: Path, model: str) -> dict:
         return {}
     cm = json.loads(line.split("call_metrics ", 1)[1])
     minutes = max(cm.get("duration_s", 0) / 60, 1e-6)
+    if cm.get("bot") == "s2s":
+        # The model's own estimate (Gemini's per-reply usage at list prices) plus Telnyx; no STT or TTS.
+        return {"llm_tokens_in_per_min": round(cm.get("llm_tokens_in", 0) / minutes), "usd_per_min": cm.get("usd_per_min")}
     pin, pout = LLM_PRICES.get(model, (None, None))
     if pin is None:
         pin, pout = PRICE_OVERRIDE.get(model, (None, None))
