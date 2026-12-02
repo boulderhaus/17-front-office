@@ -393,8 +393,8 @@ describe("call steps: the server refuses a tool the shop switched off", () => {
       expect(String(answer.say).length, name).toBeGreaterThan(3);
     }
     expect(answers.spam!.instruction).toContain("do not hang up on a live person");
-    expect(answers.times!.say).toBe("The owner sets the schedule, so they'll call you to pick a time that works.");
-    expect(answers.price!.say).toBe("Price depends on the job, so the owner will go over it when they call you.");
+    expect(answers.times!.say).toBe("The owner sets the schedule and will call you to pick a time that works.");
+    expect(answers.price!.say).toBe("Price depends on the job, so the owner will go over it on the call back.");
     expect(JSON.stringify(answers)).not.toContain("$89");
     expect(JSON.stringify(answers)).not.toContain("All major brands");
     // Nothing happened: not spam, no booking, no calendar event, no lookup, no area check, no failed-tool row.

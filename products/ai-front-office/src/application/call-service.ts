@@ -20,6 +20,7 @@ import { claimOnce } from "./claim-once.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
 import { buildCallPlan, EMERGENCY_GOODBYE_LINE, expectsForLine, nextStepFromFacts, type PlanExpects, type PlanStep } from "../domain/call-plan.js";
 import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
+import { pipelineGoals, type PipelineGoals } from "../voice/pipeline-goal.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
 import { redactError, withRetry, withTimeout } from "./retry.js";
@@ -510,6 +511,21 @@ export class CallService {
     if (!call) return "free";
     const config = await this.store.getConfig(call.tenantId);
     return expectsForLine(line, config, askedQuestions(call.fields, config));
+  }
+
+  /**
+   * A pipeline call's goals as its record stands (voice/pipeline-goal.ts): what is still missing, why, what is known.
+   * Undefined for an unknown call or one that is not a pipeline call (the Telnyx assistant's answers never carry it).
+   */
+  async pipelineGoalsForCall(providerCallId: string, owner: string | null): Promise<PipelineGoals | undefined> {
+    const call = await this.store.getCallByProviderId(providerCallId).catch(() => null);
+    if (!call || !isPipelineCall(call)) return undefined;
+    const config = await this.store.getConfig(call.tenantId);
+    const [toolEvents, booking] = await Promise.all([
+      this.store.listToolEvents(call.id).catch(() => []),
+      this.store.getBookingForCall(call.id).catch(() => null),
+    ]);
+    return pipelineGoals({ config, call, questions: askedQuestions(call.fields, config), toolEvents, booked: Boolean(booking), owner });
   }
 
   /**

@@ -68,13 +68,14 @@ import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSe
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { buildPipelinePrompt, buildPipelineTools } from "../voice/pipeline-prompt.js";
 import { pipelineSay } from "../voice/pipeline-say.js";
+import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
 import { PipelineConductors } from "../application/pipeline-conductors.js";
 import { claimOnce } from "../application/claim-once.js";
 import { conductorQuestions } from "../application/call-conductor.js";
 import { isPipelineCall } from "../domain/pipeline-call.js";
 import { isVoiceLabTenant } from "../application/voice-lab.js";
-import { FAILED_TOOL_STATUSES, failureVariants, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, withNextQuestion, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
+import { FAILED_TOOL_STATUSES, failureVariants, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, withNextQuestion, withNextQuestionHint, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
 import { callScreeningSetting, ensureCallEndCallback, ensureInboundCallScreening, NumberUnavailableError, TelnyxProvisioner } from "../adapters/telnyx-provisioning.js";
 import { AMD_ENDED_EVENT, FORWARDING_CHECK_SPEECH, forwardingCheckState, GREETING_ENDED_EVENT, SCREENING_DETECTED_EVENT, TelnyxForwardingClient } from "../adapters/telnyx-forwarding.js";
 import { SETUP_CALL_TIME_LIMIT_SECS, SETUP_CALLS_PER_DAY, SETUP_HELP_TOOL_NAMES, SETUP_HELP_TOOL_PREFIX, setupHelpState, setupSorrySpeech, TelnyxSetupCaller, type SetupCallFacts, type SetupHelpToolName, type SetupTestSummary } from "../adapters/telnyx-setup-call.js";
@@ -693,7 +694,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     log: (entry) => log(entry),
   });
   /** Live custom-voice-pipeline calls' conductors (/pipeline/calls/utterance); only with PIPELINE_TOKEN set. */
-  const pipelineConductors = new PipelineConductors({ store: dependencies.store, service, ...(dependencies.logger ? { log: dependencies.logger } : {}) });
+  const pipelineConductors = new PipelineConductors({ store: dependencies.store, service, ownerName: (tenantId) => ownerNameFor(tenantId), ...(dependencies.logger ? { log: dependencies.logger } : {}) });
   const vapid = dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY ? { publicKey: dependencies.env.VAPID_PUBLIC_KEY } : null;
   /** Automated emergency calls to the owner: offered when configured; on only with recorded consent. */
   const urgentCallsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; disclosure: string; held: boolean }> => {
@@ -843,11 +844,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const pipeline = Boolean(callId && pipelineToolRequests.has(request));
     const owner = pipeline && callId ? await withinMs(ownerNameForCall(callId), TOOL_NEXT_QUESTION_MS) ?? null : null;
     const voice = { speechToSpeech: ascii === true, owner };
-    const plain = withNextQuestion(error instanceof ToolLimitError ? toolLimitReached(tool, voice) : toolFailure(tool, voice), next);
+    const failure = error instanceof ToolLimitError ? toolLimitReached(tool, voice) : toolFailure(tool, voice);
+    // A pipeline call's say line is only the failure's own words: its model asks what comes next, in its own words
+    // (the question rides along as a hint, with the call's goals). Other voices get the question glued on as before.
+    const plain = pipeline ? withNextQuestionHint(failure, next) : withNextQuestion(failure, next);
     // The pipeline voice speaks a failure's say line itself: a few wordings, so a second one doesn't sound canned.
     const variants = pipeline && !(error instanceof ToolLimitError) ? failureVariants(tool, owner) : undefined;
     const spoken = variants ? { ...plain, say_variants: variants } : plain;
-    const answer = pipeline && callId ? await withExpects(callId, spoken, TOOL_NEXT_QUESTION_MS) : plain;
+    const answer = pipeline && callId ? await withGoals(callId, await withExpects(callId, spoken, TOOL_NEXT_QUESTION_MS), owner, TOOL_NEXT_QUESTION_MS) : plain;
     if (response.headersSent) response.end();
     else sendJson(response, 200, ascii ? asciiForVoice(answer) : answer);
   }
@@ -1503,7 +1507,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const context: ToolRequest = { name: tool, rawBody, callId, signal };
     const answered = await toolResult(url.pathname, context);
     signal.throwIfAborted();
-    const result = pipeline ? await withExpects(callId, await withPipelineSay(tool, callId, answered)) : answered;
+    const result = pipeline ? await withGoals(callId, await withExpects(callId, await withPipelineSay(tool, callId, answered))) : answered;
     signal.throwIfAborted();
     const ascii = await asciiRead;
     // The deadline may have fired during that read: its answer (the error path) owns the response then.
@@ -1555,7 +1559,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const pipelineCall = Boolean(dependencies.env.PIPELINE_TOKEN) && isPipelineCall(await dependencies.store.getCallByProviderId(providerCallId).catch(() => null));
     const speechToSpeech = isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId) || pipelineCall;
     const owner = pipelineCall ? await ownerNameFor(tenantId).catch(() => null) : null;
-    return { ...withNextQuestion(toolSwitchedOff(step, { speechToSpeech, owner }), await service.nextQuestionForCall(providerCallId)), wrap_up: await service.wrapUp(providerCallId) };
+    const off = toolSwitchedOff(step, { speechToSpeech, owner });
+    const next = await service.nextQuestionForCall(providerCallId);
+    // A pipeline call's say line stays the switch's own words (its model words the next question); others as before.
+    return { ...(pipelineCall ? withNextQuestionHint(off, next) : withNextQuestion(off, next)), wrap_up: await service.wrapUp(providerCallId) };
   }
 
   /**
@@ -5110,9 +5117,32 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     try {
       const call = await dependencies.store.getCallByProviderId(providerCallId);
       if (!call) return answer;
-      const [config, owner] = await Promise.all([dependencies.store.getConfig(call.tenantId), withinMs(ownerNameFor(call.tenantId), TOOL_NEXT_QUESTION_MS)]);
-      const say = pipelineSay(tool, result, { owner: owner ?? null, timeZone: config.timezone, now: dependencies.clock.now() });
+      const [config, owner, events] = await Promise.all([
+        dependencies.store.getConfig(call.tenantId),
+        withinMs(ownerNameFor(call.tenantId), TOOL_NEXT_QUESTION_MS),
+        tool === "check_availability" ? dependencies.store.listToolEvents(call.id).catch(() => []) : Promise.resolve([]),
+      ]);
+      // Nothing open on an earlier look too (this one is already on the record): say so now, with the reason.
+      const emptyLooks = events.filter((event) => event.tool === "calendar.availability" && event.result === "success" && (event.metadata?.count ?? 0) === 0).length;
+      const say = pipelineSay(tool, result, { owner: owner ?? null, timeZone: config.timezone, now: dependencies.clock.now(), widened: emptyLooks >= 2 });
       return say ? { ...result, ...say } : answer;
+    } catch {
+      return answer;
+    }
+  }
+
+  /**
+   * A pipeline call's answer also carries its goals (voice/pipeline-goal.ts): the goal to move on next, every goal
+   * still open and what is already known. The voice's model words every question from these; a read that is slow or
+   * fails leaves the answer as it was (the voice falls back on next_question as a hint).
+   */
+  async function withGoals<T>(providerCallId: string, answer: T, owner?: string | null, withinMsBudget?: number): Promise<T> {
+    if (!answer || typeof answer !== "object") return answer;
+    try {
+      const name = owner !== undefined ? owner : await withinMs(ownerNameForCall(providerCallId), TOOL_NEXT_QUESTION_MS) ?? null;
+      const read = service.pipelineGoalsForCall(providerCallId, name);
+      const goals = withinMsBudget === undefined ? await read : await withinMs(read, withinMsBudget);
+      return goals ? { ...answer, goal: goals.goal, open_goals: goals.open, known: goals.known } : answer;
     } catch {
       return answer;
     }
@@ -5247,6 +5277,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       call_access: admitted.access,
       business_name: config.businessName,
       greeting: admitted.access === "forwarding_check" ? FORWARDING_CHECK_GREETING : admitted.access === "blocked_daily_limit" ? DAILY_LIMIT_GREETING : buildTelnyxGreeting(config),
+      // The default greeting gets Otto's name and a few wordings (the voice picks one per call); a shop's own stays as is.
+      ...(admitted.access === "allowed" ? { greeting_variants: pipelineGreetings(buildTelnyxGreeting(config)) } : {}),
       timezone: config.timezone,
       local_date: local.date,
       local_time: local.time,

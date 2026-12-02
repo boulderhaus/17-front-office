@@ -144,6 +144,15 @@ export function withNextQuestion<T extends { say: string; instruction?: string }
   return { ...result, say: `${result.say} ${question}`, next_question: next };
 }
 
+/**
+ * The custom voice pipeline's version of withNextQuestion: the say line stays the tool's own words and the question
+ * rides along only as a hint (next_question). Its model is the only author of questions (voice v3); a question glued
+ * onto a say line was spoken word for word by its fast path.
+ */
+export function withNextQuestionHint<T extends { say: string }>(result: T, next: string | undefined): T & { next_question?: string } {
+  return next ? { ...result, next_question: next } : result;
+}
+
 /** The status of a tool whose step the shop switched off: an ok=false answer that is not a failure. */
 export const SWITCHED_OFF_STATUS = "switched_off";
 

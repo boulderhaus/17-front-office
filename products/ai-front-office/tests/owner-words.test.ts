@@ -32,7 +32,9 @@ describe("the owner's name on the call", () => {
         for (const line of lines) {
           expect(line.toLowerCase(), line).toContain((owner ?? "the owner").toLowerCase());
           expect(line, line).not.toMatch(/\b(he|she|him|her|his)\b/i);
-          if (reason !== "emergency_close" && reason !== "handoff" && reason !== "limit") expect(line, line).toMatch(/\bso\b|depends|sets the schedule|confirms every visit|right now|in a minute|can answer that best|that's one for|full for now|once they know/i);
+          // No pronoun after the name ("Mike sets the schedule, so they'll call you" read wrong on a call).
+          expect(line, line).not.toMatch(/\b(they|they'll|them|their)\b/i);
+          if (reason !== "emergency_close" && reason !== "handoff" && reason !== "limit") expect(line, line).toMatch(/\bso\b|depends|sets the schedule|confirms every visit|right now|in a minute|can answer that best|that's one for|full for now|since it depends/i);
         }
       }
     }
@@ -40,9 +42,9 @@ describe("the owner's name on the call", () => {
 
   it("tool answers say the name and the reason when they have one", () => {
     expect(toolFailure("check_availability", { owner: "Dale" }).say).toBe("I can't pull up the calendar right now, so Dale will call you to set a time.");
-    expect(toolSwitchedOff("offerTimes", { owner: "Dale" }).say).toBe("Dale sets the schedule, so they'll call you to pick a time that works.");
-    expect(toolSwitchedOff("quotePrices").say).toBe("Price depends on the job, so the owner will go over it when they call you.");
-    expect(toolLimitReached("check_availability", { owner: "Dale" }).say).toBe("Let me have Dale follow up on that when they call you.");
+    expect(toolSwitchedOff("offerTimes", { owner: "Dale" }).say).toBe("Dale sets the schedule and will call you to pick a time that works.");
+    expect(toolSwitchedOff("quotePrices").say).toBe("Price depends on the job, so the owner will go over it on the call back.");
+    expect(toolLimitReached("check_availability", { owner: "Dale" }).say).toBe("Let me have Dale follow up on that on the call back.");
   });
 });
 
@@ -50,11 +52,24 @@ describe("pipeline say lines (the voice's fast path)", () => {
   const now = new Date("2026-12-01T15:00:00.000Z");
   const slot = (iso: string) => ({ start: iso, end: new Date(Date.parse(iso) + 2 * 3_600_000).toISOString() });
 
-  it("reads open times like a person, from the first open day", () => {
+  it("offers exactly two open times as a choice, like a person reads them", () => {
     const lines = spokenSlotLines([slot("2026-12-02T14:00:00.000Z"), slot("2026-12-02T19:30:00.000Z"), slot("2026-12-03T14:00:00.000Z")], "America/Chicago", now);
     expect(lines[0]).toBe("Okay, I've got tomorrow at 8 AM or 1:30 PM.");
     expect(new Set(lines).size).toBe(lines.length);
-    for (const line of lines) expect(line).not.toMatch(/CST|:00|Thursday/);
+    for (const line of lines) expect(line).not.toMatch(/CST|:00|Thursday|\?/);
+    // Two on different days name both days; one is offered as it is.
+    const split = spokenSlotLines([slot("2026-12-03T14:00:00.000Z"), slot("2026-12-02T19:30:00.000Z")], "America/Chicago", now);
+    expect(split[0]).toBe("Okay, I've got tomorrow at 1:30 PM, or Thursday at 8 AM.");
+    expect(spokenSlotLines([slot("2026-12-02T14:00:00.000Z")], "America/Chicago", now)[0]).toBe("Okay, I've got tomorrow at 8 AM.");
+  });
+
+  it("says tomorrow by the calendar across a daylight-saving night", () => {
+    // 11:30 PM on Saturday March 13, 2027 in Chicago; the clocks spring forward that night.
+    const lateNight = new Date("2027-03-14T05:30:00.000Z");
+    const sunday = slot("2027-03-14T15:00:00.000Z");
+    const monday = slot("2027-03-15T14:00:00.000Z");
+    expect(spokenSlotLines([sunday], "America/Chicago", lateNight)[0]).toBe("Okay, I've got tomorrow at 10 AM.");
+    expect(spokenSlotLines([monday], "America/Chicago", lateNight)[0]).toBe("Okay, I've got Monday at 9 AM.");
   });
 
   it("only says what the tool returned: covered, outside, times, or why the owner calls", () => {
@@ -66,8 +81,12 @@ describe("pipeline say lines (the voice's fast path)", () => {
     expect(pipelineSay("check_availability", { status: "pending", message: CALENDAR_UNAVAILABLE_MESSAGE }, opts)?.say).toMatch(/calendar.*so Dale/);
     expect(pipelineSay("check_availability", { status: "pending", message: TIMES_OFF_MESSAGE }, opts)?.say).toMatch(/Dale sets the schedule/);
     expect(pipelineSay("check_availability", { status: "pending", message: OUTSIDE_AREA_TIMES_MESSAGE }, opts)?.say).toMatch(/so Dale will check/);
-    // No open times yet: the model may check a wider window first, so it words that one itself.
+    // No open times on the first look: the model checks a wider window first, so it words that one itself.
     expect(pipelineSay("check_availability", { status: "pending", message: NO_SLOTS_MESSAGE }, opts)).toBeNull();
+    // Nothing on the wider look either: the reason and the owner's name, and no callback promise (the goodbye has it).
+    const none = pipelineSay("check_availability", { status: "pending", message: NO_SLOTS_MESSAGE }, { ...opts, widened: true });
+    expect(none?.say).toMatch(/nothing's open.*so Dale/i);
+    for (const line of none?.say_variants ?? []) expect(line).not.toMatch(/call you|\?/);
     // Variants for a second lookup on the same call.
     expect(pipelineSay("check_service_area", { status: "covered" }, opts)?.say_variants.length).toBeGreaterThan(1);
   });
@@ -79,8 +98,8 @@ describe("pipeline prompt with the owner's name", () => {
   it("names the owner, asks for a reason on every callback and stays near its target", () => {
     const named = buildPipelinePrompt(createDemoConfig("shop"), { ...context, ownerName: "Dale" });
     expect(named).toContain("The owner is Dale");
-    expect(named).toMatch(/say why in the same sentence/);
-    expect(named).toMatch(/Never the same acknowledgement twice/);
+    expect(named).toMatch(/the reason goes in the same sentence/);
+    expect(named).toMatch(/ask what day is best so Dale knows/);
     expect(named).not.toMatch(/Call the owner "the owner"/);
     expect(named.length).toBeLessThanOrEqual(PIPELINE_PROMPT_TARGET_CHARS);
     const plain = buildPipelinePrompt(createDemoConfig("shop"), context);

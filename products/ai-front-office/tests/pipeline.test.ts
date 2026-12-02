@@ -126,7 +126,7 @@ describe("POST /pipeline/calls/start", () => {
     const { callId, response } = await startCall(post);
     expect(response.status).toBe(200);
     const json = await response.json() as Record<string, unknown>;
-    expect(Object.keys(json).sort()).toEqual(["business_name", "call_access", "caller_phone", "greeting", "limits", "local_date", "local_time", "prompt", "questions", "tenant_id", "timezone", "tools"]);
+    expect(Object.keys(json).sort()).toEqual(["business_name", "call_access", "caller_phone", "greeting", "greeting_variants", "limits", "local_date", "local_time", "prompt", "questions", "tenant_id", "timezone", "tools"]);
     expect(json).toMatchObject({ tenant_id: "shop", call_access: "allowed", caller_phone: CALLER, limits: { max_call_seconds: 420, wrap_up_after_seconds: 300 } });
     expect(String(json.prompt)).not.toContain("{{");
     const tools = json.tools as Array<{ name: string; path: string; parameters: { type: string } }>;
@@ -210,6 +210,11 @@ describe("tools with the pipeline token", () => {
     // A1: the next question says what it waits for, from the plan step (the callback number check after the name).
     expect(json.next_question).toEqual(expect.stringContaining("best callback number"));
     expect(json.expects).toBe("yes_no");
+    // Voice v3: the goal behind it, why, and what is known; the say line never carries a question.
+    expect(json.goal).toMatchObject({ id: "callback", expects: "yes_no" });
+    expect(String((json.goal as { why: string }).why)).toMatch(/reach them/);
+    expect(json.known).toMatchObject({ name: "Jamie Rivers" });
+    expect(Array.isArray(json.open_goals) && (json.open_goals as string[])[0] === "callback").toBe(true);
     expect((await store.getCallByProviderId(callId))?.fields.callerName).toBe("Jamie Rivers");
   });
 
@@ -324,6 +329,9 @@ describe("POST /pipeline/calls/utterance", () => {
     expect(typeof named.json.next_question).toBe("string");
     expect(String(named.json.next_question)).not.toMatch(/^OFFICE/);
     expect(named.json.expects).toBe("yes_no");
+    // Voice v3: the utterance answer carries the goals too, the name now known.
+    expect(named.json.goal).toMatchObject({ id: "callback" });
+    expect(named.json.known).toMatchObject({ name: "Jamie Rivers" });
     expect((await store.getCallByProviderId(callId))?.fields.callerName).toBe("Jamie Rivers");
     await say(post, callId, "assistant", "What's the address where you need the service?");
     await say(post, callId, "user", "100 Main Street, Springfield IL.");
@@ -553,11 +561,16 @@ describe("jobs leave pipeline calls alone", () => {
 describe("buildPipelinePrompt and buildPipelineTools", () => {
   const context = { callAccess: "allowed" as const, callerPhone: CALLER, localDate: "Tuesday, December 1, 2026", localTime: "9:00 AM CST", timezone: "America/Chicago" };
 
-  it("fills real values, carries the speaking contract and stays compact for a default shop", () => {
+  it("fills real values, states goals (not an order) and the turn shape, and stays compact for a default shop", () => {
     const prompt = buildPipelinePrompt(createDemoConfig("shop"), context);
     expect(prompt).not.toContain("{{");
     expect(prompt).toContain("Tuesday, December 1, 2026");
-    expect(prompt).toContain("4 to 18 words");
+    expect(prompt).toMatch(/in whatever order the call gives them/);
+    expect(prompt).toMatch(/React to what this caller just said/);
+    expect(prompt).toMatch(/one turn in four has no question/);
+    expect(prompt).toMatch(/offer exactly two as a choice/);
+    expect(prompt).toMatch(/Say the callback once a call/);
+    expect(prompt).not.toMatch(/in this order|4 to 18 words/);
     expect(prompt).toContain("certainly");
     expect(prompt).toMatch(/virtual assistant/);
     expect(prompt).toMatch(/911/);

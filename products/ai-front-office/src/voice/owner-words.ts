@@ -5,7 +5,8 @@
  * A small-shop office person says the owner's first name and why the call is coming ("I'll check with Mike to see if
  * he can move anything around and have him call you back"). So:
  * - the owner's first name when the account's name looks like one (letters only, 2 to 15, not the shop's name and not a
- *   placeholder), else "the owner"; never he or she, the name again or "they";
+ *   placeholder), else "the owner"; never he or she, and no pronoun after the name ("Mike sets the schedule and will
+ *   call you", never "Mike ..., so they'll call you");
  * - every callback line says its reason first, in plain spoken words, with a few variants so a second one in the same
  *   call doesn't sound canned (the pipeline voice picks one it hasn't said: say_variants).
  */
@@ -68,23 +69,23 @@ export function callbackLines(reason: CallbackReason, owner?: string | null): st
   switch (reason) {
     case "no_times":
       return [
-        `Nothing's showing open right now, so ${o} will see what can move around and call you to lock in a time.`,
-        `The calendar's full for now. ${O} will look at what can be shuffled and call you with a time.`,
-        `I don't see an opening yet, so ${o} will check what can move and give you a call to set it up.`,
+        `Hmm, nothing's open on the calendar right now, so ${o} will have to see what can move around.`,
+        `The calendar's full for now, so ${o} will look at what can be shuffled.`,
+        `I don't see an opening yet, so ${o} will check what can move.`,
       ];
     case "times_off":
       return [
-        `${O} sets the schedule, so they'll call you to pick a time that works.`,
+        `${O} sets the schedule and will call you to pick a time that works.`,
         `${O} handles the scheduling, so expect a call to pick a time.`,
       ];
     case "price_off":
       return [
-        `Price depends on the job, so ${o} will go over it when they call you.`,
-        `${O} will go over the price on the call, once they know what's going on.`,
+        `Price depends on the job, so ${o} will go over it on the call back.`,
+        `${O} will go over the price on the call back, since it depends on the job.`,
       ];
     case "answer_off":
       return [
-        `That's one for ${o}, so they'll answer it when they call you.`,
+        `That's one for ${o}, so it'll be part of the call back.`,
         `${O} can answer that best, so it'll be part of the call back.`,
       ];
     case "calendar_down":
@@ -99,7 +100,7 @@ export function callbackLines(reason: CallbackReason, owner?: string | null): st
       ];
     case "booking_pending":
       return [
-        `${O} confirms every visit, so they'll call you to lock that in.`,
+        `${O} confirms every visit and will call you to lock that in.`,
         `I've got that down. ${O} confirms every visit, so expect a quick call.`,
       ];
     case "area_unconfirmed":
@@ -114,18 +115,18 @@ export function callbackLines(reason: CallbackReason, owner?: string | null): st
       ];
     case "no_answer":
       return [
-        `I don't have that one in front of me, so ${o} will cover it when they call.`,
+        `I don't have that one in front of me, so ${o} will cover it on the call back.`,
         `I don't have that handy, so ${o} will go over it on the call back.`,
       ];
     case "handoff":
       return [
-        `I'll pass this straight to ${o} so they can call you back.`,
-        `Let me get this to ${o} right now, and they'll call you back.`,
+        `I'll pass this straight to ${o} for a call back.`,
+        `Let me get this to ${o} right now for a call back.`,
       ];
     case "limit":
       return [
-        `Let me have ${o} follow up on that when they call you.`,
-        `I'll leave that one for ${o}, and they'll go over it when they call.`,
+        `Let me have ${o} follow up on that on the call back.`,
+        `I'll leave that one for ${o} to go over on the call back.`,
       ];
     case "routine_close":
       return [
