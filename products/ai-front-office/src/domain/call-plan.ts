@@ -40,6 +40,21 @@ export const EMERGENCY_ADDRESS_QUESTION = "What's the address where you are?";
 /** A caller who asked for a person: what to pass on, when their opening words held no problem. */
 export const MESSAGE_QUESTION = "What should I tell the owner it's about?";
 
+/**
+ * What kind of answer a step waits for, so the custom voice pipeline can time the end of the caller's turn (tight after
+ * a yes or no, relaxed for a name, number, address or time). Derived from the step itself, never from its words.
+ */
+export type PlanExpects = "yes_no" | "name" | "phone" | "address" | "time" | "free";
+
+export function expectsFor(step: Pick<PlanStep, "id" | "kind" | "question"> | null | undefined): PlanExpects {
+  if (!step) return "free";
+  if (step.id === "name") return "name";
+  if (step.id === "callback") return step.question === CALLBACK_NUMBER_QUESTION ? "phone" : "yes_no";
+  if (step.id === "address") return "address";
+  if (step.id === "times") return "time";
+  return "free";
+}
+
 /** The plan for this shop's call, in order. */
 export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "customQuestions">, mode: PlanMode = "normal", questions?: readonly string[], options: { lifeSafety?: boolean } = {}): PlanStep[] {
   const steps = callSteps(config);

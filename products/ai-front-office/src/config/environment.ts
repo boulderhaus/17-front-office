@@ -32,6 +32,11 @@ const schema = z.object({
   ADMIN_TOKEN: z.string().min(20),
   TOOL_TOKEN: z.string().min(20),
   SESSION_SIGNING_KEY: z.string().min(32).optional(),
+  /**
+   * The shared secret with the custom voice pipeline service (Pipecat on Telnyx media streaming). Accepted only on
+   * /pipeline/* and /tools/*. Unset: /pipeline/* answers 404 and nothing else changes.
+   */
+  PIPELINE_TOKEN: z.preprocess((value) => value === "" ? undefined : value, z.string().min(32).optional()),
   TELNYX_API_KEY: z.string().optional(),
   TELNYX_PUBLIC_KEY: z.preprocess(
     (value) => value === "" ? undefined : value,
@@ -216,6 +221,9 @@ export function loadEnvironment(values: NodeJS.ProcessEnv): Environment {
   if (parsed.ADMIN_TOKEN === parsed.TOOL_TOKEN) throw new Error("ADMIN_TOKEN and TOOL_TOKEN must be different");
   if (parsed.SESSION_SIGNING_KEY && (parsed.SESSION_SIGNING_KEY === parsed.ADMIN_TOKEN || parsed.SESSION_SIGNING_KEY === parsed.TOOL_TOKEN)) {
     throw new Error("SESSION_SIGNING_KEY must be distinct from ADMIN_TOKEN and TOOL_TOKEN");
+  }
+  if (parsed.PIPELINE_TOKEN && [parsed.ADMIN_TOKEN, parsed.TOOL_TOKEN, parsed.SESSION_SIGNING_KEY].includes(parsed.PIPELINE_TOKEN)) {
+    throw new Error("PIPELINE_TOKEN must be distinct from ADMIN_TOKEN, TOOL_TOKEN and SESSION_SIGNING_KEY");
   }
   const stripeValues = [parsed.STRIPE_SECRET_KEY, parsed.STRIPE_WEBHOOK_SECRET, parsed.STRIPE_PRICE_ID_SOLO ?? parsed.STRIPE_PRICE_ID].filter(Boolean).length;
   if (stripeValues !== 0 && stripeValues !== 3) throw new Error("STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and STRIPE_PRICE_ID_SOLO (or STRIPE_PRICE_ID) must be configured together");

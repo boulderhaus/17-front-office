@@ -215,27 +215,10 @@ export function speechToSpeechPrompts(config: BusinessConfig): SpeechToSpeechPro
  * problem is. The conductor only listens on this model, so nothing here depends on OFFICE notes.
  */
 export function buildGptLivePrompt(config: BusinessConfig): string {
-  const steps = callSteps(config);
-  const plan = buildCallPlan(config);
-  const shop = clip(oneLine(config.businessName).replace(/\s*&\s*/g, " and "), 60) || "the shop";
-  const areaChecked = steps.checkServiceArea && steps.askAddress;
-  const goal = (step: PlanStep): string => {
-    if (step.id === "name") return "Their name.";
-    if (step.id === "callback") return "Whether the number they're calling from is the best one to reach them. Never read the number out loud.";
-    if (step.id === "address") return "The address where they need the service. If they give only a street, ask the city.";
-    if (step.id === "area") return "The office checks that address. Tell them what it says, plainly.";
-    if (step.id === "times") return `${areaChecked ? "If the address is covered, the" : "The"} office looks up open times. Offer only those, slowly and clearly, or ask what day and time suits them.`;
-    if (step.id === "recap") return "A quick recap said the way a person would, not a list (\"okay, so a drip at the kitchen sink, and you're over on Main... the owner's going to call you to set it up\"), then check if there's anything else.";
-    if (step.kind === "ask" && step.question) return `The shop asks every caller: "${step.question}"`;
-    return step.action;
-  };
-  const goals = plan.filter((step) => step.id !== "problem" && step.id !== "safety").map(goal);
+  const shop = liveShopName(config);
+  const goals = liveGoals(config);
   const facts = [
-    `Booking hours are ${bookingHours(config.bookableHours)}.`,
-    steps.askAddress ? areaLine(config, steps.checkServiceArea, 3) : "",
-    steps.offerTimes ? "" : "The owner sets every appointment on the callback.",
-    steps.quotePrices ? "" : "The owner goes over prices on the callback.",
-    pronunciationLine(config),
+    ...liveFacts(config),
     "Today is {{current_local_date}}, {{current_local_time}}. Caller ID: {{caller_phone}}.",
     "Call: {{call_direction}}, access {{call_access}}. On an outbound_test call, say it is a test call; unless access is allowed, only say goodbye.",
   ].filter(Boolean).join(" ");
@@ -273,6 +256,49 @@ If they say goodbye or have to run, thank them and say the owner will call them 
 # Facts
 ${facts}`;
   return voiceAscii(prompt);
+}
+
+/** The shop's name as the live prompts say it. */
+export function liveShopName(config: BusinessConfig): string {
+  return clip(oneLine(config.businessName).replace(/\s*&\s*/g, " and "), 60) || "the shop";
+}
+
+/**
+ * The plan after the problem as goals, not quoted lines (only the shop's own questions are quoted): shared by the
+ * GPT-Live prompt and the custom voice pipeline's (pipeline-prompt.ts).
+ */
+export function liveGoals(config: BusinessConfig): string[] {
+  const steps = callSteps(config);
+  const plan = buildCallPlan(config);
+  const areaChecked = steps.checkServiceArea && steps.askAddress;
+  const goal = (step: PlanStep): string => {
+    if (step.id === "name") return "Their name.";
+    if (step.id === "callback") return "Whether the number they're calling from is the best one to reach them. Never read the number out loud.";
+    if (step.id === "address") return "The address where they need the service. If they give only a street, ask the city.";
+    if (step.id === "area") return "The office checks that address. Tell them what it says, plainly.";
+    if (step.id === "times") return `${areaChecked ? "If the address is covered, the" : "The"} office looks up open times. Offer only those, slowly and clearly, or ask what day and time suits them.`;
+    if (step.id === "recap") return "A quick recap said the way a person would, not a list (\"okay, so a drip at the kitchen sink, and you're over on Main... the owner's going to call you to set it up\"), then check if there's anything else.";
+    if (step.kind === "ask" && step.question) return `The shop asks every caller: "${step.question}"`;
+    return step.action;
+  };
+  return plan.filter((step) => step.id !== "problem" && step.id !== "safety").map(goal);
+}
+
+/** The shop's facts for the live prompts (hours, area, what the owner handles, how to say names); empty ones left out. */
+export function liveFacts(config: BusinessConfig): string[] {
+  const steps = callSteps(config);
+  return [
+    `Booking hours are ${bookingHours(config.bookableHours)}.`,
+    steps.askAddress ? areaLine(config, steps.checkServiceArea, 3) : "",
+    steps.offerTimes ? "" : "The owner sets every appointment on the callback.",
+    steps.quotePrices ? "" : "The owner goes over prices on the callback.",
+    pronunciationLine(config),
+  ].filter(Boolean);
+}
+
+/** The shop's trade in plain words ("heating and air", "home service"). */
+export function liveTradeWords(config: Pick<BusinessConfig, "businessName">): string {
+  return tradeWords(config);
 }
 
 function oneLine(text: string): string {

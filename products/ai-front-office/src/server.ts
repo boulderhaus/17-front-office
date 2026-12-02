@@ -21,6 +21,7 @@ import { urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
 import { attachConversationEvents } from "./adapters/telnyx-conversation-events.js";
 import { telnyxCallSummarizer } from "./adapters/telnyx-call-summary.js";
 import { conductorQuestions, listenOnlyMessenger } from "./application/call-conductor.js";
+import { conductorFacts, serviceRecorder } from "./application/conductor-recorder.js";
 import { isGptLiveModel, isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
 
 const env = loadEnvironment(process.env);
@@ -55,33 +56,8 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
       // The server saves each answer, triages the problem (an emergency alerts the owner at once) and checks the
       // address itself, through the same paths the voice tools use (the call service below, `recovery`), so the
       // voice never stops for them.
-      recorder: ({ tenantId, callControlId }) => {
-        const fromNumber = async () => (await runtime.store.getCallByProviderId(callControlId).catch(() => null))?.fromNumber ?? "unknown";
-        return {
-          saveIntake: async ({ fields, extraAnswerSlots }) => {
-            await recovery.saveIntake({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), fields, heard: true, ...(extraAnswerSlots ? { extraAnswerSlots } : {}) });
-          },
-          triage: async (words) => {
-            const result = await recovery.triageCall({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), problemDescription: words });
-            return { emergency: result.emergency, severity: result.severity };
-          },
-          checkServiceArea: async (address) => recovery.checkServiceArea({ tenantId, providerCallId: callControlId, address }),
-          raiseSafetyAlert: async (problem) => {
-            await recovery.raiseSafetyAlert({ tenantId, providerCallId: callControlId, fromNumber: await fromNumber(), problem });
-            return true;
-          },
-          callerId: async () => {
-            const number = await fromNumber();
-            return /^\+1[2-9]\d{2}[2-9]\d{6}$/.test(number) ? number : null;
-          },
-        };
-      },
-      loadFacts: async (callControlId) => {
-        const call = await runtime.store.getCallByProviderId(callControlId);
-        if (!call) return { call: null, toolEvents: [], booked: false };
-        const [toolEvents, booking] = await Promise.all([runtime.store.listToolEvents(call.id).catch(() => []), runtime.store.getBookingForCall(call.id).catch(() => null)]);
-        return { call, toolEvents, booked: Boolean(booking) };
-      },
+      recorder: ({ tenantId, callControlId }) => serviceRecorder(runtime.store, recovery, { tenantId, callControlId }),
+      loadFacts: (callControlId) => conductorFacts(runtime.store, callControlId)(),
     })
   : null;
 

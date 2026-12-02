@@ -174,10 +174,10 @@ export function voicemailTokenMatches(secret: string, tenantId: string, callSid:
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
-export function renderVoicemailTexml(input: { businessName: string; publicBaseUrl: string; tenantId: string; callSid: string; token: string }): string {
+export function renderVoicemailTexml(input: { businessName: string; publicBaseUrl: string; tenantId: string; callSid: string; token: string; fallback?: boolean }): string {
   const base = input.publicBaseUrl.replace(/\/$/, "");
-  const query = `t=${encodeURIComponent(input.tenantId)}&amp;s=${encodeURIComponent(input.token)}`;
-  const greeting = `You've reached ${input.businessName}. We can't get to the phone right now. Please leave your name, number and what you need after the tone, and we'll call you back.`;
+  const query = `t=${encodeURIComponent(input.tenantId)}&amp;s=${encodeURIComponent(input.token)}${input.fallback ? "&amp;k=fallback" : ""}`;
+  const greeting = input.fallback ? PIPELINE_FALLBACK_GREETING : `You've reached ${input.businessName}. We can't get to the phone right now. Please leave your name, number and what you need after the tone, and we'll call you back.`;
   return [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<Response>`,
@@ -189,6 +189,11 @@ export function renderVoicemailTexml(input: { businessName: string; publicBaseUr
     `</Response>`,
   ].join("\n");
 }
+
+/** The custom voice pipeline's stream dropped (POST /texml/pipeline-fallback): the owner calls back, a message is taken. */
+export const PIPELINE_FALLBACK_GREETING = "Sorry, we got cut off. The owner will call you right back. To help, leave your name, number and what you need after the tone.";
+/** The follow-up's reason, and the problem until the message's words arrive, for a call whose voice stream dropped. */
+export const PIPELINE_FALLBACK_REASON = "Call dropped. Call them back";
 
 export function renderHangupTexml(message: string | null): string {
   return [
@@ -210,7 +215,7 @@ export const GRACE_VOICEMAIL_FLAG = "grace_voicemail";
  * in a text), what they said, and an open follow-up. Owner texts about it link to this call's call-back page.
  * Safe to call from both provider callbacks (recording, then transcript): the second fills in the words.
  */
-export async function recordGraceVoicemail(store: Store, clock: Clock, input: { tenantId: string; callSid: string; from: string | null; transcript: string | null }): Promise<CallRecord> {
+export async function recordGraceVoicemail(store: Store, clock: Clock, input: { tenantId: string; callSid: string; from: string | null; transcript: string | null; fallback?: boolean }): Promise<CallRecord> {
   const providerCallId = voicemailCallId(input.callSid);
   return store.withLock(`call:${providerCallId}`, async () => {
     const now = clock.now().toISOString();
@@ -223,7 +228,7 @@ export async function recordGraceVoicemail(store: Store, clock: Clock, input: { 
       const config = await store.getConfig(input.tenantId);
       await store.saveCallbackTask({
         id: randomUUID(), tenantId: input.tenantId, callId, ownerRef: config.ownerNotificationRefs[0] ?? "shop-owner",
-        reason: "Voicemail left while the plan was paused", priority: "normal", status: "open", dueAt: now,
+        reason: input.fallback ? PIPELINE_FALLBACK_REASON : "Voicemail left while the plan was paused", priority: "normal", status: "open", dueAt: now,
         completedAt: null, completionSource: null, createdAt: now, updatedAt: now,
       });
     };
@@ -257,7 +262,7 @@ export async function recordGraceVoicemail(store: Store, clock: Clock, input: { 
       startedAt: now, endedAt: now, durationSeconds: null,
       fields: {
         callerName, companyName: null, callbackNumber: from, address: null, serviceCategory: null,
-        serviceCategoryConfidence: 0, problemDescription: words ? `Voicemail: ${transcriptSnippet(words, 160)}` : "Left a voicemail", equipmentDetails: null,
+        serviceCategoryConfidence: 0, problemDescription: words ? `Voicemail: ${transcriptSnippet(words, 160)}` : input.fallback ? PIPELINE_FALLBACK_REASON : "Left a voicemail", equipmentDetails: null,
         accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: true, confidence: 0,
       },
       emergency: null, outcome: "handoff_queued", transcript: words ? `Caller: ${words}` : null, recordingUrl: null,
