@@ -281,7 +281,8 @@ export function speechToSpeechPayload(standard: Record<string, unknown>, mode: E
       ...(mode.llmKeyRef ? { llm_api_key_ref: mode.llmKeyRef } : {}),
       // The speaking model's own voice; voice_speed is a text-to-speech setting, so it is left out.
       voice_settings: { voice: mode.voice, ...(voiceSettings.tool_call_audio ? { tool_call_audio: voiceSettings.tool_call_audio } : {}) },
-      delegation_settings: { enabled: true, mode: "telnyx", model: mode.backendModel, speak_results: true, instructions: speech?.backendInstructions ?? BACKEND_TOOL_REMINDER },
+      // GPT-Live phrases the office's answers itself (Dec 1 bake-off: read-out backend text sounded canned).
+      delegation_settings: { enabled: true, mode: "telnyx", model: mode.backendModel, speak_results: !isGptLiveModel(mode.model), instructions: speech?.backendInstructions ?? BACKEND_TOOL_REMINDER },
       // The conversation event stream the conductor runs on. It only observes and adds notes: a stream that is down
       // never touches the call.
       ...(mode.eventStreamUrl ? { websocket_settings: { enabled: true, url: mode.eventStreamUrl } } : {}),

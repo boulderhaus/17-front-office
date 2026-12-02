@@ -61,3 +61,20 @@ describe("GPT-Live prompt (Dec 1, Brock's 4/10 lab call)", () => {
     expect(String(old.payload.instructions)).toContain("NVIDIA prompt");
   });
 });
+
+describe("GPT-Live bake-off winners (Dec 1)", () => {
+  it("never reads the caller's number aloud, recaps like a person, and lets GPT-Live phrase lookups itself", async () => {
+    const { buildGptLivePrompt } = await import("../src/voice/s2s-prompt.js");
+    const { createDemoConfig } = await import("../src/domain/config.js");
+    const prompt = buildGptLivePrompt(createDemoConfig("t"));
+    expect(prompt).toContain("Never read the number out loud.");
+    expect(prompt).toContain("not a list");
+    expect(prompt).toContain("react to it first");
+    const { speechToSpeechPayload } = await import("../src/voice/voice-mode.js");
+    const speech = { instructions: "NVIDIA prompt here, long enough to pass the floor.", liveInstructions: "# Role\nlive", backendInstructions: "backend" };
+    const live = speechToSpeechPayload({}, { kind: "speech_to_speech", model: "openai/gpt-live-1", voice: "OpenAILive.marin", backendModel: "zai-org/GLM-5.3-Flash", llmKeyRef: "openai" }, speech);
+    expect((live.payload.delegation_settings as { speak_results: boolean }).speak_results).toBe(false);
+    const old = speechToSpeechPayload({}, { kind: "speech_to_speech", model: "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B", voice: "NemotronVoiceChat.Aria", backendModel: "zai-org/GLM-5.3-Flash" }, speech);
+    expect((old.payload.delegation_settings as { speak_results: boolean }).speak_results).toBe(true);
+  });
+});
