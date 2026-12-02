@@ -105,8 +105,8 @@ export interface ApiBackup {
 export interface ApiDashboard {
   /** Backup for emergencies: the follow-ups of listed calls, plus any still open. Older servers leave it out. */
   emergencies?: ApiEmergency[]
-  /** Web push call alerts: the VAPID key (null: not offered yet) and how many phones have them on. */
-  push?: { publicKey: string | null; devices: number }
+  /** Web push call alerts: the VAPID key (null: not offered yet) and how many phones have them on (app phones included). native: the Call Otto app's own alerts, per platform (absent: off). */
+  push?: { publicKey: string | null; devices: number; native?: { ios: boolean; android: boolean } }
   line: {
     number: string | null
     mode: "overflow" | "after_hours" | "always"

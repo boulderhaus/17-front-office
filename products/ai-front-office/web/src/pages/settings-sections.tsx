@@ -17,6 +17,7 @@ import { ADDON_NAME, money, perCall } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeStart, PlanId } from "@/lib/types"
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
+import { isNativeApp } from "@/lib/native"
 import { ringChoicesWith, VERIZON_RING_LINE } from "@/lib/dial"
 import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
@@ -1760,6 +1761,7 @@ function CancelCard({ summary, tz, onSummary }: { summary: BillingSummary | null
 }
 
 export function PlanSection() {
+  const native = isNativeApp()
   const { settings, reload } = useSettings()
   const { dashboard } = useMode()
   const plan = settings.plan
@@ -1929,7 +1931,14 @@ export function PlanSection() {
         {comp && billingNote && <p role={billing ? "alert" : undefined} className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">{billingNote}</p>}
       </section>
 
-      {plan.plans.length > 0 && (
+      {/* The Call Otto app sells nothing in the app (App Store rule 3.1.1): plan and card changes open callotto.co in
+          the phone's browser. Invoices (Stripe's pages) and cancelling stay here. */}
+      {native && !comp && (
+        <SettingsCard title="Change plan or card" description="Opens callotto.co in your browser.">
+          <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/settings/plan" target="_blank" rel="noreferrer"><ExternalLink />Open in browser</a></Button>
+        </SettingsCard>
+      )}
+      {!native && plan.plans.length > 0 && (
         <SettingsCard title="Change plan" description={plan.paid ? "Your team shares the plan’s calls. You see the price before anything is charged." : "Your team shares the plan’s calls. We’ll use this plan when you add your card."}>
           <PlanCards compact plans={plan.plans} picked={proposal.plan} currentId={plan.id} disabled={busy} onPick={(id) => setProposal((current) => ({ ...current, plan: id }))} />
           {shownUnlimitedPlan?.unlimited && <UnlimitedAddOn id="settings-unlimited" plan={shownUnlimitedPlan} checked={proposalUnlimited} disabled={busy} onCheckedChange={flipUnlimited} />}
@@ -1963,12 +1972,12 @@ export function PlanSection() {
       {!comp && plan.paid && (
         <>
           {billingNote && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{billingNote}</p>}
-          <CardOnFileCard details={details} onChanged={setDetails} />
+          {!native && <CardOnFileCard details={details} onChanged={setDetails} />}
           <BillsCard details={details} tz={tz} />
           <CancelCard summary={summary} tz={tz} onSummary={setSummary} />
         </>
       )}
-      {!comp && !plan.paid && (
+      {!comp && !plan.paid && !native && (
         <SettingsCard title="Start your plan" description="Add a card to start answering calls.">
           {billingNote && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{billingNote}</p>}
           <form method="post" action="/app/billing/checkout">

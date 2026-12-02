@@ -30,7 +30,7 @@ import { OWNER_ALERT_RANK, ownerAlertKind, ownerCallNews, ownerCallSms, ownerCal
 import { ownerCallLink } from "./call-links.js";
 import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
-import { listPushSubscriptions } from "../adapters/web-push.js";
+import { anyPush, pushDeviceCount, type PushReach } from "../adapters/native-push.js";
 import { EmergencyBackup } from "./emergency-backup.js";
 import { emailAlertWords } from "../adapters/resend.js";
 import { callSummaryFacts, callSummaryMessages, cleanCallSummary, hasSomethingToSummarize, type CallSummarizer } from "../domain/call-summary.js";
@@ -206,7 +206,7 @@ export class CallService {
   readonly #booking: BookingCoordinator;
   readonly #usageAlerts: UsageAlertService;
   readonly #ownerEmailAvailable: boolean;
-  readonly #pushAvailable: boolean;
+  readonly #push: PushReach;
   readonly #urgentCallAvailable: boolean;
   readonly #speechToSpeech: (tenantId: string) => boolean;
   readonly #summarize: CallSummarizer | null;
@@ -219,6 +219,7 @@ export class CallService {
     private readonly publicBaseUrl: string,
     /** ownerEmailAvailable: email delivery is configured, so owners without text alerts can be emailed. */
     /** pushAvailable: web push (VAPID) is configured, so phones with call alerts on get every lead. */
+    /** nativePush: the Call Otto app can be reached on iPhone (APNs) and/or Android (FCM); PUSH_ENABLED, off by default. */
     /** urgentCallAvailable: urgent and life-safety calls ring the owner's mobile with a spoken summary. */
     /**
      * speechToSpeech: the shop's calls run on the speech-to-speech voice, whose tool answers follow the conductor's
@@ -229,13 +230,13 @@ export class CallService {
      * summarizeCall: writes the call's short summary when it ends (domain/call-summary.ts), given summaryTimeoutMs
      * (4 s) to answer. Without one, or when it fails or is late, the owner's text and email show the saved problem.
      */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number } = {},
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; nativePush?: { ios: boolean; android: boolean }; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number } = {},
   ) {
     this.#speechToSpeech = options.speechToSpeech ?? (() => false);
     this.#summarize = options.summarizeCall ?? null;
     this.#summaryTimeoutMs = options.summaryTimeoutMs ?? 4_000;
     this.#ownerEmailAvailable = options.ownerEmailAvailable === true;
-    this.#pushAvailable = options.pushAvailable === true;
+    this.#push = { web: options.pushAvailable === true, ios: options.nativePush?.ios === true, android: options.nativePush?.android === true };
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
     this.#booking = new BookingCoordinator(store, calendar, clock);
     this.#usageAlerts = new UsageAlertService(store, clock, publicBaseUrl, options.ownerEmailAvailable === true);
@@ -1567,7 +1568,7 @@ export class CallService {
       const speech = urgentCallSpeech(call, this.wantsLine(call.fields.requestedStart, config.timezone));
       await this.store.enqueueNotification(urgentOwnerCallNotification({ tenantId: call.tenantId, callId: call.id, speech, now }));
     }
-    const push = this.#pushAvailable && (await listPushSubscriptions(this.store, call.tenantId)).length > 0 ? await copyFor(":push") : null;
+    const push = anyPush(this.#push) && await pushDeviceCount(this.store, call.tenantId, this.#push) > 0 ? await copyFor(":push") : null;
     if (push) {
       // A follow-up sits beside the urgent alert on the lock screen instead of replacing it.
       const message = ownerCallPushMessage(push.body, call.id, high, push.update ? `call-update:${call.id}` : undefined);

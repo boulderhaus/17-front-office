@@ -16,6 +16,7 @@ import { useApi } from "@/lib/api"
 import { identifyOwner } from "@/lib/analytics"
 import { ModeContext, useMediaQuery, type AppMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
+import { isNativeApp, nativePlatform, refreshNativeAlerts, startNativeApp } from "@/lib/native"
 import type { ApiDashboard } from "@/lib/types"
 
 /**
@@ -47,6 +48,17 @@ function Workspace({ base }: { base: "/app" | "/demo" }) {
   const member = dashboard.data?.viewer.role === "member"
   const mode = useMemo<AppMode>(() => ({ base, preview, member, dashboard: dashboard.data, reload: dashboard.reload }), [base, preview, member, dashboard.data, dashboard.reload])
   useEffect(() => identifyOwner(dashboard.data?.analytics), [dashboard.data?.analytics])
+  // The phone app: an alert that arrives while it's open, or coming back to it, shows the new calls.
+  const reloadDashboard = dashboard.reload
+  useEffect(() => {
+    if (!isNativeApp()) return
+    const refresh = () => void reloadDashboard()
+    window.addEventListener("otto:refresh", refresh)
+    return () => window.removeEventListener("otto:refresh", refresh)
+  }, [reloadDashboard])
+  const platform = nativePlatform()
+  const nativeAlerts = !preview && platform !== null && dashboard.data?.push?.native?.[platform] === true
+  useEffect(() => { if (nativeAlerts) void refreshNativeAlerts() }, [nativeAlerts])
   const ready = (node: React.ReactNode) => (dashboard.data ? node : dashboard.error ? <p className="rounded-xl border bg-card p-4">{dashboard.error}</p> : <Loading />)
   // Walk 11-30: a brand-new signup that hasn't paid goes to the card step, never the dashboard (the server
   // redirects a fresh page load; this covers moves inside the app). Settings stays open: the mobile lives there.
@@ -106,6 +118,9 @@ function Layout() {
 // A data router (not <BrowserRouter>), so Settings can hold the owner on the page while an edit is unsaved
 // (useBlocker), including the browser's Back. The routes themselves are unchanged, below the one catch-all.
 const router = createBrowserRouter([{ path: "*", element: <Layout /> }])
+
+// The phone app: a tap on a call alert or an emailed call link opens that call (no-op in a browser).
+startNativeApp((path) => void router.navigate(path))
 
 export default function App() {
   return <RouterProvider router={router} />

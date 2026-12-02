@@ -6,6 +6,7 @@ import { ToneBadge } from "./bits"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Tone } from "@/lib/derive"
 import { callerLabel, formatPhone, mapsUrl, visitWords } from "@/lib/format"
+import { nativePlatform } from "@/lib/native"
 import { smsDraft, smsHref } from "@/lib/sms-draft"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -147,7 +148,7 @@ export function ActionBar({ call, extra = [], reachNote, confirming = false }: {
     const href = textHref(call, dashboard?.shop.businessName ?? null, dashboard?.shop.timezone ?? "America/New_York", confirming)!
     actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...(preview ? { onClick: demo("texts") } : { href }), group: "reach" })
   }
-  if (address && !spam) actions.push({ key: "map", label: "Map", icon: <MapPin />, href: mapsUrl(address), external: true, group: "look" })
+  if (address && !spam) actions.push({ key: "map", label: "Map", icon: <MapPin />, href: mapsUrl(address, nativePlatform()), external: true, group: "look" })
   actions.push(...extra)
   if (!actions.length) return null
   const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"

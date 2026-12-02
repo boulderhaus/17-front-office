@@ -9,6 +9,8 @@ import { useMode } from "@/lib/mode"
 import { alertsProblem, installHelp, SlowCheck, withinTime } from "@/lib/install"
 import { askWorker, currentWorker, pushCardState, rememberEndpoint, rememberedEndpoint } from "@/lib/push-worker"
 import { cn, tapWidth } from "@/lib/utils"
+import { isNativeApp } from "@/lib/native"
+import { NativeAlertsCard } from "@/components/app/native-alerts"
 
 /**
  * Android's Chrome offers its install sheet once (beforeinstallprompt). Caught as the app loads, before this card
@@ -74,7 +76,12 @@ function applicationServerKey(base64url: string): Uint8Array<ArrayBuffer> {
  * (setup's last screen) it comes from the dashboard: texts when the owner opted in and texting is approved, and the
  * email for each call, which every new shop gets.
  */
-export function CallAlertsCard({ className, compact = false, reach }: { className?: string; compact?: boolean; reach?: AlertReach }) {
+export function CallAlertsCard(props: { className?: string; compact?: boolean; reach?: AlertReach }) {
+  // Inside the Call Otto app: the phone's own notifications, no Home Screen steps (lib/native.ts).
+  return isNativeApp() ? <NativeAlertsCard {...props} /> : <WebCallAlertsCard {...props} />
+}
+
+function WebCallAlertsCard({ className, compact = false, reach }: { className?: string; compact?: boolean; reach?: AlertReach }) {
   const { dashboard, preview } = useMode()
   const publicKey = dashboard?.push?.publicKey ?? null
   const [state, setState] = useState<State>("checking")

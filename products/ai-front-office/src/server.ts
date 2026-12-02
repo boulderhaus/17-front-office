@@ -25,6 +25,7 @@ import { telnyxCallSummarizer } from "./adapters/telnyx-call-summary.js";
 import { conductorQuestions, listenOnlyMessenger } from "./application/call-conductor.js";
 import { conductorFacts, serviceRecorder } from "./application/conductor-recorder.js";
 import { isGptLiveModel, isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
+import { nativePushPlatforms } from "./adapters/native-push.js";
 
 const env = loadEnvironment(process.env);
 const runtime = await createRuntime(env);
@@ -65,7 +66,7 @@ const conversationEvents = env.TELNYX_API_KEY && !env.DEMO_MODE
 
 const worker = new OutboxWorker(runtime.store, runtime.sender, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL });
 const recovery = new CallService(runtime.store, runtime.calendar, systemClock, env.PUBLIC_BASE_URL, {
-  ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), urgentCallAvailable: urgentOwnerCallsConfigured(env),
+  ownerEmailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL), pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), nativePush: nativePushPlatforms(env), urgentCallAvailable: urgentOwnerCallsConfigured(env),
   speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(env), tenantId),
   // A recovered call's owner text leads with its summary too (see the webhook path in http/app.ts).
   summarizeCall: env.TELNYX_API_KEY && !env.DEMO_MODE && !env.PROVIDER_TEST_MODE
@@ -104,7 +105,7 @@ const snoozeReminders = new SnoozeReminders(runtime.store, systemClock, { public
 // Postgres, so a deploy or restart between the alert and the wait changes nothing. Locked per call.
 const emergencyBackup = new EmergencyBackup(runtime.store, systemClock, {
   publicBaseUrl: env.PUBLIC_BASE_URL, emailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL),
-  pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), log: logger,
+  pushAvailable: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), nativePush: nativePushPlatforms(env), log: logger,
 });
 const summaries = new OwnerSummaryService(runtime.store, systemClock, env.PUBLIC_BASE_URL, { emailAvailable: Boolean(env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) });
 const graceLine = new GraceLineService({ store: runtime.store, env, clock: systemClock, log: logger });
