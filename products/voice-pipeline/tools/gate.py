@@ -113,6 +113,27 @@ def tool_name(path: str) -> str:
 # ---------------------------------------------------------------- checks
 
 
+def _example_ngrams(n: int = 5) -> set[tuple[str, ...]]:
+    from bot.baseline import EXAMPLES
+
+    grams: set[tuple[str, ...]] = set()
+    for line in EXAMPLES.splitlines():
+        if not line.startswith("Otto:") or "bye now" in line.lower():
+            continue
+        words = norm(line[len("Otto:"):])
+        grams |= {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
+    return grams
+
+
+EXAMPLE_NGRAMS = _example_ngrams()
+
+
+def example_copy(text: str, n: int = 5, exclude: set | None = None) -> bool:
+    words = norm(text)
+    grams = {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
+    return bool((grams & EXAMPLE_NGRAMS) - (exclude or set()))
+
+
 def check_transcript(out: Outcome, requests: list[dict], call_id: str, result: dict) -> None:
     log = [r for r in requests if (r.get("body") or {}).get("call_id") == call_id or r["path"].startswith("/tools/")]
     turns = [r for r in log if r["path"] == "/pipeline/calls/utterance"]
@@ -162,6 +183,14 @@ def check_transcript(out: Outcome, requests: list[dict], call_id: str, result: d
     out.add("no_filled_slot_question", not reasks, "; ".join(reasks))
     out.add("no_unbacked_claim", not claims, "; ".join(claims))
     out.add("callback_once", len(callbacks) <= 1, f"{len(callbacks)}: " + " | ".join(callbacks))
+
+    # Research 1202: the prompt's made-up example calls show rhythm only. An Otto line sharing 5+ words in a row with
+    # an example line (its closing "bye now" aside) was copied from it.
+    prompt_words = norm(str(start.get("prompt", "")))
+    in_prompt = {tuple(prompt_words[i : i + 5]) for i in range(len(prompt_words) - 4)}  # the prompt's own wording isn't a copy
+    copies = [t for t in (r["body"].get("text", "") for r in said) if example_copy(t, exclude=in_prompt)]
+    out.numbers["example_copies"] = len(copies)
+    out.add("no_example_copy", not copies, " | ".join(c[:80] for c in copies))
 
     # Exactly one /utterance per caller turn: no partial-then-full pair, no more posts than lines said.
     spoken = [m for m in result.get("lines", []) if m.get("mode") != "action"]
