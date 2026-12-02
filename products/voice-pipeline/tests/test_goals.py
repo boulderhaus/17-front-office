@@ -36,14 +36,14 @@ def test_style_is_one_mood_per_call_and_varies_across_calls():
 def test_move_check():
     g = Goals()
     g.update(GOAL)
-    assert needs_move(False, False, "Just one small dog.", g, False)
-    assert not needs_move(True, False, "Just one small dog.", g, False)  # asked something
-    assert not needs_move(False, True, "Just one small dog.", g, False)  # called a tool
-    assert not needs_move(False, False, "Do I need to be home?", g, False)  # answered their question
-    assert not needs_move(False, False, "ok", g, True)  # ending
+    assert needs_move(False, False, "Just one small dog.", g, False, "A little dog, okay.")
+    assert not needs_move(True, False, "Just one small dog.", g, False, "A little dog, okay.")  # asked something
+    assert not needs_move(False, True, "Just one small dog.", g, False, "A little dog, okay.")  # called a tool
+    assert not needs_move(False, False, "Do I need to be home?", g, False, "A little dog, okay.")  # answered their question
+    assert not needs_move(False, False, "ok", g, True, "A little dog, okay.")  # ending
     done = Goals()
     done.update({"goal": {"id": "goodbye", "about": "x", "why": "y", "expects": "free"}, "open_goals": ["goodbye"]})
-    assert not needs_move(False, False, "ok", done, False)
+    assert not needs_move(False, False, "ok", done, False, "A little dog, okay.")
 
 
 def test_bank_never_repeats_in_a_call():
@@ -68,17 +68,31 @@ def test_no_flat_hold_and_silence_commit_only_on_complete_words():
     assert hold_open_s("It's forty two", "address", 0.0, 0.9) == 0.9
     assert early_commit_ok("Hi, my kitchen faucet has a slow drip.", "free")
     assert not early_commit_ok("Hi.", "free")
-    assert not early_commit_ok("It's forty two", "address")
-    assert not early_commit_ok("My faucet is leaking and", None)
 
 
 def test_silence_fallback_waits_longest_for_a_free_statement():
     from bot.turns import silence_commit_for
 
     assert silence_commit_for("yes_no", 0.45) == 0.45
-    assert silence_commit_for("name", 0.45) == 0.6
-    assert silence_commit_for("free", 0.45) == silence_commit_for("address", 0.45) == silence_commit_for(None, 0.45) == 1.0
+    assert silence_commit_for("name", 0.45) == silence_commit_for("free", 0.45) == silence_commit_for("address", 0.45) == silence_commit_for(None, 0.45) == 1.0
     assert silence_commit_for("free", 0.0) == 0.0
+
+
+def test_review_d5_silence_commit_waits_for_the_recognizer_the_voice_detector_and_the_kind_of_answer():
+    from bot.turns import silence_commit_ready
+
+    # (a) "My name is John... Smith": a 450 ms (even 900 ms) pause is not the end of a name.
+    assert not silence_commit_ready("My name is John", "name", 0.45, 0.45, True, False)
+    assert not silence_commit_ready("My name is John", "name", 0.9, 0.45, True, False)
+    assert silence_commit_ready("My name is John Smith", "name", 1.05, 0.45, True, False)
+    # (b) A soft speaker under our energy floor: the recognizer hasn't guessed an end, or
+    # the voice detector still hears them, so no commit however "quiet" our tap says it is.
+    assert not silence_commit_ready("I need someone to look at the", "free", 3.0, 0.45, False, False)
+    assert not silence_commit_ready("Yes.", "yes_no", 3.0, 0.45, True, True)
+    # A connective or a number at the end waits longest.
+    assert not silence_commit_ready("It's forty two", "address", 1.2, 0.45, True, False)
+    assert silence_commit_ready("It's forty two", "address", 1.45, 0.45, True, False)
+    assert silence_commit_ready("Yes.", "yes_no", 0.5, 0.45, True, False)
 
 
 def test_a_long_statement_gets_a_beat_short_answers_none():
@@ -91,3 +105,14 @@ def test_a_close_counts_as_the_move():
     g = Goals()
     g.update(GOAL)
     assert not needs_move(False, False, "Just one small dog.", g, False, "A little dog, okay. Dale will see you tomorrow at one, have a good one!")
+
+
+def test_review_f4_an_emptied_reply_always_gets_a_repair():
+    """F4: the guard removed the whole answer to the caller's own question: re-prompt, then bank."""
+    g = Goals()
+    g.update(GOAL)
+    assert needs_move(False, False, "How much is it?", g, False, "")
+    done = Goals()
+    done.update({"goal": {"id": "goodbye", "about": "x", "why": "y", "expects": "free"}, "open_goals": ["goodbye"]})
+    assert needs_move(False, False, "ok", done, False, "")
+    assert not needs_move(False, True, "ok", g, False, "")  # a tool call is coming

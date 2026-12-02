@@ -33,6 +33,7 @@ from pipecat.frames.frames import (
     ProposedUserStartedSpeakingFrame,
     TranscriptionFrame,
     UserStartedSpeakingFrame,
+    UserTurnResponseCancelFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
@@ -111,24 +112,39 @@ def hold_open_s(text: str, expects: str | None, base_s: float, unfinished_s: flo
 # How much real silence ends a complete-looking turn, by what the caller is answering.
 # A free statement gets the most room: people pause mid-sentence for up to a second
 # (a 0.5 s fallback cut a slow caller off mid-statement on the harness).
-SILENCE_COMMIT_BY_EXPECTS = {"yes_no": 0.45, "name": 0.6}
+# Only a yes or no gets the short wait. A name ("John... Smith"), an address, a day or
+# time, a free statement: the long one. Words that end on a connective or a number
+# ("and", "at", "my", "the", "forty") wait longer still.
+SILENCE_COMMIT_BY_EXPECTS = {"yes_no": 0.45}
 SILENCE_COMMIT_SLOW_S = 1.0
+SILENCE_COMMIT_UNFINISHED_S = 1.4
 
 
-def silence_commit_for(expects: str | None, base_s: float) -> float:
-    """base_s for a yes/no-like answer, scaled for the rest (0 = the fallback is off)."""
+def silence_commit_for(expects: str | None, base_s: float, unfinished: bool = False) -> float:
+    """base_s for a yes/no answer, scaled for the rest (0 = the fallback is off)."""
     if base_s <= 0:
         return 0.0
+    if unfinished:
+        return base_s * (SILENCE_COMMIT_UNFINISHED_S / 0.45)
     quick = SILENCE_COMMIT_BY_EXPECTS.get(expects or "")
     return base_s * (quick / 0.45) if quick else base_s * (SILENCE_COMMIT_SLOW_S / 0.45)
 
 
 def early_commit_ok(text: str, expects: str | None) -> bool:
-    """The silence fallback may end the turn on this transcript: it reads complete."""
-    if not text.strip() or looks_unfinished(text, expects):
+    """The silence fallback may end the turn on this transcript at all."""
+    if not text.strip():
         return False
     # A single filler or "hi" is the start of a turn, not the end of one.
     return not re.fullmatch(r"\W*(?:hi|hello|hey|um+|uh+|so|well|yeah|okay)\W*", text.strip(), re.I)
+
+
+def silence_commit_ready(text: str, expects: str | None, quiet_s: float, base_s: float, stt_ended: bool, vad_voiced: bool) -> bool:
+    """End the turn on silence only when all agree: the speech recognizer's own end-of-turn
+    guess stands (not withdrawn by more speech), the voice detector hears nothing, our
+    energy tap has been quiet long enough for what was asked, and the words are a turn."""
+    if base_s <= 0 or not stt_ended or vad_voiced or not early_commit_ok(text, expects):
+        return False
+    return quiet_s >= silence_commit_for(expects, base_s, unfinished=looks_unfinished(text, expects))
 
 
 class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
@@ -271,10 +287,14 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         self._silence_commit_s = silence_commit_s
         self._commit_transcript = commit_transcript
         self._silence_task: asyncio.Task | None = None
+        self._stt_ended = False
+        self._vad_voiced = False
+        self._last_words_mono = 0.0
 
     async def handle_user_turn_started(self):
         self._turn_text = ""
         self._partial = ""
+        self._stt_ended = False
         await self._cancel_hold()
         await super().handle_user_turn_started()
         if self._silence_commit_s > 0 and self._commit_transcript is not None:
@@ -295,8 +315,10 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                     return
                 if self._turn_text or self._hold_task is not None or s.final_eot_mono > s.turn_open_mono:
                     continue  # Flux already ended it (or our hold is deciding)
-                quiet = time.monotonic() - max(s.last_loud_mono, s.turn_open_mono)
-                if quiet < silence_commit_for(s.expects, self._silence_commit_s) or not early_commit_ok(self._partial, s.expects):
+                # Quiet since the last loud frame or the last word the recognizer heard
+                # (a soft speaker under the energy floor still moves the words on).
+                quiet = time.monotonic() - max(s.last_loud_mono, s.turn_open_mono, self._last_words_mono)
+                if not silence_commit_ready(self._partial, s.expects, quiet, self._silence_commit_s, self._stt_ended, self._vad_voiced):
                     continue
                 text = self._partial
                 logger.info(f"turn end on silence: {int(quiet * 1000)} ms quiet, transcript complete")
@@ -321,8 +343,20 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         if isinstance(frame, EagerTranscriptionFrame):
             self._state.eager_eot_mono = time.monotonic()
             self._partial = frame.text
+            self._stt_ended = True
+            self._last_words_mono = time.monotonic()
         elif isinstance(frame, InterimTranscriptionFrame) and frame.text.strip():
+            if frame.text.strip() != self._partial.strip():
+                # New words: the recognizer's end-of-turn guess no longer stands.
+                self._stt_ended = False
+                self._last_words_mono = time.monotonic()
             self._partial = frame.text
+        elif isinstance(frame, (UserTurnResponseCancelFrame, ProposedUserStartedSpeakingFrame)):
+            self._stt_ended = False
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._vad_voiced = True
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._vad_voiced = False
         if isinstance(frame, TranscriptionFrame):
             self._turn_text = f"{self._turn_text} {frame.text}".strip()
         elif isinstance(frame, (ProposedUserStartedSpeakingFrame, VADUserStartedSpeakingFrame)) and self._hold_task:

@@ -187,3 +187,63 @@ def test_long_silences_inside_the_voice_are_cut_to_a_beat():
     held.clear()
     out, _ = squeeze_silence(tone(0.1) + quiet(0.15) + tone(0.1), rate, held, True)
     assert len(out) == len(tone(0.1) + quiet(0.15) + tone(0.1))
+
+
+def _tap(state, lines, extended):
+    from bot.processors import CallerTap
+
+    async def on_line(text):
+        lines.append(text)
+
+    async def on_ext(old, new):
+        extended.append((old, new))
+
+    tap = CallerTap(state, on_line, on_ext)
+    pushed = []
+
+    async def push(frame, direction=None):
+        pushed.append(frame)
+
+    tap.push_frame = push
+    return tap, pushed
+
+
+async def test_review_s2_a_longer_final_replaces_the_committed_partial_once():
+    """S2: the silence fallback committed "I smell"; Flux's final says "I smell gas"."""
+    from pipecat.frames.frames import TranscriptionFrame
+    from pipecat.processors.frame_processor import FrameDirection
+
+    state = CallState()
+    lines, extended = [], []
+    tap, pushed = _tap(state, lines, extended)
+    await tap.commit("I smell")
+    assert lines == ["I smell"]
+    await tap.process_frame(TranscriptionFrame(text="I smell gas.", user_id="", timestamp="t"), FrameDirection.DOWNSTREAM)
+    assert extended == [("I smell", "I smell gas.")]
+    assert lines == ["I smell"]  # no second user line, no new turn
+    assert sum(isinstance(f, TranscriptionFrame) for f in pushed) == 1
+    # The same words again are dropped outright (no duplicate post).
+    state2 = CallState()
+    lines2, ext2 = [], []
+    tap2, pushed2 = _tap(state2, lines2, ext2)
+    await tap2.commit("Tuesday afternoon works")
+    await tap2.process_frame(TranscriptionFrame(text="Tuesday afternoon works.", user_id="", timestamp="t"), FrameDirection.DOWNSTREAM)
+    assert lines2 == ["Tuesday afternoon works"] and ext2 == []
+
+
+async def test_review_s2_session_replaces_the_line_everywhere_and_runs_the_danger_check():
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    from bot.config import Settings
+    from bot.pipeline import CallSession
+
+    s = CallSession(settings=Settings(), api=None, control=None, call_id="v3:c", from_number="unknown", to_number="+15550100222")  # type: ignore[arg-type]
+    s.context = LLMContext(messages=[{"role": "user", "content": "I smell"}])
+    s.transcript.add("user", "I smell")
+    await s.on_line_extended("I smell", "I smell gas in the kitchen")
+    assert s.transcript.messages[-1]["content"] == "I smell gas in the kitchen"
+    assert s.context.get_messages()[-1]["content"] == "I smell gas in the kitchen"
+    assert s._utterances.qsize() == 1
+    assert any(not t.done() for t in s._tasks)  # the local safety backstop is armed
+    for t in s._tasks:
+        t.cancel()

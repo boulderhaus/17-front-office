@@ -126,5 +126,9 @@ def shape_context(
         # Just before the caller's newest words when they are last (Gemini reads a
         # trailing note as the caller speaking), else last.
         at = len(out) - 1 if out and _role(out[-1]) == "user" else len(out)
+        if at == 0:
+            # Never first: Gemini rejects a request that opens with a system message
+            # (the rule trim_messages keeps). After the caller's line instead.
+            at = len(out)
         out.insert(at, {"role": "system", "content": text})
     return out

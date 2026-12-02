@@ -138,10 +138,17 @@ def smooth_db(prev: float, new: float, attack: float = 0.5, release: float = 0.1
 
 
 class CallerTap(FrameProcessor):
-    def __init__(self, state: CallState, on_user_line: Callable[[str], Awaitable[None]], **kwargs):
+    def __init__(
+        self,
+        state: CallState,
+        on_user_line: Callable[[str], Awaitable[None]],
+        on_line_extended: Callable[[str, str], Awaitable[None]] | None = None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self._state = state
         self._on_user_line = on_user_line
+        self._on_line_extended = on_line_extended
         self._swallow_stop = False
         self._recent_in: deque[float] = deque(maxlen=PEAK_FRAMES)
         self._loud_window: deque[float] = deque(maxlen=LOUD_WINDOW_FRAMES)
@@ -173,6 +180,16 @@ class CallerTap(FrameProcessor):
                     # Flux's own final for a line the silence fallback already committed.
                     logger.info("late final for a committed line dropped")
                     self._swallow_stop = True
+                    return
+                if _extends(committed, text):
+                    # The caller said more than the committed words ("I smell" -> "I smell
+                    # gas"): the full line replaces the partial everywhere, once, and the
+                    # danger check runs on it. Not a new turn.
+                    logger.info("late final extends a committed line: replacing it")
+                    self._swallow_stop = True
+                    self._state.last_user_text = text
+                    if self._on_line_extended is not None:
+                        await self._on_line_extended(committed, text)
                     return
             if self._state.closing():
                 logger.info("caller line during the goodbye: not answered")
@@ -225,10 +242,20 @@ class CallerTap(FrameProcessor):
             await self._on_user_line(text)
 
 
-def _same_line(a: str, b: str) -> bool:
-    norm = lambda t: re.sub(r"[^a-z0-9 ]", "", t.lower()).split()  # noqa: E731
-    wa, wb = norm(a), norm(b)
-    return wa == wb or (wa == wb[: len(wa)] and len(wb) - len(wa) <= 1) or (wb == wa[: len(wb)])
+def _words(t: str) -> list[str]:
+    return re.sub(r"[^a-z0-9' ]", "", t.lower()).split()
+
+
+def _same_line(committed: str, final: str) -> bool:
+    """The final says nothing the committed line didn't (same words, or fewer)."""
+    wa, wb = _words(committed), _words(final)
+    return wa == wb or (bool(wb) and wb == wa[: len(wb)])
+
+
+def _extends(committed: str, final: str) -> bool:
+    """The final starts with the committed words and adds at least one."""
+    wa, wb = _words(committed), _words(final)
+    return len(wb) > len(wa) and wb[: len(wa)] == wa
 
 
 class StyleEnforcer(FrameProcessor):

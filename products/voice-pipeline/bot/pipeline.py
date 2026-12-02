@@ -169,6 +169,9 @@ class CallSession:
     # Replies since the last one without a question (the STATE note's "one in four").
     _asking_streak: int = 0
     assistant_agg: object | None = None
+    context: object | None = None
+    tools_in_flight: int = 0
+    _group_ran: bool = False
 
     @property
     def owner(self) -> str | None:
@@ -187,6 +190,31 @@ class CallSession:
         if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
             self._tasks.append(asyncio.create_task(self._safety_backstop()))
         await self._utterances.put(("user", text, _iso()))
+
+    async def on_line_extended(self, partial: str, full: str) -> None:
+        """A silence-committed line turned out longer: the full line replaces it in the
+        transcript and the model's context, goes to the server once, and gets the
+        danger check ("I smell" -> "I smell gas")."""
+        for m in reversed(self.transcript.messages):
+            if m.get("role") == "user" and m.get("content") == partial.strip():
+                m["content"] = full.strip()
+                break
+        else:
+            self.transcript.add("user", full)
+        if self.context is not None:
+            try:
+                msgs = self.context.get_messages()
+                for m in reversed(msgs):
+                    if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content", "")).strip() == partial.strip():
+                        m["content"] = full
+                        break
+                self.context.set_messages(msgs)
+            except Exception as e:  # noqa: BLE001 - the transcript and server still get it
+                logger.warning(f"context line replace skipped: {type(e).__name__}")
+        self.facts.add_caller(full)
+        if caller_reports_danger(full) and self.state.emergency_level != "life_safety":
+            self._tasks.append(asyncio.create_task(self._safety_backstop()))
+        await self._utterances.put(("user", full, _iso()))
 
     def before_tool(self) -> None:
         """Record what the model said before a tool call ("one sec") ahead of the
@@ -320,12 +348,17 @@ class CallSession:
 
     async def on_tool_result(self, name: str, result: dict, ms: int, tool_call_id: str | None = None) -> FastReply | None:
         self.metrics.tool(name, ms)
-        self.state.tool_running = False
+        self.tools_in_flight = max(0, self.tools_in_flight - 1)
+        self.state.tool_running = self.tools_in_flight > 0
         self.facts.add_tool(name, result)
         await self.steer(result, result.get("expects"))
         fast = self.fast_reply(result)
         if fast is None:
             self.state.tool_result_pending_reply = True
+            if self.tools_in_flight == 0:
+                # Pipecat runs the model once the group's last result is in: that is
+                # the group's one follow-up (no extra run from an earlier fast line).
+                self._group_ran = True
             return None
         await self.speak_fast(fast, tool_call_id)
         return fast
@@ -385,8 +418,18 @@ class CallSession:
         """The model's turn after a fast-path line starts the moment the tool's result
         is in its context, not after the line has played (Pipecat holds a tool-result
         run while the bot speaks): its words follow the line in the same breath."""
+        # One follow-up per group of tool calls (area + availability in one turn):
+        # after the group's last result, never one per fast line.
+        if self.tools_in_flight > 0 or self._group_ran:
+            return
+        self._group_ran = True
         if self.assistant_agg is not None and not self.state.ending:
             await self.assistant_agg.push_context_frame(FrameDirection.UPSTREAM)
+
+    def on_tools_started(self, count: int) -> None:
+        self.tools_in_flight = count
+        self._group_ran = False
+        self.state.tool_running = True
 
     # -- what the model is sent, and the move check (voice v3) -------------------
 
@@ -731,7 +774,8 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         ),
     )
 
-    session.tap = CallerTap(state, session.on_user_line)
+    session.tap = CallerTap(state, session.on_user_line, session.on_line_extended)
+    session.context = context
     session.llm = llm
     session.prosody = settings.prosody and tts_choice.provider == "cartesia"
     style = StyleEnforcer(
@@ -786,7 +830,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
 
     @llm.event_handler("on_function_calls_started")
     async def _on_tools_started(_llm, _calls):
-        state.tool_running = True
+        session.on_tools_started(len(_calls or []) or 1)
         session.before_tool()
         names = [getattr(c, "function_name", "") for c in (_calls or [])]
         # Not awaited: the hold waits HOLD_DELAY_S and is skipped if the result beat it.

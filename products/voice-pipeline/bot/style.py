@@ -501,28 +501,105 @@ def question_from_hint(hint: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 
 _WORD_HOURS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
-_MONEY_RE = re.compile(r"\$\s?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:dollars?|bucks)\b|\b(?:[a-z]+(?:-[a-z]+)?\s+){0,3}(?:hundred|thousand|[a-z]+ty|ten|eleven|twelve|[a-z]+teen|five|nine)\s+(?:dollars|bucks)\b", re.I)
-_CLOCK_DIGIT = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?)(?=\W|$)", re.I)
-_CLOCK_AT = re.compile(r"\b(?:at|around|by|between|from)\s+(\d{1,2})(?::\d{2})?\b(?!\s*(?:[a-z]+\s+)?(?:street|st|lane|ln|ave|avenue|road|rd|drive|dr|way|court|ct|minutes?|days?|years?|weeks?))", re.I)
+_STREET_WORDS = (
+    r"street|st|lane|ln|ave|avenue|road|rd|drive|dr|way|court|ct|place|pl|boulevard|blvd|circle|cir|terrace|ter|"
+    r"trail|trl|parkway|pkwy|highway|hwy|plaza|square|sq|loop|row|pike|alley|crescent|run|path|point|landing"
+)
+_MER = r"(a\.?\s?m\.?|p\.?\s?m\.?|in the morning|in the afternoon|in the evening|at night)"
+_CLOCK_DIGIT = re.compile(rf"\b(\d{{1,2}})(?::(\d{{2}}))?\s*{_MER}(?=\W|$)", re.I)
+# "at 8", "between 8 and 10": a time, unless it's a house number ("at 12 Elm Place").
+_CLOCK_AT = re.compile(
+    rf"\b(?i:at|around|by|between|from)\s+(\d{{1,2}})(?::(\d{{2}}))?\b(?!\s*(?:(?:[A-Z][a-z]+|[a-z]+)\s+)?(?:{_STREET_WORDS}|minutes?|mins?|days?|years?|weeks?|hours?|percent)\b)(?!\s+[A-Z][a-z])"
+)
+_WORD_MIN = {"thirty": 30, "fifteen": 15, "forty-five": 45, "forty five": 45, "o'clock": 0}
 _CLOCK_WORD = re.compile(
-    r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[\s-]+(?:thirty|fifteen|forty-five|o'clock))?\s+(?:a\.?\s?m\.?|p\.?\s?m\.?|in the (?:morning|afternoon|evening)|o'clock)", re.I
+    rf"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[\s-]+(thirty|fifteen|forty[\s-]five|o'clock))?\s+{_MER}", re.I
 )
 _DAYS = r"today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+_DAY_WORD = re.compile(rf"\b({_DAYS})\b", re.I)
 _DAY_OFFER = re.compile(
     rf"\b(?:i've got|i have|i can do|we can do|we have|there's|how about|opening|openings|open|available|can (?:come|get someone)|come out|get (?:someone|dale|him|her) out|send (?:someone|a tech))\b[^.?!]{{0,40}}\b({_DAYS})\b",
     re.I,
 )
-# Never a dispatch the server didn't make ("Dale's on his way").
-_DISPATCH = re.compile(r"\b(?:on (?:his|her|their|the|my) way|heading (?:over|out) (?:now|right now)|will be there (?:soon|shortly|in))\b", re.I)
 _COVERAGE = re.compile(r"\b(?:we (?:do )?cover|in our (?:service )?area|we (?:go|get) out (?:there|that way)|we service|we serve|we come out to)\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|n't|might be outside|outside|can't confirm|isn't one)\b", re.I)
+# Never a dispatch the server didn't make ("Dale's on his way").
+_DISPATCH = re.compile(r"\b(?:on (?:his|her|their|the|my) way|heading (?:over|out) (?:now|right now)|will be there (?:soon|shortly|in))\b", re.I)
+
+
+def _mer(text: str | None) -> str | None:
+    if not text:
+        return None
+    t = text.lower()
+    return "am" if t.startswith("a") or "morning" in t else "pm"
+
+
+def times_in(text: str) -> set[tuple[int, int, str | None]]:
+    """Clock times said in text, as (hour 1-12, minute, am/pm or None)."""
+    out: set[tuple[int, int, str | None]] = set()
+    for m in _CLOCK_DIGIT.finditer(text):
+        out.add((int(m.group(1)) % 12 or 12, int(m.group(2) or 0), _mer(m.group(3))))
+    for m in _CLOCK_WORD.finditer(text):
+        minute = _WORD_MIN.get((m.group(2) or "").lower().replace("-", " ").replace("forty five", "forty five"), 0)
+        if (m.group(2) or "").lower().startswith("forty"):
+            minute = 45
+        out.add((_WORD_HOURS[m.group(1).lower()] % 12 or 12, minute, _mer(m.group(3))))
+    for m in _CLOCK_AT.finditer(text):
+        h = int(m.group(1))
+        if 1 <= h <= 12 and not any(t[0] == h for t in out):
+            out.add((h, int(m.group(2) or 0), None))
+    return out
+
+
+def _time_allowed(t: tuple[int, int, str | None], allowed: set[tuple[int, int, str | None]]) -> bool:
+    h, mi, mer = t
+    return any(h == a and mi == b and (mer is None or c is None or mer == c) for a, b, c in allowed)
+
+
+_NUM_WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+_NUM_WORDS.update({w: 10 * i for i, w in enumerate("_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()) if w != "_"})
+
+
+def words_to_int(text: str) -> int | None:
+    """'two hundred' -> 200, 'a hundred twenty-five' -> 125, 'eighty-nine' -> 89."""
+    total, current, seen = 0, 0, False
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if w in ("a", "and") and not seen:
+            current = 1 if w == "a" else current
+            continue
+        if w in _NUM_WORDS:
+            current += _NUM_WORDS[w]
+            seen = True
+        elif w == "hundred":
+            current = max(current, 1) * 100
+            seen = True
+        elif w == "thousand":
+            total += max(current, 1) * 1000
+            current = 0
+            seen = True
+        elif w == "and":
+            continue
+        else:
+            total, current, seen = 0, 0, False
+    return total + current if seen else None
+
+
+_MONEY_DIGITS = re.compile(r"\$\s?(\d[\d,]*)(?:\.\d+)?|\b(\d[\d,]*)(?:\.\d+)?\s*(?:dollars?|bucks)\b", re.I)
+_MONEY_WORDS = re.compile(r"\b((?:(?:a|and|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)[\s-]+)+)(?:dollars?|bucks)\b", re.I)
+_MONEY_RE = re.compile(rf"{_MONEY_DIGITS.pattern}|{_MONEY_WORDS.pattern}", re.I)
+
+
+def amounts_in(text: str) -> set[int]:
+    out = {int((m.group(1) or m.group(2)).replace(",", "")) for m in _MONEY_DIGITS.finditer(text)}
+    for m in _MONEY_WORDS.finditer(text):
+        n = words_to_int(m.group(1))
+        if n is not None:
+            out.add(n)
+    return out
 
 
 def _hours_in(text: str) -> set[int]:
-    hours = {int(m.group(1)) % 12 for m in _CLOCK_DIGIT.finditer(text)}
-    hours |= {int(m.group(1)) % 12 for m in _CLOCK_AT.finditer(text)}
-    hours |= {_WORD_HOURS[m.group(1).lower()] % 12 for m in _CLOCK_WORD.finditer(text)}
-    return hours
+    return {h % 12 for h, _m, _mer in times_in(text)}
 
 
 @dataclass
@@ -550,14 +627,18 @@ class FactBook:
 
     def violation(self, text: str) -> str | None:
         """The rule a clause breaks, or None. Checked on the model's raw words."""
-        if _MONEY_RE.search(text):
-            nums = set(re.findall(r"\d+", _MONEY_RE.search(text).group(0)))
-            tool_nums = set(re.findall(r"\d+", self.tool_text))
-            if "$" not in self.tool_text and "dollar" not in self.tool_text.lower() or (nums and not nums <= tool_nums):
-                return "fact_price"
-        hours = _hours_in(text)
-        if hours and not hours <= (_hours_in(self.tool_text) | _hours_in(self.caller_text)):
+        said = amounts_in(text)
+        if said and not said <= amounts_in(self.tool_text):
+            return "fact_price"
+        allowed = times_in(self.tool_text) | times_in(self.caller_text)
+        times = times_in(text)
+        if times and not all(_time_allowed(t, allowed) for t in times):
             return "fact_time"
+        if times:
+            # A returned "8 AM tomorrow" is not "8 AM Thursday".
+            known_days = {d.lower() for d in _DAY_WORD.findall(self.tool_text + " " + self.caller_text)}
+            if any(d.lower() not in known_days for d in _DAY_WORD.findall(text)):
+                return "fact_day"
         m = _DAY_OFFER.search(text)
         if m and not self.times_offered and m.group(1).lower() not in self.caller_text.lower():
             return "fact_day"
@@ -577,6 +658,12 @@ _ACK_OPEN = re.compile(
 
 # Not speech: a long digit run or run-on token, or the model echoing its own notes
 # (a small model once read the STATE note out as its reply on the harness).
+# The safety instruction itself: leave, get out, call 911 or the gas company.
+_SAFETY_INSTRUCTION = re.compile(
+    r"\b(?:leave (?:the|your) (?:house|home|building|place)|get (?:everyone )?out|evacuat\w*|call (?:9[\s-]?1[\s-]?1|nine one one)|9[\s-]?1[\s-]?1|nine one one|gas (?:utility|company))\b",
+    re.I,
+)
+_SELF_PREFERENCE = re.compile(r"\b(?:works? (?:best |better )?for me|i'?d (?:go with|pick|suggest|recommend)|my (?:pick|preference)|i prefer)\b", re.I)
 _GARBAGE = re.compile(
     r"\d{9,}|[^\s]{30,}|\bSTATE\b|for you only|never read (?:it )?out|office notes|\b(?:Known|Open|Goal|Still open|Already said|Move on next)\s*:",
     re.I,
@@ -602,7 +689,11 @@ class PhraseLedger:
         m = _ACK_OPEN.match(text)
         if not m:
             return None, text
-        return _norm_phrase(m.group(1)), text[m.end():]
+        # Keyed on the opening interjection itself: "Oh," "Oh yeah," and "Oh, perfect,"
+        # are the same frame to a listener (three of one call's turns opened with "Oh").
+        words = _norm_phrase(m.group(1)).split()
+        key = " ".join(words[:2]) if words[:2] == ["got", "it"] else words[0]
+        return key, text[m.end():]
 
     def note_opening(self, text: str) -> None:
         words = _norm_phrase(text).split()[:3]
@@ -691,6 +782,7 @@ class TurnShaper:
     _over_cap: bool = False
     _asked: bool = False
     _held_bye: str | None = None
+    _skip_sentence: bool = False
     _post_tool: bool = False
     _emitted: list[str] = field(default_factory=list)
     _turn_soft: int = SOFT_WORD_CAP
@@ -716,6 +808,7 @@ class TurnShaper:
         self._over_cap = False
         self._asked = False
         self._held_bye = None
+        self._skip_sentence = False
         self._post_tool = long_ok
         self._emitted = []
         self.rules = {}
@@ -842,15 +935,17 @@ class TurnShaper:
         if self._emitted and self._emitted[-1].rstrip().endswith((",", ";", "—")) and raw.lstrip()[:1].islower():
             # The rest of a sentence the first chunk began: not a new sentence.
             text = text[0].lower() + text[1:]
-        if self.ack_played and not self._emitted:
+        # The get-out-and-call-911 instruction is never dropped, trimmed or de-duplicated.
+        safety_here = bool(_SAFETY_INSTRUCTION.search(text))
+        if self.ack_played and not self._emitted and not safety_here:
             stripped = drop_leading_ack(text)
             if stripped != text:
                 self._count("leading_ack_dropped")
             text = stripped
-        if not self._emitted and self.ledger is not None and self.ledger.repeats_last_reply(text):
+        if not self._emitted and self.ledger is not None and not safety_here and self.ledger.repeats_last_reply(text):
             self._count("repeat_dropped")
             return []
-        if not self._emitted and self.ledger is not None:
+        if not self._emitted and self.ledger is not None and not safety_here:
             ack, rest = self.ledger.opening_ack(text)
             if ack and ack in self.ledger.acks:
                 # Already said this call: say the rest without it.
@@ -865,14 +960,27 @@ class TurnShaper:
         is_question = text.rstrip().endswith("?")
         is_sentence_end = text.rstrip()[-1:] in ".!?"
         exempt = self.exempt or is_safety_line(text) or is_disclosure(text)
-        # A safety line or the disclosure keeps its whole turn exempt.
+        # A safety line or the disclosure keeps its whole turn exempt from the breath
+        # budget. The facts guard exempts only the safety instruction itself: "Dale is
+        # on his way" or a price in the same turn is still checked.
         self.exempt = exempt
-        if self.facts is not None and not (exempt and not self.closing):
-            rule = self.facts.violation(raw)
-            if rule:
-                # Never a price, time or coverage a tool didn't return on this call.
-                self._count(rule)
-                return []
+        if safety_here:
+            self._skip_sentence = False
+            return self._emit_sentence(text, is_question, is_sentence_end)
+        if self._skip_sentence:
+            # The rest of a sentence whose start was blocked: not said either.
+            self._skip_sentence = not is_sentence_end
+            self._count("rest_of_blocked_sentence_dropped")
+            return []
+        rule = self.facts.violation(raw) if self.facts is not None else None
+        if not rule and _SELF_PREFERENCE.search(text):
+            # Otto never picks a time for the caller ("eight works best for me").
+            rule = "self_preference_dropped"
+        if rule:
+            # Never a price, time or coverage a tool didn't return on this call.
+            self._count(rule)
+            self._skip_sentence = not is_sentence_end
+            return []
         if self._post_tool and _HOLD_PHRASE.match(text):
             # The lookup is done: "one sec" now would promise a second wait.
             self._count("hold_after_result_dropped")

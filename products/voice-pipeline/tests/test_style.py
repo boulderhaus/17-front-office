@@ -451,3 +451,82 @@ def test_no_dispatch_claims_and_an_emergency_goodbye():
     shaper.start_turn(closing=True)
     out = " ".join(stream(shaper, "Stay safe."))
     assert "Dale has been alerted and will call you right back." in out and "set it up" not in out
+
+
+def test_review_s1_the_get_out_line_is_never_deduplicated():
+    """S1: the backstop said it; the server's escalation repeats it; the repeat is still spoken."""
+    from bot.style import FactBook, PhraseLedger
+
+    ledger = PhraseLedger()
+    shaper = TurnShaper(ledger=ledger, facts=FactBook())
+    shaper.start_turn(exempt=True)
+    line = "Please leave the house now and call 911 from outside."
+    first = stream(shaper, line)
+    shaper.start_turn(exempt=True)
+    assert stream(shaper, line) == first
+    # An ack the ledger already holds is not stripped off it either.
+    shaper.start_turn()
+    stream(shaper, "Okay, what's the address?")
+    shaper.start_turn()
+    assert " ".join(stream(shaper, "Okay, leave the house now and call 911 from outside.")).startswith("Okay")
+
+
+def test_review_s3_only_the_safety_sentence_is_exempt_from_the_facts_guard():
+    from bot.style import FactBook
+
+    shaper = TurnShaper(facts=FactBook())
+    shaper.start_turn()
+    out = " ".join(stream(shaper, "There is a gas leak, so leave the house now and call 911 from outside. Dale is on his way. The visit costs $900."))
+    assert "911" in out.replace("nine one one", "911") and "on his way" not in out and "dollars" not in out
+
+
+def test_review_f1_a_returned_time_does_not_authorise_other_minutes_halves_or_days():
+    from bot.style import FactBook
+
+    f = FactBook()
+    f.add_tool("check_availability", {"status": "ok", "say": "Okay, I've got tomorrow at 8 AM or 1 PM."})
+    assert f.violation("So eight a.m. tomorrow, perfect.") is None
+    assert f.violation("How about 8:45 PM tomorrow?") == "fact_time"
+    assert f.violation("How about eight in the evening?") == "fact_time"
+    assert f.violation("Eight a.m. on Thursday works.") == "fact_day"
+
+
+def test_review_f2_spelled_out_amounts_are_checked():
+    from bot.style import FactBook
+
+    f = FactBook()
+    f.add_tool("get_approved_answer", {"status": "approved", "answer": "The service call is $89."})
+    assert f.violation("That's two hundred dollars.") == "fact_price"
+    assert f.violation("It's eighty-nine dollars to come out.") is None
+    assert f.violation("The service call is $89.") is None
+
+
+def test_review_f3_an_address_is_never_read_as_a_time():
+    from bot.style import FactBook
+
+    f = FactBook()
+    f.add_caller("It's 12 Elm Place in Lakeview.")
+    for line in ("Okay, 12 Elm Place, got it.", "So that's at 45 Oak Circle?", "At 7 Harbor Boulevard, right?", "at 9 Pine Terrace"):
+        assert f.violation(line) is None, line
+    assert f.violation("At 3 we can come out.") == "fact_time"
+
+
+def test_review_w1_no_preference_for_a_time_after_an_offer():
+    shaper = TurnShaper()
+    shaper.start_turn()
+    out = stream(shaper, "Eight a.m. works best for me, if that's good for you. Which one's better for you?")
+    assert " ".join(out) == "Which one's better for you?" and shaper.rules.get("self_preference_dropped") == 1
+
+
+def test_review_w2_the_opening_interjection_is_a_frame():
+    from bot.style import PhraseLedger
+
+    ledger = PhraseLedger()
+    shaper = TurnShaper(ledger=ledger)
+    for reply, expect in (
+        ("Oh, a slow drip, those drive you nuts. What's your name?", "Oh, a slow drip"),
+        ("Oh yeah, tomorrow at eight works great for the visit. Any pets?", "Tomorrow at eight"),
+        ("Oh, perfect, we're all set then. Anything else?", "We're all set"),
+    ):
+        shaper.start_turn()
+        assert " ".join(stream(shaper, reply)).startswith(expect), reply

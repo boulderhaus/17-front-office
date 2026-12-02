@@ -183,7 +183,12 @@ _CLOSE = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|nig
 def needs_move(made_move: bool, had_tool_call: bool, caller_text: str, goals: Goals, ending: bool, spoken: str = "") -> bool:
     """The reply reacted but did not move the call on, and something is still open.
     Answering the caller's own question counts as the move, and so does a close."""
-    if made_move or had_tool_call or ending or _CLOSE.search(spoken):
+    if had_tool_call or ending:
+        return False
+    if not spoken.strip():
+        # Everything was blocked (the facts guard, a note echo): the caller heard nothing.
+        return True
+    if made_move or _CLOSE.search(spoken):
         return False
     if caller_asked(caller_text):
         return False

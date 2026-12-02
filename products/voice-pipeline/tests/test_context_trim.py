@@ -87,3 +87,8 @@ def test_one_fresh_state_note_goes_last():
     assert len(states) == 1 and states[0]["content"].endswith("two")
     # The caller's newest words stay last; the note sits just before them.
     assert out[-1] == {"role": "user", "content": "next"} and out[-2] is states[0]
+
+
+def test_review_d6_the_state_note_is_never_the_first_message():
+    out = shape_context([{"role": "user", "content": "hi"}], {}, lambda earlier: f"{STATE_MARK} x")
+    assert out[0]["role"] == "user" and out[-1]["content"].startswith(STATE_MARK)
