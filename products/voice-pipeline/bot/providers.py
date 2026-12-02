@@ -184,16 +184,38 @@ def build_tts(s: Settings, choice: TTSChoice):
             ),
         )
     if choice.provider == "cartesia":
-        from pipecat.services.cartesia.tts import CartesiaTTSService
+        from pipecat.services.cartesia.tts import CartesiaTTSService, GenerationConfig
 
+        gen = generation_config(s)
         return CartesiaTTSService(
             api_key=s.cartesia_api_key,
             sample_rate=TTS_SAMPLE_RATE,
-            settings=CartesiaTTSService.Settings(voice=choice.voice, model=choice.model or DEFAULT_CARTESIA_MODEL),
+            settings=CartesiaTTSService.Settings(
+                voice=choice.voice,
+                model=choice.model or DEFAULT_CARTESIA_MODEL,
+                **({"generation_config": GenerationConfig(**gen)} if gen else {}),
+            ),
         )
     from .telnyx_tts import TelnyxTTSService
 
     return TelnyxTTSService(api_key=s.telnyx_api_key, voice=choice.voice, sample_rate=TTS_SAMPLE_RATE)
+
+
+def generation_config(s: Settings) -> dict:
+    """Cartesia sonic-3 generation_config from TTS_SPEED / TTS_EMOTION; empty when
+    neither is set, so the request is exactly today's."""
+    gen: dict = {}
+    if s.tts_speed is not None:
+        gen["speed"] = s.tts_speed
+    if s.tts_emotion:
+        gen["emotion"] = s.tts_emotion
+    return gen
+
+
+def clip_key(s: Settings, choice: TTSChoice) -> str:
+    """One clip cache per voice and per voice setting (a faster voice gets its own clips)."""
+    gen = generation_config(s)
+    return choice.key + ("|" + ",".join(f"{k}={v}" for k, v in sorted(gen.items())) if gen else "")
 
 
 def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
@@ -239,6 +261,7 @@ def ack_renderer(s: Settings, choice: TTSChoice) -> Renderer | None:
                         "transcript": text,
                         "voice": {"mode": "id", "id": choice.voice},
                         "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": TTS_SAMPLE_RATE},
+                        **({"generation_config": generation_config(s)} if generation_config(s) else {}),
                     },
                 )
                 res.raise_for_status()

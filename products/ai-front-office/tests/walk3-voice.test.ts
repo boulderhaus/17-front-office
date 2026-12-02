@@ -185,7 +185,7 @@ describe("Otto books instead of promising a callback", () => {
     calendar.failCreate = "unknown";
     const result = await book("write-fails");
     expect(result.status).toBe("unknown");
-    expect(result.message).toContain("the owner will follow up");
+    expect(result.message).toContain("so the owner will call to confirm the time");
     expect(result.message).not.toMatch(/appointment is confirmed|is booked/i);
   });
 

@@ -48,7 +48,7 @@ from pipecat.utils.text.base_text_aggregator import TextType
 from .acks import SAMPLE_RATE, AckLibrary
 from .metrics import CallMetrics
 from .state import CallState
-from .style import TurnShaper, is_backchannel, is_yes_no, question_from_hint
+from .style import TurnShaper, emotion_for, expects_for_question, is_backchannel, is_yes_no, question_from_hint
 
 # Lookups the caller waits on: only these get a "one sec". Never save_intake,
 # triage_call or mark_spam_call (a real call heard "Give me one sec." then "Thanks for calling.").
@@ -56,6 +56,8 @@ HOLD_TOOLS = frozenset({"check_service_area", "check_availability", "get_approve
 
 # An acknowledgement is suppressed when the real reply is ready within this (A4).
 ACK_SUPPRESS_S = 0.35
+# "One sec" waits this long after a lookup starts: a result back sooner needs no hold.
+HOLD_DELAY_S = 0.3
 _QUESTION_START = re.compile(r"^(?:who|what|when|where|why|how|which|can|could|do|does|did|is|are|will|would|should)\b", re.I)
 
 
@@ -166,13 +168,27 @@ class CallerTap(FrameProcessor):
 
 
 class StyleEnforcer(FrameProcessor):
-    def __init__(self, state: CallState, metrics: CallMetrics, llm: FrameProcessor | None = None, comma_trim: bool = False, **kwargs):
+    def __init__(
+        self,
+        state: CallState,
+        metrics: CallMetrics,
+        llm: FrameProcessor | None = None,
+        comma_trim: bool = False,
+        owner: str | None = None,
+        laughter: bool = False,
+        prosody: bool = False,
+        on_asked: Callable[[str], Awaitable[None]] | None = None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self._state = state
         self._cm = metrics
         self._llm = llm
-        self.shaper = TurnShaper(comma_trim=comma_trim)
+        self.shaper = TurnShaper(comma_trim=comma_trim, owner=owner, allow_laughter=laughter)
         self._closed = True  # the current response already ended (cap reached or end seen)
+        self._prosody = prosody
+        self._tagged = False
+        self._on_asked = on_asked
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -189,6 +205,7 @@ class StyleEnforcer(FrameProcessor):
                 pending_question=None if exempt else question_from_hint(self._state.pending_next_question),
             )
             self._closed = False
+            self._tagged = False
             await self.push_frame(frame, direction)
         elif isinstance(frame, LLMTextFrame):
             if self._closed:
@@ -221,6 +238,9 @@ class StyleEnforcer(FrameProcessor):
             self._state.goodbye_said = True
         if self.shaper.asked:
             self._state.pending_next_question = None
+            question = next((t for t in reversed(self.shaper._emitted) if t.rstrip().endswith("?")), "")
+            if question and self._on_asked is not None:
+                await self._on_asked(expects_for_question(question))
         self._cm.spoken(self.shaper.words_spoken, self.shaper.rules)
         if self.shaper.rules:
             logger.info(f"enforcer rules={self.shaper.rules}")
@@ -235,6 +255,12 @@ class StyleEnforcer(FrameProcessor):
 
     async def _speak(self, chunk: str):
         self._state.reply_text_started = True
+        if self._prosody and not self._tagged:
+            # PROSODY=on: one Cartesia emotion tag ahead of the turn's first words.
+            self._tagged = True
+            emotion = emotion_for(chunk, emergency=self._state.emergency_active, closing=self.shaper.closing)
+            if emotion:
+                chunk = f'<emotion value="{emotion}"/>{chunk}'
         out = AggregatedTextFrame(text=chunk, text_type=TextType.SENTENCE)
         out.append_to_context = True
         await self.push_frame(out)
@@ -277,12 +303,17 @@ class VoiceOut(FrameProcessor):
             self._ack_task.cancel()
         self._ack_task = None
 
-    async def play_hold(self, tool_names: list[str] | None = None) -> bool:
-        """'One sec' the moment a lookup the caller waits on starts (HOLD_TOOLS),
-        unless the model already said something. Never before saving or triage."""
+    async def play_hold(self, tool_names: list[str] | None = None, delay_s: float = 0.0) -> bool:
+        """'One sec' when a lookup the caller waits on (HOLD_TOOLS) is still running
+        `delay_s` after it started, unless the model already said something. Never
+        before saving or triage, and never once the result is back."""
         s = self._state
         if tool_names is not None and not any(n in HOLD_TOOLS for n in tool_names):
             return False
+        if delay_s > 0:
+            await asyncio.sleep(delay_s)
+            if not s.tool_running:
+                return False
         if self._ack_mode == "off" or s.reply_text_started or s.model_text_this_response or s.hold_played_this_response or s.ending or not self._acks:
             return False
         picked = self._acks.pick("hold", self._used_clips)

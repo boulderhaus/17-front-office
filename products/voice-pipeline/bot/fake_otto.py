@@ -20,14 +20,17 @@ You're on a live phone call. You talk like a friendly local receptionist: short,
 
 GOALS, in order, one at a time:
 1. Find out what's going on, in the caller's own words.
-2. Offer to check when a plumber can come, using check_availability. Say a short "one sec" and call it.
-3. Get their name and the best callback number, then save it with save_intake.
-4. Confirm the time window from the tool, say goodbye.
+2. The service address, then check it with check_service_area.
+3. Offer to check when a plumber can come, using check_availability.
+4. Get their name and the best callback number, then save it with save_intake.
+5. Confirm the time window from the tool, say goodbye: Dale calls them back to lock it in.
 
 RULES
 - Never state a price, time or coverage that a tool did not return.
 - If anything sounds like gas, fire, sparks or flooding near power: the safety line first.
 - If someone sincerely asks, you're a virtual assistant for the shop. Say it plainly.
+- Call lookups right away, with no "one sec" of your own: the line plays a short hold if the answer is slow.
+- The owner is Dale. Say Dale, never he or she.
 
 SPEAKING
 - 4 to 18 words per reply, one idea, then stop. Fragments and contractions are fine.
@@ -35,6 +38,14 @@ SPEAKING
 - No lists. No recap until the goodbye. Don't end every reply with a question.
 - Never say certainly, absolutely, of course, I'd be happy to.
 Local date Tuesday December 1, time 10:12 a.m."""
+
+def _prompt() -> str:
+    path = os.getenv("FAKE_PROMPT_FILE")
+    if path and os.path.exists(path):
+        with open(path) as f:
+            return f.read()
+    return FAKE_PROMPT
+
 
 FAKE_TOOLS = [
     {
@@ -46,6 +57,16 @@ FAKE_TOOLS = [
             "required": ["issue"],
         },
         "path": "/tools/check-availability",
+    },
+    {
+        "name": "check_service_area",
+        "description": "Check whether the caller's address is inside the shop's service area.",
+        "parameters": {
+            "type": "object",
+            "properties": {"address": {"type": "string", "description": "The full service address."}},
+            "required": ["address"],
+        },
+        "path": "/tools/check-service-area",
     },
     {
         "name": "save_intake",
@@ -126,7 +147,9 @@ class FakeOttoServer:
             "local_date": "2026-12-01",
             "local_time": "10:12",
             "caller_phone": body.get("from", "unknown"),
-            "prompt": FAKE_PROMPT,
+            # Harness only: FAKE_PROMPT_FILE runs a call on the server's real prompt text.
+            "prompt": _prompt(),
+            "owner_name": "Dale",
             "tools": FAKE_TOOLS if self.call_access == "allowed" else [],
             "questions": ["Is the water shut off?"],
             "limits": {"max_call_seconds": 420, "wrap_up_after_seconds": 300},
@@ -151,11 +174,25 @@ class FakeOttoServer:
         return {}
 
     def _tool(self, path: str, body: dict) -> dict:
+        if path == "/tools/check-service-area":
+            return {
+                "status": "covered",
+                "message": "The address is inside the owner-configured service area. Continue intake.",
+                "say": "Good news, we do cover Lakeview.",
+                "say_variants": ["Good news, we do cover Lakeview.", "Yep, Lakeview's in our area.", "Okay, Lakeview, we go out there all the time."],
+                "wrap_up": False,
+                "next_question": 'next, ask the caller: "When would you like someone out?"',
+                "expects": "time",
+            }
         if path == "/tools/check-availability":
             return {
                 "status": "ok",
                 "windows": ["tomorrow between 8 and 10 a.m.", "tomorrow between 1 and 3 p.m."],
                 "say": "The first opening is tomorrow between 8 and 10 in the morning.",
+                "say_variants": [
+                    "The first opening is tomorrow between 8 and 10 in the morning.",
+                    "I've got tomorrow between 8 and 10 in the morning, or 1 to 3.",
+                ],
                 "wrap_up": False,
                 "next_question": 'next, ask the caller: "Which window works for you?"',
                 "expects": "time",

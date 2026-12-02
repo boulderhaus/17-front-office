@@ -83,3 +83,50 @@ async def test_429_is_retried_once_and_status_logged(tmp_path):
     lib = AckLibrary(voice_key="t3", renderer=renderer, cache_dir=tmp_path)
     await lib.ensure(clip_kinds("tools_only"))
     assert set(HOLD_LINES) <= set(lib.clips)
+
+
+async def test_every_wanted_clip_renders_through_repeated_busy_and_server_errors(tmp_path, monkeypatch):
+    """Only 6 of 28 clips were ready on real calls: every clip now gets several
+    tries, one at a time, through 429s, 5xx and dropped connections."""
+    import httpx
+
+    from bot import acks
+    from bot.acks import ACK_LINES, clip_kinds
+
+    monkeypatch.setattr(acks, "RENDER_BACKOFF_S", 0.0)
+    attempts: dict[str, int] = {}
+    in_flight = {"now": 0, "max": 0}
+
+    async def renderer(text):
+        attempts[text] = attempts.get(text, 0) + 1
+        in_flight["now"] += 1
+        in_flight["max"] = max(in_flight["max"], in_flight["now"])
+        try:
+            if attempts[text] == 1:
+                req = httpx.Request("POST", "https://tts.example.test")
+                raise httpx.HTTPStatusError("busy", request=req, response=httpx.Response(429, request=req))
+            if attempts[text] == 2:
+                raise httpx.ConnectError("dropped")
+            return tone(200)
+        finally:
+            in_flight["now"] -= 1
+
+    lib = AckLibrary(voice_key="t4", renderer=renderer, cache_dir=tmp_path)
+    await lib.ensure(clip_kinds("on"))
+    assert set(ACK_LINES) | set(HOLD_LINES) <= set(lib.clips)
+    assert in_flight["max"] == 1
+
+
+async def test_a_bad_request_is_not_retried(tmp_path):
+    import httpx
+
+    calls = {"n": 0}
+
+    async def renderer(text):
+        calls["n"] += 1
+        req = httpx.Request("POST", "https://tts.example.test")
+        raise httpx.HTTPStatusError("bad", request=req, response=httpx.Response(400, request=req))
+
+    lib = AckLibrary(voice_key="t5", renderer=renderer, cache_dir=tmp_path)
+    await lib.ensure(("hold",))
+    assert lib.clips == {} and calls["n"] == len(HOLD_LINES) + 1

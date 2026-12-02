@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { loadEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -571,5 +571,32 @@ describe("buildPipelinePrompt and buildPipelineTools", () => {
     expect(tools.map((tool) => tool.name)).toEqual(telnyx);
     expect(tools.find((tool) => tool.name === "save_intake")?.path).toBe("/tools/save-intake");
     expect(tools.map((tool) => tool.name)).not.toEqual(expect.arrayContaining(["hangup"]));
+  });
+});
+
+describe("the owner's name and the voice's say lines (voice v2)", () => {
+  it("start names the owner; a lookup answer carries a say line with variants in the owner's name", async () => {
+    const { post, store } = await start();
+    await store.saveSubscription({ tenantId: "shop", providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: "2027-01-01T00:00:00.000Z", providerEventCreatedAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString() } as never);
+    vi.spyOn(store, "getOwnerAccountByTenant").mockResolvedValue({ id: "acct-1", tenantId: "shop", email: "owner@example.test", displayName: "Dale Hartley", passwordHash: "", role: "owner", status: "active" } as never);
+    const { callId, response } = await startCall(post);
+    const json = await response.json() as Record<string, unknown>;
+    expect(json, JSON.stringify(json)).toHaveProperty("owner_name", "Dale");
+    expect(String(json.prompt)).toContain("The owner is Dale");
+    const area = await post("/tools/check-service-area", { provider_call_id: callId, address: "100 Main Street, Springfield IL 62701" }, { authorization: `Bearer ${TOKEN}`, "x-otto-call-id": callId });
+    const answer = await area.json() as Record<string, unknown>;
+    expect(typeof answer.say).toBe("string");
+    expect(Array.isArray(answer.say_variants)).toBe(true);
+    if (answer.status !== "covered") expect(String(answer.say)).toContain("Dale");
+  });
+
+  it("leaves owner_name out when the account name is not a person's", async () => {
+    const { post, store } = await start();
+    await store.saveSubscription({ tenantId: "shop", providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: "2027-01-01T00:00:00.000Z", providerEventCreatedAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString() } as never);
+    vi.spyOn(store, "getOwnerAccountByTenant").mockResolvedValue({ id: "acct-2", tenantId: "shop", email: "owner@example.test", displayName: "Owner", passwordHash: "", role: "owner", status: "active" } as never);
+    const { response } = await startCall(post);
+    const json = await response.json() as Record<string, unknown>;
+    expect(json).not.toHaveProperty("owner_name");
+    expect(String(json.prompt)).toContain('Call the owner "the owner"');
   });
 });

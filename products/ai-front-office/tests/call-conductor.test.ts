@@ -954,7 +954,7 @@ describe("review round 4: the emergency path, a message for the owner, realistic
     await say("user", "My water heater is leaking in the garage.");
     expect(recorder.saves).toContainEqual({ fields: { problemDescription: "My water heater is leaking in the garage." } });
     expect(recorder.triaged.map((item) => item.words)).toContain("My water heater is leaking in the garage.");
-    expect(messenger.last("system")!.content).toBe('OFFICE: next, say the owner will call them back, then ask: "Anything else?".');
+    expect(messenger.last("system")!.content).toBe('OFFICE: next, say what happens next and why (the owner gets their message now and will call them back), then ask: "Anything else?".');
     // Never "the caller has nothing else" before they said so, and no hang-up while the caller is still answering.
     expect(messenger.sent.some((item) => item.content.includes("nothing else"))).toBe(false);
     await say("assistant", "Got it. The owner will call you back. Anything else?");
@@ -1208,7 +1208,7 @@ describe("walk 12: a loose smell, the voice's own safety line, an address outsid
       await say("assistant", `The owner will confirm that. ${PETS}`);
       await say("user", "One small dog.");
       expect(conductor.tracker.next()?.id).toBe("recap");
-      expect(messenger.last("system")!.content).toBe('OFFICE: next, give a one-sentence recap of what you took down, then ask: "Anything else?".');
+      expect(messenger.last("system")!.content).toBe('OFFICE: next, give a one-sentence recap of what you took down and what happens next (when the owner will call and why), then ask: "Anything else?".');
       expect(messenger.sent.some((item) => /open times|schedule/.test(item.content))).toBe(false);
     });
   }

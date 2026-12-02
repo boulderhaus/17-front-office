@@ -49,3 +49,28 @@ def test_pairs_stay_whole_and_emergency_kept():
 def test_short_call_untouched():
     msgs = convo(2)
     assert trim_messages(msgs) == msgs
+
+
+async def test_provider_specific_messages_left_alone():
+    """Gemini's tool turns are provider-specific objects, not dicts: the trimmer
+    must pass the context through instead of failing every request."""
+    from pipecat.frames.frames import LLMContextFrame
+    from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
+
+    from bot.context_trim import ContextTrimmer
+
+    msgs = [{"role": "user", "content": f"line {i}"} for i in range(6)]
+    msgs.insert(3, LLMSpecificMessage(llm="google", message={"parts": []}))
+    ctx = LLMContext(messages=msgs)
+    trimmer = ContextTrimmer()
+    pushed = []
+
+    async def push(frame, direction=None):
+        pushed.append(frame)
+
+    trimmer.push_frame = push
+    from pipecat.processors.frame_processor import FrameDirection
+
+    await trimmer.process_frame(LLMContextFrame(context=ctx), FrameDirection.DOWNSTREAM)
+    assert len(pushed) == 1
+    assert len(ctx.get_messages()) == 7

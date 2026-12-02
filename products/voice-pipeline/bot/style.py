@@ -387,10 +387,77 @@ def _find_boundary(buf: str, allow_comma: bool) -> int:
 
 _HOLD_PHRASE = re.compile(r"^(?:okay,? )?(?:one sec|just a sec|give me (?:one|a) sec|hang on|let me (?:check|look))\b[^.?!]*[.!]?$", re.I)
 _QUOTED = re.compile(r"[\"“]([^\"”]+)[\"”]")
-_CALLBACK = re.compile(r"\b(call (?:you )?back|get back to you|reach out)\b", re.I)
+_CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a call|get back to you|reach out)\b", re.I)
 _BYE = re.compile(r"\b(bye|goodbye|take care)\b", re.I)
 CLOSING_CALLBACK = "The owner will call you back soon."
 CLOSING_BYE = "Bye now."
+# A nonverbal the voice performs (Cartesia sonic-3): let through once a call, only
+# when the model wrote it. Any other [bracketed] cue is dropped.
+LAUGHTER = "[laughter]"
+_BRACKET_CUE = re.compile(r"\[[a-z ]{2,20}\]", re.I)
+
+
+def closing_callback(owner: str | None = None) -> str:
+    """The goodbye's callback promise: who calls, and why (the details are with them
+    and the visit gets set up), with the owner's first name when there is one."""
+    who = (owner or "").strip() or "the owner"
+    return f"{who[0].upper()}{who[1:]} gets your details now and will call you to set it up."
+
+
+_EXPECTS_RULES = [
+    ("phone", re.compile(r"\b(?:phone|number)\b", re.I)),
+    ("address", re.compile(r"\b(?:address|street|where (?:are you|is it|do you live)|what city|which city)\b", re.I)),
+    ("name", re.compile(r"\b(?:your name|who am i speaking|who's calling|first name|last name|spell)\b", re.I)),
+    ("time", re.compile(r"\b(?:when|what time|what day|which (?:day|window|time)|morning|afternoon|works (?:best|for you))\b", re.I)),
+]
+_ASK_FOR = re.compile(r"^(?:\w+,\s*)?(?:can|could|may) i (?:get|have|grab|take)\b", re.I)
+_YES_NO_START = re.compile(r"^(?:\w+,\s*)?(?:is|are|was|were|do|does|did|can|could|will|would|should|have|has|any)\b", re.I)
+
+
+def expects_for_question(question: str) -> str:
+    """What a question the agent just asked waits for, from its own words: the
+    end-of-turn timing (A3) and the turn log's `expects` follow what was really asked."""
+    tail = re.split(r"(?<=[.!])\s+", question.strip())[-1]
+    asks_for = next((kind for kind, pattern in _EXPECTS_RULES if pattern.search(tail)), None)
+    if _ASK_FOR.match(tail) and asks_for:
+        return asks_for  # "Can I get your name?" waits for a name, not a yes
+    if _YES_NO_START.match(tail):
+        return "yes_no"
+    return asks_for or "free"
+
+
+def pick_variant(result: dict, used: set[str]) -> str | None:
+    """A tool result's `say` line: one of its `say_variants` not yet said this call
+    (so a second lookup doesn't sound canned), else `say`."""
+    variants = [v for v in (result.get("say_variants") or []) if isinstance(v, str) and v.strip()]
+    say = result.get("say") if isinstance(result.get("say"), str) else None
+    pool = [v for v in variants if v not in used] or variants
+    if pool:
+        import random
+
+        choice = random.choice(pool)
+    else:
+        choice = say
+    if choice:
+        used.add(choice)
+    return choice.strip() if choice else None
+
+
+_BAD_NEWS = re.compile(
+    r"\b(?:sorry|nothing(?:'s| is)? (?:open|showing)|no open|can't|cannot|outside (?:our|the)|unfortunately|full)\b", re.I
+)
+
+
+def emotion_for(text: str, *, emergency: bool = False, closing: bool = False, greeting: bool = False) -> str | None:
+    """PROSODY=on: a Cartesia emotion for one utterance, consistent with its words
+    (the docs warn a tag that contradicts the text does nothing good)."""
+    if emergency or is_safety_line(text):
+        return "calm"
+    if _BAD_NEWS.search(text):
+        return "sympathetic"
+    if closing or greeting:
+        return "content"
+    return None
 
 
 def question_from_hint(hint: str | None) -> str | None:
@@ -432,7 +499,10 @@ class TurnShaper:
     ack_played: bool = False
     closing: bool = False
     pending_question: str | None = None
+    owner: str | None = None
+    allow_laughter: bool = False
     rules: dict = field(default_factory=dict)
+    laughed: bool = False
 
     _buf: str = ""
     _words: int = 0
@@ -553,7 +623,7 @@ class TurnShaper:
         out: list[str] = []
         if not _CALLBACK.search(said):
             self._count("goodbye_callback_added")
-            out.extend(self._emit(CLOSING_CALLBACK))
+            out.extend(self._emit(closing_callback(self.owner)))
         if self._held_bye:
             out.extend(self._emit(self._held_bye))
             self._held_bye = None
@@ -562,8 +632,21 @@ class TurnShaper:
             out.extend(self._emit(CLOSING_BYE))
         return out
 
+    def _cues(self, clause: str) -> str:
+        """[laughter] once a call (when the voice can do it); every other bracket cue goes."""
+
+        def keep(m: re.Match) -> str:
+            if m.group(0).lower() == LAUGHTER and self.allow_laughter and not self.laughed:
+                self.laughed = True
+                self._count("laughter_kept")
+                return LAUGHTER
+            self._count("cue_dropped")
+            return ""
+
+        return _BRACKET_CUE.sub(keep, clause) if "[" in clause else clause
+
     def _take(self, clause: str, *, force_cut: bool = False) -> list[str]:
-        text, rules = clean_text_counted(clause, self.comma_trim)
+        text, rules = clean_text_counted(self._cues(clause), self.comma_trim)
         for r in rules:
             self._count(r)
         if not text:

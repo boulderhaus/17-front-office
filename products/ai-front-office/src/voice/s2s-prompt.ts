@@ -267,7 +267,11 @@ export function liveShopName(config: BusinessConfig): string {
  * The plan after the problem as goals, not quoted lines (only the shop's own questions are quoted): shared by the
  * GPT-Live prompt and the custom voice pipeline's (pipeline-prompt.ts).
  */
-export function liveGoals(config: BusinessConfig): string[] {
+/**
+ * `owner` (the pipeline voice only): how the owner is named and why they call, in the times and recap goals. Without
+ * it the goals read exactly as the GPT-Live prompt has them.
+ */
+export function liveGoals(config: BusinessConfig, options: { owner?: string } = {}): string[] {
   const steps = callSteps(config);
   const plan = buildCallPlan(config);
   const areaChecked = steps.checkServiceArea && steps.askAddress;
@@ -276,6 +280,8 @@ export function liveGoals(config: BusinessConfig): string[] {
     if (step.id === "callback") return "Whether the number they're calling from is the best one to reach them. Never read the number out loud.";
     if (step.id === "address") return "The address where they need the service. If they give only a street, ask the city.";
     if (step.id === "area") return "The office checks that address. Tell them what it says, plainly.";
+    if (step.id === "times" && options.owner) return `${areaChecked ? "If the address is covered, the" : "The"} office looks up open times. Offer only those. None open: ask what day and time suits them, and say ${options.owner} will see what can move and call to lock it in.`;
+    if (step.id === "recap" && options.owner) return `A quick recap said the way a person would, not a list ("okay, so a drip at the kitchen sink, and you're over on Main"), then check if there's anything else.`;
     if (step.id === "times") return `${areaChecked ? "If the address is covered, the" : "The"} office looks up open times. Offer only those, slowly and clearly, or ask what day and time suits them.`;
     if (step.id === "recap") return "A quick recap said the way a person would, not a list (\"okay, so a drip at the kitchen sink, and you're over on Main... the owner's going to call you to set it up\"), then check if there's anything else.";
     if (step.kind === "ask" && step.question) return `The shop asks every caller: "${step.question}"`;

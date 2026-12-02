@@ -5,7 +5,7 @@ from bot.metrics import CallMetrics
 TURN_KEYS = {
     "turn", "expects", "caller_stop_ms", "ack_start_ms", "llm_first_token_ms", "first_audio_ms",
     "tts_first_byte_ms", "tool_name", "tool_ms", "barge_in_cut_ms", "words_spoken", "chars_spoken",
-    "enforcer_rules",
+    "enforcer_rules", "fast_say",
 }
 CALL_KEYS = {"duration_s", "turns", "tool_calls", "chars_spoken", "stt_seconds", "llm_tokens_in", "llm_tokens_out"}
 

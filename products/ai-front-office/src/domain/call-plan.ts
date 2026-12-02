@@ -97,7 +97,7 @@ export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "custom
       ask("name", NAME_QUESTION),
       ask("callback", CALLBACK_QUESTION),
       ask("problem", MESSAGE_QUESTION),
-      { id: "recap", kind: "recap", action: "say the owner will call them back, then ask: \"Anything else?\"" },
+      { id: "recap", kind: "recap", action: "say what happens next and why (the owner gets their message now and will call them back), then ask: \"Anything else?\"" },
     ];
   }
   const own = (questions ?? normalizeCustomQuestions(config.customQuestions)).slice(0, 3);
@@ -107,8 +107,8 @@ export function buildCallPlan(config: Pick<BusinessConfig, "callSteps" | "custom
     ...(steps.askAddress ? [ask("address", ADDRESS_QUESTION)] : []),
     ...(steps.checkServiceArea ? [{ id: "area" as const, kind: "check" as const, action: "have the office check the service area for the address the caller gave and tell them the result" }] : []),
     ...own.map((question, index) => ask(`question_${index + 1}` as PlanStepId, question)),
-    ...(steps.offerTimes ? [{ id: "times" as const, kind: "check" as const, action: "check the schedule for open times and offer them; if there are none, ask what day and time suits them and say the owner will confirm" }] : []),
-    { id: "recap", kind: "recap", action: "give a one-sentence recap of what you took down, then ask: \"Anything else?\"" },
+    ...(steps.offerTimes ? [{ id: "times" as const, kind: "check" as const, action: "check the schedule for open times and offer them; if there are none, ask what day and time suits them and say why the owner will call: nothing's open, so the owner will see what can move and call to lock in a time" }] : []),
+    { id: "recap", kind: "recap", action: "give a one-sentence recap of what you took down and what happens next (when the owner will call and why), then ask: \"Anything else?\"" },
   ];
 }
 

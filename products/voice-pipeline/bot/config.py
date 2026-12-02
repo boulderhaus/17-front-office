@@ -33,6 +33,31 @@ def _choice(name: str, allowed: tuple[str, ...], default: str) -> str:
     return value if value in allowed else default
 
 
+# Cartesia's documented range for generation_config.speed.
+SPEED_RANGE = (0.6, 1.5)
+# Cartesia's emotion list (sonic-3 docs); anything else is ignored, never sent.
+CARTESIA_EMOTIONS = frozenset(
+    "neutral happy excited enthusiastic elated euphoric triumphant amazed surprised flirtatious curious content "
+    "peaceful serene calm grateful affectionate trust sympathetic anticipation mysterious angry mad outraged "
+    "frustrated agitated threatened disgusted contempt envious sarcastic ironic sad dejected melancholic "
+    "disappointed hurt guilty bored tired rejected nostalgic wistful apologetic hesitant insecure confused "
+    "resigned anxious panicked alarmed scared proud confident distant skeptical contemplative determined".split()
+)
+
+
+def _speed(value: str) -> float | None:
+    try:
+        v = float(value)
+    except ValueError:
+        return None
+    return min(SPEED_RANGE[1], max(SPEED_RANGE[0], v))
+
+
+def _emotion(value: str) -> str | None:
+    v = value.strip().lower()
+    return v if v in CARTESIA_EMOTIONS else None
+
+
 @dataclass(frozen=True)
 class Settings:
     pipeline_token: str = ""
@@ -73,6 +98,15 @@ class Settings:
     # or free answer; longer when the transcript so far looks unfinished.
     hold_open_s: float = 0.35
     hold_open_unfinished_s: float = 0.9
+    # Fast path: speak a tool result's server-written say line at once (no second model pass).
+    fast_say: bool = True
+    # "One sec" only when a lookup is still running this long after it started.
+    hold_delay_s: float = 0.3
+    # Cartesia sonic-3 generation_config (unset = the voice's defaults) and the
+    # per-utterance emotion tags (PROSODY=on).
+    tts_speed: float | None = None
+    tts_emotion: str | None = None
+    prosody: bool = False
     extra: dict = field(default_factory=dict)
 
     @property
@@ -114,4 +148,9 @@ class Settings:
             barge_confirm_s=_float("BARGE_CONFIRM_S", 0.15),
             hold_open_s=_float("HOLD_OPEN_S", 0.35),
             hold_open_unfinished_s=_float("HOLD_OPEN_UNFINISHED_S", 0.9),
+            fast_say=_env("FAST_SAY", "on").lower() not in ("0", "off", "false", "no"),
+            hold_delay_s=_float("HOLD_DELAY_S", 0.3),
+            tts_speed=_speed(_env("TTS_SPEED")),
+            tts_emotion=_emotion(_env("TTS_EMOTION")),
+            prosody=_flag("PROSODY"),
         )

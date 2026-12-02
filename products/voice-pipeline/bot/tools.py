@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 import httpx
 from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.frames.frames import FunctionCallResultProperties
 
 from .otto_api import OttoApi, OttoApiError, ToolSpec, Transcript
 
@@ -22,6 +24,21 @@ from .otto_api import OttoApi, OttoApiError, ToolSpec, Transcript
 TOOL_FAILED = {"status": "unavailable", "say": "Sorry, I can't pull that up right now. Someone from the shop will call you back."}
 
 RESULT_NOTE = "This is the answer. Tell the caller now in one short line. Don't say one sec again."
+# When the service already spoke the result's say line (the fast path), the model
+# only adds what that line left out.
+SAID_NOTE = (
+    "The caller has already heard already_said. Don't repeat it or any part of it. "
+    "Add only what is still needed (the next step, or a goodbye), in one short line."
+)
+
+
+@dataclass(frozen=True)
+class FastReply:
+    """What the service said itself the moment a tool answered: `spoken` went
+    straight to the voice; `run_llm` is whether the model still has a turn."""
+
+    spoken: str
+    run_llm: bool
 
 # Arguments the service fills itself; the model never sees them.
 _SERVICE_FIELDS = {"provider_call_id"}
@@ -43,7 +60,7 @@ def make_tool_handler(
     spec: ToolSpec,
     call_id: str,
     transcript: Transcript,
-    on_result: Callable[[str, dict, int], Awaitable[None]] | None = None,
+    on_result: Callable[[str, dict, int], Awaitable[FastReply | None]] | None = None,
 ):
     async def handler(params) -> None:
         args = dict(params.arguments or {})
@@ -59,8 +76,15 @@ def make_tool_handler(
         ms = int((time.monotonic() - started) * 1000)
         logger.info(f"tool={spec.name} ms={ms} status={result.get('status', '-')}")
         transcript.add_tool_result(params.tool_call_id, json.dumps(result))
-        if on_result is not None:
-            await on_result(spec.name, result, ms)
+        fast = await on_result(spec.name, result, ms) if on_result is not None else None
+        if fast is not None:
+            # The service already said the result (fast path): no second model pass
+            # when that was the whole reply, else the model adds only the rest.
+            await params.result_callback(
+                {**result, "already_said": fast.spoken, "note_for_assistant": SAID_NOTE},
+                properties=FunctionCallResultProperties(run_llm=fast.run_llm),
+            )
+            return
         # The model tends to say "one sec" again after the answer is in: tell it not to.
         await params.result_callback({**result, "note_for_assistant": RESULT_NOTE})
 

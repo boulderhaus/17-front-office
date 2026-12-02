@@ -51,6 +51,8 @@ class CallStart:
     questions: list[str]
     max_call_seconds: int = 420
     wrap_up_after_seconds: int = 300
+    # How the agent names the owner: a first name, or None for "the owner".
+    owner_name: str | None = None
 
     @classmethod
     def from_json(cls, data: dict) -> "CallStart":
@@ -64,6 +66,7 @@ class CallStart:
             local_date=str(data.get("local_date", "")),
             local_time=str(data.get("local_time", "")),
             caller_phone=str(data.get("caller_phone", "")),
+            owner_name=(str(data.get("owner_name")).strip() or None) if data.get("owner_name") else None,
             prompt=str(data.get("prompt", "")),
             tools=[
                 ToolSpec(

@@ -329,7 +329,7 @@ def test_hint_without_a_question_is_not_read_out():
 
 def test_goodbye_is_completed_and_never_capped():
     out = shape_reply("Thanks for calling.", closing=True)
-    assert out == "Thanks for calling. The owner will call you back soon. Bye now."
+    assert out == "Thanks for calling. The owner gets your details now and will call you to set it up. Bye now."
     full = "Thanks so much for calling, Sam. The owner will call you back soon about the leak under the sink. Bye now."
     assert shape_reply(full, closing=True) == full
     assert shape_reply("Okay, thanks.", closing=True, pending_question="What's your address?").endswith("Bye now.")
@@ -343,7 +343,7 @@ def test_tool_only_closing_response_adds_nothing():
 
 def test_goodbye_bye_goes_last_and_asks_nothing():
     out = shape_reply("You're set for tomorrow. Thanks for calling, bye now. Anything else?", closing=True)
-    assert out == "You're set for tomorrow. The owner will call you back soon. Thanks for calling, bye now."
+    assert out == "You're set for tomorrow. The owner gets your details now and will call you to set it up. Thanks for calling, bye now."
 
 
 def test_no_question_appended_before_a_tool_call():

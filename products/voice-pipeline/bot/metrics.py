@@ -39,6 +39,7 @@ class TurnRecord:
     barge_in_cut_ms: int | None = None
     words: int = 0
     chars: int = 0
+    fast_say_at: float | None = None
     rules: dict = field(default_factory=dict)
 
     def summary(self) -> dict:
@@ -56,6 +57,7 @@ class TurnRecord:
             "words_spoken": self.words,
             "chars_spoken": self.chars,
             "enforcer_rules": dict(self.rules),
+            "fast_say": self.fast_say_at is not None,
         }
 
 
@@ -95,6 +97,11 @@ class CallMetrics:
     def ack(self, now: float) -> None:
         if self.current is not None and self.current.ack_at is None:
             self.current.ack_at = now
+
+    def fast_say(self, now: float) -> None:
+        """The tool's say line went straight to the voice (no second model pass)."""
+        if self.current is not None and self.current.fast_say_at is None:
+            self.current.fast_say_at = now
 
     def tool(self, name: str, ms: int) -> None:
         self.tool_calls += 1

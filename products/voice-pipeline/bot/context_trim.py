@@ -57,6 +57,12 @@ class ContextTrimmer(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, LLMContextFrame):
             messages = frame.context.get_messages()
+            if not all(isinstance(m, dict) for m in messages):
+                # Provider-specific entries (Gemini keeps its own message objects for
+                # tool turns): trimming around them could split a call from its
+                # result, so this request goes as is.
+                await self.push_frame(frame, direction)
+                return
             trimmed = trim_messages(messages)
             if len(trimmed) < len(messages):
                 frame.context.set_messages(trimmed)

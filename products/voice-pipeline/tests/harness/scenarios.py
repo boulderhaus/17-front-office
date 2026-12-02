@@ -50,6 +50,15 @@ SCENARIOS["goodbye"] = [
     ("bye", ("into_bot", 1.0)),
 ]
 
+# Lookup turns: an address (service-area check), then a time request (availability).
+SCENARIOS["lookup"] = [
+    ("leak", "after_bot"),
+    ("address", "after_bot"),
+    ("tomorrow", "after_bot"),
+    ("morning", "after_bot"),
+    ("thatsit", "after_bot"),
+]
+
 # Per-scenario line conditions: steady background noise, or the bot's own audio
 # coming back down the line (delayed, attenuated) as a phone with poor echo
 # cancelling would send it.
@@ -72,6 +81,7 @@ LINES = {
     "thanks": "Okay, thanks.",
     "thatsit": "Nope, that's it.",
     "bye": "Okay, bye.",
+    "address": "It's 42 Birch Lane in Lakeview.",
 }
 
 

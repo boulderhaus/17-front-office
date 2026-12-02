@@ -30,6 +30,8 @@ HOLD_LINES = ["One sec.", "Okay, one sec.", "Let me look.", "Give me one sec.", 
 REFERENCE_LINE = "Okay, I can get someone out to take a look at that for you."
 
 Renderer = Callable[[str], Awaitable[bytes]]
+RENDER_ATTEMPTS = 4
+RENDER_BACKOFF_S = 0.75
 
 
 def trim_silence(pcm: bytes, threshold: int = 300, pad_ms: int = 20, sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -109,6 +111,7 @@ class AckLibrary:
                 else:
                     missing.append(text)
             if missing and self.renderer is not None:
+                # Sequential (gather over a one-slot semaphore), each with retries.
                 results = await asyncio.gather(*(self._render(t) for t in missing), return_exceptions=True)
                 for text, pcm in zip(missing, results):
                     if isinstance(pcm, BaseException) or not pcm:
@@ -123,21 +126,24 @@ class AckLibrary:
                 target = rms(ref)
                 self.clips = {t: match_loudness(p, target) for t, p in self.clips.items()}
                 self._reference = ref
-            logger.info(f"ack clips ready: {len(self.clips)} of {len(ACK_LINES) + len(HOLD_LINES)}")
+            have = sum(1 for t in wanted if t in self.clips)
+            logger.info(f"ack clips ready: {have} of {len(wanted) - 1} wanted ({','.join(kinds)})")
             self._ready = True
 
     async def _render(self, text: str) -> bytes:
         assert self.renderer is not None
         # One at a time: paid voices cap concurrent requests (Cartesia answered 429
-        # "Too many concurrent requests" next to the live call's own socket), and
-        # a 429 gets one retry.
+        # "Too many concurrent requests" next to the live call's own socket). A
+        # 429, a 5xx or a dropped connection is retried with a growing pause.
         async with self._render_slots:
-            for attempt in range(2):
+            for attempt in range(RENDER_ATTEMPTS):
                 try:
                     return trim_silence(await self.renderer(text))
                 except Exception as e:
-                    if attempt == 0 and getattr(getattr(e, "response", None), "status_code", None) == 429:
-                        await asyncio.sleep(1.0)
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    retryable = status is None or status == 429 or status >= 500
+                    if attempt < RENDER_ATTEMPTS - 1 and retryable:
+                        await asyncio.sleep(RENDER_BACKOFF_S * (attempt + 1))
                         continue
                     raise
             return b""

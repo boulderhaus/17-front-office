@@ -1,3 +1,4 @@
+import asyncio
 from bot.ambient import room_tone
 from bot.processors import ack_allowed, caller_asked_question
 from bot.state import CallState
@@ -70,3 +71,32 @@ async def test_one_sec_only_before_lookups():
 def test_goodbye_blocks_new_turns():
     s = CallState(hang_up_after_reply=True)
     assert s.closing()
+
+
+async def test_hold_skipped_when_the_lookup_beats_the_delay():
+    """Voice v2: "one sec" only if the lookup is still running HOLD_DELAY_S after it started."""
+    from bot.acks import HOLD_LINES, AckLibrary
+    from bot.metrics import CallMetrics
+    from bot.processors import VoiceOut
+
+    lib = AckLibrary(voice_key="t", renderer=None, cache_dir=None)  # type: ignore[arg-type]
+    lib.clips = {t: b"\x00\x01" * 800 for t in HOLD_LINES}
+    played = []
+    state = CallState(tool_running=True)
+    vo = VoiceOut(state, lib, CallMetrics())
+
+    async def fake_push(frame, direction=None):
+        played.append(frame)
+
+    vo.push_frame = fake_push
+
+    async def result_back():
+        await asyncio.sleep(0.01)
+        state.tool_running = False
+
+    asyncio.get_running_loop().create_task(result_back())
+    assert not await vo.play_hold(["check_availability"], delay_s=0.05)
+    assert played == []
+    state.tool_running = True
+    assert await vo.play_hold(["check_availability"], delay_s=0.02)
+    assert len(played) == 1

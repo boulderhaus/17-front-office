@@ -50,9 +50,9 @@ from .metrics import CallMetrics
 from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
 from .processors import CallerTap, StyleEnforcer, VoiceOut
 from .state import CallState
-from .style import caller_reports_danger, clean_text, question_from_hint
+from .style import caller_reports_danger, clean_text, closing_callback, emotion_for, expects_for_question, pick_variant, question_from_hint
 from .telnyx_call import CallControl
-from .tools import register_tools, tools_schema
+from .tools import FastReply, register_tools, tools_schema
 from .turns import BackchannelAwareStartStrategy, OttoTurnStopStrategy
 from .voice_guard import VoiceTap, decide
 
@@ -72,6 +72,17 @@ LOCAL_SAFETY_INSTRUCTION = (
     "and that you're letting the shop know right away."
 )
 SAFETY_BACKSTOP_S = 0.6
+
+
+def server_goodbye(owner: str | None) -> str:
+    """The goodbye this side says itself, with the owner's first name when there is one."""
+    return f"Thanks for calling. {closing_callback(owner)} Bye now."
+
+
+def stall_fallback(owner: str | None) -> str:
+    """The line when this side has failed: the reason first, then who calls back."""
+    who = owner or "the owner"
+    return f"Sorry, I'm having trouble on my end, so I'll have {who} call you right back. Bye now."
 GOODBYE_HANGUP_DELAY_S = 2.5
 
 
@@ -124,12 +135,23 @@ class CallSession:
     voice_tap: object | None = None
     _voice_attempts: int = 0
     _voice_switched: bool = False
+    llm: object | None = None
+    # PROSODY=on and a voice that reads Cartesia's emotion tags.
+    prosody: bool = False
+    _says_used: set = field(default_factory=set)
+    # The agent asked a question this turn: its own words set expects, not a later hint.
+    _asked_expects: bool = False
+
+    @property
+    def owner(self) -> str | None:
+        return self.start.owner_name if self.start is not None else None
 
     # -- lines from either side --------------------------------------------------
 
     async def on_user_line(self, text: str) -> None:
         self.transcript.add("user", text)
         self._idle_count = 0
+        self._asked_expects = False
         if self._goodbye_task and not self._goodbye_task.done():
             self._goodbye_task.cancel()
         if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
@@ -219,13 +241,13 @@ class CallSession:
                     "role": "system",
                     "content": (
                         f"The call is ending ({answer.next_question}). Say the whole goodbye now: thank them, "
-                        "tell them the owner will call them back soon, and say bye. Ask nothing."
+                        f"say what happens next and why, like \"{closing_callback(self.owner)}\", and say bye. Ask nothing."
                     ),
                 }
                 await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=True))
                 asyncio.create_task(self._hang_up_backstop())
             else:
-                await self.end_call("server_hang_up", SERVER_GOODBYE)
+                await self.end_call("server_hang_up", server_goodbye(self.owner))
             return
         await self.steer(answer.next_question, answer.expects)
 
@@ -237,8 +259,13 @@ class CallSession:
         if next_question and self.tap is not None:
             note = {"role": "system", "content": f"Next step (say it in your own words, when it fits): {next_question}"}
             await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=False))
-        if expects:
+        if expects and not self._asked_expects:
             await self.set_expects(expects)
+
+    async def on_asked(self, expects: str) -> None:
+        """The agent just asked a question: what it waits for comes from those words."""
+        self._asked_expects = True
+        await self.set_expects(expects)
 
     async def set_expects(self, expects: str) -> None:
         self.state.expects = expects
@@ -251,11 +278,57 @@ class CallSession:
         await self.worker.queue_frame(STTUpdateSettingsFrame(delta=delta))
         logger.info(f"endpointing expects={expects} eot_threshold={ep.eot_threshold} eot_timeout_ms={ep.eot_timeout_ms}")
 
-    async def on_tool_result(self, name: str, result: dict, ms: int) -> None:
+    async def on_tool_result(self, name: str, result: dict, ms: int) -> FastReply | None:
         self.metrics.tool(name, ms)
-        self.state.tool_result_pending_reply = True
         self.state.tool_running = False
         await self.steer(result.get("next_question"), result.get("expects"))
+        fast = self.fast_reply(result)
+        if fast is None:
+            self.state.tool_result_pending_reply = True
+            return None
+        await self.speak_fast(fast)
+        return fast
+
+    def fast_reply(self, result: dict) -> FastReply | None:
+        """The fast path: a result that carries a server-written `say` line is spoken
+        as is the moment it arrives (no second model pass to phrase it). With the
+        plan's next question it is the whole reply; otherwise the model still adds
+        the rest (a next lookup, a goodbye) without repeating it. Only server words
+        are spoken here, so a price, time or coverage is never one a tool didn't return."""
+        s = self.state
+        if not self.settings.fast_say or s.ending or s.emergency_active or s.hang_up_after_reply or s.closing():
+            return None
+        say = pick_variant(result, self._says_used)
+        if not say:
+            return None
+        question = question_from_hint(result.get("next_question"))
+        whole = bool(question) and not result.get("next_step") and not result.get("wrap_up")
+        text = say
+        if whole and question.lower().rstrip("?") not in say.lower():
+            text = f"{say} {question}"
+        return FastReply(spoken=clean_text(text), run_llm=not whole)
+
+    async def speak_fast(self, fast: FastReply) -> None:
+        s = self.state
+        s.reply_text_started = True
+        self.metrics.fast_say(time.monotonic())
+        if not fast.run_llm:
+            s.last_turn_asked = True
+            s.pending_next_question = None
+        text = fast.spoken
+        if self.prosody:
+            emotion = emotion_for(text)
+            if emotion:
+                text = f'<emotion value="{emotion}"/>{text}'
+        frame = TTSSpeakFrame(text)
+        if self.llm is not None:
+            # From the model's own place in the pipeline, so it follows the hold clip
+            # and anything the model already said, and lands in the context in order.
+            await self.llm.push_frame(frame)
+        elif self.worker is not None:
+            await self.worker.queue_frame(frame)
+        if not fast.run_llm and fast.spoken.rstrip().endswith("?"):
+            await self.on_asked(expects_for_question(fast.spoken))
 
     # -- stall watchdog (A7) -------------------------------------------------------
 
@@ -288,7 +361,7 @@ class CallSession:
                     await self.worker.queue_frames([TTSSpeakFrame(STALL_HOLD_LINE)])
                 else:
                     logger.error("stall: model still silent, fallback and hang up")
-                    await self.end_call("model_stall", STALL_FALLBACK_LINE)
+                    await self.end_call("model_stall", stall_fallback(self.owner))
                     return
         except asyncio.CancelledError:
             pass
@@ -313,7 +386,7 @@ class CallSession:
                 elif decision.action == "fallback":
                     logger.error("voice: no audio reached the caller for 4 s, fallback line and hang up")
                     self.state.voice_pending.clear()
-                    await self.end_call("voice_dead", STALL_FALLBACK_LINE, line_timeout=4.0)
+                    await self.end_call("voice_dead", stall_fallback(self.owner), line_timeout=4.0)
                     return
         except asyncio.CancelledError:
             pass
@@ -364,7 +437,7 @@ class CallSession:
         await asyncio.sleep(10)
         if self._goodbye_task is not None or self.state.ending:
             return  # the model's goodbye is playing or done; that path hangs up
-        await self.end_call("server_hang_up", SERVER_GOODBYE)
+        await self.end_call("server_hang_up", server_goodbye(self.owner))
 
     async def end_call(self, reason: str, line: str | None, line_timeout: float = 12.0) -> None:
         """Say `line` (if any), wait until it has played, hang up, stop the pipeline."""
@@ -502,7 +575,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
 
     acks = None
     if settings.ack_mode != "off":
-        acks = library_for(tts_choice.key, providers.ack_renderer(settings, tts_choice), settings.ack_cache_dir)
+        acks = library_for(providers.clip_key(settings, tts_choice), providers.ack_renderer(settings, tts_choice), settings.ack_cache_dir)
         try:
             await asyncio.wait_for(asyncio.shield(acks.ensure(clip_kinds(settings.ack_mode))), timeout=1.5)
         except TimeoutError:
@@ -531,7 +604,18 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     )
 
     session.tap = CallerTap(state, session.on_user_line)
-    style = StyleEnforcer(state, session.metrics, llm=llm, comma_trim=settings.comma_trim)
+    session.llm = llm
+    session.prosody = settings.prosody and tts_choice.provider == "cartesia"
+    style = StyleEnforcer(
+        state,
+        session.metrics,
+        llm=llm,
+        comma_trim=settings.comma_trim,
+        owner=start.owner_name,
+        laughter=tts_choice.provider == "cartesia",
+        prosody=session.prosody,
+        on_asked=session.on_asked,
+    )
     session.voice_out = VoiceOut(state, acks, session.metrics, ack_mode=settings.ack_mode)
     session.voice_out.turn_end_listeners.append(session.on_turn_end)
 
@@ -566,7 +650,8 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         state.tool_running = True
         session.before_tool()
         names = [getattr(c, "function_name", "") for c in (_calls or [])]
-        await session.voice_out.play_hold(names)
+        # Not awaited: the hold waits HOLD_DELAY_S and is skipped if the result beat it.
+        session._tasks.append(asyncio.create_task(session.voice_out.play_hold(names, delay_s=settings.hold_delay_s)))
 
     @user_agg.event_handler("on_user_turn_idle")
     async def _on_idle(_agg, *args):
@@ -587,7 +672,10 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
             return
         session._tasks.append(asyncio.create_task(session._limits()))
         session._tasks.append(asyncio.create_task(session._voice_watch()))
-        await worker.queue_frames([TTSSpeakFrame(start.greeting)])
+        greeting = start.greeting
+        if session.prosody:
+            greeting = f'<emotion value="content"/>{greeting}'
+        await worker.queue_frames([TTSSpeakFrame(greeting)])
 
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnected(_transport, _client):
