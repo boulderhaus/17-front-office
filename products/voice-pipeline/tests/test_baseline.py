@@ -246,3 +246,41 @@ def test_in_tap_threshold_and_eager_default(monkeypatch):
     assert tap.voice_rms == 800.0
     speech = (np.sin(np.arange(160) / 3) * 3000).astype(np.int16).astype(np.float32)
     assert float(np.sqrt(np.mean(speech * speech))) > tap.voice_rms > 0.0
+
+
+def test_listed_towns_need_no_lookup_and_book_slot_guards_the_area():
+    import asyncio
+
+    from bot.baseline import BaselineCall
+    from bot.otto_api import CallStart
+
+    server = PROMPT.replace("- problem: what's going on\n", "- problem: what's going on\n- coverage: check_service_area once you have the address\n").replace(
+        "- Never say a price, an open time or whether an address is covered unless a tool returned it on this call.",
+        "- Never say a price, an open time or whether an address is covered unless a tool returned it on this call.",
+    )
+    p = baseline_prompt(server)
+    assert "- coverage: covered when their town is in the Area served list" in p
+    assert "A town in the Area served list (in the Facts) is covered" in p
+    assert "their town is in the Area served list." in p
+
+    class Api:
+        def __init__(self, status):
+            self.status, self.calls = status, []
+
+        async def run_tool(self, path, call_id, args):
+            self.calls.append((path, args))
+            return {"status": self.status}
+
+    def call_with(status):
+        call = BaselineCall.__new__(BaselineCall)
+        call.start = CallStart.from_json({"tools": [{"name": "check_service_area", "path": "/tools/check-service-area"}]})
+        call.checked_addresses, call.call_id, call.api = [], "c", Api(status)
+        return call
+
+    ok = call_with("covered")
+    assert asyncio.run(ok.area_guard({"address": "42 Birch Lane, Lakeview IL"})) is None
+    assert ok.api.calls == [("/tools/check-service-area", {"address": "42 Birch Lane, Lakeview IL"})]
+    assert asyncio.run(ok.area_guard({"address": "42 Birch Lane in Lakeview IL"})) is None and len(ok.api.calls) == 1
+    out = call_with("outside")
+    refused = asyncio.run(out.area_guard({"address": "9 Elm St, Far Town"}))
+    assert refused["ok"] is False and refused["status"] == "area_outside"

@@ -136,7 +136,8 @@ TURN_RULES = """# Turn rules
 6. If your last line was cut off, say what you meant in full, in new words. Never repeat a cut-off fragment.
 7. The caller's words come through speech recognition and can be slightly off. Go with the likely meaning; if a name, number or street really doesn't make sense, ask about just that piece once ("sorry, was that 318?"). Never mention a transcript or audio.
 8. Asked what it costs: say plainly you can't give a number, the owner goes over pricing with them, and carry on with the call in the same turn. Never guess a range or a fee.
-9. If the caller's whole turn is just "okay", "yeah" or "mm-hmm", carry on with what comes next; don't ask "anything else?" and don't repeat yourself."""
+9. If the caller's whole turn is just "okay", "yeah" or "mm-hmm", carry on with what comes next; don't ask "anything else?" and don't repeat yourself.
+10. A town in the Area served list (in the Facts) is covered: say so plainly, with no lookup. Call check_service_area only for a town not on that list or an address you're unsure of."""
 
 # Research 1202 section 1: three made-up calls that show rhythm only (static, so they stay in the cached prefix).
 EXAMPLES = """# How it sounds (made-up calls that show rhythm only; never reuse their lines, details or order)
@@ -177,19 +178,21 @@ SAFETY = """# Safety
 Gas or smoke smell, a carbon monoxide alarm or fire: your next turn is only the warning: tell them to leave the building now and call 911 or the gas utility from outside, in one or two sentences, with no other question. On the turn after, once they're out, get only their name, number and where they are, then say goodbye: the owner has been alerted and will call them back."""
 
 TOOL_LINES = [
-    "- check_service_area once you have the full address with the town; check_availability once it's covered (from now to a week out). Offer only times it returned.",
-    "- book_slot only after they pick one of the offered times, with the exact address check_service_area ran on.",
+    "- Coverage: a town in the Area served list is covered. check_service_area only for an unlisted town or an unclear address.",
+    "- check_availability once the address is covered (from now to a week out). Offer only times it returned.",
+    "- book_slot only after they pick one of the offered times, with the address they gave.",
     "- save_intake once, together with your goodbye line. Never mention saving.",
 ]
 # The open times were fetched at call start (P-A): no lookup on the times turn.
 TOOL_LINES_PREFETCHED = [
-    "- check_service_area once you have the full address with the town. Once it's covered, offer the open times below; offer only those.",
-    "- book_slot only after they pick one of those times, with its exact slot_start and the exact address check_service_area ran on.",
+    "- Coverage: a town in the Area served list is covered. check_service_area only for an unlisted town or an unclear address.",
+    "- Once the address is covered, offer the open times below; offer only those.",
+    "- book_slot only after they pick one of those times, with its exact slot_start and the address they gave.",
     "- save_intake once, together with your goodbye line. Never mention saving.",
 ]
 # No calendar, or nothing open (real call 12: "let me see what's open" and 8 s of silence): nothing to look up or book.
 TOOL_LINES_NO_TIMES = [
-    "- check_service_area once you have the full address with the town.",
+    "- Coverage: a town in the Area served list is covered. check_service_area only for an unlisted town or an unclear address.",
     "- No times can be offered on this call (see Open times below): there is nothing to check or book.",
     "- save_intake once, together with your goodbye line. Never mention saving.",
 ]
@@ -197,6 +200,9 @@ NO_TIMES = "None can be offered on this call. Once the address is covered, ask w
 
 # Research 1202 section 2, edits B, C, G, H, I and item 4: whole lines of the server's prompt, matched by their start.
 LINE_EDITS = [
+    # Tool turns were the worst gaps (1.5-2.2 s): a listed town needs no lookup (as the s2s bot does).
+    ("- coverage: check_service_area", "- coverage: covered when their town is in the Area served list; otherwise check_service_area"),
+    ("- Never say a price, an open time or whether an address is covered unless a tool returned it", "- Never say a price, an open time or whether an address is covered unless a tool returned it on this call, the Open times below list it, or their town is in the Area served list."),
     ("- problem: what's going on, and where in the home", "- problem: what's going on, and where in the home if they haven't said; never ask for a detail they already gave"),
     ("- Don't open two turns the same way", '- Don\'t open two turns the same way. Never say the same sentence twice in a call. "Oh", "so" and "okay" at most once every few turns, and their name at most twice a call.'),
     ("- A front-desk person talking off the top of their head:", '- A front-desk person talking off the top of their head: contractions, everyday words, short clauses joined with commas. Now and then, not every turn, a small "um" or "hmm," before a thought; never inside a name, number or address, and never when the caller is upset or it\'s an emergency.'),
@@ -632,14 +638,9 @@ class BaselineCall:
                 args["diagnostic_fee_accepted"] = False
             self.transcript.add_tool_call(params.tool_call_id, spec.name, json.dumps(args))
             started = time.monotonic()
-            refused = spec.name == "book_slot" and self.checks_area and not address_checked(str(args.get("address", "")), self.checked_addresses)
-            if refused:
-                result = {
-                    "ok": False,
-                    "status": "address_not_checked",
-                    "message": "Not booked: check_service_area never ran on this address. Check it first, or book with the address you already checked.",
-                }
-                logger.info("tool=book_slot refused: address not checked this call")
+            refused = await self.area_guard(args) if spec.name == "book_slot" else None
+            if refused is not None:
+                result = refused
             else:
                 try:
                     result = model_view(spec.name, await self.api.run_tool(spec.path, self.call_id, args))
@@ -662,6 +663,31 @@ class BaselineCall:
             await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=follow))
 
         return run
+
+    async def area_guard(self, args: dict) -> dict | None:
+        """book_slot's guard: an address no area check ran on this call is checked here first (the model answers a listed
+        town from the prompt, with no lookup). Covered: the booking goes on. Anything else: refused, with the reason."""
+        address = str(args.get("address", ""))
+        if not self.checks_area or address_checked(address, self.checked_addresses):
+            return None
+        spec = next((t for t in (self.start.tools if self.start else []) if t.name == "check_service_area"), None)
+        if spec is None:
+            return None
+        try:
+            got = await self.api.run_tool(spec.path, self.call_id, {"address": address})
+        except Exception as e:  # noqa: BLE001 - the server checks the area on book_slot too
+            logger.warning(f"book_slot area guard skipped: {type(e).__name__}")
+            return None
+        status = got.get("status")
+        logger.info(f"book_slot area guard: status={status}")
+        if status == "covered":
+            self.checked_addresses.append(address)
+            return None
+        return {
+            "ok": False,
+            "status": f"area_{status or 'unknown'}",
+            "message": "Not booked: that address isn't confirmed in the service area. Ask for the full address with the town, or say the owner will check and call them.",
+        }
 
     @property
     def checks_area(self) -> bool:
