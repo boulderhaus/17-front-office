@@ -75,6 +75,10 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain('"Thanks for calling, bye now." and hang up in the same turn');
     expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
     expect(prompt).toContain("# Before every reply, check");
+    // A named owner keeps the capital mid-sentence (it once came out "and dale will call you").
+    const named = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago", ownerName: "Dale" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
+    expect(named).toContain("I've put in the request and Dale will call you to confirm the time.");
+    expect(named).not.toContain("dale will");
     const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(noAddress).not.toMatch(/address|which town|Birch Lane/);
     expect(noAddress).toContain("never ask the same question twice in a row");

@@ -66,7 +66,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     ] : []),
     ...own.map((question) => `The shop asks every caller: "${question}" Ask it near the end, in your own words, with the reason (so ${owner} knows before coming out).`),
     ...(steps.offerTimes ? [facts.openTimes
-      ? `A time${area ? ", once the address is in the area" : ""}: offer two of the open times (below) in words. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${confirmLine.charAt(0).toLowerCase()}${confirmLine.slice(1)}"`
+      ? `A time${area ? ", once the address is in the area" : ""}: offer two of the open times (below) in words. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${owner} will call you to confirm the time."`
       : `A time: no times can be offered on this call. Ask what day suits them, then say: "${confirmLine}"`] : []),
     `Close: ask "Anything else for ${owner}?" once. Then one recap sentence of twenty words or fewer (the problem, the street and town, the time), then "Thanks for calling, bye now." and hang up in the same turn.`,
   ];
@@ -86,7 +86,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
 
   const examples = `# Examples (made-up; copy the language, never the details)
 Caller: Tomorrow morning works.
-Otto: Okay, nine tomorrow morning, I've put in the request and ${confirmLine.charAt(0).toLowerCase()}${confirmLine.slice(1)}
+Otto: Okay, nine tomorrow morning, I've put in the request and ${owner} will call you to confirm the time.
 Caller: How much is this gonna cost?
 Otto: I can't give you a number on the phone, ${owner} goes over pricing with you, and do you have any pets at home?
 Caller: No, that's all.
