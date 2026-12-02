@@ -25,7 +25,26 @@ ACK_LINES = [
     "Alright.", "Mhm, okay.", "Gotcha.", "Okay, got it.", "Yep.", "Ah, okay.", "Right, okay.",
     "Yeah, okay.", "Uh-huh.", "Okay, sure.", "Alright, yeah.", "Oh, got it.", "Mm, okay.", "Yeah, got it.",
 ]
-HOLD_LINES = ["One sec.", "Okay, one sec.", "Let me look.", "Give me one sec.", "Let me check.", "Hang on one sec."]
+# Voice v3: stall clips by class, worded differently (not takes of one line), drawn
+# without repeats per call, never added to the model's context. Only for a wait the
+# caller can hear (a lookup), never before a save. A lookup still running at about
+# 2.5 s gets a second, different one from "thinking".
+HOLD_CLASSES = {
+    # Short lookups: the area check, an approved answer.
+    "hold_short": ["One sec.", "Let me check.", "Hang on, let me look.", "Okay, checking.", "Just a sec.", "Lemme see."],
+    # The calendar and booking.
+    "hold_long": [
+        "Let me pull up the calendar.",
+        "Okay, let me look at the schedule.",
+        "Give me a second with the calendar.",
+        "Let me see what's open.",
+        "Checking the schedule now.",
+        "Okay, pulling that up.",
+    ],
+    # A lookup that is taking a while.
+    "thinking": ["Hmm, it's being slow.", "Bear with me a sec.", "Almost got it.", "Still loading, one moment.", "Still looking.", "Okay, nearly there."],
+}
+HOLD_LINES = [line for lines in HOLD_CLASSES.values() for line in lines]
 # Rendered in the same voice to measure its loudness, so clips match the live voice.
 REFERENCE_LINE = "Okay, I can get someone out to take a look at that for you."
 
@@ -97,6 +116,7 @@ class AckLibrary:
         """Render (or load) the clips of `kinds`: 'hold' alone for ACK_MODE=tools_only,
         so a paid voice isn't spent on acknowledgements that will never play."""
         wanted = [REFERENCE_LINE] + (ACK_LINES if "ack" in kinds else []) + (HOLD_LINES if "hold" in kinds else [])
+        wanted += [line for k in kinds if k in HOLD_CLASSES for line in HOLD_CLASSES[k] if line not in wanted]
         if self._ready and all(t in self.clips for t in wanted if t != REFERENCE_LINE):
             return
         async with self._lock:
@@ -152,7 +172,7 @@ class AckLibrary:
         """A clip of `kind` ('ack' or 'hold'): none from `used` (this call's), never
         the same one twice running. When a call has used them all, hold lines may
         repeat (not back to back); ack clips stop."""
-        lines = ACK_LINES if kind == "ack" else HOLD_LINES
+        lines = ACK_LINES if kind == "ack" else HOLD_CLASSES.get(kind, HOLD_LINES)
         available = [t for t in lines if t in self.clips]
         if used is not None:
             fresh = [t for t in available if t not in used]

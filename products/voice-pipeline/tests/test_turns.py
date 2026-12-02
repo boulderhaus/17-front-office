@@ -13,10 +13,12 @@ def test_barge_in_needs_two_real_words():
 def test_endpointing_by_expects():
     assert endpointing_for("yes_no") == TIGHT
     assert 500 <= TIGHT.eot_timeout_ms <= 500
-    for kind in ("address", "phone", "time", "name"):
+    for kind in ("phone", "name"):
         assert endpointing_for(kind) == RELAXED
         assert 700 <= RELAXED.eot_timeout_ms <= 900
-    assert endpointing_for(None).eot_timeout_ms > TIGHT.eot_timeout_ms
+    # Voice v3: address, day/time and free-form answers get a force-end of at least 1.2 s.
+    for kind in ("address", "time", "free", None):
+        assert endpointing_for(kind).eot_timeout_ms >= 1200
 
 
 from bot.turns import hold_open_s, looks_unfinished, louder_than_echo  # noqa: E402

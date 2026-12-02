@@ -27,6 +27,7 @@ from loguru import logger
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    EagerTranscriptionFrame,
     Frame,
     InterimTranscriptionFrame,
     ProposedUserStartedSpeakingFrame,
@@ -91,11 +92,21 @@ def looks_unfinished(text: str, expects: str | None) -> bool:
 
 
 def hold_open_s(text: str, expects: str | None, base_s: float, unfinished_s: float) -> float:
-    """Extra wait before ending the caller's turn: none unless the next answer is
-    one that people say in pieces."""
+    """Extra wait before ending the caller's turn: only when the next answer is one
+    people say in pieces AND this one looks unfinished. A complete-looking answer
+    waits base_s (0 by default since voice v3: a flat extra wait on every turn was
+    about 350 ms of the gap callers heard)."""
     if expects not in RELAXED_EXPECTS:
         return 0.0
     return unfinished_s if looks_unfinished(text, expects) else base_s
+
+
+def early_commit_ok(text: str, expects: str | None) -> bool:
+    """The silence fallback may end the turn on this transcript: it reads complete."""
+    if not text.strip() or looks_unfinished(text, expects):
+        return False
+    # A single filler or "hi" is the start of a turn, not the end of one.
+    return not re.fullmatch(r"\W*(?:hi|hello|hey|um+|uh+|so|well|yeah|okay)\W*", text.strip(), re.I)
 
 
 class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
@@ -114,6 +125,7 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
     async def handle_user_turn_started(self):
         self._pending = False
         self._state.user_turn_open = True
+        self._state.turn_open_mono = time.monotonic()
         await self._cancel_confirm()
 
     async def handle_user_turn_stopped(self):
@@ -208,22 +220,87 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
 
 class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
     """Flux's end of turn (with eager speculation), held open a little longer when
-    the caller is giving something people say in pieces."""
+    the caller is giving something people say in pieces and it looks unfinished.
 
-    def __init__(self, state: CallState, base_hold_s: float = 0.35, unfinished_hold_s: float = 0.9, **kwargs):
+    Silence fallback (voice v3, step A): when Flux is slow to decide (the first
+    free-form statement often ends on Flux's timeout), the turn ends once the
+    caller's audio has been really silent for `silence_commit_s` (energy tap) and the
+    latest transcript reads complete. The transcript is committed through
+    `commit_transcript` (the caller tap), so the context gets the same user line a
+    final transcript would give, and Flux's own late final for it is dropped there.
+    """
+
+    def __init__(
+        self,
+        state: CallState,
+        base_hold_s: float = 0.0,
+        unfinished_hold_s: float = 0.9,
+        silence_commit_s: float = 0.0,
+        commit_transcript=None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self._state = state
         self._base_hold_s = base_hold_s
         self._unfinished_hold_s = unfinished_hold_s
         self._hold_task: asyncio.Task | None = None
         self._turn_text = ""
+        self._partial = ""
+        self._silence_commit_s = silence_commit_s
+        self._commit_transcript = commit_transcript
+        self._silence_task: asyncio.Task | None = None
 
     async def handle_user_turn_started(self):
         self._turn_text = ""
+        self._partial = ""
         await self._cancel_hold()
         await super().handle_user_turn_started()
+        if self._silence_commit_s > 0 and self._commit_transcript is not None:
+            await self._cancel_silence()
+            self._silence_task = self.create_task(self._silence_watch())
+
+    async def handle_user_turn_stopped(self):
+        await self._cancel_silence()
+        await super().handle_user_turn_stopped()
+
+    async def _silence_watch(self):
+        """Ends the turn on real silence when Flux hasn't, if the words read complete."""
+        try:
+            s = self._state
+            while True:
+                await asyncio.sleep(0.05)
+                if not s.user_turn_open:
+                    return
+                if self._turn_text or self._hold_task is not None:
+                    continue  # Flux already ended it (or our hold is deciding)
+                quiet = time.monotonic() - max(s.last_loud_mono, s.turn_open_mono)
+                if quiet < self._silence_commit_s or not early_commit_ok(self._partial, s.expects):
+                    continue
+                text = self._partial
+                logger.info(f"turn end on silence: {int(quiet * 1000)} ms quiet, transcript complete")
+                s.silence_commits += 1
+                await self._commit_transcript(text)
+                # Let the committed line reach this strategy (and the aggregator) first.
+                for _ in range(20):
+                    if self._turn_text:
+                        break
+                    await asyncio.sleep(0.005)
+                await self.report_user_turn_stopped(enable_user_speaking_frames=True)
+                return
+        except asyncio.CancelledError:
+            pass
+
+    async def _cancel_silence(self):
+        task, self._silence_task = self._silence_task, None
+        if task and not task.done():
+            task.cancel()
 
     async def process_frame(self, frame: Frame):
+        if isinstance(frame, EagerTranscriptionFrame):
+            self._state.eager_eot_mono = time.monotonic()
+            self._partial = frame.text
+        elif isinstance(frame, InterimTranscriptionFrame) and frame.text.strip():
+            self._partial = frame.text
         if isinstance(frame, TranscriptionFrame):
             self._turn_text = f"{self._turn_text} {frame.text}".strip()
         elif isinstance(frame, (ProposedUserStartedSpeakingFrame, VADUserStartedSpeakingFrame)) and self._hold_task:
@@ -261,4 +338,5 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
 
     async def cleanup(self):
         await self._cancel_hold()
+        await self._cancel_silence()
         await super().cleanup()

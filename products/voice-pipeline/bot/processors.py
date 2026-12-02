@@ -48,11 +48,15 @@ from pipecat.utils.text.base_text_aggregator import TextType
 from .acks import SAMPLE_RATE, AckLibrary
 from .metrics import CallMetrics
 from .state import CallState
-from .style import TurnShaper, emotion_for, expects_for_question, is_backchannel, is_yes_no, question_from_hint
+from .style import FactBook, PhraseLedger, TurnShaper, emotion_for, expects_for_question, is_backchannel, is_yes_no, shares_content
 
 # Lookups the caller waits on: only these get a "one sec". Never save_intake,
 # triage_call or mark_spam_call (a real call heard "Give me one sec." then "Thanks for calling.").
 HOLD_TOOLS = frozenset({"check_service_area", "check_availability", "get_approved_answer", "book_slot", "request_human"})
+# Which stall class a lookup gets (acks.HOLD_CLASSES); the calendar is the longer look.
+HOLD_CLASS = {"check_availability": "hold_long", "book_slot": "hold_long"}
+# A lookup still running this long after its first stall gets a second, different one.
+SECOND_HOLD_S = 2.5
 
 # An acknowledgement is suppressed when the real reply is ready within this (A4).
 ACK_SUPPRESS_S = 0.35
@@ -130,6 +134,14 @@ class CallerTap(FrameProcessor):
                 s.last_loud_mono = time.monotonic()
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
             text = frame.text or ""
+            committed = self._state.committed_text
+            if committed:
+                self._state.committed_text = ""
+                if not self._state.user_turn_open and _same_line(committed, text):
+                    # Flux's own final for a line the silence fallback already committed.
+                    logger.info("late final for a committed line dropped")
+                    self._swallow_stop = True
+                    return
             if self._state.closing():
                 logger.info("caller line during the goodbye: not answered")
                 self._swallow_stop = True
@@ -146,6 +158,7 @@ class CallerTap(FrameProcessor):
                 return
             self._state.last_user_text = text
             self._state.last_user_final_mono = time.monotonic()
+            self._state.final_eot_mono = self._state.last_user_final_mono
             await self.push_frame(frame, direction)
             if text.strip():
                 await self._on_user_line(text)
@@ -167,6 +180,25 @@ class CallerTap(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+    async def commit(self, text: str) -> None:
+        """The silence fallback ends the turn on `text`: the same user line a final
+        transcript would give (context, transcript, utterance post)."""
+        from pipecat.utils.time import time_now_iso8601
+
+        self._state.committed_text = text
+        self._state.last_user_text = text
+        self._state.last_user_final_mono = time.monotonic()
+        await self.push_frame(TranscriptionFrame(text=text, user_id="", timestamp=time_now_iso8601()), FrameDirection.DOWNSTREAM)
+        if text.strip():
+            await self._on_user_line(text)
+
+
+def _same_line(a: str, b: str) -> bool:
+    norm = lambda t: re.sub(r"[^a-z0-9 ]", "", t.lower()).split()  # noqa: E731
+    wa, wb = norm(a), norm(b)
+    return wa == wb or (wa == wb[: len(wa)] and len(wb) - len(wa) <= 1) or (wb == wa[: len(wb)])
+
+
 class StyleEnforcer(FrameProcessor):
     def __init__(
         self,
@@ -178,13 +210,17 @@ class StyleEnforcer(FrameProcessor):
         laughter: bool = False,
         prosody: bool = False,
         on_asked: Callable[[str], Awaitable[None]] | None = None,
+        facts: FactBook | None = None,
+        ledger: PhraseLedger | None = None,
+        on_reply_done: Callable[[bool, bool, str], Awaitable[None]] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self._state = state
         self._cm = metrics
         self._llm = llm
-        self.shaper = TurnShaper(comma_trim=comma_trim, owner=owner, allow_laughter=laughter)
+        self.shaper = TurnShaper(comma_trim=comma_trim, owner=owner, allow_laughter=laughter, facts=facts, ledger=ledger)
+        self._on_reply_done = on_reply_done
         self._closed = True  # the current response already ended (cap reached or end seen)
         self._prosody = prosody
         self._tagged = False
@@ -202,7 +238,6 @@ class StyleEnforcer(FrameProcessor):
                 ack_played=self._state.ack_played_this_turn,
                 long_ok=long_ok,
                 closing=self._state.hang_up_after_reply,
-                pending_question=None if exempt else question_from_hint(self._state.pending_next_question),
             )
             self._closed = False
             self._tagged = False
@@ -242,9 +277,15 @@ class StyleEnforcer(FrameProcessor):
             if question and self._on_asked is not None:
                 await self._on_asked(expects_for_question(question))
         self._cm.spoken(self.shaper.words_spoken, self.shaper.rules)
+        spoken = self.shaper.spoken
+        if spoken and self._state.last_user_text:
+            # Logged, not enforced: does the reply reuse a content word of the caller's turn.
+            self._cm.overlap(shares_content(spoken, self._state.last_user_text))
         if self.shaper.rules:
             logger.info(f"enforcer rules={self.shaper.rules}")
         await self.push_frame(end_frame or LLMFullResponseEndFrame())
+        if self._on_reply_done is not None and not self._state.response_has_tool_call:
+            await self._on_reply_done(self.shaper.asked, self.shaper.made_move, spoken)
         if stop_model and self._llm is not None:
             # Cap reached: stop paying for tokens nobody will hear.
             try:
@@ -279,6 +320,7 @@ class VoiceOut(FrameProcessor):
         self.reply_audio_this_turn = False
         self.last_bot_stopped = 0.0
         self.last_bot_started = 0.0
+        self._interrupted_at = 0.0
         self.turn_end_listeners: list[Callable[[], None]] = []
         self.reply_audio_listeners: list[Callable[[], None]] = []
 
@@ -294,6 +336,7 @@ class VoiceOut(FrameProcessor):
                 return
             self._state.ack_played_this_turn = True
             self._cm.ack(time.monotonic())
+            self._cm.audio_out(time.monotonic())
             await self.push_frame(OutputAudioRawFrame(audio=picked[1], sample_rate=SAMPLE_RATE, num_channels=1))
         except asyncio.CancelledError:
             pass
@@ -303,25 +346,48 @@ class VoiceOut(FrameProcessor):
             self._ack_task.cancel()
         self._ack_task = None
 
-    async def play_hold(self, tool_names: list[str] | None = None, delay_s: float = 0.0) -> bool:
-        """'One sec' when a lookup the caller waits on (HOLD_TOOLS) is still running
-        `delay_s` after it started, unless the model already said something. Never
-        before saving or triage, and never once the result is back."""
+    def _caller_has_floor(self, since: float) -> bool:
+        """The caller is talking (their turn is open or Flux hears them), or the reply
+        was interrupted since `since`: no clip may play over them."""
         s = self._state
+        return s.user_turn_open or s.caller_speaking or self._interrupted_at >= since
+
+    async def play_hold(self, tool_names: list[str] | None = None, delay_s: float = 0.0, second_after_s: float = SECOND_HOLD_S) -> bool:
+        """A stall clip when a lookup the caller waits on (HOLD_TOOLS) is still running
+        `delay_s` after it started, unless the model already said something. Never
+        before saving or triage, never once the result is back, and never over the
+        caller (their turn open, or the reply interrupted). Still running
+        `second_after_s` later: a second, different clip ("thinking")."""
+        s = self._state
+        started = time.monotonic()
         if tool_names is not None and not any(n in HOLD_TOOLS for n in tool_names):
             return False
+        kind = next((HOLD_CLASS[n] for n in tool_names or [] if n in HOLD_CLASS), "hold_short")
         if delay_s > 0:
             await asyncio.sleep(delay_s)
             if not s.tool_running:
                 return False
         if self._ack_mode == "off" or s.reply_text_started or s.model_text_this_response or s.hold_played_this_response or s.ending or not self._acks:
             return False
-        picked = self._acks.pick("hold", self._used_clips)
+        if self._caller_has_floor(started):
+            return False
+        if not await self._play_clip(kind):
+            return False
+        s.hold_played_this_response = True
+        if second_after_s > 0:
+            await asyncio.sleep(second_after_s)
+            if s.tool_running and not s.reply_text_started and not s.ending and not self._caller_has_floor(started):
+                await self._play_clip("thinking")
+        return True
+
+    async def _play_clip(self, kind: str) -> bool:
+        picked = self._acks.pick(kind, self._used_clips) if self._acks else None
         if not picked:
             return False
         self._cancel_ack()
-        s.hold_played_this_response = True
-        self._cm.ack(time.monotonic())
+        now = time.monotonic()
+        self._cm.ack(now)
+        self._cm.audio_out(now)
         await self.push_frame(OutputAudioRawFrame(audio=picked[1], sample_rate=SAMPLE_RATE, num_channels=1))
         return True
 
@@ -331,7 +397,16 @@ class VoiceOut(FrameProcessor):
         await super().process_frame(frame, direction)
         now = time.monotonic()
         if isinstance(frame, UserStoppedSpeakingFrame):
-            self._cm.turn_ended(now, expects=self._state.expects)
+            s = self._state
+            self._cm.turn_ended(
+                now,
+                expects=s.expects,
+                speech_end=s.last_loud_mono or None,
+                eager_eot=s.eager_eot_mono or None,
+                final_eot=s.final_eot_mono or None,
+            )
+            s.eager_eot_mono = 0.0
+            s.final_eot_mono = 0.0
             self._state.ack_played_this_turn = False
             self._state.reply_text_started = False
             self._state.hold_played_this_response = False
@@ -344,6 +419,7 @@ class VoiceOut(FrameProcessor):
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
             self._cancel_ack()
             if isinstance(frame, InterruptionFrame):
+                self._interrupted_at = now
                 # The phone's buffer is flushed by the clear that goes with this,
                 # and nothing still owed by the voice is wanted any more.
                 self._state.playout_until_mono = now
@@ -353,6 +429,7 @@ class VoiceOut(FrameProcessor):
                 self._cm.barge_in(int((now - self._state.speech_onset_mono) * 1000))
                 self._state.speech_onset_mono = 0.0
         if isinstance(frame, OutputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
+            self._cm.audio_out(now)
             db = level_db(frame.audio)
             self._state.output_db = smooth_db(self._state.output_db, db)
             self._recent_out.append(db)

@@ -69,6 +69,13 @@ class CallState:
     noise_floor_db: float = -70.0
     last_loud_mono: float = 0.0
     held_turns: int = 0
+    # Step A: this turn's STT end-of-turn events (eager, final), for the audible-gap log.
+    eager_eot_mono: float = 0.0
+    final_eot_mono: float = 0.0
+    turn_open_mono: float = 0.0
+    silence_commits: int = 0
+    # The caller line the silence fallback committed: Flux's own late final for it is dropped.
+    committed_text: str = ""
     expects: str | None = None
     tool_result_pending_reply: bool = False
     tool_running: bool = False

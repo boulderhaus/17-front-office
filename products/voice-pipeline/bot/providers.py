@@ -139,7 +139,7 @@ def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
         return GoogleLLMService(
             api_key=s.gemini_api_key,
             settings=GoogleLLMService.Settings(
-                model=choice.model, system_instruction=system_prompt, temperature=0.6, max_tokens=200, thinking=thinking
+                model=choice.model, system_instruction=system_prompt, max_tokens=200, thinking=thinking, **sampling(s)
             ),
         )
     from pipecat.services.openai.llm import OpenAILLMService
@@ -150,11 +150,47 @@ def build_llm(s: Settings, choice: LLMChoice, system_prompt: str):
         settings=OpenAILLMService.Settings(
             model=choice.model,
             system_instruction=system_prompt,
-            temperature=0.6,
             max_tokens=200,
+            **sampling(s),
             extra={"reasoning_effort": "low"},  # no thinking before it speaks
         ),
     )
+
+
+def sampling(s: Settings) -> dict:
+    """LLM_TEMPERATURE / LLM_TOP_P / LLM_FREQUENCY_PENALTY / LLM_PRESENCE_PENALTY:
+    only the ones that are set are sent (both services' settings take all four)."""
+    out = {
+        "temperature": s.llm_temperature,
+        "top_p": s.llm_top_p,
+        "frequency_penalty": s.llm_frequency_penalty,
+        "presence_penalty": s.llm_presence_penalty,
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+async def warm_llm(s: Settings, llm, system_prompt: str) -> None:
+    """One tiny request on the call's own model client while the greeting plays:
+    the connection (TLS, HTTP/2) is open and the prompt prefix is warm for turn one."""
+    if not s.llm_warmup or llm is None:
+        return
+    client = getattr(llm, "_client", None)
+    if client is None:
+        return
+    model = getattr(getattr(llm, "_settings", None), "model", None)
+    if hasattr(client, "aio"):  # google-genai
+        from google.genai import types
+
+        await client.aio.models.generate_content(
+            model=model,
+            contents=[types.Content(role="user", parts=[types.Part(text="Hi.")])],
+            config=types.GenerateContentConfig(system_instruction=system_prompt, max_output_tokens=1, thinking_config=types.ThinkingConfig(thinking_budget=0) if model and model.startswith("gemini-2") else None),
+        )
+    elif hasattr(client, "chat"):  # OpenAI-compatible (Telnyx inference)
+        await client.chat.completions.create(
+            model=model, messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": "Hi."}], max_tokens=1
+        )
+    logger.info("llm warm-up done")
 
 
 def build_tts(s: Settings, choice: TTSChoice):

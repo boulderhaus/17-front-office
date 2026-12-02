@@ -27,7 +27,7 @@ async def test_handler_posts_and_returns_answer():
     transcript = Transcript()
     seen = {}
 
-    async def on_result(name, result, ms):
+    async def on_result(name, result, ms, tool_call_id=None):
         seen["name"] = name
 
     got = {}

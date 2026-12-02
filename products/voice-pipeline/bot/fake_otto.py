@@ -85,6 +85,45 @@ FAKE_TOOLS = [
 ]
 
 
+# Voice v3: the server's goals (ai-front-office src/voice/pipeline-goal.ts), mirrored for the harness.
+_WHY = {
+    "name": ("their name (a first name is fine)", "so Dale knows who to ask for", "name", None),
+    "callback": ("whether the number they're calling from is the best one to reach them", "so Dale can reach them", "yes_no", "Never read the number out loud."),
+    "address": ("the address where they need the work", "so Dale knows where the job is", "address", "Only a street: ask the city too."),
+    "area": ("whether the shop goes out to that address: call check_service_area", "the shop only covers its own area", "free", "A lookup: never guess coverage."),
+    "times": (
+        "getting them on the schedule",
+        "so Dale can come out",
+        "time",
+        'Call check_availability. Two or more open: offer exactly two, as a choice. One: offer it. None: say so with the reason and Dale\'s name, then ask what day is best, so Dale knows. Never a bare "what day and time suits you?".',
+    ),
+    "question_1": ('the shop\'s own question 1: "Do you have pets?" (in your own words)', "so Dale knows before coming out", "free", "Near the end, with the reason, never bare in the middle."),
+    "recap": ("wrapping up: a short recap in their own words only if a time was booked or promised, otherwise just what happens next; then whether there's anything else", "so nothing's missed", "free", "One turn. The callback is said once a call: leave it out here if it was said already."),
+    "goodbye": ("the goodbye", "everything is taken", "free", "Say what happens next and why (Dale gets this now and will call), unless that was said already, then thanks and bye. Ask nothing."),
+}
+NO_SLOTS = "Nothing open then. If you have not yet, call check_availability once more with a window from the next day to a week out, and offer those."
+_ASKS = [
+    ("question_1", re.compile(r"\b(pets?|dogs?|cats?|animals?)\b", re.I)),
+    ("address", re.compile(r"\b(address|street|where (?:is|are|'s)|whereabouts|what city)\b", re.I)),
+    ("callback", re.compile(r"\b(number|reach you|call you back at)\b", re.I)),
+    ("name", re.compile(r"\b(your name|who (?:am i|is this)|name)\b", re.I)),
+    ("times", re.compile(r"\b(which (?:one|works)|what day|or \w+ at|morning|afternoon|works better|better for you|day is best)\b", re.I)),
+    ("recap", re.compile(r"\b(anything else)\b", re.I)),
+]
+_ADDRESS = re.compile(r"\b\d{1,5}\s+\w+\s+(?:street|st|lane|ln|avenue|ave|road|rd|drive|dr|court|way)\b", re.I)
+_DONE = re.compile(r"\b(that's it|that's all|nope|no,? that's|all set|nothing else)\b", re.I)
+
+
+@dataclass
+class _Call:
+    known: dict = field(default_factory=dict)
+    done: set = field(default_factory=set)
+    last_assistant: str = ""
+    user_lines: int = 0
+    empty_looks: int = 0
+    emergency: bool = False
+
+
 @dataclass
 class FakeOttoServer:
     token: str = ""
@@ -93,10 +132,15 @@ class FakeOttoServer:
     # Test knobs: answer the next N starts with 503, force an utterance status.
     start_busy: int = 0
     utterance_status: int | None = None
+    # Harness knob: "two" open times, or "none" (nothing open on either look).
+    availability: str = "two"
+    calls: dict = field(default_factory=dict)
 
-    def reset(self, call_access: str = "allowed") -> None:
+    def reset(self, call_access: str = "allowed", availability: str = "two") -> None:
         self.requests.clear()
+        self.calls.clear()
         self.call_access = call_access
+        self.availability = availability
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -137,12 +181,23 @@ class FakeOttoServer:
         greeting = {
             "forwarding_check": "Forwarding check complete. Goodbye.",
             "blocked_daily_limit": "Sorry, this line can't take another call from your number today. Please call the shop directly.",
-        }.get(self.call_access, "Maple Leaf Plumbing, this is Sam. What's going on?")
+        }.get(self.call_access, "Thanks for calling Maple Leaf Plumbing, this is Otto. How can I help?")
         return {
             "tenant_id": "tenant_fake_1",
             "call_access": self.call_access,
             "business_name": "Maple Leaf Plumbing",
             "greeting": greeting,
+            **(
+                {
+                    "greeting_variants": [
+                        "Thanks for calling Maple Leaf Plumbing, this is Otto. How can I help?",
+                        "Maple Leaf Plumbing, this is Otto. How can I help?",
+                        "Thanks for calling Maple Leaf Plumbing, Otto speaking. What's going on?",
+                    ]
+                }
+                if self.call_access == "allowed"
+                else {}
+            ),
             "timezone": "America/New_York",
             "local_date": "2026-12-01",
             "local_time": "10:12",
@@ -151,54 +206,125 @@ class FakeOttoServer:
             "prompt": _prompt(),
             "owner_name": "Dale",
             "tools": FAKE_TOOLS if self.call_access == "allowed" else [],
-            "questions": ["Is the water shut off?"],
+            "questions": ["Do you have pets?"],
             "limits": {"max_call_seconds": 420, "wrap_up_after_seconds": 300},
         }
 
+    def _call(self, call_id: str) -> _Call:
+        return self.calls.setdefault(call_id, _Call())
+
+    def goals(self, call_id: str) -> dict:
+        """The server's goals for this call as the fake knows it (voice/pipeline-goal.ts's shape)."""
+        c = self._call(call_id)
+        order = ["safety_done", "name", "callback", "address"] if c.emergency else ["name", "callback", "address", "area", "times", "question_1", "recap"]
+        open_ = [g for g in order if g in _WHY and g not in c.done]
+        gid = open_[0] if open_ else "goodbye"
+        about, why, expects, policy = _WHY[gid]
+        goal = {"id": gid, "about": about, "why": why, "expects": expects, **({"policy": policy} if policy else {})}
+        if gid == "question_1":
+            goal["when"] = "near_end"
+        return {"goal": goal, "open_goals": open_ or ["goodbye"], "known": dict(c.known)}
+
     def _utterance(self, body: dict) -> dict:
-        text = str(body.get("text", "")).lower()
-        if body.get("role") == "user" and re.search(r"\b(gas|smoke|sparks?|fire)\b", text):
+        call_id = str(body.get("call_id"))
+        c = self._call(call_id)
+        text = str(body.get("text", ""))
+        low = text.lower()
+        if body.get("role") == "assistant":
+            c.last_assistant = text
+            return {}
+        c.user_lines += 1
+        if c.user_lines == 1:
+            c.known["problem"] = text[:160]
+        if re.search(r"\b(gas|smoke|sparks?|fire)\b", low):
+            c.emergency = True
             return {
                 "emergency": {
                     "severity": "life_safety",
-                    "instruction": "Tell them to leave the house now and call 911 from outside, then say the shop is being alerted.",
+                    "instruction": "Tell them to leave the house now and call 911 or the gas utility from outside, then say the shop is being alerted.",
                 }
             }
-        if body.get("role") == "user" and re.search(r"\b(flood(?:ing)?|burst)\b", text):
+        if re.search(r"\b(flood(?:ing)?|burst)\b", low):
             return {"emergency": {"severity": "urgent", "instruction": "Tell them to shut off the main water valve if they safely can."}}
-        user_lines = [r for r in self.requests if r["path"] == "/pipeline/calls/utterance" and r["body"].get("role") == "user" and r["body"].get("call_id") == body.get("call_id")]
-        if body.get("role") == "user" and len(user_lines) == 1:
-            return {"next_question": 'next, ask the caller: "Is the water shut off?"', "expects": "yes_no"}
-        if body.get("role") == "user" and re.search(r"\b(that's all|that's it|nope, that's it)\b", text):
-            return {"next_question": 'next, say goodbye: "Thanks for calling, bye now."', "expects": "free", "hang_up": True}
-        return {}
+        # What the caller answered: the goal the agent last asked about, plus anything volunteered.
+        asked = next((gid for gid, pattern in _ASKS if pattern.search(c.last_assistant)), None)
+        m = re.search(r"\b(?:my name is|name's|this is|[Ii]t's)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)", text)
+        if m and (asked == "name" or "name" in low):
+            c.known["name"] = m.group(1)
+            c.done.add("name")
+        elif asked == "name" and text.strip():
+            c.known["name"] = re.sub(r"^(?:it's|this is|i'm)\s+", "", text.strip(" ."), flags=re.I)[:40]
+            c.done.add("name")
+        if _ADDRESS.search(text):
+            c.known["address"] = _ADDRESS.search(text).group(0)
+            c.done.add("address")
+        if asked == "callback":
+            c.known["callback"] = "taken (never read it out)"
+            c.done.add("callback")
+        if asked == "question_1":
+            c.known['answer: Do you have pets?'] = text[:80]
+            c.done.add("question_1")
+        if asked == "times" and not re.search(r"\?", text):
+            c.known["preferred time"] = text[:80]
+            c.done.add("times")
+        if asked == "recap" or (c.done >= {"name", "callback", "address"} and _DONE.search(text)):
+            if _DONE.search(text):
+                c.done.add("recap")
+                return {"next_question": 'Say: "Thanks for calling. Dale will call you back soon. Bye!"', "expects": "free", "hang_up": True}
+        if c.emergency and c.done >= {"name", "callback", "address"}:
+            return {"next_question": 'Say: "Dale has been alerted and will call you right back. Stay safe. Bye!"', "expects": "free", "hang_up": True}
+        g = self.goals(call_id)
+        hint = {"name": "Can I get your name?", "callback": "Is the number you're calling from the best callback number?"}.get(g["goal"]["id"])
+        if c.user_lines == 1 and not hint:
+            hint = "Can I get your name?"
+        return {**({"next_question": f'next, ask the caller: "{hint}"'} if hint else {}), "expects": g["goal"]["expects"], **g}
 
     def _tool(self, path: str, body: dict) -> dict:
+        call_id = str(body.get("provider_call_id"))
+        c = self._call(call_id)
         if path == "/tools/check-service-area":
+            c.done.update({"area", "address"})
+            c.known["coverage"] = "covered"
+            if body.get("address"):
+                c.known.setdefault("address", str(body["address"])[:80])
             return {
                 "status": "covered",
                 "message": "The address is inside the owner-configured service area. Continue intake.",
-                "say": "Good news, we do cover Lakeview.",
-                "say_variants": ["Good news, we do cover Lakeview.", "Yep, Lakeview's in our area.", "Okay, Lakeview, we go out there all the time."],
+                "say": "Good news, you're in our area.",
+                "say_variants": ["Good news, you're in our area.", "Yep, we go out that way all the time.", "Okay, good, that's in our area."],
                 "wrap_up": False,
-                "next_question": 'next, ask the caller: "When would you like someone out?"',
-                "expects": "time",
+                **self.goals(call_id),
             }
         if path == "/tools/check-availability":
+            if self.availability == "none":
+                c.empty_looks += 1
+                c.known["calendar"] = "looked: nothing open"
+                if c.empty_looks < 2:
+                    return {"status": "pending", "slots": [], "message": NO_SLOTS, "wrap_up": False, **self.goals(call_id)}
+                c.done.add("times_looked")
+                lines = [
+                    "Hmm, nothing's open on the calendar right now, so Dale will have to see what can move around.",
+                    "The calendar's full for now, so Dale will look at what can be shuffled.",
+                    "I don't see an opening yet, so Dale will check what can move.",
+                ]
+                return {"status": "pending", "slots": [], "message": NO_SLOTS, "say": lines[0], "say_variants": lines, "wrap_up": False, **self.goals(call_id)}
+            c.known["calendar"] = "looked: times offered"
+            lines = ["Okay, I've got tomorrow at 8 AM or 1 PM.", "I can do tomorrow at 8 AM or 1 PM.", "There's tomorrow at 8 AM or 1 PM."]
             return {
                 "status": "ok",
-                "windows": ["tomorrow between 8 and 10 a.m.", "tomorrow between 1 and 3 p.m."],
-                "say": "The first opening is tomorrow between 8 and 10 in the morning.",
-                "say_variants": [
-                    "The first opening is tomorrow between 8 and 10 in the morning.",
-                    "I've got tomorrow between 8 and 10 in the morning, or 1 to 3.",
-                ],
+                "windows": ["tomorrow at 8 AM", "tomorrow at 1 PM"],
+                "say": lines[0],
+                "say_variants": lines,
                 "wrap_up": False,
-                "next_question": 'next, ask the caller: "Which window works for you?"',
+                **self.goals(call_id),
                 "expects": "time",
             }
         if path == "/tools/save-intake":
-            return {"status": "saved", "wrap_up": True, "next_question": 'next, ask the caller: "Anything else I can help with?"', "expects": "free"}
+            for key, field_name in (("caller_name", "name"), ("service_address", "address")):
+                if body.get(key):
+                    c.known.setdefault(field_name, str(body[key])[:80])
+                    c.done.add(field_name)
+            return {"status": "saved", "wrap_up": False, **self.goals(call_id)}
         return {"status": "unavailable", "say": "Sorry, I can't do that on this call."}
 
 

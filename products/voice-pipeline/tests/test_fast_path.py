@@ -36,27 +36,31 @@ AREA = {
 }
 
 
-async def test_say_plus_next_question_is_the_whole_reply():
+async def test_only_the_say_line_is_spoken_and_the_model_always_follows():
+    """Voice v3: the server's question is never glued on; the model makes the move
+    in the same breath, in its own words."""
     s = session()
-    fast = await s.on_tool_result("check_service_area", dict(AREA), 90)
-    assert fast is not None and fast.run_llm is False
-    assert fast.spoken.endswith("When would you like someone out?")
-    spoken = [f.text for f in s.llm.pushed if isinstance(f, TTSSpeakFrame)]
-    assert spoken == [fast.spoken]
-    assert s.state.reply_text_started and s.state.last_turn_asked and s.state.pending_next_question is None
-    assert s.metrics.current is None or s.metrics.current.fast_say_at is not None
+    s._utterances.put_nowait = lambda item: None
+    fast = await s.on_tool_result("check_service_area", dict(AREA), 90, "tc1")
+    assert fast is not None and fast.run_llm is True
+    assert fast.spoken in AREA["say_variants"] and "?" not in fast.spoken
+    spoken = [f for f in s.llm.pushed if isinstance(f, TTSSpeakFrame)]
+    assert [f.text for f in spoken] == [fast.spoken] and spoken[0].append_to_context is False
+    # It is in the transcript, the ledger and the context map (as an assistant turn after its result).
+    assert s.transcript.messages[-1] == {**s.transcript.messages[-1], "role": "assistant", "content": fast.spoken}
+    assert s.spoken_after_tool == {"tc1": fast.spoken} and fast.spoken in s.ledger.lines
     assert s.state.expects == "time"
 
 
-async def test_say_without_a_question_lets_the_model_add_the_rest():
+async def test_a_limit_or_wrap_up_answer_still_gets_its_model_turn():
+    """Review findings: a limit_reached or wrap_up answer must not be spoken as the whole reply."""
     s = session()
-    fast = await s.on_tool_result("check_service_area", {"status": "covered", "say": "Good news, you're in our area."}, 90)
-    assert fast is not None and fast.run_llm is True
-    assert fast.spoken == "Good news, you're in our area."
-    # A next_step (another lookup to run now) or wrap_up also goes back to the model.
-    s2 = session()
-    fast2 = await s2.on_tool_result("check_service_area", {**AREA, "next_step": "Call check_availability now."}, 90)
-    assert fast2 is not None and fast2.run_llm is True
+    limit = {"ok": False, "status": "limit_reached", "say": "Let me have Dale follow up on that on the call back.", "instruction": "save the intake and wrap up", "next_question": 'next, ask the caller: "Do you have pets?"'}
+    fast = await s.on_tool_result("check_availability", limit, 40)
+    assert fast.run_llm is True and "pets" not in fast.spoken
+    wrap = {"status": "covered", "say": "Good news, you're in our area. Do you have pets?", "wrap_up": True, "next_question": 'next, ask the caller: "Do you have pets?"'}
+    fast = await session().on_tool_result("check_service_area", wrap, 40)
+    assert fast.run_llm is True and fast.spoken == "Good news, you're in our area."
 
 
 async def test_no_say_line_means_the_usual_second_pass():
@@ -76,11 +80,11 @@ async def test_fast_path_off_in_an_emergency_while_ending_or_by_setting():
     assert await s.on_tool_result("check_service_area", dict(AREA), 90) is None
 
 
-async def test_question_already_in_the_say_line_is_not_repeated():
+async def test_question_glued_on_by_an_older_server_comes_off():
     s = session()
     result = {"ok": False, "say": "I can't pull up the calendar right now, so Dale will call you to set a time. What's the address?", "next_question": 'Ask the caller next, in these words: "What\'s the address?"'}
     fast = await s.on_tool_result("check_availability", result, 40)
-    assert fast.spoken.count("address") == 1
+    assert "address" not in fast.spoken and fast.spoken.endswith("set a time.")
 
 
 async def test_numbers_spoken_and_variants_not_repeated_in_a_call():
@@ -141,7 +145,7 @@ def test_owner_name_in_the_lines_this_side_says():
 def test_laughter_once_a_call_and_only_when_the_voice_can():
     shaper = TurnShaper(allow_laughter=True)
     shaper.start_turn()
-    first = " ".join(shaper.feed("Ha, [laughter] fair enough. ") + shaper.finish())
+    first = " ".join(shaper.feed("Ha, [laughter] fair enough, Sam. ") + shaper.finish())
     shaper.start_turn()
     second = " ".join(shaper.feed("[laughter] Okay, and the address? ") + shaper.finish())
     assert "[laughter]" in first and "[laughter]" not in second

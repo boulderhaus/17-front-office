@@ -41,6 +41,15 @@ class TurnRecord:
     chars: int = 0
     fast_say_at: float | None = None
     rules: dict = field(default_factory=dict)
+    # Step A (voice v3): the gap the caller hears. speech_end is the last voiced inbound
+    # audio frame before the turn ended (energy tap, not the STT's event); eager_eot and
+    # final_eot are when the STT's eager and final end-of-turn arrived; any_audio is the
+    # first reply audio of any kind (a hold clip counts) handed to the transport.
+    speech_end: float | None = None
+    eager_eot: float | None = None
+    final_eot: float | None = None
+    any_audio: float | None = None
+    content_overlap: bool | None = None
 
     def summary(self) -> dict:
         return {
@@ -58,6 +67,12 @@ class TurnRecord:
             "chars_spoken": self.chars,
             "enforcer_rules": dict(self.rules),
             "fast_say": self.fast_say_at is not None,
+            # Measured from the caller's real end of speech (diagnostics for Step A).
+            "audible_gap_ms": _ms(self.speech_end, self.any_audio),
+            "eager_eot_after_speech_ms": _ms(self.speech_end, self.eager_eot),
+            "final_eot_after_speech_ms": _ms(self.speech_end, self.final_eot),
+            "release_after_speech_ms": _ms(self.speech_end, self.eot),
+            "content_overlap": self.content_overlap,
         }
 
 
@@ -73,10 +88,35 @@ class CallMetrics:
     tool_calls: int = 0
     logged: list[dict] = field(default_factory=list)
 
-    def turn_ended(self, now: float | None = None, expects: str | None = None) -> TurnRecord:
+    def turn_ended(
+        self,
+        now: float | None = None,
+        expects: str | None = None,
+        speech_end: float | None = None,
+        eager_eot: float | None = None,
+        final_eot: float | None = None,
+    ) -> TurnRecord:
         self.close_turn()
-        self.current = TurnRecord(n=len(self.turns) + 1, eot=now or time.monotonic(), call_start=self.started, expects=expects)
+        eot = now or time.monotonic()
+        self.current = TurnRecord(
+            n=len(self.turns) + 1,
+            eot=eot,
+            call_start=self.started,
+            expects=expects,
+            speech_end=speech_end if speech_end and speech_end <= eot else None,
+            eager_eot=eager_eot,
+            final_eot=final_eot,
+        )
         return self.current
+
+    def audio_out(self, now: float) -> None:
+        """Any reply audio (live voice, a fast-path line, a hold clip) handed to the transport."""
+        if self.current is not None and self.current.any_audio is None:
+            self.current.any_audio = now
+
+    def overlap(self, shared: bool) -> None:
+        if self.current is not None and self.current.content_overlap is None:
+            self.current.content_overlap = shared
 
     def close_turn(self) -> None:
         if self.current is not None:

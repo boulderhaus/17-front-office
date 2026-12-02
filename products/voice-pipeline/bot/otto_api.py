@@ -53,6 +53,8 @@ class CallStart:
     wrap_up_after_seconds: int = 300
     # How the agent names the owner: a first name, or None for "the owner".
     owner_name: str | None = None
+    # Wordings of the greeting; the voice picks one per call (voice v3).
+    greeting_variants: list[str] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, data: dict) -> "CallStart":
@@ -79,6 +81,7 @@ class CallStart:
                 if t.get("name") and str(t.get("path", "")).startswith("/tools/")
             ],
             questions=[str(q) for q in data.get("questions") or []],
+            greeting_variants=[str(g) for g in data.get("greeting_variants") or [] if str(g).strip()],
             max_call_seconds=int(limits.get("max_call_seconds", 420)),
             wrap_up_after_seconds=int(limits.get("wrap_up_after_seconds", 300)),
         )
@@ -95,6 +98,8 @@ class UtteranceAnswer:
     capture_stopped: bool = False
     # 409: not this service's call any more (stop posting utterances).
     not_ours: bool = False
+    # Voice v3: the server's goals (goal, open_goals, known), passed on as they came.
+    goals: dict = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, data: dict | None) -> "UtteranceAnswer":
@@ -106,6 +111,7 @@ class UtteranceAnswer:
             next_question=data.get("next_question"),
             expects=data.get("expects"),
             hang_up=bool(data.get("hang_up")),
+            goals={k: data[k] for k in ("goal", "open_goals", "known") if k in data},
         )
 
 

@@ -12,6 +12,8 @@ quiet for 4 s the caller hears a holding line, then a fallback and a hang-up
 from __future__ import annotations
 
 import asyncio
+import random
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -20,6 +22,7 @@ from loguru import logger
 from pipecat.frames.frames import (
     EndFrame,
     FunctionCallsStartedFrame,
+    LLMContextFrame,
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
     LLMTextFrame,
@@ -31,6 +34,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.service_switcher import ServiceSwitcher, ServiceSwitcherStrategyManual
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
@@ -44,13 +48,24 @@ from pipecat.workers.runner import WorkerRunner
 from . import providers
 from .acks import clip_kinds, library_for
 from .config import Settings
-from .context_trim import ContextTrimmer
+from .context_trim import KEEP_TURNS, shape_context
+from .goals import REPROMPT_NOTE, Goals, bank_question, call_summary, needs_move, pick_style, state_note, style_block
 from .endpointing import endpointing_for
 from .metrics import CallMetrics
 from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
 from .processors import CallerTap, StyleEnforcer, VoiceOut
 from .state import CallState
-from .style import caller_reports_danger, clean_text, closing_callback, emotion_for, expects_for_question, pick_variant, question_from_hint
+from .style import (
+    FactBook,
+    PhraseLedger,
+    caller_reports_danger,
+    clean_text,
+    closing_callback,
+    emotion_for,
+    expects_for_question,
+    pick_variant,
+    question_from_hint,
+)
 from .telnyx_call import CallControl
 from .tools import FastReply, register_tools, tools_schema
 from .turns import BackchannelAwareStartStrategy, OttoTurnStopStrategy
@@ -141,6 +156,19 @@ class CallSession:
     _says_used: set = field(default_factory=set)
     # The agent asked a question this turn: its own words set expects, not a later hint.
     _asked_expects: bool = False
+    # Voice v3: the server's goals, this call's facts and phrases, its style.
+    goals: Goals = field(default_factory=Goals)
+    facts: FactBook = field(default_factory=FactBook)
+    ledger: PhraseLedger = field(default_factory=PhraseLedger)
+    style: dict = field(default_factory=dict)
+    shaper: object | None = None
+    # Lines the service spoke itself after a tool answered, by tool call id (context order).
+    spoken_after_tool: dict = field(default_factory=dict)
+    _reprompts: int = 0
+    _bank_used: set = field(default_factory=set)
+    # Replies since the last one without a question (the STATE note's "one in four").
+    _asking_streak: int = 0
+    assistant_agg: object | None = None
 
     @property
     def owner(self) -> str | None:
@@ -150,8 +178,10 @@ class CallSession:
 
     async def on_user_line(self, text: str) -> None:
         self.transcript.add("user", text)
+        self.facts.add_caller(text)
         self._idle_count = 0
         self._asked_expects = False
+        self._reprompts = 0
         if self._goodbye_task and not self._goodbye_task.done():
             self._goodbye_task.cancel()
         if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
@@ -237,11 +267,14 @@ class CallSession:
             # The goodbye is in next_question: the model says it, then the call ends.
             if answer.next_question and self.tap is not None:
                 self.state.hang_up_after_reply = True
+                said = self.callback_said
+                next_step = "" if said else f" say what happens next and why, like \"{closing_callback(self.owner)}\","
                 note = {
                     "role": "system",
                     "content": (
-                        f"The call is ending ({answer.next_question}). Say the whole goodbye now: thank them, "
-                        f"say what happens next and why, like \"{closing_callback(self.owner)}\", and say bye. Ask nothing."
+                        f"The call is ending. Say the whole goodbye now, in one breath: thank them,{next_step} and say bye. "
+                        + ("The callback was already promised: don't repeat it. " if said else "")
+                        + "Ask nothing."
                     ),
                 }
                 await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=True))
@@ -249,16 +282,22 @@ class CallSession:
             else:
                 await self.end_call("server_hang_up", server_goodbye(self.owner))
             return
-        await self.steer(answer.next_question, answer.expects)
+        await self.steer({**answer.goals, **({"next_question": answer.next_question} if answer.next_question else {})}, answer.expects)
 
-    async def steer(self, next_question: str | None, expects: str | None) -> None:
-        """A1: the server's next step is a hint for the model, never read out as is;
+    @property
+    def callback_said(self) -> bool:
+        return bool(getattr(self.shaper, "callback_said", False))
+
+    async def steer(self, answer: dict, expects: str | None) -> None:
+        """Voice v3: the server's goals (what is missing, why, what is known) go into
+        the next request's STATE note; no server sentence is spoken or appended.
         expects sets the end-of-turn timing (A3)."""
-        if next_question:
-            self.state.pending_next_question = next_question
-        if next_question and self.tap is not None:
-            note = {"role": "system", "content": f"Next step (say it in your own words, when it fits): {next_question}"}
-            await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=False))
+        self.goals.update(answer)
+        nq = answer.get("next_question")
+        if nq:
+            self.state.pending_next_question = nq
+        goal_expects = (self.goals.goal or {}).get("expects") if answer.get("goal") else None
+        expects = expects or goal_expects
         if expects and not self._asked_expects:
             await self.set_expects(expects)
 
@@ -278,15 +317,16 @@ class CallSession:
         await self.worker.queue_frame(STTUpdateSettingsFrame(delta=delta))
         logger.info(f"endpointing expects={expects} eot_threshold={ep.eot_threshold} eot_timeout_ms={ep.eot_timeout_ms}")
 
-    async def on_tool_result(self, name: str, result: dict, ms: int) -> FastReply | None:
+    async def on_tool_result(self, name: str, result: dict, ms: int, tool_call_id: str | None = None) -> FastReply | None:
         self.metrics.tool(name, ms)
         self.state.tool_running = False
-        await self.steer(result.get("next_question"), result.get("expects"))
+        self.facts.add_tool(name, result)
+        await self.steer(result, result.get("expects"))
         fast = self.fast_reply(result)
         if fast is None:
             self.state.tool_result_pending_reply = True
             return None
-        await self.speak_fast(fast)
+        await self.speak_fast(fast, tool_call_id)
         return fast
 
     def fast_reply(self, result: dict) -> FastReply | None:
@@ -301,34 +341,93 @@ class CallSession:
         say = pick_variant(result, self._says_used)
         if not say:
             return None
+        # Voice v3: only the server's facts are spoken here, never its question. An
+        # older server glued the next question onto the say line: it comes off.
         question = question_from_hint(result.get("next_question"))
-        whole = bool(question) and not result.get("next_step") and not result.get("wrap_up")
-        text = say
-        if whole and question.lower().rstrip("?") not in say.lower():
-            text = f"{say} {question}"
-        return FastReply(spoken=clean_text(text), run_llm=not whole)
+        if question and say.rstrip().endswith(question):
+            say = say[: -len(question)].rstrip()
+        if not say:
+            return None
+        # The model always follows, in the same breath: the move (a question, the
+        # wrap-up a limit or wrap_up asks for, a goodbye) is its, in its own words.
+        return FastReply(spoken=clean_text(say), run_llm=True)
 
-    async def speak_fast(self, fast: FastReply) -> None:
+    async def speak_fast(self, fast: FastReply, tool_call_id: str | None = None) -> None:
+        """The say line, at once. It goes into the model's context as an assistant
+        turn right after its tool's result (context_trim.place_spoken), so the model's
+        follow-up carries on from it; the voice frame itself stays out of the context
+        so it isn't added twice."""
         s = self.state
         s.reply_text_started = True
         self.metrics.fast_say(time.monotonic())
-        if not fast.run_llm:
-            s.last_turn_asked = True
-            s.pending_next_question = None
         text = fast.spoken
         if self.prosody:
             emotion = emotion_for(text)
             if emotion:
                 text = f'<emotion value="{emotion}"/>{text}'
-        frame = TTSSpeakFrame(text)
+        frame = TTSSpeakFrame(text, append_to_context=False)
         if self.llm is not None:
             # From the model's own place in the pipeline, so it follows the hold clip
-            # and anything the model already said, and lands in the context in order.
+            # and anything the model already said.
             await self.llm.push_frame(frame)
         elif self.worker is not None:
             await self.worker.queue_frame(frame)
-        if not fast.run_llm and fast.spoken.rstrip().endswith("?"):
-            await self.on_asked(expects_for_question(fast.spoken))
+        if tool_call_id:
+            self.spoken_after_tool[tool_call_id] = fast.spoken
+        self.ledger.note_line(fast.spoken)
+        self.transcript.add("assistant", fast.spoken)
+        if self.shaper is not None and re.search(r"\bcall you\b", fast.spoken, re.I):
+            self.shaper.callback_said = True
+        await self._utterances.put(("assistant", fast.spoken, _iso()))
+
+    async def run_model_now(self) -> None:
+        """The model's turn after a fast-path line starts the moment the tool's result
+        is in its context, not after the line has played (Pipecat holds a tool-result
+        run while the bot speaks): its words follow the line in the same breath."""
+        if self.assistant_agg is not None and not self.state.ending:
+            await self.assistant_agg.push_context_frame(FrameDirection.UPSTREAM)
+
+    # -- what the model is sent, and the move check (voice v3) -------------------
+
+    def state_note_text(self) -> str:
+        msgs = [m for m in self.transcript.messages if m.get("content") and m.get("role") in ("user", "assistant")]
+        users = [i for i, m in enumerate(msgs) if m["role"] == "user"]
+        cutoff = users[-KEEP_TURNS] if len(users) >= KEEP_TURNS else 0
+        summary = call_summary([(m["role"], m["content"]) for m in msgs[:cutoff]])
+        streak_done = self._asking_streak >= 3
+        return state_note(self.goals, self.ledger.already_said(), summary, self.callback_said, 0 if streak_done else 1)
+
+    def shape(self, context) -> None:
+        """Before every model request: the last few turns, the fast-path lines in
+        place, one fresh STATE note (context_trim.shape_context)."""
+        try:
+            messages = context.get_messages()
+            shaped = shape_context(messages, self.spoken_after_tool, lambda _earlier: self.state_note_text())
+            context.set_messages(shaped)
+        except Exception as e:  # noqa: BLE001 - never fail a turn over this
+            logger.warning(f"context shaping skipped: {type(e).__name__}")
+
+    async def on_reply_done(self, asked: bool, made_move: bool, spoken: str) -> None:
+        """A reply ended. A reply that reacted but moved nothing on, with a goal still
+        open, gets one more model pass ("you reacted but didn't move"); if that one
+        also doesn't move, a question from a small varied bank. Never silence."""
+        s = self.state
+        if spoken:
+            self._asking_streak = self._asking_streak + 1 if asked else 0
+        if not needs_move(made_move, s.response_has_tool_call, s.last_user_text, self.goals, s.closing() or s.emergency_active):
+            return
+        if self._reprompts == 0 and self.tap is not None:
+            self._reprompts = 1
+            logger.info("reply made no move: asking the model once more")
+            await self.tap.push_frame(LLMMessagesAppendFrame(messages=[{"role": "system", "content": REPROMPT_NOTE}], run_llm=True))
+            return
+        if self._reprompts == 1 and self.worker is not None:
+            self._reprompts = 2
+            q = bank_question(self.goals, self._bank_used)
+            logger.info("reply made no move twice: a question from the bank")
+            self.ledger.note_line(q)
+            await self.worker.queue_frames([TTSSpeakFrame(q)])
+            await self.on_asked(expects_for_question(q))
 
     # -- stall watchdog (A7) -------------------------------------------------------
 
@@ -456,7 +555,7 @@ class CallSession:
     def reprompt_line(self) -> str:
         """After 6 s of quiet: if we never asked anything, the silence is ours, so ask
         the pending question; "You still there?" only after we did ask."""
-        question = question_from_hint(self.state.pending_next_question)
+        question = bank_question(self.goals, self._bank_used) if self.goals.open_move else question_from_hint(self.state.pending_next_question)
         if not self.state.last_turn_asked and question:
             logger.info("caller silent after a turn with no question: asking the pending question")
             self.state.last_turn_asked = True
@@ -474,6 +573,14 @@ class CallSession:
             await self.worker.queue_frames([TTSSpeakFrame(self.reprompt_line())])
         else:
             await self.end_call("silence", SILENCE_GOODBYE)
+
+    async def warm_llm(self, prompt: str) -> None:
+        """Opens the model's connection while the greeting plays, so the first reply
+        doesn't pay for the handshake (the first turn was the slowest on real calls)."""
+        try:
+            await asyncio.wait_for(providers.warm_llm(self.settings, self.llm, prompt), timeout=6)
+        except Exception as e:  # noqa: BLE001 - a warm-up never matters to the call
+            logger.info(f"llm warm-up skipped: {type(e).__name__}")
 
     async def _limits(self) -> None:
         assert self.start is not None
@@ -583,7 +690,11 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
 
     stt = providers.build_stt(settings)
     session.stt = stt
-    llm = providers.build_llm(settings, llm_choice, start.prompt)
+    # One mood per call (voice v3): style only, held all call.
+    session.style = pick_style()
+    logger.info(f"call style {session.style}")
+    prompt = start.prompt + style_block(session.style)
+    llm = providers.build_llm(settings, llm_choice, prompt)
     tts = providers.build_tts(settings, tts_choice)
     # The Telnyx voice the watchdog switches a call to if its voice dies.
     backup = providers.build_tts(settings, providers.backup_tts(settings, tts_choice))
@@ -596,7 +707,15 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         user_params=LLMUserAggregatorParams(
             user_turn_strategies=UserTurnStrategies(
                 start=[BackchannelAwareStartStrategy(state, confirm_s=settings.barge_confirm_s)],
-                stop=[OttoTurnStopStrategy(state, base_hold_s=settings.hold_open_s, unfinished_hold_s=settings.hold_open_unfinished_s)],
+                stop=[
+                    OttoTurnStopStrategy(
+                        state,
+                        base_hold_s=settings.hold_open_s,
+                        unfinished_hold_s=settings.hold_open_unfinished_s,
+                        silence_commit_s=settings.silence_commit_s,
+                        commit_transcript=lambda text: session.tap.commit(text),
+                    )
+                ],
             ),
             user_idle_timeout=settings.silence_reprompt_s,
             vad_analyzer=_vad(settings),
@@ -615,13 +734,17 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         laughter=tts_choice.provider == "cartesia",
         prosody=session.prosody,
         on_asked=session.on_asked,
+        facts=session.facts,
+        ledger=session.ledger,
+        on_reply_done=session.on_reply_done,
     )
+    session.shaper = style.shaper
     session.voice_out = VoiceOut(state, acks, session.metrics, ack_mode=settings.ack_mode)
     session.voice_out.turn_end_listeners.append(session.on_turn_end)
 
     session.voice_tap = VoiceTap(state)
     pipeline = Pipeline(
-        [transport.input(), stt, session.tap, user_agg, ContextTrimmer(), llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
+        [transport.input(), stt, session.tap, user_agg, llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
     )
     worker = PipelineWorker(
         pipeline,
@@ -629,7 +752,14 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     )
     session.worker = worker
 
-    register_tools(llm, session.api, start.tools, session.call_id, session.transcript, session.on_tool_result)
+    session.assistant_agg = assistant_agg
+    register_tools(llm, session.api, start.tools, session.call_id, session.transcript, session.on_tool_result, session.run_model_now)
+
+    @llm.event_handler("on_before_process_frame")
+    async def _on_llm_frame(_llm, frame):
+        # Every model request, from a caller turn or a tool result: the shaped context.
+        if isinstance(frame, LLMContextFrame):
+            session.shape(frame.context)
 
     @llm.event_handler("on_after_push_frame")
     async def _on_llm_push(_llm, frame):
@@ -672,7 +802,9 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
             return
         session._tasks.append(asyncio.create_task(session._limits()))
         session._tasks.append(asyncio.create_task(session._voice_watch()))
-        greeting = start.greeting
+        greeting = random.choice(start.greeting_variants) if start.greeting_variants else start.greeting
+        session.ledger.note_line(greeting)
+        session._tasks.append(asyncio.create_task(session.warm_llm(prompt)))
         if session.prosody:
             greeting = f'<emotion value="content"/>{greeting}'
         await worker.queue_frames([TTSSpeakFrame(greeting)])

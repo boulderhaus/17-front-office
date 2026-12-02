@@ -5,9 +5,12 @@ imports here, so every rule is unit-tested on its own.
 
 Rules (human-voice playbook, section 2):
 - strip markdown, list markers and banned assistant phrases;
-- one idea per turn: about 18 words, cut at a clause boundary, hard stop at 22,
-  at most two sentences; emergency and safety lines are exempt from the cap;
-- no closing question on two turns in a row;
+- a breath budget, not a truncator (voice v3): about 35 words soft, 45 hard, whole
+  clauses only; the question (the turn's move) is always kept; safety lines, the
+  disclosure and the goodbye are exempt;
+- facts guard: a price, a clock time or day offer, or a coverage claim that no tool
+  returned on this call is blocked before the voice;
+- phrase ledger: an opening acknowledgement already used this call is dropped;
 - numbers, times, prices and phone-style digit runs said the way people say them.
 """
 
@@ -16,12 +19,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-SOFT_WORD_CAP = 18
-HARD_WORD_CAP = 22
-MAX_SENTENCES = 2
-# Turns that carry a tool result, offered times or a read-back (contract A2).
-LONG_SOFT_CAP = 30
-LONG_HARD_CAP = 34
+# A breath, not a cap: a recap or an offer of two times fits; a run-on doesn't.
+SOFT_WORD_CAP = 35
+HARD_WORD_CAP = 45
+MAX_SENTENCES = 5
+# Kept for callers that still pass long_ok (a tool result turn): same budget now.
+LONG_SOFT_CAP = SOFT_WORD_CAP
+LONG_HARD_CAP = HARD_WORD_CAP
 # The first chunk of a turn may be cut at a comma once it has this many words,
 # so the voice starts before the whole sentence exists.
 FIRST_CLAUSE_MIN_WORDS = 4
@@ -218,6 +222,7 @@ def _date(m: re.Match) -> str:
 
 
 def speak_numbers(text: str) -> str:
+    text = re.sub(r"\b911\b", "nine one one", text)
     text = _PHONE.sub(lambda m: f"{say_digits(m.group(1))}, {say_digits(m.group(2))}, {say_digits(m.group(3))}", text)
     text = _MONEY.sub(_money, text)
     text = _TIME.sub(lambda m: say_time(int(m.group(1)), int(m.group(2)), m.group(3)), text)
@@ -405,25 +410,38 @@ def closing_callback(owner: str | None = None) -> str:
 
 
 _EXPECTS_RULES = [
-    ("phone", re.compile(r"\b(?:phone|number)\b", re.I)),
-    ("address", re.compile(r"\b(?:address|street|where (?:are you|is it|do you live)|what city|which city)\b", re.I)),
+    ("address", re.compile(r"\b(?:address|street|where(?:'s| is| are)? (?:you|it|the house|the home|this|that|you live|am i sending)|whereabouts|what city|which city)\b", re.I)),
     ("name", re.compile(r"\b(?:your name|who am i speaking|who's calling|first name|last name|spell)\b", re.I)),
-    ("time", re.compile(r"\b(?:when|what time|what day|which (?:day|window|time)|morning|afternoon|works (?:best|for you))\b", re.I)),
+    ("time", re.compile(r"\b(?:when|what time|what day|which (?:day|window|time|one)|morning|afternoon|works (?:best|better|for you)|day is best)\b", re.I)),
 ]
-_ASK_FOR = re.compile(r"^(?:\w+,\s*)?(?:can|could|may) i (?:get|have|grab|take)\b", re.I)
+_PHONE_WORD = re.compile(r"\b(?:phone|number)\b", re.I)
+_WH = re.compile(r"\b(?:what|what's|when|where|where's|which|who|whose|how)\b", re.I)
+_ASK_FOR = re.compile(
+    r"^(?:\w+,\s*)?(?:(?:can|could|may) i (?:get|have|grab|take)|(?:can|could|would) you (?:give|tell|spell|share|read|say))\b", re.I
+)
 _YES_NO_START = re.compile(r"^(?:\w+,\s*)?(?:is|are|was|were|do|does|did|can|could|will|would|should|have|has|any)\b", re.I)
 
 
 def expects_for_question(question: str) -> str:
     """What a question the agent just asked waits for, from its own words: the
-    end-of-turn timing (A3) and the turn log's `expects` follow what was really asked."""
+    end-of-turn timing (A3) and the turn log's `expects` follow what was really asked.
+    A question with a wh-word, or one asking for a day, time, address or name, is
+    never yes_no (a short timer cut callers off mid-answer); a request for a number
+    ("Can you give me your phone number?") waits for a phone number."""
     tail = re.split(r"(?<=[.!])\s+", question.strip())[-1]
-    asks_for = next((kind for kind, pattern in _EXPECTS_RULES if pattern.search(tail)), None)
-    if _ASK_FOR.match(tail) and asks_for:
-        return asks_for  # "Can I get your name?" waits for a name, not a yes
+    kind = next((k for k, pattern in _EXPECTS_RULES if pattern.search(tail)), None)
+    wh = bool(_WH.search(tail))
+    if kind:
+        return kind
+    if _PHONE_WORD.search(tail) and (wh or _ASK_FOR.match(tail)):
+        return "phone"
+    if wh or " or " in tail.lower():
+        return "free"
+    if _ASK_FOR.match(tail):
+        return "free"
     if _YES_NO_START.match(tail):
         return "yes_no"
-    return asks_for or "free"
+    return "phone" if _PHONE_WORD.search(tail) else "free"
 
 
 def pick_variant(result: dict, used: set[str]) -> str | None:
@@ -473,6 +491,138 @@ def question_from_hint(hint: str | None) -> str | None:
     return text[0].upper() + text[1:]
 
 
+# ---------------------------------------------------------------------------
+# Facts guard and phrase ledger (voice v3)
+# ---------------------------------------------------------------------------
+
+_WORD_HOURS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
+_MONEY_RE = re.compile(r"\$\s?\d|\b\d[\d,]*(?:\.\d+)?\s*(?:dollars?|bucks)\b|\b(?:[a-z]+(?:-[a-z]+)?\s+){0,3}(?:hundred|thousand|[a-z]+ty|ten|eleven|twelve|[a-z]+teen|five|nine)\s+(?:dollars|bucks)\b", re.I)
+_CLOCK_DIGIT = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?)(?=\W|$)", re.I)
+_CLOCK_AT = re.compile(r"\b(?:at|around|by|between|from)\s+(\d{1,2})(?::\d{2})?\b(?!\s*(?:[a-z]+\s+)?(?:street|st|lane|ln|ave|avenue|road|rd|drive|dr|way|court|ct|minutes?|days?|years?|weeks?))", re.I)
+_CLOCK_WORD = re.compile(
+    r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[\s-]+(?:thirty|fifteen|forty-five|o'clock))?\s+(?:a\.?\s?m\.?|p\.?\s?m\.?|in the (?:morning|afternoon|evening)|o'clock)", re.I
+)
+_DAYS = r"today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+_DAY_OFFER = re.compile(
+    rf"\b(?:i've got|i have|i can do|we can do|we have|there's|how about|opening|openings|open|available|can (?:come|get someone)|come out|get (?:someone|dale|him|her) out|send (?:someone|a tech))\b[^.?!]{{0,40}}\b({_DAYS})\b",
+    re.I,
+)
+_COVERAGE = re.compile(r"\b(?:we (?:do )?cover|in our (?:service )?area|we (?:go|get) out (?:there|that way)|we service|we serve|we come out to)\b", re.I)
+_NEGATED = re.compile(r"\b(?:not|n't|might be outside|outside|can't confirm|isn't one)\b", re.I)
+
+
+def _hours_in(text: str) -> set[int]:
+    hours = {int(m.group(1)) % 12 for m in _CLOCK_DIGIT.finditer(text)}
+    hours |= {int(m.group(1)) % 12 for m in _CLOCK_AT.finditer(text)}
+    hours |= {_WORD_HOURS[m.group(1).lower()] % 12 for m in _CLOCK_WORD.finditer(text)}
+    return hours
+
+
+@dataclass
+class FactBook:
+    """What this call's tools returned (and the caller said): the only facts the
+    voice may state. Fed by the session as tool results and caller lines come in."""
+
+    tool_text: str = ""
+    caller_text: str = ""
+    covered: bool = False
+    times_offered: bool = False
+
+    def add_tool(self, name: str, result: dict) -> None:
+        import json as _json
+
+        self.tool_text += " " + _json.dumps(result)
+        status = str(result.get("status", ""))
+        if name == "check_service_area" and status == "covered":
+            self.covered = True
+        if name in ("check_availability", "book_slot") and (result.get("slots") or result.get("windows") or status in ("available", "ok", "booked", "confirmed")):
+            self.times_offered = True
+
+    def add_caller(self, text: str) -> None:
+        self.caller_text += " " + text
+
+    def violation(self, text: str) -> str | None:
+        """The rule a clause breaks, or None. Checked on the model's raw words."""
+        if _MONEY_RE.search(text):
+            nums = set(re.findall(r"\d+", _MONEY_RE.search(text).group(0)))
+            tool_nums = set(re.findall(r"\d+", self.tool_text))
+            if "$" not in self.tool_text and "dollar" not in self.tool_text.lower() or (nums and not nums <= tool_nums):
+                return "fact_price"
+        hours = _hours_in(text)
+        if hours and not hours <= (_hours_in(self.tool_text) | _hours_in(self.caller_text)):
+            return "fact_time"
+        m = _DAY_OFFER.search(text)
+        if m and not self.times_offered and m.group(1).lower() not in self.caller_text.lower():
+            return "fact_day"
+        if _COVERAGE.search(text) and not _NEGATED.search(text) and not self.covered:
+            return "fact_coverage"
+        return None
+
+
+_ACK_OPEN = re.compile(
+    r"^((?:oh|ah|mm|hmm|um|okay|ok|alright|all right|got it|gotcha|sure|perfect|great|awesome|sounds good|no problem|yeah|yep|right|cool|nice|thanks|thank you|oh no|oh wow)"
+    r"(?:[ ,]+(?:okay|ok|yeah|yep|got it|gotcha|so|well|great|perfect|thanks|then|no|sure|alright|good))*)\s*[,.!—-]+\s*",
+    re.I,
+)
+
+
+_GARBAGE = re.compile(r"\d{9,}|[^\s]{30,}")
+
+
+def _norm_phrase(text: str) -> str:
+    return re.sub(r"[^a-z' ]", "", text.lower()).strip()
+
+
+@dataclass
+class PhraseLedger:
+    """Opening acknowledgements and opening frames this call has used (voice v3).
+    Fed to the model each turn as "already said"; an opening acknowledgement that
+    repeats one is dropped before the voice."""
+
+    acks: list[str] = field(default_factory=list)
+    openings: list[str] = field(default_factory=list)
+    lines: list[str] = field(default_factory=list)
+
+    def opening_ack(self, text: str) -> tuple[str | None, str]:
+        m = _ACK_OPEN.match(text)
+        if not m:
+            return None, text
+        return _norm_phrase(m.group(1)), text[m.end():]
+
+    def note_opening(self, text: str) -> None:
+        words = _norm_phrase(text).split()[:3]
+        if len(words) >= 2:
+            frame = " ".join(words)
+            if frame not in self.openings:
+                self.openings.append(frame)
+
+    def note_line(self, text: str) -> None:
+        """A whole line said word for word (a fast-path result, a clip): not again."""
+        t = text.strip()
+        if t and t not in self.lines:
+            self.lines.append(t)
+
+    def already_said(self, limit: int = 12) -> list[str]:
+        out = [f'"{a}"' for a in self.acks] + [f'"{o} ..."' for o in self.openings] + [f'"{l}"' for l in self.lines]
+        return out[-limit:]
+
+
+_CONTENT_STOP = set(
+    "the a an and or but so to of in on at for with is it it's that this you your i i'm me my we our they them be are was were do does did "
+    "have has had just yeah yes no okay ok oh um uh well can could would will what what's when where how who which there here then got "
+    "get let me us not don't hi hey thanks thank".split()
+)
+
+
+def content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z']{3,}", text.lower()) if w not in _CONTENT_STOP}
+
+
+def shares_content(reply: str, caller: str) -> bool:
+    """Does the reply reuse a content word of the caller's last turn (logged, not enforced)."""
+    return bool(content_words(reply) & content_words(caller))
+
+
 @dataclass
 class TurnShaper:
     """One per call. feed() the model's tokens, then finish() at the end of a reply.
@@ -480,12 +630,15 @@ class TurnShaper:
     Each returned string is a chunk ready for the voice. A chunk is only released
     once its clause is complete, so the first clause speaks as soon as it exists.
 
-    The cap (one idea per turn) never costs the turn its question: past the cap,
-    sentences are dropped from the middle but a question is still said, and a
-    reply that ends without one gets the server's pending next question. Saying
-    the question ends the turn (`done`: the caller stops the model). Safety lines,
-    the disclosure and the closing goodbye are exempt; the goodbye is completed
-    (callback promise, bye) if the model left part of it out.
+    Voice v3: a guardrail, not a truncator. Whole clauses within a breath budget
+    (about 35 words soft, 45 hard); past it, middle sentences go but a question (the
+    turn's move) is always kept, and a reply is never cut mid-thought. Saying the
+    question ends the turn (`done`). Nothing is ever appended in the server's words:
+    a reply with no move is reported (`made_move`) and the session asks the model
+    again. Safety lines, the disclosure and the goodbye are exempt from the budget;
+    the goodbye is completed (callback promise once a call, bye) as one utterance.
+    The facts guard blocks a clause with a price, time or coverage no tool returned;
+    the ledger drops an opening acknowledgement already used this call.
     `rules` counts every drop or rewrite by rule name (never the text).
     """
 
@@ -498,11 +651,14 @@ class TurnShaper:
     exempt: bool = False
     ack_played: bool = False
     closing: bool = False
-    pending_question: str | None = None
     owner: str | None = None
     allow_laughter: bool = False
     rules: dict = field(default_factory=dict)
     laughed: bool = False
+    facts: FactBook | None = None
+    ledger: PhraseLedger | None = None
+    # The callback promise was said on this call already (it is said once).
+    callback_said: bool = False
 
     _buf: str = ""
     _words: int = 0
@@ -526,9 +682,9 @@ class TurnShaper:
         closing: bool = False,
         pending_question: str | None = None,
     ) -> None:
-        """long_ok: the turn carries a tool result, offered times or a read-back (soft cap).
-        closing: this reply is the goodbye. pending_question: the server's next
-        question (natural wording), said if the reply ends without a question."""
+        """long_ok: the turn carries a tool result. closing: this reply is the goodbye.
+        pending_question is accepted for older callers and ignored: the server's
+        words are never appended (voice v3)."""
         self._buf = ""
         self._words = 0
         self._sentences = 0
@@ -542,10 +698,9 @@ class TurnShaper:
         self.exempt = exempt or closing
         self.closing = closing
         self.ack_played = ack_played
-        self.pending_question = None if closing else pending_question
-        self._turn_soft = LONG_SOFT_CAP if long_ok else self.soft_cap
-        self._turn_hard = LONG_HARD_CAP if long_ok else self.hard_cap
-        self._turn_sentences = self.max_sentences + (1 if long_ok else 0)
+        self._turn_soft = self.soft_cap
+        self._turn_hard = self.hard_cap
+        self._turn_sentences = self.max_sentences
 
     @property
     def done(self) -> bool:
@@ -562,6 +717,11 @@ class TurnShaper:
     @property
     def asked(self) -> bool:
         return self._asked
+
+    @property
+    def made_move(self) -> bool:
+        """The reply moved the call on by itself: a question, the goodbye or a safety line."""
+        return self._asked or (self.closing and bool(self._emitted)) or (self.exempt and bool(self._emitted))
 
     def _count(self, rule: str) -> None:
         self.rules[rule] = self.rules.get(rule, 0) + 1
@@ -580,33 +740,27 @@ class TurnShaper:
                 break
             clause, self._buf = self._buf[:cut], self._buf[cut:].lstrip()
             out.extend(self._take(clause))
-        # A run-on first clause with no boundary: hard stop on it, keep listening
+        # A run-on with no boundary at all: cut at the hard budget, keep listening
         # for a question.
-        if not self._done and not self.exempt and not self._emitted and word_count(self._buf) > self._turn_hard:
+        if not self._done and not self.exempt and word_count(self._buf) > self._turn_hard:
             clause, self._buf = self._buf, ""
             out.extend(self._take(clause, force_cut=True))
         return out
 
     def finish(self, *, continues: bool = False) -> list[str]:
         """continues: the reply goes on after a tool call, so it isn't over yet
-        (no question appended, no goodbye completed)."""
+        (no goodbye completed)."""
         out: list[str] = []
         if not self._done and self._buf.strip():
             out.extend(self._take(self._buf))
         self._buf = ""
         if self.closing and (self._emitted or self._held_bye) and not continues:
             # Only a reply that says something is the goodbye (a tool-call-only
-            # response isn't); complete it if the model left a part out, with
-            # the bye last.
+            # response isn't); complete it if the model left a part out, as one
+            # utterance with the bye last.
             out.extend(self._complete_goodbye())
         elif self.closing and self._held_bye:
             out.extend(self._emit(self._held_bye))
-        elif not self._asked and self.pending_question and not self._done and not continues:
-            # The plan has a next step and the reply didn't ask it: ask it now,
-            # rather than leave the caller in silence until the idle re-prompt.
-            self._count("next_question_appended")
-            out.extend(self._emit(self.pending_question))
-            self._asked = True
         self.prev_turn_ended_with_question = self._asked or (bool(self._emitted) and self._emitted[-1].rstrip().endswith("?"))
         self._done = True
         return out
@@ -620,17 +774,17 @@ class TurnShaper:
 
     def _complete_goodbye(self) -> list[str]:
         said = f"{self.spoken} {self._held_bye or ''}"
-        out: list[str] = []
-        if not _CALLBACK.search(said):
+        parts: list[str] = []
+        if not _CALLBACK.search(said) and not self.callback_said:
             self._count("goodbye_callback_added")
-            out.extend(self._emit(closing_callback(self.owner)))
+            parts.append(closing_callback(self.owner))
         if self._held_bye:
-            out.extend(self._emit(self._held_bye))
+            parts.append(self._held_bye)
             self._held_bye = None
         elif not _BYE.search(said):
             self._count("goodbye_bye_added")
-            out.extend(self._emit(CLOSING_BYE))
-        return out
+            parts.append(CLOSING_BYE)
+        return self._emit(" ".join(parts)) if parts else []
 
     def _cues(self, clause: str) -> str:
         """[laughter] once a call (when the voice can do it); every other bracket cue goes."""
@@ -646,22 +800,48 @@ class TurnShaper:
         return _BRACKET_CUE.sub(keep, clause) if "[" in clause else clause
 
     def _take(self, clause: str, *, force_cut: bool = False) -> list[str]:
-        text, rules = clean_text_counted(self._cues(clause), self.comma_trim)
+        cued = self._cues(clause)
+        raw = strip_markdown(cued)
+        if _GARBAGE.search(raw):
+            # A long digit run or a run-on token is not speech (seen from the model on a tool turn).
+            self._count("garbage_dropped")
+            return []
+        text, rules = clean_text_counted(cued, self.comma_trim)
         for r in rules:
             self._count(r)
         if not text:
             return []
+        if self._emitted and self._emitted[-1].rstrip().endswith((",", ";", "—")) and raw.lstrip()[:1].islower():
+            # The rest of a sentence the first chunk began: not a new sentence.
+            text = text[0].lower() + text[1:]
         if self.ack_played and not self._emitted:
             stripped = drop_leading_ack(text)
             if stripped != text:
                 self._count("leading_ack_dropped")
             text = stripped
+        if not self._emitted and self.ledger is not None:
+            ack, rest = self.ledger.opening_ack(text)
+            if ack and ack in self.ledger.acks:
+                # Already said this call: say the rest without it.
+                self._count("ack_repeat_dropped")
+                text = _tidy(rest)
+                if not text:
+                    return []
+            elif ack:
+                self.ledger.acks.append(ack)
+            self.ledger.note_opening(rest if ack else text)
         n = word_count(text)
         is_question = text.rstrip().endswith("?")
         is_sentence_end = text.rstrip()[-1:] in ".!?"
         exempt = self.exempt or is_safety_line(text) or is_disclosure(text)
         # A safety line or the disclosure keeps its whole turn exempt.
         self.exempt = exempt
+        if self.facts is not None and not (exempt and not self.closing):
+            rule = self.facts.violation(raw)
+            if rule:
+                # Never a price, time or coverage a tool didn't return on this call.
+                self._count(rule)
+                return []
         if self._post_tool and _HOLD_PHRASE.match(text):
             # The lookup is done: "one sec" now would promise a second wait.
             self._count("hold_after_result_dropped")
@@ -671,22 +851,26 @@ class TurnShaper:
                 self._count("closing_question_dropped")  # a goodbye asks nothing
                 return []
             if _BYE.search(text):
-                # The bye goes last, after the callback promise if that's missing.
+                # The bye goes last, with the callback promise if that's missing.
                 self._held_bye = f"{self._held_bye} {text}".strip() if self._held_bye else text
+                return []
+            if _CALLBACK.search(text) and self.callback_said:
+                # The callback was promised earlier in the call: once is enough.
+                self._count("callback_repeat_dropped")
                 return []
         if exempt:
             return self._emit_sentence(text, is_question, is_sentence_end)
         if force_cut:
             self._count("hard_cut")
             self._over_cap = True
-            return self._emit(truncate_words(text, self._turn_hard))
+            return self._emit(truncate_words(text, max(8, self._turn_hard - self._words)))
         if is_question:
             if self._over_cap:
-                # Past the cap: the middle went, the question stays.
+                # Past the budget: the middle went, the question (the move) stays.
                 self._count("question_kept_past_cap")
             return self._emit_sentence(text, True, True)
         if self._over_cap or self._sentences >= self._turn_sentences or self._words + n > self._turn_hard:
-            # One idea per turn: drop it, but keep listening for the question.
+            # Out of breath: drop it whole (never cut mid-thought), keep listening for the question.
             self._over_cap = True
             self._count("extra_sentence_dropped")
             return []
@@ -708,6 +892,8 @@ class TurnShaper:
     def _emit(self, text: str) -> list[str]:
         self._words += word_count(text)
         self._emitted.append(text)
+        if _CALLBACK.search(text):
+            self.callback_said = True
         return [text]
 
 
@@ -723,7 +909,7 @@ def shape_reply(
 ) -> str:
     """The whole reply through the shaper at once (tests, fixed lines)."""
     shaper = TurnShaper(prev_turn_ended_with_question=prev_question)
-    shaper.start_turn(exempt=exempt, ack_played=ack_played, long_ok=long_ok, closing=closing, pending_question=pending_question)
+    shaper.start_turn(exempt=exempt, ack_played=ack_played, long_ok=long_ok, closing=closing)
     parts = shaper.feed(text + " ")
     parts += shaper.finish()
     return " ".join(parts)

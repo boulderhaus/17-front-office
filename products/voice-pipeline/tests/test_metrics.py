@@ -5,7 +5,8 @@ from bot.metrics import CallMetrics
 TURN_KEYS = {
     "turn", "expects", "caller_stop_ms", "ack_start_ms", "llm_first_token_ms", "first_audio_ms",
     "tts_first_byte_ms", "tool_name", "tool_ms", "barge_in_cut_ms", "words_spoken", "chars_spoken",
-    "enforcer_rules", "fast_say",
+    "enforcer_rules", "fast_say", "audible_gap_ms", "eager_eot_after_speech_ms", "final_eot_after_speech_ms",
+    "release_after_speech_ms", "content_overlap",
 }
 CALL_KEYS = {"duration_s", "turns", "tool_calls", "chars_spoken", "stt_seconds", "llm_tokens_in", "llm_tokens_out"}
 
@@ -28,6 +29,27 @@ def test_turn_line_schema_and_timings():
     assert line["tool_name"] == "check_availability"
     assert line["enforcer_rules"] == {"banned_phrase": 1}
     json.dumps(line)
+
+
+def test_audible_gap_counts_from_the_real_end_of_speech_to_any_reply_audio():
+    m = CallMetrics(started=100.0)
+    # Speech ended at 100.5; the STT guessed at 100.8 and decided at 101.0; a hold clip went out at 101.2.
+    m.turn_ended(101.1, expects="free", speech_end=100.5, eager_eot=100.8, final_eot=101.0)
+    m.audio_out(101.2)
+    m.reply_audio(101.6)
+    m.overlap(True)
+    m.close_turn()
+    line = m.logged[0]
+    assert line["audible_gap_ms"] == 700
+    assert line["eager_eot_after_speech_ms"] == 300
+    assert line["final_eot_after_speech_ms"] == 500
+    assert line["release_after_speech_ms"] == 600
+    assert line["first_audio_ms"] == 500
+    assert line["content_overlap"] is True
+    # A speech end after the turn ended (noise after the fact) is not the end of this turn's speech.
+    m.turn_ended(102.0, speech_end=102.5)
+    m.close_turn()
+    assert m.logged[1]["audible_gap_ms"] is None
 
 
 def test_call_line_schema():

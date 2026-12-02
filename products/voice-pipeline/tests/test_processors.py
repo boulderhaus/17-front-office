@@ -98,5 +98,66 @@ async def test_hold_skipped_when_the_lookup_beats_the_delay():
     assert not await vo.play_hold(["check_availability"], delay_s=0.05)
     assert played == []
     state.tool_running = True
-    assert await vo.play_hold(["check_availability"], delay_s=0.02)
+    assert await vo.play_hold(["check_availability"], delay_s=0.02, second_after_s=0)
     assert len(played) == 1
+
+
+def _voice_out(state):
+    from bot.acks import HOLD_LINES, AckLibrary
+    from bot.metrics import CallMetrics
+    from bot.processors import VoiceOut
+
+    lib = AckLibrary(voice_key="t", renderer=None, cache_dir=None)  # type: ignore[arg-type]
+    lib.clips = {t: t.encode() * 50 for t in HOLD_LINES}
+    played = []
+    vo = VoiceOut(state, lib, CallMetrics())
+
+    async def fake_push(frame, direction=None):
+        played.append(frame.audio)
+
+    vo.push_frame = fake_push
+    return vo, played
+
+
+async def test_hold_never_plays_over_the_caller():
+    """Review finding: the delayed clip played over a caller who started talking in the 300 ms hold."""
+    state = CallState(tool_running=True)
+    vo, played = _voice_out(state)
+
+    async def caller_talks():
+        await asyncio.sleep(0.01)
+        state.user_turn_open = True
+
+    asyncio.get_running_loop().create_task(caller_talks())
+    assert not await vo.play_hold(["check_service_area"], delay_s=0.05, second_after_s=0)
+    assert played == []
+    # Interrupted since the lookup started: no clip either.
+    state.user_turn_open = False
+
+    async def interrupt():
+        await asyncio.sleep(0.01)
+        from pipecat.frames.frames import InterruptionFrame
+        from pipecat.processors.frame_processor import FrameDirection
+
+        vo._interrupted_at = __import__("time").monotonic()
+
+    asyncio.get_running_loop().create_task(interrupt())
+    assert not await vo.play_hold(["check_service_area"], delay_s=0.05, second_after_s=0)
+    assert played == []
+
+
+async def test_calendar_gets_a_long_stall_and_a_second_different_one_when_slow():
+    from bot.acks import HOLD_CLASSES
+
+    state = CallState(tool_running=True)
+    vo, played = _voice_out(state)
+    assert await vo.play_hold(["check_availability"], delay_s=0.0, second_after_s=0.02)
+    assert len(played) == 2
+    first, second = (p.decode()[: p.decode().index(".") + 1] for p in played)
+    assert first in HOLD_CLASSES["hold_long"] and second in HOLD_CLASSES["thinking"]
+    # A quick area check gets the short class, and every class has six wordings or more.
+    state2 = CallState(tool_running=True)
+    vo2, played2 = _voice_out(state2)
+    assert await vo2.play_hold(["check_service_area"], second_after_s=0)
+    assert played2[0].decode()[: played2[0].decode().index(".") + 1] in HOLD_CLASSES["hold_short"]
+    assert all(len(set(v)) >= 6 for v in HOLD_CLASSES.values())

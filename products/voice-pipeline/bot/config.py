@@ -24,6 +24,16 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def _opt_float(name: str, default: float | None) -> float | None:
+    raw = _env(name)
+    if raw.lower() in ("off", "none", "default"):
+        return None
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
 def _flag(name: str) -> bool:
     return _env(name).lower() in ("1", "true", "on", "yes")
 
@@ -80,7 +90,7 @@ class Settings:
     ack_delay_s: float = 0.25
     silence_reprompt_s: float = 6.0
     flux_eot_threshold: float = 0.7
-    flux_eot_timeout_ms: int = 600
+    flux_eot_timeout_ms: int = 1200
     # Speculative replies on Flux's early end-of-turn signal; "off" disables.
     flux_eager_eot_threshold: float | None = 0.4
     # Experiments (contract A4, A6): all off by default except "one sec" on tools.
@@ -96,8 +106,18 @@ class Settings:
     barge_confirm_s: float = 0.15
     # Extra end-of-turn wait when the server expects a name, number, address, time
     # or free answer; longer when the transcript so far looks unfinished.
-    hold_open_s: float = 0.35
+    hold_open_s: float = 0.0
     hold_open_unfinished_s: float = 0.9
+    # Silence fallback (voice v3, step A): end the turn after this much real silence
+    # when the transcript reads complete and Flux hasn't decided (0 = off).
+    silence_commit_s: float = 0.5
+    # Sampling for the spoken model (None = the provider's default).
+    llm_temperature: float | None = 0.65
+    llm_top_p: float | None = None
+    llm_frequency_penalty: float | None = None
+    llm_presence_penalty: float | None = None
+    # Open the model's connection during the greeting.
+    llm_warmup: bool = True
     # Fast path: speak a tool result's server-written say line at once (no second model pass).
     fast_say: bool = True
     # "One sec" only when a lookup is still running this long after it started.
@@ -136,7 +156,7 @@ class Settings:
             ack_delay_s=_float("ACK_DELAY_S", 0.25),
             silence_reprompt_s=_float("SILENCE_REPROMPT_S", 6.0),
             flux_eot_threshold=_float("FLUX_EOT_THRESHOLD", 0.7),
-            flux_eot_timeout_ms=int(_float("FLUX_EOT_TIMEOUT_MS", 600)),
+            flux_eot_timeout_ms=int(_float("FLUX_EOT_TIMEOUT_MS", 1200)),
             flux_eager_eot_threshold=None if eager in ("", "off", "0", "none") else float(eager),
             ack_mode=_choice("ACK_MODE", ("off", "tools_only", "on"), "tools_only"),
             ambient=_choice("AMBIENT", ("off", "room"), "off"),
@@ -146,8 +166,14 @@ class Settings:
             stall_timeout_s=_float("STALL_TIMEOUT_S", 4.0),
             vad_barge_in_s=_float("VAD_BARGE_IN_S", 0.2),
             barge_confirm_s=_float("BARGE_CONFIRM_S", 0.15),
-            hold_open_s=_float("HOLD_OPEN_S", 0.35),
+            hold_open_s=_float("HOLD_OPEN_S", 0.0),
             hold_open_unfinished_s=_float("HOLD_OPEN_UNFINISHED_S", 0.9),
+            silence_commit_s=_float("SILENCE_COMMIT_S", 0.5),
+            llm_temperature=_opt_float("LLM_TEMPERATURE", 0.65),
+            llm_top_p=_opt_float("LLM_TOP_P", None),
+            llm_frequency_penalty=_opt_float("LLM_FREQUENCY_PENALTY", None),
+            llm_presence_penalty=_opt_float("LLM_PRESENCE_PENALTY", None),
+            llm_warmup=_env("LLM_WARMUP", "on").lower() not in ("0", "off", "false", "no"),
             fast_say=_env("FAST_SAY", "on").lower() not in ("0", "off", "false", "no"),
             hold_delay_s=_float("HOLD_DELAY_S", 0.3),
             tts_speed=_speed(_env("TTS_SPEED")),

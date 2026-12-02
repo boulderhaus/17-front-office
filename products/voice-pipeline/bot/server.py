@@ -112,5 +112,5 @@ if settings.fake_server:
     @app.post("/debug/fake-otto/reset")
     async def fake_otto_reset(request: Request):
         body = await request.json() if (await request.body()) else {}
-        FAKE_SERVER.reset(body.get("call_access", "allowed"))
+        FAKE_SERVER.reset(body.get("call_access", "allowed"), body.get("availability", "two"))
         return {"ok": True}
