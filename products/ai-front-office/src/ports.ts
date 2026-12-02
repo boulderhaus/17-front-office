@@ -36,6 +36,22 @@ export interface WordClip {
   createdAt: string;
 }
 
+/** A call that may have a recording at the provider, and where its deletion stands (migration 025). */
+export interface CallRecordingTrack {
+  callId: string;
+  tenantId: string;
+  providerCallId: string;
+  endedAt: string;
+  /** Kept until then (recordings on); null: delete as soon as possible. */
+  keepUntil: string | null;
+  state: "open" | "done";
+  nextCheckAt: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** A short call-back link from an owner text (/c/<code>): opens one call in one shop until it expires. */
 export interface CallLink {
   code: string;
@@ -90,6 +106,15 @@ export interface Store {
    * first, at most `limit`, skipping any whose deletion failed within the last 24 hours before `now`.
    */
   listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]>;
+  /**
+   * A call that may have audio at the provider (call_recordings): created once per call, or moved earlier (a shorter
+   * keep, a sooner check) when called again. Deleted with the call.
+   */
+  trackCallRecording(record: CallRecordingTrack): Promise<void>;
+  /** Open rows whose next check is due (next_check_at at or before `now`), soonest first, at most `limit`. */
+  listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]>;
+  saveCallRecordingTrack(record: CallRecordingTrack): Promise<void>;
+  getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null>;
   /** Remove every record for a shop. Provider call IDs are kept as tombstones so late webhooks cannot recreate calls. */
   deleteWorkspace(tenantId: string): Promise<void>;
   deleteCall(tenantId: string, callId: string): Promise<boolean>;

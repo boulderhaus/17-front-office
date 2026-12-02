@@ -55,6 +55,8 @@ class CallStart:
     owner_name: str | None = None
     # Wordings of the greeting; the voice picks one per call (voice v3).
     greeting_variants: list[str] = field(default_factory=list)
+    # The shop's call recordings add-on: record both sides of this call (its greetings say "calls are recorded").
+    record_call: bool = False
 
     @classmethod
     def from_json(cls, data: dict) -> "CallStart":
@@ -82,6 +84,7 @@ class CallStart:
             ],
             questions=[str(q) for q in data.get("questions") or []],
             greeting_variants=[str(g) for g in data.get("greeting_variants") or [] if str(g).strip()],
+            record_call=data.get("record_call") is True,
             max_call_seconds=int(limits.get("max_call_seconds", 420)),
             wrap_up_after_seconds=int(limits.get("wrap_up_after_seconds", 300)),
         )

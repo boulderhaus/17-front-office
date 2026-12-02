@@ -99,6 +99,7 @@ export function normalizeBusinessConfig(value: Partial<BusinessConfig> & Pick<Bu
     unlimitedCalls: value.unlimitedCalls === true,
     // Recordings are a paid add-on: only an explicit yes turns them on.
     callRecordings: value.callRecordings === true,
+    callRecordingsSyncPending: value.callRecordingsSyncPending === true,
     // Shops saved before the switches existed have none: every step on, no questions. Nothing is rewritten.
     callSteps: normalizeCallSteps(value.callSteps),
     customQuestions: normalizeCustomQuestions(value.customQuestions),

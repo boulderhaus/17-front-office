@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { createHash, randomUUID } from "node:crypto";
-import { wordClipKey, type CalendarPort, type CallLink, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { wordClipKey, type CalendarPort, type CallLink, type CallRecordingTrack, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type {
   AvailabilitySlot,
   BookingAttempt,
@@ -74,6 +74,7 @@ export class InMemoryStore implements Store {
   readonly wordClips = new Map<string, WordClip>();
   readonly callLinks = new Map<string, CallLink>();
   readonly emergencyFollowups = new Map<string, EmergencyFollowup>();
+  readonly callRecordingTracks = new Map<string, CallRecordingTrack>();
   readonly #mutex = new KeyedMutex();
 
   async ping(): Promise<void> {}
@@ -202,6 +203,31 @@ export class InMemoryStore implements Store {
       .map((call) => structuredClone(call));
   }
 
+  async trackCallRecording(record: CallRecordingTrack): Promise<void> {
+    if (!this.calls.has(record.callId)) throw new Error("call_recordings: no such call");
+    const existing = this.callRecordingTracks.get(record.callId);
+    if (!existing) { this.callRecordingTracks.set(record.callId, structuredClone(record)); return; }
+    // Only ever sooner: a shorter keep (or none) and an earlier check; a done row reopens.
+    const keepUntil = existing.keepUntil === null || record.keepUntil === null ? null : (existing.keepUntil < record.keepUntil ? existing.keepUntil : record.keepUntil);
+    const nextCheckAt = existing.state === "done" || record.nextCheckAt < existing.nextCheckAt ? record.nextCheckAt : existing.nextCheckAt;
+    this.callRecordingTracks.set(record.callId, { ...existing, keepUntil, nextCheckAt, state: "open", updatedAt: record.updatedAt });
+  }
+
+  async listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]> {
+    return [...this.callRecordingTracks.values()].filter((row) => row.state === "open" && row.nextCheckAt <= now)
+      .sort((a, b) => a.nextCheckAt.localeCompare(b.nextCheckAt)).slice(0, limit).map((row) => structuredClone(row));
+  }
+
+  async saveCallRecordingTrack(record: CallRecordingTrack): Promise<void> {
+    if (!this.calls.has(record.callId)) { this.callRecordingTracks.delete(record.callId); return; }
+    this.callRecordingTracks.set(record.callId, structuredClone(record));
+  }
+
+  async getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null> {
+    const row = this.callRecordingTracks.get(callId);
+    return row ? structuredClone(row) : null;
+  }
+
   async listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]> {
     const retryAfter = new Date(Date.parse(now) - 24 * 60 * 60_000).toISOString();
     return [...this.calls.values()]
@@ -224,6 +250,7 @@ export class InMemoryStore implements Store {
     for (const [key, customer] of this.customers) if (customer.lastCallId === callId) this.customers.delete(key);
     for (const [code, link] of this.callLinks) if (link.callId === callId) this.callLinks.delete(code);
     this.emergencyFollowups.delete(callId);
+    this.callRecordingTracks.delete(callId);
     return true;
   }
 

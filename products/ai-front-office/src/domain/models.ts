@@ -231,6 +231,12 @@ export interface BusinessConfig {
    * add-on was added to their subscription. Absent or false: no call is recorded.
    */
   callRecordings?: boolean;
+  /**
+   * The recordings switch changed and the voice assistant hasn't confirmed it yet (its sync failed or is under way).
+   * While true the greeting still says "calls are recorded": it fails toward telling the caller, never toward silent
+   * recording. Cleared once the assistant took the change; retried on the next save and by a periodic pass.
+   */
+  callRecordingsSyncPending?: boolean;
   dataRetentionDays: number;
   supportEmail: string | null;
   flatMonthlyPriceCents: number;

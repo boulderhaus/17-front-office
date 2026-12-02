@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
-import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type CallRecordingTrack, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
@@ -297,6 +297,45 @@ export class PostgresStore implements Store {
       [tenantId, endedBefore, limit, now],
     );
     return result.rows.map((row) => this.mapCall(row as Row));
+  }
+
+  async trackCallRecording(record: CallRecordingTrack): Promise<void> {
+    // Only ever sooner: a shorter keep (or none) and an earlier check; a done row reopens. FK: only for a real call.
+    await this.#pool.query(
+      `INSERT INTO call_recordings(call_id,tenant_id,provider_call_id,ended_at,keep_until,state,next_check_at,attempts,last_error,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,'open',$6,0,NULL,$7,$7)
+       ON CONFLICT (call_id) DO UPDATE SET
+         keep_until = CASE WHEN call_recordings.keep_until IS NULL OR EXCLUDED.keep_until IS NULL THEN NULL ELSE LEAST(call_recordings.keep_until, EXCLUDED.keep_until) END,
+         next_check_at = CASE WHEN call_recordings.state = 'done' THEN EXCLUDED.next_check_at ELSE LEAST(call_recordings.next_check_at, EXCLUDED.next_check_at) END,
+         state = 'open', updated_at = EXCLUDED.updated_at`,
+      [record.callId, record.tenantId, record.providerCallId, record.endedAt, record.keepUntil, record.nextCheckAt, record.updatedAt],
+    );
+  }
+
+  async listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]> {
+    const result = await this.#pool.query("SELECT * FROM call_recordings WHERE state = 'open' AND next_check_at <= $1 ORDER BY next_check_at LIMIT $2", [now, limit]);
+    return result.rows.map((row) => this.#trackRow(row));
+  }
+
+  async saveCallRecordingTrack(record: CallRecordingTrack): Promise<void> {
+    await this.#pool.query(
+      `UPDATE call_recordings SET keep_until=$2, state=$3, next_check_at=$4, attempts=$5, last_error=$6, updated_at=$7 WHERE call_id=$1`,
+      [record.callId, record.keepUntil, record.state, record.nextCheckAt, record.attempts, record.lastError, record.updatedAt],
+    );
+  }
+
+  async getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null> {
+    const result = await this.#pool.query("SELECT * FROM call_recordings WHERE call_id=$1", [callId]);
+    return result.rows[0] ? this.#trackRow(result.rows[0]) : null;
+  }
+
+  #trackRow(row: Record<string, unknown>): CallRecordingTrack {
+    const iso = (value: unknown): string => new Date(value as string).toISOString();
+    return {
+      callId: String(row.call_id), tenantId: String(row.tenant_id), providerCallId: String(row.provider_call_id), endedAt: iso(row.ended_at),
+      keepUntil: row.keep_until === null ? null : iso(row.keep_until), state: row.state === "done" ? "done" : "open", nextCheckAt: iso(row.next_check_at),
+      attempts: Number(row.attempts), lastError: row.last_error === null ? null : String(row.last_error), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
+    };
   }
 
   async listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]> {

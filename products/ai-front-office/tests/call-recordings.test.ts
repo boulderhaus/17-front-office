@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { StripeBillingClient } from "../src/adapters/stripe.js";
 import { DataDeletionService } from "../src/application/data-deletion.js";
+import { recordingLink } from "../src/application/call-recovery.js";
 import { runRetentionCycle } from "../src/application/retention.js";
 import { loadEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -12,7 +13,7 @@ import { renderMarketing } from "../src/admin/marketing.js";
 import { renderPrivacy } from "../src/admin/render.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { mintOwnerSession, ownerSessionCookie } from "../src/security/owner-auth.js";
-import { greetingWithNotice } from "../src/domain/recordings.js";
+import { greetingWithNotice, RECORDINGS_DEFAULT_CENTS, recordingsPriceIds } from "../src/domain/recordings.js";
 import { buildLeanAssistantPayload, leanVoiceSettings } from "../src/voice/lean-voice.js";
 import { buildTelnyxAssistantUpdate, buildTelnyxGreeting } from "../src/voice/system-prompt.js";
 
@@ -23,18 +24,40 @@ const SESSION_KEY = "session-signing-key-abcdefghijklmnopqrstuvwxyz";
 /** A fake Stripe: one subscription with the plan item and (optionally) the retired boost's item. */
 function fakeStripe(options: { boost?: boolean } = {}) {
   const items = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }, ...(options.boost ? [{ id: "si_boost", price: { id: "price_boost_synthetic" } }] : [])];
-  const requests: Array<{ method: string; path: string; body: string }> = [];
+  const requests: Array<{ method: string; path: string; body: string; key: string | null }> = [];
+  // "timeout-landed": the create times out but Stripe made the item; "timeout-later": it times out and the item lands
+  // only later (landLater); null: answers at once.
+  const control: { create: null | "timeout-landed" | "timeout-later"; pendingPrice: string | null; telnyxOk: boolean; telnyxPushes: number } = { create: null, pendingPrice: null, telnyxOk: true, telnyxPushes: 0 };
+  const byKey = new Map<string, string>();
+  let made = 0;
   const fetcher = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.startsWith("https://api.telnyx.com/v2/ai/assistants/")) {
+      if ((init?.method ?? "GET") === "POST") control.telnyxPushes += 1;
+      return control.telnyxOk ? Response.json({ data: { id: "assistant-synthetic" } }) : Response.json({ errors: [{ detail: "busy" }] }, { status: 503 });
+    }
     if (!url.startsWith("https://api.stripe.com/v1/")) return new Response("{}", { status: 404 });
     const path = url.slice("https://api.stripe.com/v1/".length);
     const method = init?.method ?? "GET";
-    requests.push({ method, path, body: String(init?.body ?? "") });
+    const key = (init?.headers as Record<string, string> | undefined)?.["idempotency-key"] ?? null;
+    requests.push({ method, path, body: String(init?.body ?? ""), key });
     if (method === "GET" && path.startsWith("subscriptions/sub_synthetic")) return Response.json({ id: "sub_synthetic", items: { data: items } });
     if (method === "POST" && path === "subscription_items") {
       const price = new URLSearchParams(String(init?.body)).get("price")!;
-      items.push({ id: "si_recordings", price: { id: price } });
-      return Response.json({ id: "si_recordings" });
+      // Stripe's idempotency: the same key never makes a second item.
+      if (key && byKey.has(key)) return Response.json({ id: byKey.get(key) });
+      const id = `si_recordings_${++made}`;
+      if (key) byKey.set(key, id);
+      if (control.create === "timeout-later") { control.pendingPrice = price; throw new Error("The operation was aborted due to timeout"); }
+      items.push({ id, price: { id: price } });
+      if (control.create === "timeout-landed") throw new Error("The operation was aborted due to timeout");
+      return Response.json({ id });
+    }
+    if (method === "POST" && path.startsWith("subscription_items/")) {
+      const id = decodeURIComponent(path.slice("subscription_items/".length));
+      const item = items.find((entry) => entry.id === id)!;
+      item.price = { id: new URLSearchParams(String(init?.body)).get("price")! };
+      return Response.json({ id });
     }
     if (method === "DELETE" && path.startsWith("subscription_items/")) {
       const id = decodeURIComponent(path.slice("subscription_items/".length));
@@ -43,25 +66,61 @@ function fakeStripe(options: { boost?: boolean } = {}) {
     }
     return Response.json({ error: { message: "unexpected" } }, { status: 400 });
   }) as typeof fetch;
-  return { fetcher, items, requests };
+  const landLater = () => { if (control.pendingPrice) items.push({ id: `si_recordings_late`, price: { id: control.pendingPrice } }); control.pendingPrice = null; };
+  return { fetcher, items, requests, control, landLater };
 }
 
+function call(tenantId: string, daysAgo: number, recorded: boolean): CallRecord {
+  const id = randomUUID();
+  const at = new Date(now.getTime() - daysAgo * 86_400_000).toISOString();
+  return {
+    id, tenantId, providerCallId: `v3:${id}`, fromNumber: "+15555550142", fromNumberVerified: true, startedAt: at, endedAt: at, durationSeconds: 60,
+    fields: { callerName: "Casey Example", companyName: null, callbackNumber: "+15555550142", address: null, serviceCategory: null, serviceCategoryConfidence: 0, problemDescription: "No heat", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 },
+    emergency: null, outcome: "pending_confirmation", transcript: "Caller: No heat.", recordingUrl: recorded ? `https://front-office.example/app/provider/telnyx/recordings/v3%3A${id}` : null,
+    consentState: "unknown", billingDisposition: "billable", qualityFlags: [], createdAt: at, updatedAt: at,
+  };
+}
 describe("call recordings add-on: Stripe", () => {
   it("adds and removes its own item, never touching the plan or the old boost", async () => {
     const stripe = fakeStripe({ boost: true });
-    const client = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", unlimited: { solo: "price_boost_synthetic" }, recordings: "price_recordings_synthetic" }, stripe.fetcher);
-    expect(await client.setRecordingsAddOn("sub_synthetic", true)).toEqual({ changed: true });
-    expect(await client.setRecordingsAddOn("sub_synthetic", true)).toEqual({ changed: false });
-    expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost", "si_recordings"]);
+    const client = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", unlimited: { solo: "price_boost_synthetic" }, recordings: { solo: "price_recordings_synthetic" } }, stripe.fetcher);
+    expect(await client.setRecordingsAddOn("sub_synthetic", true, "k1", "solo")).toEqual({ changed: true });
+    expect(await client.setRecordingsAddOn("sub_synthetic", true, "k1", "solo")).toEqual({ changed: false });
+    expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost", "si_recordings_1"]);
     const added = stripe.requests.find((request) => request.path === "subscription_items")!;
     expect(new URLSearchParams(added.body).get("price")).toBe("price_recordings_synthetic");
-    expect(await client.setRecordingsAddOn("sub_synthetic", false)).toEqual({ changed: true });
-    expect(await client.setRecordingsAddOn("sub_synthetic", false)).toEqual({ changed: false });
+    expect(await client.setRecordingsAddOn("sub_synthetic", false, "k2", "solo")).toEqual({ changed: true });
+    expect(await client.setRecordingsAddOn("sub_synthetic", false, "k2", "solo")).toEqual({ changed: false });
     expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost"]);
     // Nothing else was written: only the recordings item was added and removed.
-    expect(stripe.requests.filter((request) => request.method !== "GET").map((request) => `${request.method} ${request.path}`)).toEqual(["POST subscription_items", "DELETE subscription_items/si_recordings"]);
+    expect(stripe.requests.filter((request) => request.method !== "GET").map((request) => `${request.method} ${request.path}`)).toEqual(["POST subscription_items", "DELETE subscription_items/si_recordings_1"]);
+    // Every write carries an idempotency key.
+    expect(stripe.requests.filter((request) => request.method !== "GET").map((request) => request.key)).toEqual(["recordings-on:sub_synthetic:k1", "recordings-off:si_recordings_1"]);
     // Not sold here: refuses rather than guessing a price.
-    await expect(new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic" }, stripe.fetcher).setRecordingsAddOn("sub_synthetic", true)).rejects.toThrow("not configured");
+    await expect(new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic" }, stripe.fetcher).setRecordingsAddOn("sub_synthetic", true, "k1", "solo")).rejects.toThrow("not configured");
+  });
+});
+
+describe("call recordings add-on: priced by plan tier", () => {
+  it("maps each tier to its own price, Solo falling back to the single price, Pro following Solo", () => {
+    expect(recordingsPriceIds({ STRIPE_PRICE_ID_RECORDINGS: "price_flat" })).toEqual({ solo: "price_flat", pro: "price_flat" });
+    expect(recordingsPriceIds({ STRIPE_PRICE_ID_RECORDINGS: "price_flat", STRIPE_PRICE_ID_RECORDINGS_SOLO: "price_s", STRIPE_PRICE_ID_RECORDINGS_TEAM: "price_t", STRIPE_PRICE_ID_RECORDINGS_FLEET: "price_f" }))
+      .toEqual({ solo: "price_s", pro: "price_s", team: "price_t", fleet: "price_f" });
+    expect(recordingsPriceIds({})).toEqual({});
+    expect(RECORDINGS_DEFAULT_CENTS).toEqual({ solo: 2_000, pro: 2_000, team: 4_000, fleet: 6_000 });
+  });
+
+  it("moves the item to the new tier's price, touching nothing else", async () => {
+    const stripe = fakeStripe({ boost: true });
+    const client = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", recordings: { solo: "price_rs", team: "price_rt", fleet: "price_rf" } }, stripe.fetcher);
+    await client.setRecordingsAddOn("sub_synthetic", true, "a", "solo");
+    expect(await client.setRecordingsAddOn("sub_synthetic", true, "b", "team")).toEqual({ changed: true });
+    expect(stripe.items).toEqual([{ id: "si_plan", price: { id: "price_solo_synthetic" } }, { id: "si_boost", price: { id: "price_boost_synthetic" } }, { id: "si_recordings_1", price: { id: "price_rt" } }]);
+    const moved = stripe.requests.find((request) => request.method === "POST" && request.path === "subscription_items/si_recordings_1")!;
+    expect(moved.key).toBe("recordings-tier:si_recordings_1:price_rt");
+    // Off removes it at any tier.
+    expect(await client.setRecordingsAddOn("sub_synthetic", false, "c", "fleet")).toEqual({ changed: true });
+    expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost"]);
   });
 });
 
@@ -69,15 +128,18 @@ describe("call recordings add-on: Settings", () => {
   let server: Server | null = null;
   afterEach(async () => { if (server) await new Promise<void>((resolve) => server!.close(() => resolve())); server = null; });
 
-  async function shop(options: { recordingsPrice?: boolean; subscribed?: boolean } = {}) {
+  async function shop(options: { recordingsPrice?: boolean; subscribed?: boolean; telnyx?: boolean } = {}) {
     const stripe = fakeStripe({ boost: true });
+    const clock = { ms: now.getTime(), now: () => new Date(clock.ms) };
     const env = loadEnvironment({
       NODE_ENV: "production", DEMO_MODE: "false", PUBLIC_BASE_URL: "https://front-office.example",
       ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", SESSION_SIGNING_KEY: SESSION_KEY,
       DATABASE_URL: "postgresql://synthetic", DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
       STRIPE_SECRET_KEY: "sk_test_synthetic_key_0000", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_secret_0000", STRIPE_PRICE_ID_SOLO: "price_solo_synthetic",
       STRIPE_PRICE_ID_UNLIMITED_SOLO: "price_boost_synthetic",
-      ...(options.recordingsPrice === false ? {} : { STRIPE_PRICE_ID_RECORDINGS: "price_recordings_synthetic" }),
+      ...(options.recordingsPrice === false ? {} : { STRIPE_PRICE_ID_RECORDINGS: "price_recordings_synthetic", STRIPE_PRICE_ID_RECORDINGS_TEAM: "price_recordings_team_synthetic", STRIPE_PRICE_ID_RECORDINGS_FLEET: "price_recordings_fleet_synthetic" }),
+      STRIPE_PRICE_ID_TEAM: "price_team_synthetic", STRIPE_PRICE_ID_FLEET: "price_fleet_synthetic",
+      ...(options.telnyx ? { TELNYX_API_KEY: "KEY_synthetic" } : {}),
     });
     const store = new InMemoryStore();
     const tenantId = `shop_${randomUUID()}`;
@@ -86,7 +148,9 @@ describe("call recordings add-on: Settings", () => {
     if (options.subscribed !== false) {
       await store.saveSubscription({ tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: "2026-12-30T00:00:00.000Z", providerEventCreatedAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString() });
     }
-    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: stripe.fetcher }));
+    if (options.telnyx) await store.saveProviderRoute({ provider: "telnyx", externalId: "assistant-synthetic", tenantId, createdAt: now.toISOString(), updatedAt: now.toISOString() });
+    const handler = createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined, fetcher: stripe.fetcher });
+    server = createServer(handler);
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no address");
@@ -95,7 +159,7 @@ describe("call recordings add-on: Settings", () => {
     const settings = async () => await (await fetch(`${base}/api/app/settings`, { headers: { cookie } })).json() as { csrf: string; recordings: { available: boolean; on: boolean; priceCents: number; keepDays: number } };
     const csrf = (await settings()).csrf;
     const toggle = (on: boolean) => fetch(`${base}/api/app/recordings`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ on }) });
-    return { store, tenantId, stripe, settings, toggle, base, cookie };
+    return { store, tenantId, stripe, settings, toggle, base, cookie, handler, clock };
   }
 
   it("is off by default; on adds the add-on then records; off stops recording then removes it; the boost is untouched", async () => {
@@ -104,13 +168,80 @@ describe("call recordings add-on: Settings", () => {
     expect((await store.getConfig(tenantId)).callRecordings).toBe(false);
     expect(await (await toggle(true)).json()).toMatchObject({ recordings: { on: true } });
     expect((await store.getConfig(tenantId)).callRecordings).toBe(true);
-    expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost", "si_recordings"]);
+    expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost", "si_recordings_1"]);
     // A settings save never changes it (it isn't in the form).
     expect((await store.getConfig(tenantId)).unlimitedCalls).toBe(true);
     expect(await (await toggle(false)).json()).toMatchObject({ recordings: { on: false } });
     expect((await store.getConfig(tenantId)).callRecordings).toBe(false);
     expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost"]);
     expect((await store.getConfig(tenantId)).unlimitedCalls).toBe(true);
+  });
+
+  it("bills at the shop's tier, shows that tier's price, and moves the item when the plan changes tier", async () => {
+    const { store, tenantId, stripe, settings, toggle, clock } = await shop();
+    expect((await settings()).recordings.priceCents).toBe(2_000);
+    expect((await toggle(true)).status).toBe(200);
+    expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings")).map((item) => item.price.id)).toEqual(["price_recordings_synthetic"]);
+    // The plan moves to Team (a plan change or the billing portal): the next settle moves the item to Team's price.
+    await store.saveConfig({ ...(await store.getConfig(tenantId)), planId: "team" });
+    clock.ms += 2 * 60_000;
+    const after = await settings();
+    expect(after.recordings).toMatchObject({ on: true, priceCents: 4_000 });
+    expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings")).map((item) => item.price.id)).toEqual(["price_recordings_team_synthetic"]);
+    expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings"))).toHaveLength(1);
+    // Fleet shows $60 by default.
+    await store.saveConfig({ ...(await store.getConfig(tenantId)), planId: "fleet" });
+    clock.ms += 2 * 60_000;
+    expect((await settings()).recordings.priceCents).toBe(6_000);
+    expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings")).map((item) => item.price.id)).toEqual(["price_recordings_fleet_synthetic"]);
+  });
+
+  it("settles a timed-out add: one that went through counts; one that lands after Off is removed on the next load", async () => {
+    const { store, tenantId, stripe, settings, toggle, clock } = await shop();
+    // The create times out but Stripe made it: Stripe is read again, and it is on.
+    stripe.control.create = "timeout-landed";
+    expect((await toggle(true)).status).toBe(200);
+    expect((await store.getConfig(tenantId)).callRecordings).toBe(true);
+    expect(stripe.items.filter((item) => item.price.id === "price_recordings_synthetic")).toHaveLength(1);
+    expect((await toggle(false)).status).toBe(200);
+    // The create times out and the item only lands later: "not added", recording stays off.
+    stripe.control.create = "timeout-later";
+    const late = await toggle(true);
+    expect(late.status).toBe(502);
+    expect((await store.getConfig(tenantId)).callRecordings).toBe(false);
+    stripe.landLater();
+    expect(stripe.items.filter((item) => item.price.id === "price_recordings_synthetic")).toHaveLength(1);
+    // The next settings load sees a billable item with recordings off and removes it.
+    clock.ms += 2 * 60_000;
+    await settings();
+    expect(stripe.items.filter((item) => item.price.id === "price_recordings_synthetic")).toHaveLength(0);
+    expect((await store.getConfig(tenantId)).callRecordings).toBe(false);
+  });
+
+  it("never reports Off as done while the phone line still records, and keeps saying so until it is", async () => {
+    const { store, tenantId, stripe, toggle, handler } = await shop({ telnyx: true });
+    expect((await toggle(true)).status).toBe(200);
+    expect(await store.getConfig(tenantId)).toMatchObject({ callRecordings: true, callRecordingsSyncPending: false });
+    // The assistant update fails: not "saved", the greeting still discloses, and the change is pending.
+    stripe.control.telnyxOk = false;
+    const off = await toggle(false);
+    expect(off.status).toBe(502);
+    expect(await off.json()).toMatchObject({ error: expect.stringContaining("callers still hear that calls are recorded") });
+    const pending = await store.getConfig(tenantId);
+    expect(pending).toMatchObject({ callRecordings: false, callRecordingsSyncPending: true });
+    expect(buildTelnyxGreeting(pending)).toContain(", calls are recorded");
+    // Off on the bill all the same.
+    expect(stripe.items.filter((item) => item.price.id === "price_recordings_synthetic")).toHaveLength(0);
+    // A retry with the switch already off still pushes (nothing is skipped because the config "matches").
+    const pushes = stripe.control.telnyxPushes;
+    expect((await toggle(false)).status).toBe(502);
+    expect(stripe.control.telnyxPushes).toBeGreaterThan(pushes);
+    // The periodic pass pushes it once the line answers; then the greeting is the shop's own again.
+    stripe.control.telnyxOk = true;
+    expect(await handler.runRecordingJobs()).toMatchObject({ settled: 1, failed: 0 });
+    const done = await store.getConfig(tenantId);
+    expect(done).toMatchObject({ callRecordings: false, callRecordingsSyncPending: false });
+    expect(buildTelnyxGreeting(done)).toBe(done.greeting.trim());
   });
 
   it("is not offered or sold while its price is unset, and needs a paying plan to turn on", async () => {
@@ -136,16 +267,7 @@ describe("call recordings add-on: Settings", () => {
 });
 
 describe("call recordings add-on: keeping and deleting", () => {
-  function call(tenantId: string, daysAgo: number, recorded: boolean): CallRecord {
-    const id = randomUUID();
-    const at = new Date(now.getTime() - daysAgo * 86_400_000).toISOString();
-    return {
-      id, tenantId, providerCallId: `v3:${id}`, fromNumber: "+15555550142", fromNumberVerified: true, startedAt: at, endedAt: at, durationSeconds: 60,
-      fields: { callerName: "Casey Example", companyName: null, callbackNumber: "+15555550142", address: null, serviceCategory: null, serviceCategoryConfidence: 0, problemDescription: "No heat", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 },
-      emergency: null, outcome: "pending_confirmation", transcript: "Caller: No heat.", recordingUrl: recorded ? `https://front-office.example/app/provider/telnyx/recordings/v3%3A${id}` : null,
-      consentState: "unknown", billingDisposition: "billable", qualityFlags: [], createdAt: at, updatedAt: at,
-    };
-  }
+
 
   it("deletes recordings after 90 days and keeps the call and its transcript; a failed delete waits a day", async () => {
     const store = new InMemoryStore();
@@ -176,6 +298,75 @@ describe("call recordings add-on: keeping and deleting", () => {
     await new DataDeletionService(store, { deleteForCall: async (id) => { deleted.push(id); } }).deleteCall("shop", recorded.id);
     expect(deleted).toEqual([recorded.providerCallId]);
     expect(await store.getCall(recorded.id)).toBeNull();
+  });
+});
+
+describe("call recordings add-on: audio is tracked apart from its link", () => {
+  function fakeRecordings() {
+    const audio = new Set<string>();
+    const control = { failDelete: 0, failLookup: false };
+    const port = {
+      deleteForCall: async (id: string) => { if (control.failDelete > 0) { control.failDelete -= 1; throw new Error("Telnyx busy"); } audio.delete(id); },
+      getDownloadUrl: async (id: string) => { if (control.failLookup) throw new Error("lookup failed"); return audio.has(id) ? "https://recordings.example/synthetic.mp3" : null; },
+    };
+    return { audio, control, port };
+  }
+  async function shopWith(callRecordings: boolean) {
+    const store = new InMemoryStore();
+    await store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId: "shop", email: "owner@example.test", displayName: "Sam Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() }, config: { ...createDemoConfig("shop"), callRecordings }, ownerPhone: "+15555550100" });
+    return store;
+  }
+
+  it("recordings off: a failed delete and a recording that lands late are deleted on later passes, done only when none is left", async () => {
+    const store = await shopWith(false);
+    const recordings = fakeRecordings();
+    const recorded = call("shop", 0, false);
+    await store.saveCall(recorded);
+    recordings.audio.add(recorded.providerCallId);
+    recordings.control.failDelete = 1;
+    expect(await recordingLink(store, recordings.port, "https://front-office.example", recorded, { now })).toBeNull();
+    // The delete failed (swallowed at the call's end), but the call is tracked.
+    expect(recordings.audio.has(recorded.providerCallId)).toBe(true);
+    expect(await store.getCallRecordingTrack(recorded.id)).toMatchObject({ state: "open", keepUntil: null });
+    const deletion = new DataDeletionService(store, recordings.port);
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    expect(await deletion.processRecordingTracks(at(16))).toEqual({ done: 0, pending: 1, failed: 0 });
+    expect(recordings.audio.has(recorded.providerCallId)).toBe(false);
+    // Telnyx finishes a recording late: still open (under an hour), so it is found and deleted.
+    recordings.audio.add(recorded.providerCallId);
+    expect(await deletion.processRecordingTracks(at(32))).toEqual({ done: 0, pending: 1, failed: 0 });
+    expect(recordings.audio.has(recorded.providerCallId)).toBe(false);
+    // A failing lookup never counts as "none left".
+    recordings.control.failLookup = true;
+    expect(await deletion.processRecordingTracks(at(120))).toEqual({ done: 0, pending: 0, failed: 1 });
+    recordings.control.failLookup = false;
+    expect(await deletion.processRecordingTracks(at(24 * 60))).toEqual({ done: 1, pending: 0, failed: 0 });
+    expect(await store.getCallRecordingTrack(recorded.id)).toMatchObject({ state: "done" });
+  });
+
+  it("recordings on: a call whose lookup failed is still deleted after 90 days, and its link cleared", async () => {
+    const store = await shopWith(true);
+    const recordings = fakeRecordings();
+    const recorded = call("shop", 0, false);
+    await store.saveCall(recorded);
+    recordings.audio.add(recorded.providerCallId);
+    recordings.control.failLookup = true;
+    expect(await recordingLink(store, recordings.port, "https://front-office.example", recorded, { now })).toBeNull();
+    recordings.control.failLookup = false;
+    const keepUntil = new Date(Date.parse(recorded.startedAt) + 90 * 86_400_000);
+    expect(await store.getCallRecordingTrack(recorded.id)).toMatchObject({ state: "open", keepUntil: keepUntil.toISOString() });
+    const deletion = new DataDeletionService(store, recordings.port);
+    expect(await deletion.processRecordingTracks(new Date(keepUntil.getTime() - 60_000))).toEqual({ done: 0, pending: 0, failed: 0 });
+    expect(recordings.audio.has(recorded.providerCallId)).toBe(true);
+    expect(await deletion.processRecordingTracks(keepUntil)).toEqual({ done: 1, pending: 0, failed: 0 });
+    expect(recordings.audio.has(recorded.providerCallId)).toBe(false);
+    // The call's own deletion deletes tracked audio even without a link.
+    const other = call("shop", 0, false);
+    await store.saveCall(other);
+    recordings.audio.add(other.providerCallId);
+    await recordingLink(store, recordings.port, "https://front-office.example", other, { now });
+    await deletion.deleteCall("shop", other.id);
+    expect(recordings.audio.has(other.providerCallId)).toBe(false);
   });
 });
 
@@ -233,14 +424,14 @@ describe("call recordings add-on: the price comes from Stripe", () => {
       if (!String(input).endsWith("/prices/price_recordings_synthetic")) return Response.json({}, { status: 404 });
       return amount === null ? Response.json({ error: { message: "down" } }, { status: 500 }) : Response.json({ id: "price_recordings_synthetic", unit_amount: amount, recurring: { interval: "month" } });
     }) as typeof fetch;
-    const client = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", recordings: "price_recordings_synthetic" }, fetcher);
-    expect(await client.recordingsPriceCents(0)).toBe(2_500);
+    const client = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", recordings: { solo: "price_recordings_synthetic" } }, fetcher);
+    expect(await client.recordingsPriceCents("solo", 0)).toBe(2_500);
     amount = 3_000;
-    expect(await client.recordingsPriceCents(60_000)).toBe(2_500);
+    expect(await client.recordingsPriceCents("solo", 60_000)).toBe(2_500);
     expect(reads).toBe(1);
-    expect(await client.recordingsPriceCents(11 * 60_000)).toBe(3_000);
+    expect(await client.recordingsPriceCents("solo", 11 * 60_000)).toBe(3_000);
     amount = null;
-    expect(await new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", recordings: "price_recordings_synthetic" }, fetcher).recordingsPriceCents()).toBeNull();
-    expect(await new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic" }, fetcher).recordingsPriceCents()).toBeNull();
+    expect(await new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", recordings: { solo: "price_recordings_synthetic" } }, fetcher).recordingsPriceCents("solo")).toBeNull();
+    expect(await new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic" }, fetcher).recordingsPriceCents("solo")).toBeNull();
   });
 });

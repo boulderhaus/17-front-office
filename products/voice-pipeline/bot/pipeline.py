@@ -198,6 +198,8 @@ class CallSession:
     voice_out: VoiceOut | None = None
     tap: CallerTap | None = None
     stt: object | None = None
+    # The greeting played from the cache before calls/start answered (records_call checks it is current).
+    cached_greeting_text: str | None = None
     _finished: bool = False
     _utterances: asyncio.Queue = field(default_factory=asyncio.Queue)
     _tasks: list[asyncio.Task] = field(default_factory=list)
@@ -1193,6 +1195,20 @@ async def preconnect_stt(stt, stream_started: float) -> None:
         logger.warning(f"recognizer preconnect skipped: {type(e).__name__}")
 
 
+def records_call(settings: Settings, start: "CallStart", played_greeting: str | None) -> bool:
+    """Record this call: the shop's recordings add-on (record_call), or the voice lab's own recording.
+
+    A greeting played from the cache before calls/start answered must be one of this call's greetings: a stale one
+    (rendered before recordings were turned on, so without "calls are recorded") never starts a recording, so a
+    caller is never recorded without being told.
+    """
+    if lab_record_for(settings, start.tenant_id):
+        return True
+    if not start.record_call or start.call_access != "allowed":
+        return False
+    return played_greeting is None or played_greeting in (start.greeting_variants or [start.greeting])
+
+
 def lab_record_for(settings: Settings, tenant_id: str | None) -> bool:
     """G6: the lab's own recording, only with LAB_RECORD=on and only for a listed shop."""
     return bool(settings.lab_record and tenant_id and tenant_id in settings.lab_record_tenant_ids)
@@ -1244,6 +1260,7 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
         greeting.on_started = session.on_greeting_started
         greeting.on_stopped = session.on_greeting_stopped
         cached = cache.pick(voice_key, to_number)
+        session.cached_greeting_text = cached[0] if cached else None
         if cached:
             session.greeting_job = asyncio.create_task(session.play_greeting(*cached, "cached"))
     live = asyncio.create_task(control.is_live_call(call_id))
@@ -1282,7 +1299,7 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
             if greeting is not None and session.greeting_job is None:
                 # No render yet for this number: render one now and play it the moment it's ready.
                 session.greeting_job = asyncio.create_task(session.render_and_play_greeting(cache, voice_key, renderer))
-        if lab_record_for(settings, start.tenant_id):
+        if records_call(settings, start, session.cached_greeting_text):
             session._tasks.append(asyncio.create_task(control.record_start(call_id)))
         await _run_pipeline(pumped, settings, session, call_data)
     finally:
