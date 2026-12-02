@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { saveAssistantConfig } from "../src/adapters/assistant-config.js";
+import { demoEnvironment } from "../src/config/environment.js";
+import { LEAN_MARKER } from "../src/voice/lean-voice.js";
 import { planAssistantPushes, describePush } from "../scripts/configure-telnyx.js";
 import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -136,5 +139,79 @@ describe("review fixes (Dec 2)", () => {
       }
       if (mode === "speech_to_speech") expect(back.update).toEqual(never.update);
     }
+  });
+});
+
+describe("review fixes, round 2 (Dec 2)", () => {
+  it("the webhook-timeout fallback and the examples ask for an address only when the shop does", async () => {
+    const { labS2sFallbackPrompt } = await import("../src/voice/lab-s2s.js");
+    const noAddress = { ...createDemoConfig("shop"), callSteps: { ...createDemoConfig("shop").callSteps, askAddress: false } };
+    expect(labS2sFallbackPrompt(createDemoConfig("shop"))).toContain("the address with the town");
+    expect(labS2sFallbackPrompt(noAddress)).not.toMatch(/address|where the job is/);
+    expect(labS2sFallbackPrompt()).not.toContain("the address with the town");
+    expect(labS2sFallbackPrompt()).toContain("if they want someone to come out");
+    const context = { callAccess: "allowed" as const, callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" };
+    expect(buildLabS2sPrompt(noAddress, context, { openTimes: null, towns: [] })).not.toContain("what's the address there");
+    expect(buildLabS2sPrompt(createDemoConfig("shop"), context, { openTimes: null, towns: [] })).toContain("what's the address there");
+    const lean = buildLeanAssistantPayload(noAddress, BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "*" }), null);
+    expect(String((lean.dynamic_variables as Record<string, unknown>).otto_prompt)).not.toMatch(/address/);
+  });
+
+  const baseEnv = { ...demoEnvironment(), DEMO_MODE: false, TELNYX_API_KEY: "synthetic-provider-key", TELNYX_ASSISTANT_ID: "synthetic-assistant", PUBLIC_BASE_URL: BASE };
+  const preLean = { model: "zai-org/GLM-5.2", delegation_settings: null, voice_settings: { voice: "Telnyx.Other" }, instructions: "old", tools: [] };
+  const onLean = (config: ReturnType<typeof createDemoConfig>) => {
+    const { promote_to_main: _p, ...fields } = buildLeanAssistantPayload(config, BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "*" }), preLean);
+    return { ...preLean, ...fields };
+  };
+  const provider = (assistant: Record<string, unknown>, statuses: number[] = []) => {
+    const calls: Array<{ method: string; body: Record<string, unknown> | null }> = [];
+    const fetcher = async (_url: unknown, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push({ method, body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null });
+      if (method === "GET") return Response.json(assistant);
+      const status = statuses.shift() ?? 200;
+      return status === 200 ? Response.json({ id: "synthetic-assistant" }) : Response.json({ errors: [{ detail: "refused" }] }, { status });
+    };
+    return { calls, fetcher: fetcher as unknown as typeof fetch };
+  };
+
+  it("an owner save after lean is unset (no speech-to-speech here) reads the assistant and puts its old model back", async () => {
+    const store = new InMemoryStore();
+    const config = createDemoConfig();
+    await store.saveConfig(config);
+    await store.saveIntegrationSecret(config.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key, "on");
+    const telnyx = provider(onLean(config));
+    await saveAssistantConfig(store, baseEnv, { ...config, businessName: "Changed" }, telnyx.fetcher, () => undefined);
+    expect(telnyx.calls.map((call) => call.method)).toEqual(["GET", "POST"]);
+    const body = telnyx.calls[1]!.body!;
+    expect(body.model).toBe("zai-org/GLM-5.2");
+    expect(body.instructions).not.toBe("{{otto_prompt}}");
+    expect(body.dynamic_variables).not.toHaveProperty("otto_pre_lean");
+    expect(await store.getIntegrationSecret(config.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key)).toBeNull();
+  });
+
+  it("a never-lean shop's save is unchanged: no read, today's payload", async () => {
+    const store = new InMemoryStore();
+    const config = createDemoConfig();
+    await store.saveConfig(config);
+    const telnyx = provider({});
+    await saveAssistantConfig(store, baseEnv, { ...config, businessName: "Changed" }, telnyx.fetcher, () => undefined);
+    expect(telnyx.calls.map((call) => call.method)).toEqual(["POST"]);
+    expect(telnyx.calls[0]!.body).toEqual(JSON.parse(JSON.stringify(buildTelnyxAssistantUpdate({ ...config, businessName: "Changed" }, BASE, { voice: baseEnv.TELNYX_VOICE }))));
+  });
+
+  it("the provider refuses the speech-to-speech payload: the standard fallback also gets the old model back", async () => {
+    const store = new InMemoryStore();
+    const config = createDemoConfig();
+    await store.saveConfig(config);
+    await store.saveIntegrationSecret(config.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key, "on");
+    const env = { ...baseEnv, TELNYX_VOICE_MODE: "speech_to_speech" as const, TELNYX_S2S_MODEL: "openai/gpt-live-1", TELNYX_S2S_VOICE: "OpenAILive.marin", TELNYX_S2S_LLM_KEY_REF: "openai" };
+    const telnyx = provider(onLean(config), [422]);
+    await saveAssistantConfig(store, env, { ...config, businessName: "Changed" }, telnyx.fetcher, () => undefined);
+    const posts = telnyx.calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]!.body!.model).toBe("openai/gpt-live-1");
+    expect(posts[1]!.body!.model).toBe("zai-org/GLM-5.2");
+    expect(posts[1]!.body!.instructions).not.toBe("{{otto_prompt}}");
   });
 });

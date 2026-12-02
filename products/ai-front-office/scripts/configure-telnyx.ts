@@ -5,7 +5,7 @@ import { loadEnvironment } from "../src/config/environment.js";
 import type { Store } from "../src/ports.js";
 import { buildShopAssistantPayload, isSpeechToSpeechTenant, speechToSpeechSettings, type SpeechToSpeechSettings, type VoiceFallback } from "../src/voice/voice-mode.js";
 import { buildSetupHelper } from "../src/adapters/telnyx-setup-call.js";
-import { assistantSummary, buildLeanAssistantPayload, isLeanVoiceTenant, leanVoiceSettings, withoutLean, leavingLean, type LeanVoiceSettings } from "../src/voice/lean-voice.js";
+import { assistantSummary, buildLeanAssistantPayload, isLeanVoiceTenant, leanVoiceSettings, withoutLean, leavingLean, hasLeanSnapshot, LEAN_MARKER, type LeanVoiceSettings } from "../src/voice/lean-voice.js";
 import { PLATFORM_TENANT_ID } from "../src/ports.js";
 
 export interface AssistantPush {
@@ -16,6 +16,8 @@ export interface AssistantPush {
   mode?: "standard" | "speech_to_speech" | "lean";
   /** What the assistant runs on now (read-only), for the dry run's before/after. */
   current?: Record<string, unknown> | null;
+  /** This push takes the assistant off the lean voice (it carried a pre-lean snapshot). */
+  leavesLean?: boolean;
   /** The default asked for speech-to-speech and this assistant gets the standard payload instead: why. */
   fallback?: VoiceFallback;
   /** This push also returns a speech-to-speech assistant to its text model (the mode was turned off, or the tenant opted out or fell back). */
@@ -72,7 +74,7 @@ export async function planAssistantPushes(input: {
       // An assistant on the lean voice that leaves it: built from what it ran on before (withoutLean), exactly as if
       // the lean voice had never been applied.
       const built = buildShopAssistantPayload(config, input.publicBaseUrl, { voice: input.voice, speechToSpeech, existing: withoutLean(existing) });
-      return { tenantId, assistantId, update: leavingLean(built.payload, existing), mode: built.mode, ...(built.fallback ? { fallback: built.fallback } : {}), ...(built.rollback ? { rollback: true } : {}), ...(built.cut.length ? { cut: built.cut } : {}) };
+      return { tenantId, assistantId, update: leavingLean(built.payload, existing), ...(hasLeanSnapshot(existing) ? { leavesLean: true } : {}), mode: built.mode, ...(built.fallback ? { fallback: built.fallback } : {}), ...(built.rollback ? { rollback: true } : {}), ...(built.cut.length ? { cut: built.cut } : {}) };
     } catch (error) {
       return { tenantId, assistantId, update: {}, error: error instanceof Error ? error.message : String(error) };
     }
@@ -246,6 +248,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         }
         try {
           const result = await telnyxRequest<Record<string, unknown>>(apiKey, `/ai/assistants/${encodeURIComponent(push.assistantId)}`, { method: "POST", body: JSON.stringify(push.update) });
+          // The shop's lean marker follows its assistant (src/voice/lean-voice.ts LEAN_MARKER).
+          if (push.mode === "lean") await runtime.store.saveIntegrationSecret(push.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key, "on");
+          else if (push.leavesLean) await runtime.store.deleteIntegrationSecret(push.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key);
           if (push.assistantId === env.TELNYX_ASSISTANT_ID) updated = result;
         } catch (error) {
           failed.push({ tenantId: push.tenantId, assistantId: push.assistantId, error: error instanceof Error ? error.message : String(error) });

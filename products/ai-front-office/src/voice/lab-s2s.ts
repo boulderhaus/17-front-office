@@ -19,7 +19,14 @@ export const LAB_S2S_TOOLS = ["book_slot", "triage_call"] as const;
 export const LAB_S2S_INSTRUCTIONS = "{{otto_prompt}}";
 
 /** What the assistant says if the call-start webhook misses its deadline (Telnyx then uses the defaults). */
-export const LAB_S2S_FALLBACK_PROMPT = "You are Otto, answering the phone for a small home-services shop. Take down what the caller needs: what's wrong, their name, whether this number is best, and the address with the town. You can't check times or prices on this call: say the owner will call them back to set a time. Gas, smoke, carbon monoxide or fire: tell them to leave the building and call 911 from outside, then call triage_call. One or two sentences a turn, one question at most. Say goodbye in one line, then hang up.";
+export function labS2sFallbackPrompt(config?: Pick<BusinessConfig, "callSteps">): string {
+  // Without a shop (the lab script) it can't know whether the shop takes addresses: it asks only if they want a visit.
+  const address = !config ? ", and, if they want someone to come out, where the job is" : callSteps(config).askAddress ? ", and the address with the town" : "";
+  return `You are Otto, answering the phone for a small home-services shop. Take down what the caller needs: what's wrong, their name, whether this number is best${address}. You can't check times or prices on this call: say the owner will call them back to set a time. Gas, smoke, carbon monoxide or fire: tell them to leave the building and call 911 from outside, then call triage_call. One or two sentences a turn, one question at most. Say goodbye in one line, then hang up.`;
+}
+
+/** The lab assistant's fallback (no shop known when the call-start webhook misses its window). */
+export const LAB_S2S_FALLBACK_PROMPT = labS2sFallbackPrompt();
 
 const TURN_RULES = `# Turn rules
 1. One or two sentences per turn.
@@ -37,7 +44,7 @@ const TURN_RULES = `# Turn rules
 13. If the caller goes quiet, check in once, gently ("you still there?").
 14. Before you hang up, always one short goodbye line; then hang up in the same turn.`;
 
-const EXAMPLES = `# How it sounds (made-up calls that show rhythm only; never reuse their lines, details or order)
+const EXAMPLES_TEMPLATE = `# How it sounds (made-up calls that show rhythm only; never reuse their lines, details or order)
 <example>
 Caller: Hi, um, my water heater's leaking, there's water all over the garage.
 Otto: Oh no, okay, is it still pouring out, or more of a slow drip now?
@@ -46,16 +53,20 @@ Otto: Gotcha, a drip from the bottom of the tank, and who am I talking with?
 Caller: Dana.
 Otto: Thanks, Dana, can the owner reach you on this number?
 Caller: Yeah, that's my cell.
-Otto: Perfect, and what's the address there, with the town?
-Caller: 1420 Ridge Road in Bellville.
-(Otto offers two of the open times.)
-</example>
+ADDRESS_TURNS</example>
 <example>
 Caller: Yeah, how much do you guys charge to come look at a furnace?
 Otto: I can't give you a number on the phone, the owner goes over pricing with you, so what's the furnace doing?
 Caller: Blowing cold air. It's like fifty-five in here.
 Otto: Oof, okay, cold air and fifty-five inside, how long's it been like that?
 </example>`;
+
+/** The examples, with the address turns only for a shop that asks for an address. */
+function examples(askAddress: boolean): string {
+  return EXAMPLES_TEMPLATE.replace("ADDRESS_TURNS", askAddress
+    ? "Otto: Perfect, and what's the address there, with the town?\nCaller: 1420 Ridge Road in Bellville.\n(Otto offers two of the open times.)\n"
+    : "(Otto offers two of the open times.)\n");
+}
 
 const SAFETY = `# Safety
 Gas or smoke smell, a carbon monoxide alarm or fire: call triage_call with their words, and your next turn is only the warning: tell them to leave the building now and call 911 or the gas utility from outside, in one or two sentences, with no other question. On the turn after, once they're out, get only their name, number and where they are, then say goodbye: the owner has been alerted and will call them back.`;
@@ -109,7 +120,8 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   const rules = tools.has("get_approved_answer")
     ? TURN_RULES.replace("8. Asked what it costs: say plainly", "8. Asked what it costs: if it's on the shop's price list, get_approved_answer and say only what it returns; otherwise say plainly")
     : TURN_RULES;
-  text = text.includes("\n# Facts") ? text.replace("\n# Facts", `\n${rules}\n\n${EXAMPLES}\n\n# Facts`) : `${text}\n\n${rules}\n\n${EXAMPLES}`;
+  const shown = examples(steps.askAddress);
+  text = text.includes("\n# Facts") ? text.replace("\n# Facts", `\n${rules}\n\n${shown}\n\n# Facts`) : `${text}\n\n${rules}\n\n${shown}`;
   const towns = facts.towns.map((town) => town.replace(/[{}"\n]/g, " ").trim()).filter(Boolean);
   if (area) {
     text += towns.length

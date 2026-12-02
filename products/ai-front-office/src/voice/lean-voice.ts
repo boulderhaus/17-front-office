@@ -1,5 +1,5 @@
 import type { BusinessConfig } from "../domain/models.js";
-import { LAB_S2S_FALLBACK_PROMPT, LAB_S2S_INSTRUCTIONS } from "./lab-s2s.js";
+import { LAB_S2S_INSTRUCTIONS, labS2sFallbackPrompt } from "./lab-s2s.js";
 import { buildTelnyxAssistantUpdate, DEFAULT_TELNYX_VOICE } from "./system-prompt.js";
 import { rollbackFields } from "./voice-mode.js";
 
@@ -72,7 +72,7 @@ export function buildLeanAssistantPayload(config: BusinessConfig, publicBaseUrl:
     tools: leanTools(config, publicBaseUrl),
     dynamic_variables: {
       ...(standard.dynamic_variables as Record<string, unknown>),
-      otto_prompt: LAB_S2S_FALLBACK_PROMPT,
+      otto_prompt: labS2sFallbackPrompt(config),
       // What the assistant ran on before the lean voice, kept on the assistant itself for the rollback (withoutLean).
       // A second lean push keeps the first snapshot.
       [PRE_LEAN_KEY]: preLeanSnapshot(existing),
@@ -156,3 +156,14 @@ export function leavingLean(payload: Record<string, unknown>, existing: Record<s
     ...(payload.delegation_settings === undefined ? { delegation_settings: snapshot.delegation_settings ?? { enabled: false } } : {}),
   };
 }
+
+/** True when the assistant carries a pre-lean snapshot (it is, or was, on the lean voice). */
+export function hasLeanSnapshot(existing: Record<string, unknown> | null | undefined): boolean {
+  return storedSnapshot(data(existing)) !== null;
+}
+
+/**
+ * Per shop, in the store: "this shop's assistant was put on the lean voice", so a later owner save reads the assistant
+ * (and restores its pre-lean model) even after LEAN_VOICE_TENANT_IDS is unset. Cleared once it is back on today's payload.
+ */
+export const LEAN_MARKER = { provider: "telnyx", key: "lean_voice" } as const;
