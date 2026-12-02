@@ -31,7 +31,8 @@ async def lifespan(_app: FastAPI):
     # Render the acknowledgement clips once, before the first call needs them.
     tts = providers.pick_tts(settings)
     lib = library_for(providers.clip_key(settings, tts), providers.ack_renderer(settings, tts), settings.ack_cache_dir)
-    task = asyncio.create_task(lib.ensure(clip_kinds(settings.ack_mode))) if settings.ack_mode != "off" else None
+    kinds = clip_kinds(settings.ack_mode, settings.openers)
+    task = asyncio.create_task(lib.ensure(kinds)) if kinds else None
     yield
     # SIGTERM: uvicorn stops accepting new connections and waits for open calls
     # (--timeout-graceful-shutdown, set to the longest call in the Dockerfile).

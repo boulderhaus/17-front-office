@@ -38,6 +38,11 @@ def _flag(name: str) -> bool:
     return _env(name).lower() in ("1", "true", "on", "yes")
 
 
+def _on(name: str) -> bool:
+    """A switch that is on unless set to 0/off/false/no."""
+    return _env(name, "on").lower() not in ("0", "off", "false", "no")
+
+
 def _choice(name: str, allowed: tuple[str, ...], default: str) -> str:
     value = _env(name, default).lower()
     return value if value in allowed else default
@@ -129,6 +134,24 @@ class Settings:
     tts_speed: float | None = None
     tts_emotion: str | None = None
     prosody: bool = False
+    # Voice v5: release the reply at Flux's eager end of turn when the words look
+    # finished, and withdraw it if the caller goes on within WITHDRAW_WINDOW_S of
+    # the reply's first audio.
+    eager_release: bool = True
+    withdraw_window_s: float = 0.7
+    # A short pre-rendered opener ("Oh, okay.") when no reply audio is ready
+    # OPENER_WAIT_S after release.
+    openers: bool = True
+    opener_wait_s: float = 0.12
+    # Telnyx mark frames: playout confirmation per reply and the stream round trip.
+    playout_marks: bool = True
+    # Output packet size to Telnyx (Telnyx takes 20 ms and up; Pipecat's default is 40).
+    out_chunk_ms: int = 20
+    # The talking model may call save_intake (off: the server takes the notes).
+    save_intake_tool: bool = False
+    # The model's first words go to the voice this long after its first token when no
+    # clause boundary has come yet (0 = wait for the clause).
+    first_piece_wait_s: float = 0.2
     extra: dict = field(default_factory=dict)
 
     @property
@@ -181,4 +204,12 @@ class Settings:
             tts_speed=_speed(_env("TTS_SPEED")),
             tts_emotion=_emotion(_env("TTS_EMOTION")),
             prosody=_flag("PROSODY"),
+            eager_release=_on("EAGER_RELEASE"),
+            withdraw_window_s=_float("WITHDRAW_WINDOW_S", 0.7),
+            openers=_on("OPENERS"),
+            opener_wait_s=_float("OPENER_WAIT_S", 0.12),
+            playout_marks=_on("PLAYOUT_MARKS"),
+            out_chunk_ms=max(20, min(100, int(_float("OUT_CHUNK_MS", 20)) // 10 * 10)),
+            save_intake_tool=_flag("SAVE_INTAKE_TOOL"),
+            first_piece_wait_s=max(0.0, _float("FIRST_PIECE_WAIT_MS", 200) / 1000),
         )

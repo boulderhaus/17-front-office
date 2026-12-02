@@ -8,6 +8,8 @@ TURN_KEYS = {
     "enforcer_rules", "fast_say", "audible_gap_ms", "eager_eot_after_speech_ms", "final_eot_after_speech_ms",
     "release_after_speech_ms", "content_overlap", "spec_ready", "hold_reason",
     "model_first_token_after_release_ms", "first_audio_after_release_ms",
+    "release_reason", "flux_trigger", "withdrawn", "opener", "opener_after_release_ms",
+    "first_clause_after_release_ms", "telnyx_playout_ms",
 }
 CALL_KEYS = {"duration_s", "turns", "tool_calls", "chars_spoken", "stt_seconds", "llm_tokens_in", "llm_tokens_out", "level_dbfs"}
 
@@ -72,3 +74,22 @@ def test_v4_t9_turn_line_says_whether_a_speculative_reply_was_ready():
     m.close_turn()
     assert m.logged[1]["spec_ready"] is False and m.logged[1]["model_first_token_after_release_ms"] == 400
     assert m.logged[1]["hold_reason"] == "unfinished"
+
+
+def test_turn_line_has_release_reason_withdrawn_opener_and_telnyx_playout():
+    m = CallMetrics(started=100.0)
+    m.turn_ended(101.0, expects="free", speech_end=100.9, release_reason="eager", flux_trigger=None)
+    m.opener("Oh, okay.", 101.12)
+    m.first_clause(101.4)
+    assert m.mark_sent(101.12, 0.4)
+    assert not m.mark_sent(101.2, 0.1)  # one mark a turn
+    m.mark_echo(1, 101.72)
+    m.withdrawn()
+    m.close_turn()
+    line = m.logged[0]
+    assert line["release_reason"] == "eager"
+    assert line["withdrawn"] is True
+    assert line["opener"] == "Oh, okay." and line["opener_after_release_ms"] == 120
+    assert line["first_clause_after_release_ms"] == 400
+    # echo 600 ms after the write, 400 ms of that was the audio itself
+    assert line["telnyx_playout_ms"] == 200

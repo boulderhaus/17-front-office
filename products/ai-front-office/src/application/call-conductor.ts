@@ -1,7 +1,7 @@
 import type { BusinessConfig, CallRecord, CollectedCallFields, ToolEvent } from "../domain/models.js";
 import { askedQuestions } from "../domain/call-steps.js";
 import { CALLER_GOODBYE_CUE, callerIsDone, EMERGENCY_GOODBYE_LINE, GOODBYE_LINE, callerIsLeaving, CallPlanTracker, EMERGENCY_DONE_NOTE, FORCE_TURN_LINE, givesSafetyInstruction, isServerNote, OFFICE_PREFIX, saysGoodbye, stepAskedBy, stepsReportedBy, steeringNote, type PlanStep, type PlanStepId } from "../domain/call-plan.js";
-import { answerForStep, isNonAnswer, problemFromOpening, problemWords } from "../domain/intake-extract.js";
+import { answerForStep, extractName, isNonAnswer, problemFromOpening, problemWords } from "../domain/intake-extract.js";
 import { voiceAscii } from "../voice/voice-ascii.js";
 import { redactError } from "./retry.js";
 
@@ -54,7 +54,7 @@ export function listenOnlyMessenger(inner: ConductorMessenger): ConductorMesseng
 /** The server's own saves and lookups for this call (CallService), so the voice's backend never has to stop for them. */
 export interface ConductorRecorder {
   /** save_intake's own path: idempotent, merges with what is saved. */
-  saveIntake(input: { fields: Partial<Pick<CollectedCallFields, "callerName" | "callbackNumber" | "address" | "problemDescription">>; extraAnswerSlots?: ReadonlyArray<string | null> }): Promise<void>;
+  saveIntake(input: { fields: Partial<Pick<CollectedCallFields, "callerName" | "callbackNumber" | "address" | "problemDescription" | "accessNotes">>; extraAnswerSlots?: ReadonlyArray<string | null> }): Promise<void>;
   /** triage_call's own path: an emergency queues the owner's alert at once. */
   triage(words: string): Promise<{ emergency: boolean; severity: string } | null>;
   /** check_service_area's own path. */
@@ -160,6 +160,10 @@ const AREA_HEARD: Readonly<Record<string, string>> = {
   unconfigured: "The owner will confirm the address is in the service area and call them back.",
 };
 /** The steps whose answers the server saves itself. */
+/** The voice asks what day or time suits the caller (no slot to offer, or none picked). */
+const PREFERRED_TIME_ASK = /\b(?:what|which) (?:day|days|time|times)\b|\bwhen (?:works|would|is good|suits|is best)\b|\bmorning or (?:the )?afternoon\b|\b(?:does|do) (?:either|that|those|one of those) (?:one )?work\b|\bwhich (?:one )?works\b|\bwhat works (?:best|better)\b|\bday (?:works|is best)\b/i;
+/** A day or a time in the caller's answer. */
+const PREFERRED_TIME_WORDS = /\b(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|weekday|next week|this week|morning|afternoon|evening|noon|anytime|any time|whenever|asap|first thing|o'clock|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))\b/i;
 const CAPTURED_STEPS: ReadonlySet<PlanStepId> = new Set(["name", "callback", "problem", "address", "question_1", "question_2", "question_3"]);
 
 /**
@@ -207,6 +211,8 @@ export class CallConductor {
   #loopBlocked: PlanStepId | "goodbye" | null = null;
   readonly #spoken = new Map<string, number>();
   readonly #reasked = new Set<PlanStepId>();
+  /** The voice's last words asked what day or time suits the caller: their answer is their preferred time. */
+  #timeAsked = false;
   #addressPending: string | null = null;
   /** Times the city was asked for (an address with no city or zip code). */
   #cityAsks = 0;
@@ -388,6 +394,7 @@ export class CallConductor {
       });
     }
     const capturing = asked && asked !== "recap" && this.tracker.done.has(asked) ? this.#capture(asked, text) : null;
+    this.#volunteered(text, asked);
     if (asked === "recap" && this.tracker.callerDone && this.#phase === "intake") return this.#close();
     const next = this.tracker.next();
     // A plan with no recap (an emergency's) is done once its last answer is in: the goodbye, never a forced "Hello?".
@@ -402,6 +409,28 @@ export class CallConductor {
     // A recap runs long (name, problem, address, number, times): about 40 words on the Dec 1 lab call, where the
     // shorter estimate put a "Hello?" over it.
     this.#arm(voiceDoneMs(next?.kind === "recap" ? RECAP_WORDS : ACK_WORDS + wordCount(next?.question ?? next?.action)), "after_caller");
+  }
+
+  /**
+   * What the caller gave without being asked for it, saved the same way (voice v5: the custom pipeline's talking model
+   * no longer calls save_intake, so the server's notes must hold everything it used to): a name given in passing ("my
+   * name is Sam"), and the day or time they prefer, answered to the voice's "what day works best?".
+   */
+  #volunteered(text: string, asked: PlanStepId | null): void {
+    if (!this.input.recorder || this.tracker.mode !== "normal") return;
+    const intro = /\b(?:my name is|my name's|the name is|the name's)\s+([^,.;!?]+?)(?=\s+(?:and|but|so|from|calling|i|i'm|my|we|it|it's)\b|[,.;!?]|$)/i.exec(text);
+    if (asked !== "name" && !this.tracker.done.has("name") && intro) {
+      const name = extractName(`my name is ${intro[1]}`);
+      if (name) {
+        this.tracker.done.add("name");
+        void this.#record("name", (recorder) => recorder.saveIntake({ fields: { callerName: name } }));
+      }
+    }
+    if (this.#timeAsked && !/\?\s*$/.test(text) && PREFERRED_TIME_WORDS.test(text)) {
+      this.#timeAsked = false;
+      const notes = `Prefers: ${text.replace(/\s+/g, " ").trim().slice(0, 160)}`;
+      void this.#record("times", (recorder) => recorder.saveIntake({ fields: { accessNotes: notes } }));
+    }
   }
 
   /** The caller's words about the problem so far, without fillers or bare asks for help (domain/intake-extract.ts). */
@@ -480,6 +509,7 @@ export class CallConductor {
   #onVoice(text: string): void {
     // The voice's words arrive when the caller starts to answer (or a lookup starts): the caller is talking now.
     this.#voiceSpeaking = false;
+    this.#timeAsked = PREFERRED_TIME_ASK.test(text);
     if (this.#phase === "intake") this.#voiceSafety(text);
     // Its goodbye on the stream means the caller started to talk: the hang-up waits for their words.
     if (saysGoodbye(text) && this.#closingReached()) return this.#heardGoodbye(HANGUP_AFTER_GOODBYE_ITEM_MS, "after_goodbye_item");

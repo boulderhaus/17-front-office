@@ -180,10 +180,11 @@ def caller_asked(text: str) -> bool:
 _CLOSE = re.compile(r"\b(?:bye|goodbye|have a (?:good|great|nice) (?:one|day|night|evening)|see you|take care|thanks for calling)\b", re.I)
 
 
-def needs_move(made_move: bool, had_tool_call: bool, caller_text: str, goals: Goals, ending: bool, spoken: str = "") -> bool:
+def needs_move(made_move: bool, had_tool_call: bool, caller_text: str, goals: Goals, ending: bool, spoken: str = "", news: bool = False) -> bool:
     """The reply reacted but did not move the call on, and something is still open.
-    Answering the caller's own question counts as the move, and so does a close."""
-    if had_tool_call or ending:
+    Answering the caller's own question counts as the move, and so does a close,
+    and so does news: a lookup's result spoken since the caller's last line."""
+    if had_tool_call or ending or news:
         return False
     if not spoken.strip():
         # Everything was blocked (the facts guard, a note echo): the caller heard nothing.
@@ -192,7 +193,7 @@ def needs_move(made_move: bool, had_tool_call: bool, caller_text: str, goals: Go
         return False
     if caller_asked(caller_text):
         return False
-    return goals.open_move
+    return askable_goal(goals) is not None
 
 
 REPROMPT_NOTE = (
@@ -215,11 +216,48 @@ BANK = {
 GENERIC = ["Anything else I should know?", "What else can I help with?"]
 
 
+# Known keys (the server's `known`) that close a goal: never asked again.
+_KNOWN_CLOSES = {
+    "name": ("name",),
+    "callback": ("callback",),
+    "address": ("address",),
+    "problem": ("problem",),
+    "times": ("booking", "preferred_time"),
+}
+# Nothing the bank may ask is still open: a neutral line that moves on without asking.
+NEUTRAL = ["Okay, I've got that down.", "Alright, that's all noted.", "Okay, I've got all that."]
+
+
+def askable_goal(goals: Goals) -> str | None:
+    """The goal the bank may ask for: the server's next goal if it is still in the
+    latest open_goals and nothing in `known` closes it, else the first such open
+    goal; None when nothing is (voice v5: real call 5's bank asked for a name the
+    server already had)."""
+    def ok(gid: str) -> bool:
+        if not gid or gid == "goodbye":
+            return False
+        if goals.open and gid not in goals.open:
+            return False
+        return not any(goals.known.get(k) for k in _KNOWN_CLOSES.get(gid, ()))
+
+    if goals.hint and goals.goal is None:
+        return "hint"
+    gid = str(goals.goal.get("id")) if goals.goal else ""
+    if ok(gid):
+        return gid
+    return next((g for g in goals.open if ok(g)), None)
+
+
 def bank_question(goals: Goals, used: set[str]) -> str:
-    gid = goals.next_id or ""
+    gid = askable_goal(goals) or ""
+    if not gid:
+        fresh = [p for p in NEUTRAL if p not in used] or NEUTRAL
+        choice = random.choice(fresh)
+        used.add(choice)
+        return choice
     if gid == "hint" and goals.hint:
         pool = [goals.hint]
-    elif gid.startswith("question_") and goals.goal:
+    elif gid.startswith("question_") and goals.goal and str(goals.goal.get("id")) == gid:
         m = re.search(r'"([^"]+)"', str(goals.goal.get("about", "")))
         q = (m.group(1) if m else "").strip()
         low = q[0].lower() + q[1:] if q else ""

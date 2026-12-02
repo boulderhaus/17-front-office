@@ -32,6 +32,7 @@ from pipecat.frames.frames import (
     LLMTextFrame,
     MetricsFrame,
     OutputAudioRawFrame,
+    OutputTransportMessageFrame,
     ProposedUserStartedSpeakingFrame,
     ProposedUserStoppedSpeakingFrame,
     TranscriptionFrame,
@@ -175,17 +176,45 @@ class CallerTap(FrameProcessor):
             text = frame.text or ""
             committed = self._state.committed_text
             if committed:
+                by = self._state.committed_by
+                withdrawable = by == "eager" and self._state.in_withdraw_window()
                 self._state.committed_text = ""
+                self._state.committed_by = ""
+                # Flux's own end of turn for an early-released line: the withdraw watch ends here.
+                self._state.eager_release_mono = 0.0
                 if _same_line(committed, text):
                     # Flux's own final for a line the silence fallback already committed.
                     logger.info("late final for a committed line dropped")
                     self._swallow_stop = True
                     return
-                if _extends(committed, text):
+                if _extends(committed, text) and self._state.user_turn_open:
+                    # Voice v5: the caller went on past the withdraw window and cut in: the
+                    # turn they opened is the words after the committed ones.
+                    rest = " ".join(text.split()[len(committed.split()):]).strip()
+                    if rest:
+                        logger.info("late final goes on past a released line: its new words are the open turn's")
+                        frame = TranscriptionFrame(text=rest, user_id=frame.user_id, timestamp=frame.timestamp)
+                        text = rest
+                        committed = ""
+                if committed and _extends(committed, text) and withdrawable and callable(self._state.withdraw_turn):
+                    # Voice v5: Flux's final says more than the words the reply was released
+                    # on, inside the withdraw window: the reply is withdrawn and the full line
+                    # is the reopened turn's.
+                    await self._state.withdraw_turn("the recognizer's final says more")
+                    committed = ""
+                if committed and _extends(committed, text):
                     # The caller said more than the committed words ("I smell" -> "I smell
                     # gas"): the full line replaces the partial everywhere, once, and the
                     # danger check runs on it. Not a new turn.
                     logger.info("late final extends a committed line: replacing it")
+                    self._swallow_stop = True
+                    self._state.last_user_text = text
+                    if self._on_line_extended is not None:
+                        await self._on_line_extended(committed, text)
+                    return
+                if committed and by == "eager" and text.strip():
+                    # Flux re-heard the words it guessed on: its final replaces them, once.
+                    logger.info("late final differs from the eager line: replacing it")
                     self._swallow_stop = True
                     self._state.last_user_text = text
                     if self._on_line_extended is not None:
@@ -229,12 +258,14 @@ class CallerTap(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-    async def commit(self, text: str) -> None:
-        """The silence fallback ends the turn on `text`: the same user line a final
-        transcript would give (context, transcript, utterance post)."""
+    async def commit(self, text: str, by: str = "silence") -> None:
+        """The silence fallback (or the eager release, voice v5) ends the turn on
+        `text`: the same user line a final transcript would give (context,
+        transcript, utterance post)."""
         from pipecat.utils.time import time_now_iso8601
 
         self._state.committed_text = text
+        self._state.committed_by = by
         self._state.last_user_text = text
         self._state.last_user_final_mono = time.monotonic()
         await self.push_frame(TranscriptionFrame(text=text, user_id="", timestamp=time_now_iso8601()), FrameDirection.DOWNSTREAM)
@@ -243,7 +274,8 @@ class CallerTap(FrameProcessor):
 
 
 def _words(t: str) -> list[str]:
-    return re.sub(r"[^a-z0-9' ]", "", t.lower()).split()
+    # Apostrophes go: Flux's eager words say "its" where its final says "it's".
+    return re.sub(r"[^a-z0-9 ]", "", t.lower().replace("\u2019", "'").replace("'", "")).split()
 
 
 def _same_line(committed: str, final: str) -> bool:
@@ -288,6 +320,10 @@ class StyleEnforcer(FrameProcessor):
         self._prosody = prosody
         self._tagged = False
         self._on_asked = on_asked
+        # Voice v5: the first words go to the voice this long after the model's first
+        # token if no clause boundary has come (0 = off).
+        self.first_piece_wait_s = 0.0
+        self._first_piece_task: asyncio.Task | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -304,6 +340,7 @@ class StyleEnforcer(FrameProcessor):
                 closing=self._state.hang_up_after_reply,
             )
             self._closed = False
+            self._cancel_first_piece()
             self._tagged = False
             # T6: one question per caller turn. A reply after this turn's question was
             # asked (a second pass, a glued "one thing before I let you go") is not said,
@@ -322,6 +359,10 @@ class StyleEnforcer(FrameProcessor):
                 self.shaper.rules["after_goodbye_dropped"] = self.shaper.rules.get("after_goodbye_dropped", 0) + 1
                 return
             self._cm.first_token(time.monotonic())
+            if self.first_piece_wait_s > 0 and self._first_piece_task is None and not self.shaper.spoken:
+                self._first_piece_task = self.create_task(self._first_piece_after(self.first_piece_wait_s))
+            # Voice v5: an opener already played this turn: the model's words continue from it.
+            self.shaper.opener = self._state.opener_text_this_turn
             for chunk in self.shaper.feed(frame.text):
                 await self._speak(chunk)
             if self.shaper.done:
@@ -330,13 +371,34 @@ class StyleEnforcer(FrameProcessor):
             if not self._closed:
                 await self._close(stop_model=False, end_frame=frame)
         elif isinstance(frame, InterruptionFrame):
+            self._cancel_first_piece()
             self.shaper.interrupt()
             self._closed = True
             await self.push_frame(frame, direction)
         else:
             await self.push_frame(frame, direction)
 
+    def _cancel_first_piece(self):
+        task, self._first_piece_task = self._first_piece_task, None
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _first_piece_after(self, wait_s: float) -> None:
+        """Voice v5: the model's first words wait on a clause boundary; if none came
+        within wait_s of its first token, the words so far go to the voice."""
+        try:
+            await asyncio.sleep(wait_s)
+            if self._closed or self.shaper.spoken or self._after_question or self._state.goodbye_said:
+                return
+            self.shaper.opener = self._state.opener_text_this_turn
+            for chunk in self.shaper.take_first_piece():
+                await self._speak(chunk)
+        except asyncio.CancelledError:
+            pass
+
     async def _close(self, *, stop_model: bool, end_frame: LLMFullResponseEndFrame | None = None):
+        self._cancel_first_piece()
+        self.shaper.opener = self._state.opener_text_this_turn
         for chunk in self.shaper.finish(continues=self._state.response_has_tool_call):
             await self._speak(chunk)
         self._closed = True
@@ -371,6 +433,7 @@ class StyleEnforcer(FrameProcessor):
 
     async def _speak(self, chunk: str):
         self._state.reply_text_started = True
+        self._cm.first_clause(time.monotonic())
         if self._prosody and not self._tagged:
             # PROSODY=on: one Cartesia emotion tag ahead of the turn's first words.
             self._tagged = True
@@ -401,6 +464,17 @@ class VoiceOut(FrameProcessor):
         self._voiced = False
         self.turn_end_listeners: list[Callable[[], None]] = []
         self.reply_audio_listeners: list[Callable[[], None]] = []
+        # Voice v5: the opener (session.take_opener) and how long to wait for real audio first.
+        self.opener_source: Callable[[], tuple[str, bytes] | None] | None = None
+        self.opener_wait_s = 0.12
+        self._opener_task: asyncio.Task | None = None
+        # Telnyx mark frames: one behind each turn's first reply audio.
+        self.marks = False
+        self._marks_sent: dict[str, tuple[int, float]] = {}
+        self._mark_seq = 0
+        # When the call's stream started (for the greeting's first-audio log).
+        self.stream_started_mono = 0.0
+        self._first_audio_logged = False
 
     # -- clips ---------------------------------------------------------------------
 
@@ -465,10 +539,82 @@ class VoiceOut(FrameProcessor):
         self._cancel_ack()
         now = time.monotonic()
         self._cm.ack(now)
-        self._cm.audio_out(now)
-        self._cm.level("clip", picked[1])
-        await self.push_frame(OutputAudioRawFrame(audio=picked[1], sample_rate=SAMPLE_RATE, num_channels=1))
+        await self._push_clip(picked[1], now)
         return True
+
+    # -- voice v5: opener and playout marks ------------------------------------------
+
+    def _cancel_opener(self):
+        if self._opener_task and not self._opener_task.done():
+            self._opener_task.cancel()
+        self._opener_task = None
+
+    async def _opener_after(self, wait_s: float) -> None:
+        """At release, if no reply audio is ready within wait_s: the planned opener,
+        unless the model's first clause is already on its way, the caller has the
+        floor, a lookup is running, or it is the safety path or the goodbye."""
+        try:
+            await asyncio.sleep(wait_s)
+            s = self._state
+            why = (
+                "reply ready" if (self.reply_audio_this_turn or s.reply_text_started or s.reply_audio_first_mono)
+                else "caller has the floor" if (s.user_turn_open or s.caller_voiced_now(0.1))
+                else "closing or safety" if (s.ending or s.closing() or s.emergency_active)
+                else "lookup running" if (s.tool_running or s.hold_played_this_response)
+                else None
+            )
+            if why:
+                if self.opener_source is not None and getattr(self.opener_source, "__self__", None) is not None:
+                    plan = getattr(self.opener_source.__self__, "_opener_plan", None)
+                    if plan and plan[1]:
+                        logger.info(f"opener skipped: {why}")
+                return
+            picked = self.opener_source() if self.opener_source is not None else None
+            if not picked:
+                return
+            text, pcm = picked
+            s.opener_text_this_turn = text
+            now = time.monotonic()
+            self._cm.opener(text, now)
+            await self._push_clip(pcm, now)
+            logger.info(f"opener played ({len(pcm) * 1000 // (2 * SAMPLE_RATE)} ms)")
+        except asyncio.CancelledError:
+            pass
+
+    async def _push_clip(self, pcm: bytes, now: float) -> None:
+        """A cached clip straight to the transport, counted on the playout clock."""
+        self._cm.audio_out(now)
+        self._cm.level("clip", pcm)
+        db = level_db(pcm)
+        self._state.add_playout(now, len(pcm) / (2 * SAMPLE_RATE), db)
+        self._state.last_output_audio_mono = now
+        self._first_reply_audio(now)
+        await self.push_frame(OutputAudioRawFrame(audio=pcm, sample_rate=SAMPLE_RATE, num_channels=1))
+        await self._mark_after(now, len(pcm) / (2 * SAMPLE_RATE))
+
+    def _first_reply_audio(self, now: float) -> None:
+        if not self._state.reply_audio_first_mono:
+            self._state.reply_audio_first_mono = now
+        if not self._first_audio_logged and self.stream_started_mono:
+            self._first_audio_logged = True
+            logger.info(f"greeting: first audio written {int((now - self.stream_started_mono) * 1000)} ms after the stream started")
+
+    async def _mark_after(self, now: float, audio_s: float) -> None:
+        """A Telnyx mark behind this turn's first reply audio: its echo says when
+        Telnyx finished playing that audio (logged as telnyx_playout_ms)."""
+        if not self.marks or not self._cm.mark_sent(now, audio_s):
+            return
+        self._mark_seq += 1
+        name = f"r{self._mark_seq}"
+        turn = self._cm.current.n if self._cm.current is not None else 0
+        self._marks_sent[name] = (turn, now)
+        await self.push_frame(OutputTransportMessageFrame(message={"event": "mark", "mark": {"name": name}}))
+
+    def on_mark(self, name: str) -> None:
+        """Telnyx echoed a mark (serializer callback)."""
+        sent = self._marks_sent.pop(name, None)
+        if sent is not None:
+            self._cm.mark_echo(sent[0], time.monotonic())
 
     # -- frames --------------------------------------------------------------------
 
@@ -495,7 +641,11 @@ class VoiceOut(FrameProcessor):
                 final_eot=s.final_eot_mono or None,
                 spec_text=s.spec_text_mono or None,
                 hold_reason=s.hold_reason,
+                release_reason=s.release_reason,
+                flux_trigger=s.flux_trigger,
             )
+            s.reply_audio_first_mono = 0.0
+            s.opener_text_this_turn = ""
             s.eager_eot_mono = 0.0
             s.final_eot_mono = 0.0
             s.spec_text_mono = 0.0
@@ -507,10 +657,14 @@ class VoiceOut(FrameProcessor):
             self._cancel_ack()
             if ack_allowed(self._ack_mode, self._state, bool(self._acks and self._acks.clips)):
                 self._ack_task = self.create_task(self._ack_after_delay())
+            self._cancel_opener()
+            if self.opener_source is not None:
+                self._opener_task = self.create_task(self._opener_after(self.opener_wait_s))
             for cb in self.turn_end_listeners:
                 cb()
         elif isinstance(frame, (UserStartedSpeakingFrame, InterruptionFrame)):
             self._cancel_ack()
+            self._cancel_opener()
             if isinstance(frame, InterruptionFrame):
                 self._interrupted_at = now
                 # The phone's buffer is flushed by the clear that goes with this,
@@ -530,17 +684,14 @@ class VoiceOut(FrameProcessor):
             self._state.last_output_audio_mono = now
             seconds = len(frame.audio) / (2 * frame.sample_rate * max(1, frame.num_channels))
             self._state.add_playout(now, seconds, db)
+            self._first_reply_audio(now)
+            if isinstance(frame, TTSAudioRawFrame):
+                self._on_voice_audio(frame, now)
+            await self.push_frame(frame, direction)
+            await self._mark_after(now, seconds)
+            return
         if isinstance(frame, TTSAudioRawFrame):
-            self._cm.level("voice", frame.audio)
-            self._state.voice_pending_since = now
-            self._state.voice_audio_since_pending = True
-            self._state.voice_error = False
-            if not self.reply_audio_this_turn:
-                self.reply_audio_this_turn = True
-                self._cancel_ack()
-                for cb in self.reply_audio_listeners:
-                    cb()
-            self._cm.reply_audio(now)
+            self._on_voice_audio(frame, now)
         elif isinstance(frame, TTSTextFrame) and direction == FrameDirection.DOWNSTREAM:
             # The voice reports each line as it speaks it: that line is no longer owed.
             if self._state.voice_pending:
@@ -560,6 +711,19 @@ class VoiceOut(FrameProcessor):
             self.last_bot_stopped = now
         await self.push_frame(frame, direction)
 
+    def _on_voice_audio(self, frame: TTSAudioRawFrame, now: float) -> None:
+        self._cm.level("voice", frame.audio)
+        self._state.voice_pending_since = now
+        self._state.voice_audio_since_pending = True
+        self._state.voice_error = False
+        if not self.reply_audio_this_turn:
+            self.reply_audio_this_turn = True
+            self._cancel_ack()
+            self._cancel_opener()
+            for cb in self.reply_audio_listeners:
+                cb()
+        self._cm.reply_audio(now)
+
     async def wait_quiet(self, since: float, quiet_s: float = 0.4, timeout: float = 15.0) -> None:
         """Wait until the bot has spoken after `since` and then been quiet for quiet_s."""
         deadline = time.monotonic() + timeout
@@ -576,4 +740,5 @@ class VoiceOut(FrameProcessor):
 
     async def cleanup(self):
         self._cancel_ack()
+        self._cancel_opener()
         await super().cleanup()

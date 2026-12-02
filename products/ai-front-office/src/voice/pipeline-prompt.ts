@@ -42,7 +42,7 @@ export function buildPipelinePrompt(config: BusinessConfig, context: PipelineCal
     ...liveFacts(config),
     priceLabels ? `Price labels for get_approved_answer: ${priceLabels}.` : "",
     topics ? `Answer topics for get_approved_answer: ${topics}.` : "",
-    `Today is ${context.localDate}, ${context.localTime} (${context.timezone}). Caller ID: ${callerId}; use it for save_intake, never say it.`,
+    `Today is ${context.localDate}, ${context.localTime} (${context.timezone}). Caller ID: ${callerId}; never say it.`,
     context.callAccess === "allowed" ? "" : "This line can't take this call: after the greeting, say goodbye and nothing else.",
   ].filter(Boolean).join(" ");
   const naming = context.ownerName
@@ -81,7 +81,8 @@ About one turn in four has no question: an answer, news, or "okay, I'll put that
 - Their words for their problem, never "the assist", "service issue" or "your residence".
 - Don't open two turns the same way or reuse what the STATE note says you've said.
 - Never "certainly", "absolutely", "of course", "I'd be happy to", "I understand how frustrating", "assist", "please provide".
-- Numbers, times and addresses the way people say them. No lists.${booking}
+- Numbers, times and addresses the way people say them. No lists.
+- Don't read an address back ("got it" will do) unless unsure what you heard; then once.${booking}
 
 # Callbacks
 Each time ${owner} will call, the reason goes in the same sentence (nothing's open, so ${owner} will see what can move). Say the callback once a call: once said, the recap and goodbye leave it out. The recap is one turn.
@@ -91,7 +92,7 @@ Each time ${owner} will call, the reason goes in the same sentence (nothing's op
 - Call a lookup right away with nothing said first; the line plays a hold if it's slow. Only with what the caller said: never an address or town from the Facts.
 - already_said in a result: the caller just heard it. Don't repeat it; carry on from it in the same breath. ok=false: don't call that tool again. wrap_up true: nothing new, say goodbye.
 - request_human only when they ask for a person or ${owner}, with their exact words.
-- save_intake: once a call, in the same reply as your wrap-up (speak first, then call it); again only if something changed.
+- The office takes notes from what the caller says: there's no save step.
 
 # Safety
 Gas or smoke smell, a carbon monoxide alarm or fire: first tell them to leave the building now and call 911 or the gas utility from outside. Then only their name, number and where they are, and goodbye.

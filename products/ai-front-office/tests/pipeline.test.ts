@@ -14,6 +14,8 @@ import { PIPELINE_FALLBACK_GREETING, PIPELINE_FALLBACK_REASON } from "../src/app
 import { PIPELINE_BACKSTOP_SECONDS, PipelineTimeBackstop } from "../src/application/pipeline-backstop.js";
 import { buildPipelinePrompt, buildPipelineTools, PIPELINE_PROMPT_TARGET_CHARS } from "../src/voice/pipeline-prompt.js";
 import { buildTelnyxTools } from "../src/voice/system-prompt.js";
+import { pipelineMessage } from "../src/voice/pipeline-say.js";
+import { CALENDAR_UNAVAILABLE_MESSAGE, NO_SLOTS_MESSAGE, TIMES_OFF_MESSAGE } from "../src/application/call-service.js";
 
 const now = new Date("2026-12-01T15:00:00.000Z");
 const TOKEN = "pipeline-token-abcdefghijklmnopqrstuvwxyz-0123";
@@ -365,6 +367,49 @@ describe("POST /pipeline/calls/utterance", () => {
     expect((await post("/pipeline/calls/ended", { call_id: callId, ended_at: now.toISOString(), duration_sec: 5, from: CALLER, reason: "x", messages: [] })).status).toBe(409);
   });
 
+  it("voice v5: a routine call ends with every note saved from the caller's words, no save_intake from the talking model", async () => {
+    const { post, store } = await start({ config: { customQuestions: ["Do you have any pets?"] } });
+    const { callId } = await startCall(post);
+    const turns: Array<["user" | "assistant", string]> = [
+      ["assistant", "Thanks for calling, this is Otto. How can I help?"],
+      ["user", "Hi, my kitchen faucet has a slow drip, it's not urgent."],
+      ["assistant", "Oh, okay. A slow drip under the kitchen sink. Can I grab your name?"],
+      ["user", "Jamie Rivers."],
+      ["assistant", "Thanks, Jamie. Is the number you're calling from the best one to reach you?"],
+      ["user", "Yes, this number is fine."],
+      ["assistant", "Got it. And what's the address there?"],
+      ["user", "100 Main Street, Springfield IL 62701."],
+      ["assistant", "Okay, got it. Just so the owner knows before coming out, do you have any pets?"],
+      ["user", "One small dog."],
+      ["assistant", "A little dog, okay. The owner sets the visit times. What day works best for you?"],
+      ["user", "Tomorrow morning works."],
+      ["assistant", "Okay, I'll pass that on. Anything else?"],
+      ["user", "No, that's all."],
+    ];
+    for (const [role, text] of turns) await say(post, callId, role, text);
+    const ended = await post("/pipeline/calls/ended", {
+      call_id: callId, ended_at: new Date(now.getTime() + 120_000).toISOString(), duration_sec: 120, from: CALLER, reason: "caller_hangup",
+      messages: [...turns.map(([role, content]) => ({ role, content })), { role: "assistant", content: "Thanks for calling. The owner will call you back soon. Bye now." }],
+    });
+    expect(ended.status).toBe(200);
+    const call = await store.getCallByProviderId(callId) as CallRecord;
+    expect(call.fields.callerName).toBe("Jamie Rivers");
+    expect(call.fields.callbackNumber).toBe(CALLER);
+    expect(call.fields.address).toMatch(/^100 Main Street/);
+    expect(call.fields.problemDescription).toMatch(/faucet/i);
+    expect(call.fields.extraAnswers?.[0]?.answer).toMatch(/small dog/i);
+    expect(call.fields.accessNotes).toMatch(/^Prefers: Tomorrow morning/);
+    // No /tools/save-intake was posted in this call: every field above came from the utterance posts.
+  });
+
+  it("voice v5: a name given in passing is saved without being asked", async () => {
+    const { post, store } = await start({ config: { customQuestions: [] } });
+    const { callId } = await startCall(post);
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await say(post, callId, "user", "Hi, my name is Sam Carter and my water heater is leaking a little.");
+    expect((await store.getCallByProviderId(callId))?.fields.callerName).toBe("Sam Carter");
+  });
+
   it("says hang up once the caller is leaving, and is refused for an unknown call", async () => {
     const { post } = await start();
     const { callId } = await startCall(post);
@@ -575,6 +620,9 @@ describe("buildPipelinePrompt and buildPipelineTools", () => {
     expect(prompt).toMatch(/virtual assistant/);
     expect(prompt).toMatch(/911/);
     expect(prompt.length).toBeLessThanOrEqual(PIPELINE_PROMPT_TARGET_CHARS);
+    // Voice v5: the talking model never saves notes, and doesn't read the address back.
+    expect(prompt).not.toMatch(/save_intake/);
+    expect(prompt).toMatch(/Don't read an address back/);
   });
 
   it("derives its tools from the Telnyx assistant's, without hang-up or transfer", () => {
@@ -611,5 +659,15 @@ describe("the owner's name and the voice's say lines (voice v2)", () => {
     const json = await response.json() as Record<string, unknown>;
     expect(json).not.toHaveProperty("owner_name");
     expect(String(json.prompt)).toContain('Call the owner "the owner"');
+  });
+});
+
+describe("voice v5: lookup instructions without save_intake", () => {
+  it("never tells the pipeline's model to call a save it no longer has", () => {
+    for (const message of [CALENDAR_UNAVAILABLE_MESSAGE, NO_SLOTS_MESSAGE, TIMES_OFF_MESSAGE]) {
+      const out = pipelineMessage(message);
+      expect(out).not.toMatch(/save_intake|access_notes/);
+      expect(out).toMatch(/office notes/);
+    }
   });
 });

@@ -66,3 +66,28 @@ async def test_the_flush_budget_holds_and_a_refused_flush_is_not_waited_for():
     assert tts2._extra_flushes == 0 and not tts2.may_flush_early(True)
     await tts2.handle_message(json.dumps({"type": "Flushed"}))
     assert closed2 == ["ctx"]
+
+
+async def test_a_refused_end_of_reply_flush_is_sent_again_and_early_flushes_stay_off(monkeypatch):
+    """Voice v5: real call 5 hit "Rate limit exceeded for flushes". The reply's text is
+    still at Deepgram, so the end flush is asked for again; the call keeps going on
+    end-of-reply flushes only."""
+    import asyncio
+
+    monkeypatch.setattr(deepgram_tts, "END_FLUSH_RETRY_S", (0.01,))
+    tts, ws, closed = tts_with_ws()
+    tts._websocket = ws
+    await speak(tts, "Okay, got it.")  # early flush
+    await tts.flush_audio("ctx")  # end of reply
+    assert [m["type"] for m in ws.sent] == ["Speak", "Flush", "Flush"]
+    await tts.handle_message(json.dumps({"type": "Flushed"}))  # the early one
+    await tts.handle_message(json.dumps({"type": "Warning", "warn_msg": "Rate limit exceeded for flushes. Please try again later."}))
+    assert closed == []
+    await asyncio.sleep(0.05)
+    assert [m["type"] for m in ws.sent][-1] == "Flush" and len(ws.sent) == 4  # sent again
+    await tts.handle_message(json.dumps({"type": "Flushed"}))
+    assert closed == ["ctx"]
+    # Early flushes stay off for the rest of the call, well past the old one-minute rest.
+    assert not tts.may_flush_early(True, now=10_000.0)
+    await speak(tts, "Next reply.")
+    assert [m["type"] for m in ws.sent][-1] == "Speak"

@@ -41,7 +41,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pipecat.turns.user_stop import EagerUserTurnStopStrategy
 
 from .state import CallState
-from .style import is_backchannel, word_count
+from .style import is_backchannel, is_yes_no, word_count
 
 BARGE_IN_MIN_WORDS = 2
 # The caller's input must be at most this much quieter than the bot's output to
@@ -128,6 +128,45 @@ def hold_open_s(text: str, expects: str | None, base_s: float, unfinished_s: flo
     return base_s
 
 
+_FILLER_WORDS = set("hi hello hey um uh uhm so well yeah yes yep okay ok oh right sure and alright".split())
+
+
+def eager_release_ok(text: str, expects: str | None) -> bool:
+    """Voice v5: the reply may start at Flux's eager end of turn on these words: they
+    read finished (not visibly unfinished), and they say something: only greetings
+    and fillers ("Hi. Yeah.", the harness's opening line) are the start of a turn,
+    unless a yes or no was asked."""
+    if not text.strip() or looks_unfinished(text, expects):
+        return False
+    if expects == "yes_no" and is_yes_no(text):
+        return True
+    if not early_commit_ok(text, expects):
+        return False
+    words = re.findall(r"[a-z']+", text.lower())
+    return expects == "yes_no" or not all(w in _FILLER_WORDS for w in words)
+
+
+def _norm_words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.lower().replace("’", "'"))
+
+
+def new_words(committed: str, interim: str) -> list[str]:
+    """Words in `interim` past the committed ones (the caller went on), or []."""
+    a, b = _norm_words(committed), _norm_words(interim)
+    if len(b) <= len(a):
+        return []
+    # Flux may re-case or re-split the earlier words: compare all but the last committed one.
+    head = max(0, len(a) - 1)
+    if b[:head] != a[:head]:
+        return []
+    return b[len(a):]
+
+
+# Voice v5: a reply released early is withdrawn if the caller goes on within this
+# long of its first audio (or before it has any).
+WITHDRAW_WINDOW_S = 0.7
+
+
 # How much real silence ends a complete-looking turn, by what the caller is answering.
 # A free statement gets the most room: people pause mid-sentence for up to a second
 # (a 0.5 s fallback cut a slow caller off mid-statement on the harness).
@@ -167,9 +206,14 @@ def silence_commit_ready(text: str, expects: str | None, quiet_s: float, base_s:
 
 
 class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
-    def __init__(self, state: CallState, confirm_s: float = 0.15, **kwargs):
+    def __init__(self, state: CallState, confirm_s: float = 0.15, withdraw_window_s: float = WITHDRAW_WINDOW_S, **kwargs):
         super().__init__(enable_interruptions=True, **kwargs)
         self._state = state
+        self._withdraw_window_s = withdraw_window_s
+        state.withdraw_window_s = withdraw_window_s
+        # The caller tap withdraws through this when Flux's final itself says more.
+        state.withdraw_turn = self._withdraw
+        self._resume_seen = False
         self._pending = False
         self._confirm_s = confirm_s
         self._vad_voiced = False
@@ -181,6 +225,8 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
 
     async def handle_user_turn_started(self):
         self._pending = False
+        self._resume_seen = False
+        self._state.eager_release_mono = 0.0
         self._state.user_turn_open = True
         self._state.turn_open_mono = time.monotonic()
         await self._cancel_confirm()
@@ -189,7 +235,72 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
         self._pending = False
         self._state.user_turn_open = False
 
+    def withdraw_window_open(self) -> bool:
+        s = self._state
+        if not s.eager_release_mono or s.user_turn_open:
+            return False
+        first = s.reply_audio_first_mono
+        return not first or time.monotonic() - first <= self._withdraw_window_s
+
+    def _echo_words(self, words: list[str]) -> bool:
+        """The new words are all ones the bot itself just said: its echo, not the caller."""
+        s = self._state
+        said = set(_norm_words(f"{s.opener_text_this_turn} {s.model_text_raw}"))
+        return bool(words) and all(w in said for w in words)
+
+    async def _maybe_withdraw(self, frame: Frame) -> bool:
+        """Voice v5: the reply went out at the eager end of turn and the caller is
+        still talking: stop it, keep it out of the call, and reopen the same turn."""
+        s = self._state
+        if not s.eager_release_mono:
+            return False
+        if s.user_turn_open:
+            return False
+        if not self.withdraw_window_open():
+            # Past the window the reply stands, but Flux's turn is still open: it sends no
+            # new start of turn, so real words past the released ones are a barge-in here.
+            if isinstance(frame, InterimTranscriptionFrame):
+                more = new_words(s.eager_release_text, frame.text)
+                if is_real_speech(" ".join(more)) and not self._echo_words(more):
+                    await self._open_over_bot("caller talking over bot (same recognizer turn)")
+                    return True
+            return False
+        if s.tool_running or s.response_has_tool_call or s.closing():
+            return False
+        bot_audible = s.bot_playing() or s.bot_audio_recent()
+        louder = s.input_peak_db > s.bot_level_recent() - ECHO_MARGIN_DB
+        if isinstance(frame, UserTurnResponseCancelFrame):
+            # Flux: speech resumed in the same turn. Before any reply audio it can only be the caller.
+            if not bot_audible or louder:
+                await self._withdraw("caller went on (recognizer: turn resumed)")
+                return True
+            self._resume_seen = True
+            return False
+        if isinstance(frame, InterimTranscriptionFrame):
+            more = new_words(s.eager_release_text, frame.text)
+            if not more or all(is_backchannel(w) for w in more) or self._echo_words(more):
+                return False
+            if not bot_audible or louder or self._resume_seen:
+                await self._withdraw("caller went on (more words)")
+                return True
+        return False
+
+    async def _withdraw(self, why: str) -> None:
+        s = self._state
+        s.eager_release_mono = 0.0
+        # Flux's own end of turn for these words now starts the redo, not a late duplicate.
+        s.committed_text = ""
+        s.committed_by = ""
+        s.withdrawn_count += 1
+        logger.info(f"reply withdrawn: {why}")
+        if callable(s.on_withdraw):
+            await s.on_withdraw()
+        await self._open(why)
+
     async def process_frame(self, frame: Frame):
+        if self._state.eager_release_mono and isinstance(frame, (UserTurnResponseCancelFrame, InterimTranscriptionFrame)):
+            if await self._maybe_withdraw(frame):
+                return
         if isinstance(frame, BotStartedSpeakingFrame):
             self._state.bot_speaking = True
         elif isinstance(frame, BotStoppedSpeakingFrame):
@@ -294,10 +405,13 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         unfinished_hold_s: float = 0.9,
         silence_commit_s: float = 0.0,
         commit_transcript=None,
+        eager_release: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self._state = state
+        self._eager_release = eager_release
+        self._release_task: asyncio.Task | None = None
         self._base_hold_s = base_hold_s
         self._unfinished_hold_s = unfinished_hold_s
         self._hold_task: asyncio.Task | None = None
@@ -319,6 +433,12 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         self._stt_ended = False
         self._own_spec = False
         self._turn_expects = self._state.expects
+        self._state.turn_expects = self._state.expects
+        self._state.release_reason = None
+        self._state.flux_trigger = None
+        task, self._release_task = self._release_task, None
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
         await self._cancel_hold()
         await super().handle_user_turn_started()
         # The watch runs every turn: it also starts a speculative reply on stable words (T3).
@@ -350,6 +470,7 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                 text = self._partial
                 logger.info(f"turn end on silence: {int(quiet * 1000)} ms quiet, transcript complete")
                 s.silence_commits += 1
+                s.release_reason = "silence"
                 await self._commit_transcript(text)
                 # Let the committed line reach this strategy (and the aggregator) first.
                 for _ in range(20):
@@ -422,7 +543,64 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                 self._state.held_turns += 1
                 logger.info("turn held open: caller continued")
             await self._cancel_hold()
+        if isinstance(frame, TranscriptionFrame):
+            result = getattr(frame, "result", None)
+            trigger = result.get("trigger") if isinstance(result, dict) else None
+            self._state.flux_trigger = str(trigger) if trigger else None
         await super().process_frame(frame)
+        if isinstance(frame, EagerTranscriptionFrame) and self._should_release_on_eager(frame.text):
+            self._release_task = self.create_task(self._release_on_eager(frame.text))
+
+    def _should_release_on_eager(self, text: str) -> bool:
+        s = self._state
+        return (
+            self._eager_release
+            and self._commit_transcript is not None
+            and self._release_task is None
+            and self._hold_task is None
+            and not self._turn_text
+            and s.user_turn_open
+            and not s.closing()
+            and eager_release_ok(text, self._turn_expects)
+        )
+
+    async def _release_on_eager(self, text: str) -> None:
+        """Voice v5: start speaking at Flux's eager end of turn. The eager words are
+        committed as the caller's line (Flux's own final for them is dropped later,
+        or replaces them if it says more); the speculative reply already running on
+        them is confirmed at once. The caller going on withdraws it (start strategy)."""
+        try:
+            s = self._state
+            s.release_reason = "eager"
+            s.eager_release_text = text
+            s.goodbye_before_release = s.goodbye_said
+            logger.info("turn released at the eager end of turn: the words read finished")
+            await self._commit_transcript(text, "eager")
+            for _ in range(20):
+                if self._turn_text:
+                    break
+                await asyncio.sleep(0.005)
+            if not s.user_turn_open:
+                return
+            s.eager_release_mono = time.monotonic()
+            await self.report_user_turn_stopped(enable_user_speaking_frames=True)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self._release_task is asyncio.current_task():
+                self._release_task = None
+
+    def _final_reason(self) -> str:
+        """Flux's final end of turn, or its force-end timeout (Flux never got confident)."""
+        s = self._state
+        trig = (s.flux_trigger or "").lower()
+        if "timeout" in trig:
+            return "timeout"
+        # Flux's force-end timeout runs from the end of speech (the energy tap's last loud frame).
+        if s.eot_timeout_ms and s.last_loud_mono and s.final_eot_mono > s.last_loud_mono:
+            if (s.final_eot_mono - s.last_loud_mono) * 1000 >= 0.85 * s.eot_timeout_ms:
+                return "timeout"
+        return "final"
 
     async def report_user_turn_stopped(self, *, enable_user_speaking_frames=None, confirms_speculation: bool = False):
         # The stop can be decided on the eager transcript, before the final one arrives.
@@ -430,6 +608,8 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         # What was asked when the caller began, not the server's answer to these very
         # words (it can land first and name the next goal's kind).
         expects = self._turn_expects
+        if not self._state.release_reason:
+            self._state.release_reason = self._final_reason()
         wait = hold_open_s(text, expects, self._base_hold_s, self._unfinished_hold_s)
         self._state.hold_reason = (hold_reason(text, expects) or "base") if wait > 0 else None
         if wait > 0:
@@ -460,4 +640,6 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
     async def cleanup(self):
         await self._cancel_hold()
         await self._cancel_silence()
+        if self._release_task and not self._release_task.done():
+            self._release_task.cancel()
         await super().cleanup()

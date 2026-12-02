@@ -67,7 +67,7 @@ import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting,
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { buildPipelinePrompt, buildPipelineTools } from "../voice/pipeline-prompt.js";
-import { pipelineSay } from "../voice/pipeline-say.js";
+import { pipelineMessage, pipelineSay } from "../voice/pipeline-say.js";
 import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
 import { PipelineConductors } from "../application/pipeline-conductors.js";
@@ -5111,6 +5111,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * the shop's own words for the owner. Anything else, or a read that fails, goes out as it was.
    */
   async function withPipelineSay(tool: VoiceToolName, providerCallId: string, answer: unknown): Promise<unknown> {
+    const said = await withPipelineSayLine(tool, providerCallId, answer);
+    // Voice v5: no lookup answer asks the pipeline's model for a save_intake it no longer has.
+    return said && typeof said === "object" && typeof (said as { message?: unknown }).message === "string"
+      ? { ...(said as Record<string, unknown>), message: pipelineMessage((said as { message: string }).message) }
+      : said;
+  }
+
+  async function withPipelineSayLine(tool: VoiceToolName, providerCallId: string, answer: unknown): Promise<unknown> {
     if ((tool !== "check_service_area" && tool !== "check_availability") || !answer || typeof answer !== "object") return answer;
     const result = answer as Record<string, unknown>;
     if (typeof result.say === "string") return answer;

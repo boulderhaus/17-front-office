@@ -107,3 +107,15 @@ export function pipelineSay(
   if (result.message === OUTSIDE_AREA_TIMES_MESSAGE) return sayWithVariants(options.coverage === "outside" ? "outside_area" : "area_unconfirmed", options.owner);
   return null;
 }
+
+/**
+ * Voice v5: the pipeline's talking model has no save_intake (the server takes the notes from the caller's own words), so
+ * a lookup's instructions never tell it to call one: the preferred time is noted by the office from the caller's answer.
+ */
+export function pipelineMessage(message: string): string {
+  return message
+    .replace(/,? put it in save_intake access_notes \("Prefers: \.\.\."\),?/g, " (the office notes their answer),")
+    .replace(/Put when they'd like it in save_intake access_notes \("Prefers: \.\.\."\)/g, "Ask when they'd like it (the office notes it)")
+    .replace(/\s+,/g, ",")
+    .replace(/,,/g, ",");
+}
