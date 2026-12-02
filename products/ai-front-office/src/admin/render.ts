@@ -13,14 +13,14 @@ import { OWNER_CALL_CONSENT_SIGNUP_LABEL } from "../domain/owner-call-consent.js
 function supportContactHtml(): string {
   return `Call Otto support at <a href="mailto:${COMPANY.email}">${COMPANY.email}</a> or <a href="tel:${COMPANY.phoneE164}">${COMPANY.phoneDisplay}</a>`;
 }
-import { ADDON_NAME, FAIR_USE_LINE, FAIR_USE_MULTIPLIER, LEAD_GUARANTEE, money, offerWords, perCall, priceQuote, type Plan, type PriceQuote, type UnlimitedAddOn } from "../domain/plans.js";
+import { ADDON_NAME, FAIR_USE_MULTIPLIER, LEAD_GUARANTEE, money, offerWords, perCall, priceQuote, type Plan, type PriceQuote } from "../domain/plans.js";
 
 type OwnerDashboardView = "today" | "pipeline" | "calendar";
 
 export const renderLanding = renderMarketing;
 
 /** A plan offered on the signup form, with the exact line shown under the button when it's picked. */
-export interface SignupPlan { id: string; label: string; priceCents: number; firstMonthCents: number; includedCalls: number; blurb: string; who: string; chargeNote: string; unlimited?: UnlimitedAddOn | null; unlimitedChargeNote?: string | null; quote?: PriceQuote; unlimitedQuote?: PriceQuote | null }
+export interface SignupPlan { id: string; label: string; priceCents: number; firstMonthCents: number; includedCalls: number; blurb: string; who: string; chargeNote: string; quote?: PriceQuote }
 
 /**
  * Who sign-up's second screen (the shop) is for: an email Google, Microsoft or an email link confirmed, or an email
@@ -63,15 +63,10 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
   const picked = plans.find((plan) => plan.id === values.plan)?.id ?? plans[0]?.id;
   const dollars = (cents: number): string => cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`;
   // Which charge line shows follows the checked plan, in CSS only (strict CSP, no inline script).
-  // The Unlimited toggle (off by default) picks the "+unlimited" line and swaps the shown prices.
-  const anyUnlimited = plans.some((plan) => plan.unlimited);
   const pickedBy = (plan: SignupPlan): string => plans.length > 1 ? `:has(#plan-${plan.id}:checked)` : "";
   // The summary's line and the button's price (walk 11-30: "$24.99 today" next to Continue to card) follow the same picks.
   const showKey = (scope: string, key: string): string => `${scope} .quote[data-plan="${key}"]{display:grid}${scope} .btnprice[data-plan="${key}"]{display:inline}`;
-  const planCss = anyUnlimited
-    ? plans.map((plan) => `${showKey(`.publicform${pickedBy(plan)}:not(:has(#unlimited:checked))`, plan.id)}${showKey(`.publicform${pickedBy(plan)}:has(#unlimited:checked)`, `${plan.id}${plan.unlimited ? "+unlimited" : ""}`)}.publicform${pickedBy(plan)} .addonprice[data-plan="${plan.id}"]{display:inline}`).join("")
-      + `.publicform .unl{display:none}.publicform:has(#unlimited:checked) .std{display:none}.publicform:has(#unlimited:checked) .unl{display:inline}.publicform:has(#unlimited:checked) .plan .price .unl{display:grid}`
-    : plans.map((plan) => showKey(`.publicform${pickedBy(plan)}`, plan.id)).join("");
+  const planCss = plans.map((plan) => showKey(`.publicform${pickedBy(plan)}`, plan.id)).join("");
   const style = `<style>
 .onboard-steps{display:grid;gap:8px;margin:0 0 20px;font:800 13px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .onboard-steps ol{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;list-style:none;margin:0;padding:0}
@@ -89,21 +84,11 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
 .plan strong{grid-row:1;grid-column:2;font:700 17px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .publicform .plans{min-width:0}
 .plan .price{grid-row:1/3;grid-column:3;align-self:start;text-align:right}
-.plan .price>span{display:grid;justify-items:end;gap:2px}.plan .price .unl{display:none}
+.plan .price>span{display:grid;justify-items:end;gap:2px}
 .plan .price .now{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;gap:0 6px}.plan .price b,.plan .price s,.plan .price small{white-space:nowrap}.plan .price b{font:700 19px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.01em}.plan .price s{font:500 14px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}.plan .price small{font:500 13px/1.25 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
 .plan .calls{grid-column:2;text-wrap:balance}.plan .who{grid-column:2/4;text-wrap:balance}.plan .who{color:#5d6676}
 .publicform .btnprice{display:none}
 .plan .intro{color:var(--red-strong);font-weight:800;font-size:13px}
-.addon{display:grid;gap:4px;margin:14px 0 0;padding:12px 14px;border:1px solid #c9c3b0;border-radius:12px;background:#fff}
-.addonhead{font:700 12px/1.2 ui-sans-serif,system-ui,-apple-system,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#5d6676}
-.publicform label.unltoggle{position:relative;display:flex;align-items:center;gap:12px;min-height:44px;margin:0;font:700 17px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;cursor:pointer}
-.publicform label.unltoggle input{position:absolute;opacity:0;width:52px;height:32px;min-height:0;margin:0;cursor:pointer}
-.unltoggle .switch{position:relative;flex:none;width:52px;height:32px;border-radius:999px;background:#c9c3b0;transition:background .15s}
-.unltoggle .switch::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
-.unltoggle input:checked+.switch{background:#0b2545}.unltoggle input:checked+.switch::after{transform:translateX(20px)}
-.unltoggle input:focus-visible+.switch{outline:2px solid #0b2545;outline-offset:2px}
-.unltoggle .unlname{flex:1}.addonprice{display:none;white-space:nowrap}
-.addon .fair{font:500 14px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
 .whyotto{width:100%;max-width:520px;margin:4px auto 18px;padding:18px 20px;border-radius:14px;background:#fff;border:1px solid rgba(7,63,119,.12);box-shadow:0 1px 2px rgba(7,63,119,.06),0 6px 18px rgba(7,63,119,.06)}.whyotto .whyhead{margin:0 0 12px;font:800 17px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.01em;text-wrap:balance}.whyotto ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}.whyotto li{display:grid;grid-template-columns:22px 1fr;column-gap:10px;align-items:start;font:500 15px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif;text-wrap:pretty}.whyotto svg.tick{width:22px;height:22px;padding:4px;border-radius:50%;background:#e7f34b;color:#073f77;margin-top:0}
 .guarantee{margin:0 0 16px;text-align:center;text-wrap:balance;font:600 14px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}.guarantee b{font-weight:800}
 .quote{display:none;gap:2px;margin:0 0 14px}
@@ -134,17 +119,16 @@ ${planCss}
   const agree = `<p class="agree">By continuing you agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy notice</a>.</p>`;
   const linkPicks = new URLSearchParams();
   if (values.plan) linkPicks.set("plan", values.plan);
-  if (values.unlimited === "yes") linkPicks.set("unlimited", "1");
   const picksField = linkPicks.toString() ? `<input type="hidden" name="picks" value="${escapeHtml(linkPicks.toString())}">` : "";
 
   if (!verified) {
     // Screen 1, the account. Two equal choices; email opens its box in place (no script), then the password box once
     // the email looks complete. The email link is the small second choice under the button.
-    const providers = providerButtons({ ...options.providers, picks: { plan: values.plan, unlimited: values.unlimited === "yes" } });
+    const providers = providerButtons({ ...options.providers, picks: { plan: values.plan } });
     const typed = Boolean(values.email) || Boolean(fieldErrors.email) || Boolean(fieldErrors.password);
     // Email sent with no password yet (no script to open the box): the password box opens with the cursor in it.
     const askPassword = Boolean(values.email) && !firstBad && !error;
-    const planFields = `${values.plan ? `<input type="hidden" name="plan" value="${value("plan")}">` : ""}${values.unlimited === "yes" ? `<input type="hidden" name="unlimited" value="yes">` : ""}`;
+    const planFields = `${values.plan ? `<input type="hidden" name="plan" value="${value("plan")}">` : ""}`;
     const emailForm = `<form method="post" action="/signup" novalidate${typed ? ` class="pwopen"` : ""}><input type="hidden" name="step" value="account">${planFields}${picksField}${field({ ...fieldProps("email"), label: "Email", attrs: `${EMAIL_ATTRS} autocomplete="email" value="${value("email")}" required${providers && !typed ? " autofocus" : ""}` })}<div class="pwstep">${field({ ...fieldProps("password"), label: "Password", attrs: `type="password" autocomplete="new-password" minlength="${PASSWORD_MIN_LENGTH}" maxlength="200" required${askPassword ? " autofocus" : ""}`, hint: PASSWORD_HINT, password: true })}</div><button>Continue</button>${options.emailLink ? `<div class="pwstep"><button class="linkbtn" formaction="/login/email" formnovalidate>Email me a sign-in link instead</button></div>` : ""}</form>`;
     const email = providers
       ? `<details class="emailpath"${typed ? " open" : ""}><summary class="emailbtn">${MAIL_ICON}<span>Continue with email</span></summary>${emailForm}</details>`
@@ -159,26 +143,18 @@ ${planCss}
   const verifiedBy = { google: " Verified with Google.", microsoft: " Verified with Microsoft.", email: " Verified by your email link.", password: "" }[verified.provider];
   const signedIn = `<p class="signedin">Signing up as <b>${escapeHtml(verified.email)}</b>.${verifiedBy} <a href="/signup?fresh=1">Use a different email</a></p>`;
   const optIn = `<div class="optin"><label class="check"><input name="ownerSmsConsent" type="checkbox" value="yes" ${values.ownerSmsConsent === "yes" ? "checked" : ""}><span>Send me Call Otto account notifications by text (new calls, appointments)—optional</span></label><small>By checking this, you agree to receive SMS account notifications from Call Otto by Dutchworks LLC. Msg frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. We won’t share mobile info with third parties for marketing. Not required to sign up. <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></small></div><div class="optin"><label class="check"><input name="ownerCallConsent" type="checkbox" value="yes" ${values.ownerCallConsent === "yes" ? "checked" : ""}><span>${escapeHtml(OWNER_CALL_CONSENT_SIGNUP_LABEL)}</span></label></div>`;
-  // Walk 11-26 (SIGNUP-04..07): Solo, Team and Fleet side by side as cards, Solo picked; Unlimited is a switch in its
-  // own add-on box; one price summary above the button follows every choice (CSS only: strict CSP, no inline script).
+  // Walk 11-26 (SIGNUP-04..07): Solo, Team and Fleet side by side as cards, Solo picked; one price summary above the
+  // button follows the pick (CSS only: strict CSP, no inline script).
   const radio = (plan: SignupPlan): string => `<input type="radio" name="plan" id="plan-${escapeHtml(plan.id)}" value="${escapeHtml(plan.id)}" ${plan.id === picked ? "checked" : ""}>`;
-  // The add-on (Busy season boost): off unless the owner turns it on (here or on the pricing page). Its cap sits right next to it.
-  const unlimitedOn = values.unlimited === "yes";
-  // With Unlimited on, a plan's calls line says what they get then, not its included calls.
-  const callsLine = (plan: SignupPlan, standard: string): string => plan.unlimited ? `<span class="std">${standard}</span><span class="unl">${plan.unlimited.fairUseCalls.toLocaleString("en-US")}&nbsp;calls&nbsp;a&nbsp;month, no&nbsp;extra&nbsp;charge</span>` : standard;
   const several = plans.length > 1;
-  const addOnPrices = plans.filter((plan) => plan.unlimited).map((plan) => `<span class="addonprice" data-plan="${escapeHtml(plan.id)}">+${dollars(plan.unlimited!.addOnCents)}/mo</span>`).join("");
-  const unlimitedBox = plans.some((plan) => plan.unlimited)
-    ? `<div class="addon"><span class="addonhead">Optional</span><label class="unltoggle" for="unlimited"><input type="checkbox" role="switch" id="unlimited" name="unlimited" value="yes"${unlimitedOn ? " checked" : ""}><span class="switch" aria-hidden="true"></span><span class="unlname">${escapeHtml(ADDON_NAME)}</span>${addOnPrices}</label><span class="fair">${escapeHtml(FAIR_USE_LINE)} Off anytime in Settings.</span></div>`
-    : "";
   // Every price on this screen is priceQuote's: what Stripe charges today, the regular price struck, then the monthly.
   const now = new Date();
-  const quoteOf = (plan: SignupPlan, unlimited: boolean): PriceQuote => (unlimited ? plan.unlimitedQuote : plan.quote) ?? priceQuote({ plan: { priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, unlimited: plan.unlimited ?? null }, unlimited, now });
+  const quoteOf = (plan: SignupPlan): PriceQuote => plan.quote ?? priceQuote({ plan: { priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, unlimited: null }, unlimited: false, now });
   // Walk 11-30: the card shows the price they pay today, the same number as the summary and the button.
-  const cardPrice = (quote: PriceQuote, kind = ""): string => `<span${kind ? ` class="${kind}"` : ""}><span class="now"><b>${dollars(quote.todayCents)}</b>${quote.strikeCents ? `<s><span class="vh">Regular price </span>${dollars(quote.strikeCents)}</s>` : ""}</span><small>${quote.todayCents < quote.monthlyCents ? `then ${dollars(quote.monthlyCents)}/mo` : "a month"}</small></span>`;
+  const cardPrice = (quote: PriceQuote): string => `<span><span class="now"><b>${dollars(quote.todayCents)}</b>${quote.strikeCents ? `<s><span class="vh">Regular price </span>${dollars(quote.strikeCents)}</s>` : ""}</span><small>${quote.todayCents < quote.monthlyCents ? `then ${dollars(quote.monthlyCents)}/mo` : "a month"}</small></span>`;
   const planPicker = several
-    ? `<fieldset class="plans"><legend>Your plan</legend><div class="plancards">${plans.map((plan) => `<label class="plan" for="plan-${escapeHtml(plan.id)}">${radio(plan)}<strong>${escapeHtml(plan.label)}</strong><span class="price">${plan.unlimited ? `${cardPrice(quoteOf(plan, false), "std")}${cardPrice(quoteOf(plan, true), "unl")}` : cardPrice(quoteOf(plan, false))}</span><span class="calls">${callsLine(plan, `${plan.includedCalls} answered calls a month`)}</span><span class="who">${escapeHtml(plan.who)}</span></label>`).join("")}</div>${unlimitedBox}</fieldset>`
-    : plans[0] ? `<input type="hidden" name="plan" value="${escapeHtml(plans[0].id)}">${unlimitedBox ? `<fieldset class="plans">${unlimitedBox}</fieldset>` : ""}` : "";
+    ? `<fieldset class="plans"><legend>Your plan</legend><div class="plancards">${plans.map((plan) => `<label class="plan" for="plan-${escapeHtml(plan.id)}">${radio(plan)}<strong>${escapeHtml(plan.label)}</strong><span class="price">${cardPrice(quoteOf(plan))}</span><span class="calls">${plan.includedCalls} answered calls a month</span><span class="who">${escapeHtml(plan.who)}</span></label>`).join("")}</div></fieldset>`
+    : plans[0] ? `<input type="hidden" name="plan" value="${escapeHtml(plans[0].id)}">` : "";
   // One summary, the same numbers as the card step and Stripe (priceQuote): today's price big, the full price struck.
   const renewal = (iso: string): string => {
     try {
@@ -192,11 +168,11 @@ ${planCss}
     return `<div class="quote" data-plan="${escapeHtml(key)}"><span class="qlabel">${escapeHtml(label)}</span><span class="qbig"><b>${dollars(quote.todayCents)}</b>${quote.strikeCents ? `<s>${dollars(quote.strikeCents)}</s>` : ""}</span><span class="qline">then ${dollars(quote.monthlyCents)} a month from ${renewal(quote.renewsAt)}</span></div>`;
   };
   const quotes = plans.length
-    ? `<div class="quotes" aria-live="polite">${plans.map((plan) => `${quoteHtml(plan.id, quoteOf(plan, false))}${plan.unlimited ? quoteHtml(`${plan.id}+unlimited`, quoteOf(plan, true)) : ""}`).join("")}</div>`
+    ? `<div class="quotes" aria-live="polite">${plans.map((plan) => quoteHtml(plan.id, quoteOf(plan))).join("")}</div>`
     : "";
   // The button says today's charge too ("Continue to card · $24.99 today"), one span per plan and switch, shown by CSS.
   const btnPrice = (key: string, quote: PriceQuote): string => quote.todayCents > 0 ? `<span class="btnprice" data-plan="${escapeHtml(key)}"> · ${dollars(quote.todayCents)} today</span>` : "";
-  const buttonPrices = options.chargeNote ? plans.map((plan) => `${btnPrice(plan.id, quoteOf(plan, false))}${plan.unlimited ? btnPrice(`${plan.id}+unlimited`, quoteOf(plan, true)) : ""}`).join("") : "";
+  const buttonPrices = options.chargeNote ? plans.map((plan) => btnPrice(plan.id, quoteOf(plan))).join("") : "";
   const shopFields = `${field({ ...fieldProps("businessName"), label: "Shop name", attrs: `autocomplete="organization" maxlength="120" value="${value("businessName")}" required` })}${field({ ...fieldProps("phone"), label: "Your mobile number", attrs: `type="tel" autocomplete="tel" inputmode="tel" maxlength="30" data-phone-mask placeholder="e.g. (941) 555-0123" value="${value("phone")}" required`, hint: "Where we reach you about your line." })}`;
   return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro">${steps}<h1>Set up your shop</h1>${plans.length ? `<p>Name your shop, then add your card.</p>` : ""}</section>${summary}<form class="publicform" method="post" action="/signup" novalidate>${signedIn}<input type="hidden" name="timezone" value="${value("timezone")}">${shopFields}${optIn}<label class="trap" aria-hidden="true">Fax number<input name="faxNumber" tabindex="-1" autocomplete="off"></label>${planPicker}${plans.length ? `<p class="guarantee"><b>Lead guarantee:</b> no real customer lead in your first 30 days, and we refund your first month.</p>` : ""}${quotes}<button>${buttonWords}${buttonPrices}</button>${agree}</form></main>`, SIGNUP_HEAD);
 }
@@ -239,12 +215,11 @@ const MICROSOFT_LOGO = `<svg viewBox="0 0 21 21" aria-hidden="true" focusable="f
 
 /**
  * "Continue with Google" / "Continue with Microsoft", in that order; empty when neither is set up. On sign-up they
- * carry the pricing page's picks (plan, Unlimited, trade), which the sign-in checks and hands back to sign-up.
+ * carry the pricing page's picks (plan, trade), which the sign-in checks and hands back to sign-up.
  */
-export function providerButtons(options: SignInProviders & { next?: string | null; picks?: { plan?: string | undefined; unlimited?: boolean; trade?: string | undefined } }): string {
+export function providerButtons(options: SignInProviders & { next?: string | null; picks?: { plan?: string | undefined; trade?: string | undefined } }): string {
   const picks = new URLSearchParams();
   if (options.picks?.plan) picks.set("plan", options.picks.plan);
-  if (options.picks?.unlimited) picks.set("unlimited", "1");
   if (options.picks?.trade) picks.set("trade", options.picks.trade);
   const query = options.next ? `?next=${encodeURIComponent(options.next)}` : picks.toString() ? escapeHtml(`?${picks.toString()}`) : "";
   const buttons = `${options.google ? `<a class="google" href="/auth/google${query}">${GOOGLE_G}<span>Continue with Google</span></a>` : ""}${options.microsoft ? `<a class="microsoft" href="/auth/microsoft${query}">${MICROSOFT_LOGO}<span>Continue with Microsoft</span></a>` : ""}`;
@@ -581,10 +556,10 @@ export function renderTerms(config: BusinessConfig, plans: Plan[] = []): string 
   const planList = plans.length
     ? plans.map((plan) => `${escapeHtml(plan.label)} is ${money(plan.priceCents)} per month and includes ${plan.includedCalls} answered calls`).join("; ")
     : `The plan is ${money(config.flatMonthlyPriceCents)} per month and includes ${config.includedCalls} answered calls`;
-  const intro = plans.some((plan) => plan.firstMonthCents < plan.priceCents) ? ` Limited time: the first month of every plan is half price (a one-time discount on the whole first invoice, the ${ADDON_NAME} add-on included).` : "";
+  const intro = plans.some((plan) => plan.firstMonthCents < plan.priceCents) ? ` Limited time: the first month of every plan is half price (a one-time discount on the whole first invoice).` : "";
   const addOns = plans.filter((plan) => plan.unlimited);
   const unlimited = addOns.length
-    ? `<h2>${ADDON_NAME} add-on</h2><p>Any plan can add ${ADDON_NAME}: ${addOns.map((plan) => `${escapeHtml(plan.label)} plus ${money(plan.unlimited!.addOnCents)} per month (${money(plan.unlimited!.priceCents)} in total)`).join("; ")}. It is off unless the owner turns it on at checkout or in Settings, and turning it on or off is prorated by Stripe. While it is on, no extra-call charge applies to counted calls up to ${FAIR_USE_MULTIPLIER} times the plan’s included calls in a billing period. Each counted call beyond that is ${overage}. Calls answered while the add-on was off count against the plan’s included calls as usual.</p>`
+    ? `<h2>${ADDON_NAME} add-on</h2><p>This section applies only to shops that already have ${ADDON_NAME}; it is not available to new shops and cannot be added. Its monthly price stays what it is: ${addOns.map((plan) => `${escapeHtml(plan.label)} plus ${money(plan.unlimited!.addOnCents)} per month (${money(plan.unlimited!.priceCents)} in total)`).join("; ")}. The owner can turn it off in Settings at any time; turning it off is prorated by Stripe, and once off it cannot be turned back on. While it is on, no extra-call charge applies to counted calls up to ${FAIR_USE_MULTIPLIER} times the plan’s included calls in a billing period. Each counted call beyond that is ${overage}. Calls answered while the add-on was off count against the plan’s included calls as usual.</p>`
     : "";
   const pricing = `<h2>Pricing and usage</h2><p>${planList}.${intro} There is no free trial: the first month is charged at checkout. A call counts toward the plan only when Call Otto answers it, it is not spam, and it lasts at least 15 seconds. Each counted call beyond the plan’s included calls is ${overage}; extra calls are shown in the owner dashboard as they happen and billed on a separate invoice after the billing period ends. A plan’s monthly answered calls are shared by everyone on the team; adding teammates does not add calls. Plans can be changed in Settings; Stripe prorates the difference. Customer-facing SMS is disabled unless the shop’s carrier registration is approved.</p>${unlimited}<h2>Lead guarantee</h2><p>${escapeHtml(LEAD_GUARANTEE)} A real lead is an answered, non-spam call of at least 15 seconds in which Call Otto captured the caller’s name and a description of the problem, or that created a booking or callback task. The refund covers the first month’s charge, can be requested from day 30 to day 37 after the first payment (in the app, or by replying to the receipt), and applies once per shop. The subscription continues unless the owner cancels it.</p>`;
   return legalDocument({ title: "Terms", path: "/terms", description: `Service terms for Call Otto, an AI answering service made by ${COMPANY.legalName}.`, heading: "Service terms", eyebrow: config.businessName, other: { href: "/privacy", label: "Privacy" }, body: `<h2>Who we are</h2><p>${companyStatementHtml()}</p><h2>Scope</h2><p>This service is an AI-assisted receptionist. It is not emergency dispatch, a licensed trade professional, or a guarantee that an appointment is booked. Only a verified system write and explicit confirmation count as booked.</p><h2>Owner authorization</h2><p>By creating an account, activating service, or paying for a subscription, the owner authorizes Call Otto and its service providers to answer eligible calls with an automated assistant and to record and transcribe those calls. Call recording, monitoring and caller-notice rules vary by state. Call Otto offers an optional recording notice; the owner decides whether to use it, is solely responsible for giving any notice and obtaining any consent their callers' jurisdictions require, and agrees to indemnify and hold Call Otto harmless from claims arising from that choice.</p><h2>Caller recordings</h2><p>If a caller objects to being recorded, the recording of that call is deleted after the call; the transcript of the request is kept so the owner can follow up.</p>${pricing}<h2>Account text notifications</h2><p>Call Otto, a product of Dutchworks LLC, sends account notifications (new-call, urgent-call and booking notifications, an optional daily recap, and service messages) by text to the owner number that opted in. Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. Contact ${support} for help.</p><h2>Other account notifications</h2><p>Call Otto also sends account notifications by app notification to phones where the owner turns them on, by email to the account email, and, for emergency calls, by an automated call to the owner mobile number (see Automated emergency calls). Turn app notifications off in Settings on each phone; ask ${support} to stop emails.</p><h2>Automated emergency calls</h2><p>Only if the owner agrees (an unchecked box at signup, or a switch in Settings), Call Otto by Dutchworks LLC calls the owner mobile number with an automated, artificial-voice message when a caller has an emergency or life-safety problem. Each call reads a short summary and is limited to emergencies, at most three an hour. Agreeing is not a condition of purchase. To stop, press 9 during any of these calls, turn the switch off in Settings, or contact ${support}. We record when and how the owner agreed.</p><h2>Google Calendar</h2><p>Connecting Google Calendar is optional. By connecting it, the owner or team member authorizes Call Otto to check when that calendar is busy and to add booked jobs to it, as described in the <a href="/privacy">Privacy notice</a>. Remove access anytime at <a href="${GOOGLE_PERMISSIONS_URL}">myaccount.google.com/permissions</a> or through ${support}. Jobs already added stay on the calendar.</p><h2>Cancellation and support</h2><p>Cancel anytime in the app: Settings → Plan and billing, then Cancel plan. Pause anytime in Settings. You can also cancel or pause through ${support}. Pausing rejects new provider traffic; data follows the published retention/deletion process.</p><h2>Availability</h2><p>Voice, carrier, SMS, calendar, and hosting providers can fail. The product records failures and creates follow-up work, but it cannot guarantee uninterrupted delivery.</p>` });

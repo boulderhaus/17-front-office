@@ -64,6 +64,8 @@ function fakeStripe() {
     writes: () => requests.filter((request) => request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic")),
     refusePreview: (value: boolean) => { previewRefused = value; },
     cancelAtPeriodEnd: (value: boolean) => { cancelling = value; },
+    /** A shop that bought the add-on before it was retired: its Solo add-on item is on the subscription. */
+    seedAddOn: () => { items.push({ id: "si_price_unl_solo", price: { id: "price_unl_solo" } }); },
   };
 }
 
@@ -97,12 +99,17 @@ describe("plan and Unlimited changes: a tap never charges", () => {
   });
   afterEach(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
-  async function paidOwner() {
+  /** A paying shop; with addOn, one that already has the add-on (bought before it was retired 2026-12-02). */
+  async function paidOwner(options: { addOn?: boolean } = {}) {
     const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("owner@example.test"))!;
     await store.saveSubscription({ tenantId: account.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: new Date(PERIOD_END * 1_000).toISOString(), providerEventCreatedAt: "2026-11-26T14:00:00.000Z", createdAt: "2026-11-26T14:00:00.000Z", updatedAt: "2026-11-26T14:00:00.000Z" });
     await recordFirstPaid(store, account.tenantId, "2026-11-26T14:00:00.000Z");
+    if (options.addOn) {
+      stripe.seedAddOn();
+      await store.saveConfig({ ...await store.getConfig(account.tenantId), unlimitedCalls: true });
+    }
     const { csrf } = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { csrf: string };
     const post = (path: string, body: unknown = {}) => fetch(`${baseUrl}${path}`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify(body) });
     const preview = async (plan: string, unlimited: boolean) => await (await post("/api/app/billing/preview", { plan, unlimited })).json() as Quote;
@@ -110,38 +117,55 @@ describe("plan and Unlimited changes: a tap never charges", () => {
     return { cookie, tenantId: account.tenantId, post, preview, confirm };
   }
 
-  it("previews Unlimited without writing to Stripe, then charges exactly the previewed amount once, on confirm", async () => {
+  const RETIRED = "Busy season boost can’t be added. Otto keeps answering past your plan’s calls, at the per-call price.";
+
+  it("previews a plan change without writing to Stripe, then charges exactly the previewed amount once, on confirm", async () => {
     const shop = await paidOwner();
-    const quote = await shop.preview("solo", true);
-    // 25 of 30 days left on a $50.00 add-on.
-    expect(quote).toMatchObject({ plan: "solo", unlimited: true, monthlyCents: 9_999, todayCents: 4_167, creditCents: 0, estimated: false, live: true, noChange: false, renewsAt: "2026-12-26T14:00:00.000Z" });
+    const quote = await shop.preview("team", false);
+    // 25 of 30 days left on a $100.00 difference.
+    expect(quote).toMatchObject({ plan: "team", unlimited: false, monthlyCents: 14_999, todayCents: 8_333, creditCents: 0, estimated: false, live: true, noChange: false, renewsAt: "2026-12-26T14:00:00.000Z" });
     const preview = stripe.requests.find((request) => request.url.endsWith("/v1/invoices/create_preview"))!;
-    expect(Object.fromEntries(preview.body)).toMatchObject({ subscription: "sub_synthetic", "subscription_details[items][0][price]": "price_unl_solo", "subscription_details[proration_behavior]": "always_invoice", "subscription_details[proration_date]": String(quote.prorationDate) });
+    expect(Object.fromEntries(preview.body)).toMatchObject({ subscription: "sub_synthetic", "subscription_details[items][0][price]": "price_team_synthetic", "subscription_details[proration_behavior]": "always_invoice", "subscription_details[proration_date]": String(quote.prorationDate) });
     expect(stripe.writes()).toHaveLength(0);
-    expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: false });
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "solo" });
     // Time passes while the owner reads the dialog: the same proration date keeps the price the same.
     now = new Date(now.getTime() + 90_000);
     expect((await shop.confirm(quote)).status).toBe(200);
     expect(stripe.writes()).toHaveLength(1);
-    expect(Object.fromEntries(stripe.writes()[0]!.body)).toMatchObject({ "items[0][price]": "price_unl_solo", proration_behavior: "always_invoice", proration_date: String(quote.prorationDate) });
+    expect(Object.fromEntries(stripe.writes()[0]!.body)).toMatchObject({ "items[0][price]": "price_team_synthetic", proration_behavior: "always_invoice", proration_date: String(quote.prorationDate) });
     expect(stripe.invoiced).toEqual([quote.todayCents]);
-    expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: true });
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", unlimitedCalls: false });
+  });
+
+  it("refuses to add the add-on to a shop that doesn't have it, on every route, and writes nothing", async () => {
+    const shop = await paidOwner();
+    const preview = await shop.post("/api/app/billing/preview", { plan: "solo", unlimited: true });
+    expect(preview.status).toBe(409);
+    expect(((await preview.json()) as { error: string }).error).toBe(RETIRED);
+    for (const [path, body] of [["/api/app/billing/change", { plan: "solo", unlimited: true, confirm: { prorationDate: Math.floor(now.getTime() / 1_000), todayCents: 4_167, creditCents: 0, estimated: false } }], ["/api/app/billing/change", { plan: "team", unlimited: true }], ["/api/app/billing/unlimited", { on: true }]] as const) {
+      const response = await shop.post(path, body);
+      expect(response.status).toBe(409);
+      expect(((await response.json()) as { error: string }).error).toBe(RETIRED);
+    }
+    expect(stripe.writes()).toHaveLength(0);
+    expect(stripe.requests.some((request) => request.body.toString().includes("price_unl"))).toBe(false);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: false });
   });
 
   it("never writes to Stripe from a bare tap: the older one-field routes need the confirmed price too", async () => {
-    const shop = await paidOwner();
-    const on = await shop.post("/api/app/billing/unlimited", { on: true });
-    expect(on.status).toBe(409);
-    expect(((await on.json()) as { error: string }).error).toBe("Check the price first. Nothing was charged.");
+    const shop = await paidOwner({ addOn: true });
+    const off = await shop.post("/api/app/billing/unlimited", { on: false });
+    expect(off.status).toBe(409);
+    expect(((await off.json()) as { error: string }).error).toBe("Check the price first. Nothing was charged.");
     expect((await shop.post("/api/app/billing/plan", { plan: "team" })).status).toBe(409);
-    expect((await shop.post("/api/app/billing/change", { plan: "solo", unlimited: true })).status).toBe(409);
+    expect((await shop.post("/api/app/billing/change", { plan: "solo", unlimited: false })).status).toBe(409);
     expect(stripe.writes()).toHaveLength(0);
-    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: false });
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: true });
   });
 
   it("refuses a confirm whose amount no longer matches Stripe, and never charges it", async () => {
     const shop = await paidOwner();
-    const quote = await shop.preview("solo", true);
+    const quote = await shop.preview("team", false);
     const tampered = { ...quote, todayCents: quote.todayCents - 100 };
     const response = await shop.confirm(tampered);
     expect(response.status).toBe(409);
@@ -152,44 +176,48 @@ describe("plan and Unlimited changes: a tap never charges", () => {
     expect(stripe.writes()).toHaveLength(0);
   });
 
-  it("turning Unlimited off says the credit, and repeated on and off never charges more than each confirmed amount", async () => {
-    const shop = await paidOwner();
-    const on = await shop.preview("solo", true);
-    expect((await shop.confirm(on)).status).toBe(200);
+  it("a shop with the add-on turns it off with the credit shown, and then can't turn it back on", async () => {
+    const shop = await paidOwner({ addOn: true });
     const off = await shop.preview("solo", false);
     expect(off).toMatchObject({ unlimited: false, monthlyCents: 4_999, todayCents: 0, creditCents: 4_167 });
     expect((await shop.confirm(off)).status).toBe(200);
-    // On again: the credit from turning it off is used before the card.
-    const again = await shop.preview("solo", true);
-    expect(again).toMatchObject({ todayCents: 0, creditCents: 0 });
-    expect((await shop.confirm(again)).status).toBe(200);
-    expect(stripe.writes()).toHaveLength(3);
-    expect(stripe.invoiced).toEqual([on.todayCents, 0, again.todayCents]);
-    // Confirming the same state twice writes nothing.
-    expect((await shop.confirm(again)).status).toBe(200);
-    expect(stripe.writes()).toHaveLength(3);
+    expect(stripe.writes()).toHaveLength(1);
+    expect(Object.fromEntries(stripe.writes()[0]!.body)).toMatchObject({ "items[0][id]": "si_price_unl_solo", "items[0][deleted]": "true", "metadata[unlimited]": "no" });
+    expect(stripe.invoiced).toEqual([0]);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: false });
+    // Off is final: no preview, no change, and the app no longer offers it.
+    const again = await shop.post("/api/app/billing/preview", { plan: "solo", unlimited: true });
+    expect(again.status).toBe(409);
+    expect(((await again.json()) as { error: string }).error).toBe(RETIRED);
+    expect((await shop.post("/api/app/billing/change", { plan: "solo", unlimited: true })).status).toBe(409);
+    expect(stripe.writes()).toHaveLength(1);
+    const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as { billing: { unlimited: boolean; plans: Array<{ unlimited: unknown }> } };
+    expect(dashboard.billing.unlimited).toBe(false);
+    expect(dashboard.billing.plans.every((plan) => plan.unlimited === null)).toBe(true);
   });
 
-  it("changes plan only on confirm, keeping Unlimited at the new plan's add-on price", async () => {
-    const shop = await paidOwner();
-    expect((await shop.confirm(await shop.preview("solo", true))).status).toBe(200);
+  it("changes plan only on confirm, keeping the add-on a shop already has at the new plan's add-on price", async () => {
+    const shop = await paidOwner({ addOn: true });
     const quote = await shop.preview("team", true);
     expect(quote).toMatchObject({ plan: "team", unlimited: true, monthlyCents: 22_499, estimated: false });
     expect(quote.todayCents).toBe(Math.round((14_999 - 4_999 + 7_500 - 5_000) * 25 / 30));
-    expect(stripe.writes()).toHaveLength(1);
+    expect(stripe.writes()).toHaveLength(0);
     expect((await shop.confirm(quote)).status).toBe(200);
-    expect(stripe.writes()).toHaveLength(2);
+    expect(stripe.writes()).toHaveLength(1);
     expect(stripe.invoiced.at(-1)).toBe(quote.todayCents);
     expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", includedCalls: 250, unlimitedCalls: true });
+    // The older one-field plan route keeps it too (it needs the confirmed price like the rest).
+    expect((await shop.post("/api/app/billing/plan", { plan: "fleet" })).status).toBe(409);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", unlimitedCalls: true });
   });
 
   it("falls back to a labelled estimate when Stripe refuses the preview", async () => {
     const shop = await paidOwner();
     stripe.refusePreview(true);
-    const quote = await shop.preview("solo", true);
-    expect(quote).toMatchObject({ estimated: true, todayCents: 4_167, creditCents: 0 });
+    const quote = await shop.preview("team", false);
+    expect(quote).toMatchObject({ estimated: true, todayCents: 8_333, creditCents: 0 });
     expect(stripe.writes()).toHaveLength(0);
-    // The owner agreed to "about $41.67": that confirm goes through, once.
+    // The owner agreed to "about $83.33": that confirm goes through, once.
     expect((await shop.confirm(quote)).status).toBe(200);
     expect(stripe.writes()).toHaveLength(1);
   });
@@ -216,7 +244,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
   it("gives every plan on the card step one quote: today's price, the struck-through full price and the renewal", async () => {
     const shop = await paidOwner();
     const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as { billing: { plans: Array<{ id: string; quote: unknown; unlimited: { quote: unknown } | null }> } };
-    expect(dashboard.billing.plans[0]).toMatchObject({ id: "solo", quote: { todayCents: 2_499, monthlyCents: 4_999, strikeCents: 4_999, renewsAt: "2027-01-01T14:00:00.000Z" }, unlimited: { quote: { todayCents: 4_999, monthlyCents: 9_999, strikeCents: 9_999 } } });
+    expect(dashboard.billing.plans[0]).toMatchObject({ id: "solo", quote: { todayCents: 2_499, monthlyCents: 4_999, strikeCents: 4_999, renewsAt: "2027-01-01T14:00:00.000Z" }, unlimited: null });
   });
 });
 

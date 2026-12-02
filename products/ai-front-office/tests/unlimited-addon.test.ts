@@ -322,8 +322,16 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     return { response, cookie, account };
   }
 
-  async function owner(paid: boolean) {
+  /** An owner; with addOn, a shop that bought the add-on before it was retired (2026-12-02) and still has it. */
+  async function owner(paid: boolean, options: { addOn?: boolean } = {}) {
     const { cookie, account } = await signup();
+    if (options.addOn) {
+      await store.saveConfig({ ...await store.getConfig(account.tenantId), unlimitedCalls: true });
+      if (paid) {
+        items = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }, { id: "si_unl", price: { id: "price_unl_solo" } }];
+        await recordUnlimitedObservation(store, account.tenantId, { at: "2026-01-10T08:00:00.000Z", items: [{ id: "si_unl", createdAt: "2026-01-10T08:00:00.000Z" }], live: true });
+      }
+    }
     if (paid) {
       await store.saveSubscription({ tenantId: account.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: "2026-02-01T00:00:00.000Z", providerEventCreatedAt: "2026-01-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" });
       await recordFirstPaid(store, account.tenantId, "2026-01-01T00:00:00.000Z");
@@ -338,28 +346,64 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     return { cookie, csrf, tenantId: account.tenantId, post, change };
   }
 
-  it("signs up with Unlimited from the pricing page and checks out with the add-on and the half-off coupon", async () => {
-    const page = await shopStepPage(baseUrl, "unlimited=1");
-    expect(page).toMatch(/<input[^>]*id="unlimited"[^>]*checked/);
-    expect(page).toContain("No extra-call charges up to 3× your plan’s calls.");
-    expect(await shopStepPage(baseUrl)).not.toMatch(/<input[^>]*id="unlimited"[^>]*checked/);
-    const { response, account } = await signup({ unlimited: "yes" });
+  const RETIRED = "Busy season boost can’t be added. Otto keeps answering past your plan’s calls, at the per-call price.";
+  type BillingPlans = { billing: { unlimited: boolean; plans: Array<{ id: string; unlimited: { priceCents: number; firstMonthCents: number; fairUseCalls: number; chargeNote: string } | null }> } };
+  type SettingsPlan = { plan: { plans: Array<{ id: string; unlimited: unknown }>; unlimited: boolean; unlimitedOffer: unknown } };
+
+  it("never offers the add-on at signup, even from an old pricing link, and refuses a sign-up that asks for it", async () => {
+    for (const page of [await shopStepPage(baseUrl, "unlimited=1"), await shopStepPage(baseUrl)]) {
+      expect(page).not.toMatch(/id="unlimited"|name="unlimited"/);
+      expect(page).not.toContain("Busy season boost");
+      expect(page).not.toContain("No extra-call charges up to 3×");
+      expect(page).not.toContain("+unlimited");
+    }
+    // A hand-made sign-up asking for it: the normal sign-up error, and no account.
+    const refused = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Air", email: "owner@example.test", password: "synthetic-password-42", unlimited: "yes" }) });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain(RETIRED);
+    expect(await store.getOwnerAccountByEmail("owner@example.test")).toBeNull();
+    expect(stripe.requests.filter((request) => request.url.endsWith("/v1/checkout/sessions"))).toHaveLength(0);
+    // Without it, the plan alone goes to checkout.
+    const { response, account } = await signup();
     expect(response.headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_test_synthetic");
     const checkout = Object.fromEntries(stripe.requests.find((request) => request.url.endsWith("/v1/checkout/sessions"))!.body);
-    expect(checkout).toMatchObject({ "line_items[0][price]": "price_solo_synthetic", "line_items[1][price]": "price_unl_solo", "discounts[0][coupon]": "front_office_first_month_50" });
-    expect(checkout["custom_text[submit][message]"]).toContain("$49.99");
-    expect(checkout["custom_text[submit][message]"]).toContain("$99.99");
-    expect(await store.getConfig(account.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: true });
+    expect(checkout).toMatchObject({ "line_items[0][price]": "price_solo_synthetic", "discounts[0][coupon]": "front_office_first_month_50" });
+    expect(checkout["line_items[1][price]"]).toBeUndefined();
+    expect(await store.getConfig(account.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: false });
   });
 
-  it("keeps Unlimited off by default and offers it on the card step with its own charge line", async () => {
+  it("shows a new shop no add-on on the card step or in Settings, and refuses it at checkout", async () => {
     const shop = await owner(false);
-    const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as { billing: { unlimited: boolean; plans: Array<{ id: string; unlimited: { priceCents: number; firstMonthCents: number; fairUseCalls: number; chargeNote: string } | null }> } };
+    const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as BillingPlans;
     expect(dashboard.billing.unlimited).toBe(false);
     expect(dashboard.billing.plans.map((plan) => plan.id)).toEqual(["solo", "team", "fleet"]);
+    expect(dashboard.billing.plans.every((plan) => plan.unlimited === null)).toBe(true);
+    const settings = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: shop.cookie } })).json() as SettingsPlan;
+    expect(settings.plan).toMatchObject({ unlimited: false, unlimitedOffer: null });
+    expect(settings.plan.plans.every((plan) => plan.unlimited === null)).toBe(true);
+    expect(JSON.stringify(dashboard)).not.toContain("Busy season boost");
+    expect(JSON.stringify(settings)).not.toContain("Busy season boost");
+    // A hand-made card step asking for it: refused, nothing sent to Stripe, nothing saved.
+    stripe.requests.length = 0;
+    const refused = await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: "yes" }) });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain(RETIRED);
+    expect(stripe.requests).toHaveLength(0);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: false });
+    // The card step's own post (add-on off) goes through with the plan alone.
+    const response = await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: "no" }) });
+    expect(response.status).toBe(303);
+    const checkout = Object.fromEntries(stripe.requests.find((request) => request.url.endsWith("/v1/checkout/sessions"))!.body);
+    expect(checkout["line_items[0][price]"]).toBe("price_team_synthetic");
+    expect(checkout["line_items[1][price]"]).toBeUndefined();
+  });
+
+  it("keeps the add-on for a shop that picked it before checkout, with its own charge line", async () => {
+    const shop = await owner(false, { addOn: true });
+    const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as BillingPlans;
+    expect(dashboard.billing.unlimited).toBe(true);
     expect(dashboard.billing.plans[0]!.unlimited).toMatchObject({ priceCents: 9_999, firstMonthCents: 4_999, fairUseCalls: 180 });
     expect(dashboard.billing.plans[0]!.unlimited!.chargeNote).toContain("$99.99");
-    // The card step posts its choice: the add-on goes on the checkout.
     stripe.requests.length = 0;
     const response = await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: "yes" }) });
     expect(response.status).toBe(303);
@@ -367,35 +411,41 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", unlimitedCalls: true });
   });
 
-  it("lets the owner turn Unlimited on and off in Settings, prorated in Stripe, and never offers Pro", async () => {
-    const shop = await owner(true);
-    const settings = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: shop.cookie } })).json() as { plan: { plans: Array<{ id: string }>; unlimited: boolean } };
+  it("lets a shop with the add-on see it and turn it off in Settings, prorated in Stripe; then it is gone, and Pro is never offered", async () => {
+    const shop = await owner(true, { addOn: true });
+    const settings = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: shop.cookie } })).json() as SettingsPlan;
     expect(settings.plan.plans.map((plan) => plan.id)).toEqual(["solo", "team", "fleet"]);
-    expect(settings.plan.unlimited).toBe(false);
+    expect(settings.plan.unlimited).toBe(true);
+    expect(settings.plan.unlimitedOffer).toEqual({ addOnCents: 5_000, priceCents: 9_999, fairUseCalls: 180 });
+    expect(settings.plan.plans.every((plan) => plan.unlimited !== null)).toBe(true);
     expect((await shop.post("/api/app/billing/plan", { plan: "pro" })).status).toBe(400);
+    const usage = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as { usage: { unlimited: boolean; fairUseCalls: number | null } };
+    expect(usage.usage).toMatchObject({ unlimited: true, fairUseCalls: 180 });
+    // Off.
     stripe.requests.length = 0;
-    const on = await shop.change("solo", true);
-    expect(on.status).toBe(200);
-    const update = stripe.requests.find((request) => request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic"))!;
-    expect(Object.fromEntries(update.body)).toMatchObject({ "items[0][price]": "price_unl_solo", proration_behavior: "always_invoice", payment_behavior: "error_if_incomplete" });
-    expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: true });
-    expect(await unlimitedWindows(store, shop.tenantId)).toEqual([{ from: now.toISOString(), to: null }]);
-    const dashboard = await on.json() as { billing: { unlimited: boolean }; usage: { unlimited: boolean; fairUseCalls: number | null } };
-    expect(dashboard.billing.unlimited).toBe(true);
-    expect(dashboard.usage).toMatchObject({ unlimited: true, fairUseCalls: 180 });
-    // Off again.
-    items = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }, { id: "si_unl", price: { id: "price_unl_solo" } }];
     now = new Date("2026-01-20T08:00:00.000Z");
-    expect((await shop.change("solo", false)).status).toBe(200);
-    expect(Object.fromEntries(stripe.requests.at(-1)!.body)).toMatchObject({ "items[0][id]": "si_unl", "items[0][deleted]": "true" });
+    const off = await shop.change("solo", false);
+    expect(off.status).toBe(200);
+    expect(Object.fromEntries(stripe.requests.at(-1)!.body)).toMatchObject({ "items[0][id]": "si_unl", "items[0][deleted]": "true", proration_behavior: "always_invoice", payment_behavior: "error_if_incomplete" });
     expect(await store.getConfig(shop.tenantId)).toMatchObject({ unlimitedCalls: false });
-    expect(await unlimitedWindows(store, shop.tenantId)).toEqual([{ from: "2026-01-15T08:00:00.000Z", to: "2026-01-20T08:00:00.000Z" }]);
+    expect(await unlimitedWindows(store, shop.tenantId)).toEqual([{ from: "2026-01-10T08:00:00.000Z", to: "2026-01-20T08:00:00.000Z" }]);
+    const after = await off.json() as BillingPlans & { usage: { unlimited: boolean; fairUseCalls: number | null } };
+    expect(after.billing.unlimited).toBe(false);
+    expect(after.usage).toMatchObject({ unlimited: false, fairUseCalls: null });
+    // Gone for this shop: not offered, and turning it back on is refused.
+    expect(after.billing.plans.every((plan) => plan.unlimited === null)).toBe(true);
+    const again = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: shop.cookie } })).json() as SettingsPlan;
+    expect(again.plan).toMatchObject({ unlimited: false, unlimitedOffer: null });
+    items = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }];
+    stripe.requests.length = 0;
+    const on = await shop.post("/api/app/billing/preview", { plan: "solo", unlimited: true });
+    expect(on.status).toBe(409);
+    expect(((await on.json()) as { error: string }).error).toBe(RETIRED);
+    expect(stripe.requests).toHaveLength(0);
   });
 
-  it("keeps the add-on on a plan change, at the new plan's add-on price", async () => {
-    const shop = await owner(true);
-    await shop.change("solo", true);
-    items = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }, { id: "si_unl", price: { id: "price_unl_solo" } }];
+  it("keeps the add-on a shop has on a plan change, at the new plan's add-on price", async () => {
+    const shop = await owner(true, { addOn: true });
     stripe.requests.length = 0;
     expect((await shop.change("fleet", true)).status).toBe(200);
     expect(Object.fromEntries(stripe.requests.at(-1)!.body)).toMatchObject({ "items[0][price]": "price_fleet_synthetic", "items[1][id]": "si_unl", "items[1][price]": "price_unl_fleet" });
@@ -424,34 +474,25 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
 describe("homepage pricing and terms", () => {
   const config = createDemoConfig();
 
-  it("shows Solo, Team and Fleet with a Busy season boost switch that is off, and the fair-use line right next to it", () => {
+  it("shows Solo, Team and Fleet with no add-on: no switch, no add-on prices, no add-on links", () => {
     const plans = planCatalog(demoEnvironment({}));
     const html = renderMarketing(config, [], { plans });
-    expect(html).toMatch(/<input[^>]*id="unlimited-toggle"[^>]*>/);
-    expect(html).not.toMatch(/<input[^>]*id="unlimited-toggle"[^>]*checked/);
-    expect(html).toMatch(/Busy season boost<\/span><\/label><span class="fair">No extra-call charges up to 3× your plan’s calls\.<\/span>/);
+    expect(html).not.toContain("unlimited");
+    expect(html).not.toContain("Busy season boost");
+    expect(html).not.toContain("3× your plan");
     expect(html).not.toContain(">Pro<");
-    for (const price of ["$49.99", "$149.99", "$349.99", "$99.99", "$224.99", "$474.99"]) expect(html).toContain(price);
+    for (const price of ["$49.99", "$149.99", "$349.99"]) expect(html).toContain(price);
+    for (const price of ["$99.99", "$224.99", "$474.99"]) expect(html).not.toContain(price);
     // Nothing is half off without the coupon.
     expect(html).not.toContain("half off");
-    // Every card carries its own link; with the switch on, each one starts signup with Unlimited picked.
-    for (const plan of plans) expect(html).toContain(`href="/signup?plan=${plan.id}&amp;unlimited=1"`);
   });
 
-  it("gives every plan card a standard and an Unlimited link, shown one at a time, named by the card's own text", () => {
+  it("gives every plan card one link that starts signup on that plan, named by the card's own text", () => {
     const plans = planCatalog(demoEnvironment({}));
     const html = renderMarketing(config, [], { plans });
-    for (const plan of plans) {
-      expect(html).toContain(`<a class="plan-row std" href="/signup?plan=${plan.id}">`);
-      if (plan.unlimited) expect(html).toContain(`<a class="plan-row unl" href="/signup?plan=${plan.id}&amp;unlimited=1">`);
-    }
+    for (const plan of plans) expect(html).toContain(`<a class="plan-row" href="/signup?plan=${plan.id}">`);
+    expect(html.match(/<a class="plan-row"/g)).toHaveLength(plans.length);
     expect(html).not.toMatch(/class="plan-row[^"]*"[^>]*aria-label/);
-    // Walk 11-30: both links share one grid cell and the hidden one keeps its space, so no card moves on the switch.
-    // Hidden, never display:none: the hidden card still sizes the row (the generic .std{display:none} must not reach it).
-    expect(html).toContain(".plan-list>li>a.plan-row{grid-area:1/1}a.plan-row.unl{display:grid;visibility:hidden}");
-    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.std{display:grid;visibility:hidden}");
-    expect(html).toContain(".price-section:has(#unlimited-toggle:checked) a.plan-row.unl{visibility:visible}");
-    expect(html).not.toContain("a.plan-row.unl{display:none}");
   });
 
   it("advertises the first month half off only when the offer is on and the coupon is set", () => {
@@ -461,13 +502,19 @@ describe("homepage pricing and terms", () => {
     expect(off).not.toContain("half off");
   });
 
-  it("puts the add-on (Busy season boost) and its limit in the terms", () => {
+  it("keeps the add-on's terms, and its limit, only for shops that already have it", () => {
     const terms = renderTerms(config, planCatalog(demoEnvironment({})));
-    expect(terms).toContain("Busy season boost");
+    expect(terms).toContain("This section applies only to shops that already have Busy season boost; it is not available to new shops and cannot be added.");
+    expect(terms).toContain("once off it cannot be turned back on");
+    expect(terms).not.toContain("Any plan can add");
+    expect(terms).not.toContain("turns it on at checkout");
     expect(terms).not.toContain("Unlimited calls");
     expect(terms).toContain("3 times the plan’s included calls");
     expect(terms).toContain("75¢");
     expect(terms).not.toContain("Pro is");
+    const offer = renderTerms(config, planCatalog(demoEnvironment({ ...STRIPE_ENV, STRIPE_FIRST_MONTH_COUPON_ID: "front_office_first_month_50" })));
+    expect(offer).toContain("a one-time discount on the whole first invoice).");
+    expect(offer).not.toContain("add-on included");
   });
 
   it("matches the owner text example on the homepage", () => {
