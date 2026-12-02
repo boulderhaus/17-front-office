@@ -385,13 +385,40 @@ def _find_boundary(buf: str, allow_comma: bool) -> int:
     return -1
 
 
+_HOLD_PHRASE = re.compile(r"^(?:okay,? )?(?:one sec|just a sec|give me (?:one|a) sec|hang on|let me (?:check|look))\b[^.?!]*[.!]?$", re.I)
+_QUOTED = re.compile(r"[\"“]([^\"”]+)[\"”]")
+_CALLBACK = re.compile(r"\b(call (?:you )?back|get back to you|reach out)\b", re.I)
+_BYE = re.compile(r"\b(bye|goodbye|take care)\b", re.I)
+CLOSING_CALLBACK = "The owner will call you back soon."
+CLOSING_BYE = "Bye now."
+
+
+def question_from_hint(hint: str | None) -> str | None:
+    """The server's next step, e.g. 'next, ask the caller: "Is the water off?"',
+    as a line the agent can say: the quoted question, or the hint itself if it
+    already is one."""
+    if not hint:
+        return None
+    m = _QUOTED.search(hint)
+    text = (m.group(1) if m else hint).strip()
+    if not text.endswith("?"):
+        return None
+    return text[0].upper() + text[1:]
+
+
 @dataclass
 class TurnShaper:
     """One per call. feed() the model's tokens, then finish() at the end of a reply.
 
     Each returned string is a chunk ready for the voice. A chunk is only released
     once its clause is complete, so the first clause speaks as soon as it exists.
-    `done` turns true once the cap is reached: the caller should stop generation.
+
+    The cap (one idea per turn) never costs the turn its question: past the cap,
+    sentences are dropped from the middle but a question is still said, and a
+    reply that ends without one gets the server's pending next question. Saying
+    the question ends the turn (`done`: the caller stops the model). Safety lines,
+    the disclosure and the closing goodbye are exempt; the goodbye is completed
+    (callback promise, bye) if the model left part of it out.
     `rules` counts every drop or rewrite by rule name (never the text).
     """
 
@@ -403,29 +430,49 @@ class TurnShaper:
     # Set per turn by the caller of the shaper.
     exempt: bool = False
     ack_played: bool = False
+    closing: bool = False
+    pending_question: str | None = None
     rules: dict = field(default_factory=dict)
 
     _buf: str = ""
     _words: int = 0
     _sentences: int = 0
     _done: bool = False
-    _held_question: str | None = None
+    _over_cap: bool = False
+    _asked: bool = False
+    _held_bye: str | None = None
+    _post_tool: bool = False
     _emitted: list[str] = field(default_factory=list)
     _turn_soft: int = SOFT_WORD_CAP
     _turn_hard: int = HARD_WORD_CAP
     _turn_sentences: int = MAX_SENTENCES
 
-    def start_turn(self, *, exempt: bool = False, ack_played: bool = False, long_ok: bool = False) -> None:
-        """long_ok: the turn carries a tool result, offered times or a read-back (soft cap)."""
+    def start_turn(
+        self,
+        *,
+        exempt: bool = False,
+        ack_played: bool = False,
+        long_ok: bool = False,
+        closing: bool = False,
+        pending_question: str | None = None,
+    ) -> None:
+        """long_ok: the turn carries a tool result, offered times or a read-back (soft cap).
+        closing: this reply is the goodbye. pending_question: the server's next
+        question (natural wording), said if the reply ends without a question."""
         self._buf = ""
         self._words = 0
         self._sentences = 0
         self._done = False
-        self._held_question = None
+        self._over_cap = False
+        self._asked = False
+        self._held_bye = None
+        self._post_tool = long_ok
         self._emitted = []
         self.rules = {}
-        self.exempt = exempt
+        self.exempt = exempt or closing
+        self.closing = closing
         self.ack_played = ack_played
+        self.pending_question = None if closing else pending_question
         self._turn_soft = LONG_SOFT_CAP if long_ok else self.soft_cap
         self._turn_hard = LONG_HARD_CAP if long_ok else self.hard_cap
         self._turn_sentences = self.max_sentences + (1 if long_ok else 0)
@@ -442,98 +489,136 @@ class TurnShaper:
     def words_spoken(self) -> int:
         return self._words
 
+    @property
+    def asked(self) -> bool:
+        return self._asked
+
     def _count(self, rule: str) -> None:
         self.rules[rule] = self.rules.get(rule, 0) + 1
 
     def feed(self, token: str) -> list[str]:
         if self._done:
             if token.strip():
-                self._count("dropped_after_cap")
+                self._count("dropped_after_question")
             return []
         self._buf += token
         out: list[str] = []
         while not self._done:
-            first = not self._emitted and self._held_question is None
+            first = not self._emitted
             cut = _find_boundary(self._buf, allow_comma=first)
             if cut < 0:
                 break
             clause, self._buf = self._buf[:cut], self._buf[cut:].lstrip()
             out.extend(self._take(clause))
-        # A run-on clause with no boundary: hard stop.
-        if not self._done and not self.exempt and self._words + word_count(self._buf) > self._turn_hard:
+        # A run-on first clause with no boundary: hard stop on it, keep listening
+        # for a question.
+        if not self._done and not self.exempt and not self._emitted and word_count(self._buf) > self._turn_hard:
             clause, self._buf = self._buf, ""
-            out.extend(self._take(clause, force_end=True))
+            out.extend(self._take(clause, force_cut=True))
         return out
 
-    def finish(self) -> list[str]:
+    def finish(self, *, continues: bool = False) -> list[str]:
+        """continues: the reply goes on after a tool call, so it isn't over yet
+        (no question appended, no goodbye completed)."""
         out: list[str] = []
         if not self._done and self._buf.strip():
-            out.extend(self._take(self._buf, last=True))
-        elif self._done and self._buf.strip():
-            self._count("dropped_after_cap")
+            out.extend(self._take(self._buf))
         self._buf = ""
-        if self._held_question is not None:
-            # Still held at the end, so it was the closing question of a second
-            # question turn in a row: drop it.
-            self._held_question = None
-            self._count("closing_question_dropped")
-        ended_q = bool(self._emitted) and self._emitted[-1].rstrip().endswith("?")
-        self.prev_turn_ended_with_question = ended_q
+        if self.closing and (self._emitted or self._held_bye) and not continues:
+            # Only a reply that says something is the goodbye (a tool-call-only
+            # response isn't); complete it if the model left a part out, with
+            # the bye last.
+            out.extend(self._complete_goodbye())
+        elif self.closing and self._held_bye:
+            out.extend(self._emit(self._held_bye))
+        elif not self._asked and self.pending_question and not self._done and not continues:
+            # The plan has a next step and the reply didn't ask it: ask it now,
+            # rather than leave the caller in silence until the idle re-prompt.
+            self._count("next_question_appended")
+            out.extend(self._emit(self.pending_question))
+            self._asked = True
+        self.prev_turn_ended_with_question = self._asked or (bool(self._emitted) and self._emitted[-1].rstrip().endswith("?"))
         self._done = True
         return out
 
     def interrupt(self) -> None:
         """The caller cut in: what was spoken counts, the rest is gone."""
         self._buf = ""
-        self._held_question = None
         self._done = True
         if self._emitted:
             self.prev_turn_ended_with_question = self._emitted[-1].rstrip().endswith("?")
 
-    def _take(self, clause: str, *, last: bool = False, force_end: bool = False) -> list[str]:
+    def _complete_goodbye(self) -> list[str]:
+        said = f"{self.spoken} {self._held_bye or ''}"
+        out: list[str] = []
+        if not _CALLBACK.search(said):
+            self._count("goodbye_callback_added")
+            out.extend(self._emit(CLOSING_CALLBACK))
+        if self._held_bye:
+            out.extend(self._emit(self._held_bye))
+            self._held_bye = None
+        elif not _BYE.search(said):
+            self._count("goodbye_bye_added")
+            out.extend(self._emit(CLOSING_BYE))
+        return out
+
+    def _take(self, clause: str, *, force_cut: bool = False) -> list[str]:
         text, rules = clean_text_counted(clause, self.comma_trim)
         for r in rules:
             self._count(r)
         if not text:
             return []
-        if self.ack_played and not self._emitted and self._held_question is None:
+        if self.ack_played and not self._emitted:
             stripped = drop_leading_ack(text)
             if stripped != text:
                 self._count("leading_ack_dropped")
             text = stripped
-        out: list[str] = []
-        # A held question followed by more text wasn't closing after all.
-        if self._held_question is not None:
-            out.extend(self._emit(self._held_question))
-            self._held_question = None
-            if self._done:
-                return out
         n = word_count(text)
+        is_question = text.rstrip().endswith("?")
         is_sentence_end = text.rstrip()[-1:] in ".!?"
         exempt = self.exempt or is_safety_line(text) or is_disclosure(text)
         # A safety line or the disclosure keeps its whole turn exempt.
         self.exempt = exempt
-        if not exempt:
-            if self._words + n > self._turn_hard or force_end:
-                text = truncate_words(text, max(1, self._turn_hard - self._words))
-                self._count("hard_cut")
-                out.extend(self._emit(text))
-                self._done = True
-                return out
-            if self._sentences >= self._turn_sentences:
-                self._count("extra_sentence_dropped")
-                self._done = True
-                return out
-        if text.endswith("?") and self.prev_turn_ended_with_question and (self._emitted or out):
-            if last:
-                self._count("closing_question_dropped")
-                return out
-            self._held_question = text
-            return out
-        out.extend(self._emit(text))
+        if self._post_tool and _HOLD_PHRASE.match(text):
+            # The lookup is done: "one sec" now would promise a second wait.
+            self._count("hold_after_result_dropped")
+            return []
+        if self.closing:
+            if is_question:
+                self._count("closing_question_dropped")  # a goodbye asks nothing
+                return []
+            if _BYE.search(text):
+                # The bye goes last, after the callback promise if that's missing.
+                self._held_bye = f"{self._held_bye} {text}".strip() if self._held_bye else text
+                return []
+        if exempt:
+            return self._emit_sentence(text, is_question, is_sentence_end)
+        if force_cut:
+            self._count("hard_cut")
+            self._over_cap = True
+            return self._emit(truncate_words(text, self._turn_hard))
+        if is_question:
+            if self._over_cap:
+                # Past the cap: the middle went, the question stays.
+                self._count("question_kept_past_cap")
+            return self._emit_sentence(text, True, True)
+        if self._over_cap or self._sentences >= self._turn_sentences or self._words + n > self._turn_hard:
+            # One idea per turn: drop it, but keep listening for the question.
+            self._over_cap = True
+            self._count("extra_sentence_dropped")
+            return []
+        out = self._emit_sentence(text, False, is_sentence_end)
+        if self._words >= self._turn_soft:
+            self._over_cap = True
+        return out
+
+    def _emit_sentence(self, text: str, is_question: bool, is_sentence_end: bool) -> list[str]:
+        out = self._emit(text)
         if is_sentence_end:
             self._sentences += 1
-        if not exempt and (self._words >= self._turn_soft and is_sentence_end or self._words >= self._turn_soft + 2):
+        if is_question and not self.closing:
+            # The question ends the turn: nothing after it is said.
+            self._asked = True
             self._done = True
         return out
 
@@ -544,11 +629,18 @@ class TurnShaper:
 
 
 def shape_reply(
-    text: str, *, prev_question: bool = False, exempt: bool = False, ack_played: bool = False, long_ok: bool = False
+    text: str,
+    *,
+    prev_question: bool = False,
+    exempt: bool = False,
+    ack_played: bool = False,
+    long_ok: bool = False,
+    closing: bool = False,
+    pending_question: str | None = None,
 ) -> str:
     """The whole reply through the shaper at once (tests, fixed lines)."""
     shaper = TurnShaper(prev_turn_ended_with_question=prev_question)
-    shaper.start_turn(exempt=exempt, ack_played=ack_played, long_ok=long_ok)
+    shaper.start_turn(exempt=exempt, ack_played=ack_played, long_ok=long_ok, closing=closing, pending_question=pending_question)
     parts = shaper.feed(text + " ")
     parts += shaper.finish()
     return " ".join(parts)

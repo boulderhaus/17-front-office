@@ -195,6 +195,9 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
 
     async def _open(self, why: str):
         self._pending = False
+        if self._state.closing():
+            logger.info(f"goodbye playing: no new turn ({why})")
+            return
         logger.info(f"turn start: {why}")
         await self.report_user_turn_started()
 

@@ -19,6 +19,7 @@ from fastapi import WebSocket
 from loguru import logger
 from pipecat.frames.frames import (
     EndFrame,
+    FunctionCallsStartedFrame,
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
     LLMTextFrame,
@@ -43,12 +44,13 @@ from pipecat.workers.runner import WorkerRunner
 from . import providers
 from .acks import clip_kinds, library_for
 from .config import Settings
+from .context_trim import ContextTrimmer
 from .endpointing import endpointing_for
 from .metrics import CallMetrics
 from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
 from .processors import CallerTap, StyleEnforcer, VoiceOut
 from .state import CallState
-from .style import caller_reports_danger, clean_text
+from .style import caller_reports_danger, clean_text, question_from_hint
 from .telnyx_call import CallControl
 from .tools import register_tools, tools_schema
 from .turns import BackchannelAwareStartStrategy, OttoTurnStopStrategy
@@ -59,7 +61,7 @@ BLOCKED_LINE = "Sorry, this line can't take another call from your number today.
 REPROMPT_LINE = "You still there?"
 SILENCE_GOODBYE = "Okay, I'll let you go. Call back anytime. Bye now."
 LIMIT_GOODBYE = "I've got to let you go now. The shop has your details. Bye now."
-SERVER_GOODBYE = "Thanks for calling. Bye now."
+SERVER_GOODBYE = "Thanks for calling. The owner will call you back soon. Bye now."
 CAPTURE_STOPPED_LINE = "I've got to let you go now. Someone from the shop will call you back. Bye now."
 STALL_HOLD_LINE = "Sorry, one sec."
 STALL_FALLBACK_LINE = "I'll have the owner call you right back. Bye now."
@@ -213,7 +215,13 @@ class CallSession:
             # The goodbye is in next_question: the model says it, then the call ends.
             if answer.next_question and self.tap is not None:
                 self.state.hang_up_after_reply = True
-                note = {"role": "system", "content": f"The call is ending. {answer.next_question}. One short line, nothing else."}
+                note = {
+                    "role": "system",
+                    "content": (
+                        f"The call is ending ({answer.next_question}). Say the whole goodbye now: thank them, "
+                        "tell them the owner will call them back soon, and say bye. Ask nothing."
+                    ),
+                }
                 await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=True))
                 asyncio.create_task(self._hang_up_backstop())
             else:
@@ -224,6 +232,8 @@ class CallSession:
     async def steer(self, next_question: str | None, expects: str | None) -> None:
         """A1: the server's next step is a hint for the model, never read out as is;
         expects sets the end-of-turn timing (A3)."""
+        if next_question:
+            self.state.pending_next_question = next_question
         if next_question and self.tap is not None:
             note = {"role": "system", "content": f"Next step (say it in your own words, when it fits): {next_question}"}
             await self.tap.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=False))
@@ -331,16 +341,29 @@ class CallSession:
 
     async def _hang_up_after_goodbye(self, quiet_s: float = GOODBYE_HANGUP_DELAY_S, reason: str = "agent_goodbye") -> None:
         try:
-            assert self.voice_out is not None
-            await self.voice_out.wait_quiet(since=0.0, quiet_s=quiet_s, timeout=20)
+            await self.wait_played(quiet_s=quiet_s, timeout=20)
             if reason == "server_hang_up" or not self.state.user_turn_open:
                 await self.end_call(reason, None)
         except asyncio.CancelledError:
             pass
 
+    async def wait_played(self, quiet_s: float, timeout: float) -> None:
+        """Until every line given to the voice has been spoken and has finished
+        playing on the phone (its playout clock), plus quiet_s."""
+        deadline = time.monotonic() + timeout
+        await asyncio.sleep(0.2)
+        while time.monotonic() < deadline:
+            s = self.state
+            if not s.voice_pending and not s.bot_speaking and time.monotonic() >= s.playout_until_mono + quiet_s:
+                return
+            await asyncio.sleep(0.05)
+        logger.warning("wait_played timed out")
+
     async def _hang_up_backstop(self) -> None:
         """hang_up: if the model never says the goodbye, end the call anyway."""
         await asyncio.sleep(10)
+        if self._goodbye_task is not None or self.state.ending:
+            return  # the model's goodbye is playing or done; that path hangs up
         await self.end_call("server_hang_up", SERVER_GOODBYE)
 
     async def end_call(self, reason: str, line: str | None, line_timeout: float = 12.0) -> None:
@@ -352,20 +375,30 @@ class CallSession:
         logger.info(f"ending call reason={reason}")
         assert self.worker is not None and self.voice_out is not None
         if line:
-            queued = time.monotonic()
             await self.worker.queue_frames([TTSSpeakFrame(line)])
-            await self.voice_out.wait_quiet(since=queued, quiet_s=0.3, timeout=line_timeout)
+            await self.wait_played(quiet_s=0.3, timeout=line_timeout)
         await self.control.hang_up(self.call_id)
         await self.worker.queue_frame(EndFrame())
+
+    def reprompt_line(self) -> str:
+        """After 6 s of quiet: if we never asked anything, the silence is ours, so ask
+        the pending question; "You still there?" only after we did ask."""
+        question = question_from_hint(self.state.pending_next_question)
+        if not self.state.last_turn_asked and question:
+            logger.info("caller silent after a turn with no question: asking the pending question")
+            self.state.last_turn_asked = True
+            self.state.pending_next_question = None
+            return question
+        logger.info("caller silent: one re-prompt")
+        return REPROMPT_LINE
 
     async def on_idle(self) -> None:
         if self.state.ending:
             return
         self._idle_count += 1
         if self._idle_count == 1:
-            logger.info("caller silent: one re-prompt")
             assert self.worker is not None
-            await self.worker.queue_frames([TTSSpeakFrame(REPROMPT_LINE)])
+            await self.worker.queue_frames([TTSSpeakFrame(self.reprompt_line())])
         else:
             await self.end_call("silence", SILENCE_GOODBYE)
 
@@ -504,7 +537,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
 
     session.voice_tap = VoiceTap(state)
     pipeline = Pipeline(
-        [transport.input(), stt, session.tap, user_agg, llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
+        [transport.input(), stt, session.tap, user_agg, ContextTrimmer(), llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
     )
     worker = PipelineWorker(
         pipeline,
@@ -520,6 +553,9 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         if isinstance(frame, LLMFullResponseStartFrame):
             state.model_text_this_response = False
             state.model_text_raw = ""
+            state.response_has_tool_call = False
+        elif isinstance(frame, FunctionCallsStartedFrame):
+            state.response_has_tool_call = True
         elif isinstance(frame, LLMTextFrame):
             state.model_text_raw += frame.text
             if frame.text.strip():
@@ -529,7 +565,8 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     async def _on_tools_started(_llm, _calls):
         state.tool_running = True
         session.before_tool()
-        await session.voice_out.play_hold()
+        names = [getattr(c, "function_name", "") for c in (_calls or [])]
+        await session.voice_out.play_hold(names)
 
     @user_agg.event_handler("on_user_turn_idle")
     async def _on_idle(_agg, *args):

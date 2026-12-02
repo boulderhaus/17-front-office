@@ -41,6 +41,14 @@ SCENARIOS["voicedead"] = [
     ("tomorrow", "after_bot"),
 ]
 SCENARIOS["echo35"] = list(SCENARIOS["interrupt"])
+# The server ends the call; the caller says "bye" over the goodbye, which must not cut it.
+SCENARIOS["goodbye"] = [
+    ("leak", "after_bot"),
+    ("tomorrow", "after_bot"),
+    ("morning", "after_bot"),
+    ("thatsit", "after_bot"),
+    ("bye", ("into_bot", 1.0)),
+]
 
 # Per-scenario line conditions: steady background noise, or the bot's own audio
 # coming back down the line (delayed, attenuated) as a phone with poor echo
@@ -62,6 +70,8 @@ LINES = {
     "heater": "Yeah, my water heater is banging really loud and there's water all over the floor around it.",
     "cutin": "Wait, sorry, it's actually the one in the upstairs closet.",
     "thanks": "Okay, thanks.",
+    "thatsit": "Nope, that's it.",
+    "bye": "Okay, bye.",
 }
 
 

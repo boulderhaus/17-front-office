@@ -135,16 +135,14 @@ def test_short_reply_unchanged():
     assert shape_reply("Got it. What's the address there?") == "Got it. What's the address there?"
 
 
-def test_cap_at_clause_boundary():
+def test_cap_drops_the_middle_but_keeps_the_question():
     long = (
         "We can get a plumber out to you tomorrow morning between eight and ten. "
         "They will look at the heater and the valve. Anything else I should know?"
     )
     out = shape_reply(long)
-    assert word_count(out) <= HARD_WORD_CAP
-    assert out.endswith(".")
-    assert "Anything else" not in out
-
+    assert out.endswith("Anything else I should know?")
+    assert "They will look" not in out
 
 def test_hard_cap_on_run_on():
     run_on = " ".join(["word"] * 40)
@@ -174,16 +172,14 @@ def test_safety_content_exempt_even_without_flag():
     assert word_count(shape_reply(line)) > HARD_WORD_CAP
 
 
-def test_no_closing_question_twice_in_a_row():
+def test_question_kept_even_after_a_question_turn():
+    # Dropping it left the caller in silence on a real call: the question stays.
     shaper = TurnShaper()
     shaper.start_turn()
-    first = stream(shaper, "Sorry about that. What's the address?")
-    assert first[-1].endswith("?")
+    stream(shaper, "Sorry about that. What's the address?")
     shaper.start_turn()
     second = stream(shaper, "Got it, Maple Street. Is that a house?")
-    assert not any(p.endswith("?") for p in second)
-    assert " ".join(second) == "Got it, Maple Street."
-
+    assert second[-1] == "Is that a house?"
 
 def test_question_kept_when_it_is_the_whole_reply():
     shaper = TurnShaper(prev_turn_ended_with_question=True)
@@ -234,15 +230,14 @@ from bot.style import caller_reports_danger, clean_text_counted, is_disclosure, 
 
 def test_tool_result_turn_gets_soft_cap():
     reply = (
-        "I've got tomorrow between eight and ten in the morning, or tomorrow between one and three "
-        "in the afternoon. Which works better for you?"
+        "I've got tomorrow between eight and ten in the morning. "
+        "There's also one to three in the afternoon. Both are with Mike."
     )
     short = shape_reply(reply)
     long = shape_reply(reply, long_ok=True)
     assert word_count(short) <= HARD_WORD_CAP
     assert word_count(long) > word_count(short)
     assert word_count(long) <= 34
-
 
 def test_disclosure_exempt_from_cap():
     line = (
@@ -260,18 +255,19 @@ def test_rule_counts_recorded_without_text():
     assert shaper.rules.get("markdown") == 1
     assert shaper.rules.get("banned_phrase") == 1
     assert shaper.rules.get("spoken_numbers") == 1
-    assert shaper.rules.get("extra_sentence_dropped") == 1
+    assert shaper.rules.get("extra_sentence_dropped") == 2
     assert all(isinstance(k, str) and isinstance(v, int) for k, v in shaper.rules.items())
 
 
-def test_shaper_reports_done_at_cap():
+def test_shaper_done_once_the_question_is_asked():
     shaper = TurnShaper()
     shaper.start_turn()
-    shaper.feed("We can get a plumber out to you tomorrow morning between eight and ten, and they will call first. ")
-    assert shaper.done
+    shaper.feed("We can get a plumber out tomorrow morning between eight and ten. And they will call first. ")
+    assert not shaper.done  # past the cap, still listening for a question
+    shaper.feed("Which time works? ")
+    assert shaper.done and shaper.asked
     assert shaper.feed("More words. ") == []
-    assert shaper.rules.get("dropped_after_cap") == 1
-
+    assert shaper.rules.get("dropped_after_question") == 1
 
 def test_caller_danger_backstop():
     assert caller_reports_danger("I smell gas in the basement")
@@ -294,3 +290,71 @@ def test_backchannel_spelling_variants():
 def test_number_at_sentence_end():
     assert speak_numbers("Or one to 3.") == "Or one to three."
     assert speak_numbers("It's 2.5 inches") == "It's 2.5 inches"
+
+
+# --- real-call defects, Dec 2 ---------------------------------------------------
+
+NEXT = 'next, ask the caller: "What kind of pet do you have?"'
+
+
+def test_ack_only_reply_gets_the_pending_question():
+    from bot.style import question_from_hint
+
+    q = question_from_hint(NEXT)
+    out = shape_reply("Nice to meet you, Sam.", pending_question=q)
+    assert out == "Nice to meet you, Sam. What kind of pet do you have?"
+    out = shape_reply("Got it. Small dog.", pending_question=question_from_hint('next, ask the caller: "Is the dog friendly?"'))
+    assert out == "Got it. Small dog. Is the dog friendly?"
+
+
+def test_extra_sentence_dropped_never_takes_the_question():
+    reply = "Got it. Small dog. That's helpful for the tech to know. Is it okay around strangers?"
+    out = shape_reply(reply, pending_question="Is the dog friendly?")
+    assert out.endswith("Is it okay around strangers?")
+    assert "helpful" not in out
+    assert out.startswith("Got it.")
+
+
+def test_no_question_appended_when_the_reply_asked_one():
+    out = shape_reply("Nice to meet you, Sam. What's the address?", pending_question="What kind of pet do you have?")
+    assert out == "Nice to meet you, Sam. What's the address?"
+
+
+def test_hint_without_a_question_is_not_read_out():
+    from bot.style import question_from_hint
+
+    assert question_from_hint("Confirm the window and say goodbye.") is None
+    assert question_from_hint('next, ask the caller: "Is the water off?"') == "Is the water off?"
+
+
+def test_goodbye_is_completed_and_never_capped():
+    out = shape_reply("Thanks for calling.", closing=True)
+    assert out == "Thanks for calling. The owner will call you back soon. Bye now."
+    full = "Thanks so much for calling, Sam. The owner will call you back soon about the leak under the sink. Bye now."
+    assert shape_reply(full, closing=True) == full
+    assert shape_reply("Okay, thanks.", closing=True, pending_question="What's your address?").endswith("Bye now.")
+
+
+def test_tool_only_closing_response_adds_nothing():
+    shaper = TurnShaper()
+    shaper.start_turn(closing=True)
+    assert shaper.finish() == []
+
+
+def test_goodbye_bye_goes_last_and_asks_nothing():
+    out = shape_reply("You're set for tomorrow. Thanks for calling, bye now. Anything else?", closing=True)
+    assert out == "You're set for tomorrow. The owner will call you back soon. Thanks for calling, bye now."
+
+
+def test_no_question_appended_before_a_tool_call():
+    shaper = TurnShaper()
+    shaper.start_turn(pending_question="Is the water shut off?")
+    out = shaper.feed("One sec, let me check the schedule. ")
+    out += shaper.finish(continues=True)
+    assert out == ["One sec, let me check the schedule."]
+
+
+def test_no_one_sec_after_the_result_is_in():
+    out = shape_reply("One sec while I check openings. Which window works for you?", long_ok=True)
+    assert out == "Which window works for you?"
+    assert shape_reply("One sec, let me check.") == "One sec, let me check."

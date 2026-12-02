@@ -57,3 +57,24 @@ async def test_capture_stopped_wraps_up(monkeypatch):
 
     await asyncio.sleep(0)
     assert ended["reason"] == "capture_stopped" and "call you back" in ended["line"]
+
+
+def test_reprompt_asks_the_pending_question_when_we_asked_nothing():
+    s = session()
+    s.state.pending_next_question = 'next, ask the caller: "What kind of pet do you have?"'
+    s.state.last_turn_asked = False
+    assert s.reprompt_line() == "What kind of pet do you have?"
+    assert s.reprompt_line() == "You still there?"
+
+
+def test_reprompt_still_there_after_a_question():
+    s = session()
+    s.state.pending_next_question = 'next, ask the caller: "What kind of pet do you have?"'
+    s.state.last_turn_asked = True
+    assert s.reprompt_line() == "You still there?"
+
+
+async def test_server_next_question_is_remembered():
+    s = session()
+    await s.steer('next, ask the caller: "Is the gate locked?"', "yes_no")
+    assert s.state.pending_next_question.endswith('"Is the gate locked?"')

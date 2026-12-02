@@ -48,7 +48,11 @@ from pipecat.utils.text.base_text_aggregator import TextType
 from .acks import SAMPLE_RATE, AckLibrary
 from .metrics import CallMetrics
 from .state import CallState
-from .style import TurnShaper, is_backchannel, is_yes_no
+from .style import TurnShaper, is_backchannel, is_yes_no, question_from_hint
+
+# Lookups the caller waits on: only these get a "one sec". Never save_intake,
+# triage_call or mark_spam_call (a real call heard "Give me one sec." then "Thanks for calling.").
+HOLD_TOOLS = frozenset({"check_service_area", "check_availability", "get_approved_answer", "book_slot", "request_human"})
 
 # An acknowledgement is suppressed when the real reply is ready within this (A4).
 ACK_SUPPRESS_S = 0.35
@@ -124,6 +128,10 @@ class CallerTap(FrameProcessor):
                 s.last_loud_mono = time.monotonic()
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TranscriptionFrame):
             text = frame.text or ""
+            if self._state.closing():
+                logger.info("caller line during the goodbye: not answered")
+                self._swallow_stop = True
+                return
             if not self._state.user_turn_open and (self._state.echo_suspect or not self._state.caller_over_echo()):
                 logger.info("echo transcript dropped")
                 self._swallow_stop = True
@@ -173,11 +181,21 @@ class StyleEnforcer(FrameProcessor):
             long_ok = self._state.tool_result_pending_reply
             self._state.emergency_reply_exempt = False
             self._state.tool_result_pending_reply = False
-            self.shaper.start_turn(exempt=exempt, ack_played=self._state.ack_played_this_turn, long_ok=long_ok)
+            self.shaper.start_turn(
+                exempt=exempt,
+                ack_played=self._state.ack_played_this_turn,
+                long_ok=long_ok,
+                closing=self._state.hang_up_after_reply,
+                pending_question=None if exempt else question_from_hint(self._state.pending_next_question),
+            )
             self._closed = False
             await self.push_frame(frame, direction)
         elif isinstance(frame, LLMTextFrame):
             if self._closed:
+                return
+            if self._state.goodbye_said:
+                # The goodbye has been said: nothing more is spoken on this call.
+                self.shaper.rules["after_goodbye_dropped"] = self.shaper.rules.get("after_goodbye_dropped", 0) + 1
                 return
             self._cm.first_token(time.monotonic())
             for chunk in self.shaper.feed(frame.text):
@@ -195,9 +213,14 @@ class StyleEnforcer(FrameProcessor):
             await self.push_frame(frame, direction)
 
     async def _close(self, *, stop_model: bool, end_frame: LLMFullResponseEndFrame | None = None):
-        for chunk in self.shaper.finish():
+        for chunk in self.shaper.finish(continues=self._state.response_has_tool_call):
             await self._speak(chunk)
         self._closed = True
+        self._state.last_turn_asked = self.shaper.asked
+        if self.shaper.closing and self.shaper.spoken and not self._state.response_has_tool_call:
+            self._state.goodbye_said = True
+        if self.shaper.asked:
+            self._state.pending_next_question = None
         self._cm.spoken(self.shaper.words_spoken, self.shaper.rules)
         if self.shaper.rules:
             logger.info(f"enforcer rules={self.shaper.rules}")
@@ -254,9 +277,12 @@ class VoiceOut(FrameProcessor):
             self._ack_task.cancel()
         self._ack_task = None
 
-    async def play_hold(self) -> bool:
-        """'One sec' the moment a tool call starts, unless the model already said something."""
+    async def play_hold(self, tool_names: list[str] | None = None) -> bool:
+        """'One sec' the moment a lookup the caller waits on starts (HOLD_TOOLS),
+        unless the model already said something. Never before saving or triage."""
         s = self._state
+        if tool_names is not None and not any(n in HOLD_TOOLS for n in tool_names):
+            return False
         if self._ack_mode == "off" or s.reply_text_started or s.model_text_this_response or s.hold_played_this_response or s.ending or not self._acks:
             return False
         picked = self._acks.pick("hold", self._used_clips)
