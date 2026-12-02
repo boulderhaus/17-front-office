@@ -88,3 +88,19 @@ async def test_hold_uses_the_eager_words_when_the_final_has_not_arrived():
     st.create_task = lambda coro, *a, **k: created.append(coro) or coro.close()
     await st.report_user_turn_stopped()
     assert created  # a hold task, not an immediate stop
+
+
+async def test_review_d5_the_hold_uses_what_was_asked_when_the_caller_began():
+    """The server's answer to the caller's words can land before the turn ends and name the next goal's kind."""
+    from bot.state import CallState
+    from bot.turns import OttoTurnStopStrategy
+
+    state = CallState(expects="name")
+    st = OttoTurnStopStrategy(state)
+    st._turn_expects = "name"
+    st._partial = "My name is John."
+    state.expects = "address"  # the server moved on
+    created = []
+    st.create_task = lambda coro, *a, **k: created.append(coro) or coro.close()
+    await st.report_user_turn_stopped()
+    assert created  # held for the name, not judged as an address

@@ -116,3 +116,9 @@ def test_review_f4_an_emptied_reply_always_gets_a_repair():
     done.update({"goal": {"id": "goodbye", "about": "x", "why": "y", "expects": "free"}, "open_goals": ["goodbye"]})
     assert needs_move(False, False, "ok", done, False, "")
     assert not needs_move(False, True, "ok", g, False, "")  # a tool call is coming
+
+
+def test_review_d5_a_single_name_and_a_long_answer_get_a_beat():
+    assert hold_open_s("My name is John.", "name", 0.0, 0.9) == 0.6
+    assert hold_open_s("It's Sam Carter.", "name", 0.0, 0.9) == 0.0
+    assert hold_open_s("Hi, um, my kitchen faucet, it's got this slow drip.", "name", 0.0, 0.9) == 0.55

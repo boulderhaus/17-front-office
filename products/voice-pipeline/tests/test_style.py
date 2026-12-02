@@ -505,7 +505,7 @@ def test_review_f3_an_address_is_never_read_as_a_time():
     from bot.style import FactBook
 
     f = FactBook()
-    f.add_caller("It's 12 Elm Place in Lakeview.")
+    f.add_caller("It's 12 Elm Place in Lakeview. Or the rental at 45 Oak Circle, 7 Harbor Boulevard, 9 Pine Terrace.")
     for line in ("Okay, 12 Elm Place, got it.", "So that's at 45 Oak Circle?", "At 7 Harbor Boulevard, right?", "at 9 Pine Terrace"):
         assert f.violation(line) is None, line
     assert f.violation("At 3 we can come out.") == "fact_time"
@@ -530,3 +530,18 @@ def test_review_w2_the_opening_interjection_is_a_frame():
     ):
         shaper.start_turn()
         assert " ".join(stream(shaper, reply)).startswith(expect), reply
+
+
+def test_other_scripts_from_the_model_are_never_spoken():
+    assert shape_reply("Y政府采购, which one of those works for you?") == ""
+    assert shape_reply("Which one works — the eight or the one?") != ""
+
+
+def test_never_an_address_the_caller_did_not_give():
+    from bot.style import FactBook
+
+    f = FactBook()
+    f.add_caller("It's forty two Birch Lane in Lakeview.")
+    assert f.violation("It's fourteen twenty-two Lakeview Avenue.") == "fact_address"
+    assert f.violation("Forty-two Birch Lane, got it.") is None
+    assert f.violation("So that's 42 Birch Ln?") is None

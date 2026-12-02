@@ -71,6 +71,16 @@ _STREET = re.compile(
     re.I,
 )
 RELAXED_EXPECTS = {"address", "phone", "time", "name", "free"}
+NAME_HOLD_S = 0.6
+
+
+def _one_name(text: str) -> bool:
+    """A name answer with only one name in it so far ("My name is John.", "It's Dana.")."""
+    rest = re.sub(r"^\W*(?:yeah,?\s*|yes,?\s*|um,?\s*)?(?:my name is|my name's|this is|it's|it is|i'm|i am)\s+", "", text.strip(), flags=re.I)
+    names = re.findall(r"[A-Za-z][a-z'-]+", rest)
+    return len(names) == 1
+
+
 # A free statement this long gets STATEMENT_HOLD_S before the reply (short answers none).
 LONG_STATEMENT_WORDS = 8
 STATEMENT_HOLD_S = 0.55
@@ -100,7 +110,10 @@ def hold_open_s(text: str, expects: str | None, base_s: float, unfinished_s: flo
     people say in pieces AND this one looks unfinished. A complete-looking answer
     waits base_s (0 by default since voice v3: a flat extra wait on every turn was
     about 350 ms of the gap callers heard)."""
-    if expects in (None, "free") and word_count(text) >= LONG_STATEMENT_WORDS:
+    if expects == "name" and _one_name(text):
+        # "My name is John..." is often followed by "...Smith" after a breath.
+        return max(base_s, NAME_HOLD_S)
+    if word_count(text) >= LONG_STATEMENT_WORDS:
         # A caller telling their story pauses mid-thought (a 0.9 s pause got the
         # reply started over them on the harness): a short beat before answering.
         return max(base_s, STATEMENT_HOLD_S) if not looks_unfinished(text, expects) else unfinished_s
@@ -290,11 +303,13 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         self._stt_ended = False
         self._vad_voiced = False
         self._last_words_mono = 0.0
+        self._turn_expects: str | None = None
 
     async def handle_user_turn_started(self):
         self._turn_text = ""
         self._partial = ""
         self._stt_ended = False
+        self._turn_expects = self._state.expects
         await self._cancel_hold()
         await super().handle_user_turn_started()
         if self._silence_commit_s > 0 and self._commit_transcript is not None:
@@ -318,7 +333,7 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                 # Quiet since the last loud frame or the last word the recognizer heard
                 # (a soft speaker under the energy floor still moves the words on).
                 quiet = time.monotonic() - max(s.last_loud_mono, s.turn_open_mono, self._last_words_mono)
-                if not silence_commit_ready(self._partial, s.expects, quiet, self._silence_commit_s, self._stt_ended, self._vad_voiced):
+                if not silence_commit_ready(self._partial, self._turn_expects, quiet, self._silence_commit_s, self._stt_ended, self._vad_voiced):
                     continue
                 text = self._partial
                 logger.info(f"turn end on silence: {int(quiet * 1000)} ms quiet, transcript complete")
@@ -370,9 +385,12 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
     async def report_user_turn_stopped(self, *, enable_user_speaking_frames=None, confirms_speculation: bool = False):
         # The stop can be decided on the eager transcript, before the final one arrives.
         text = self._turn_text or self._partial
-        wait = hold_open_s(text, self._state.expects, self._base_hold_s, self._unfinished_hold_s)
+        # What was asked when the caller began, not the server's answer to these very
+        # words (it can land first and name the next goal's kind).
+        expects = self._turn_expects
+        wait = hold_open_s(text, expects, self._base_hold_s, self._unfinished_hold_s)
         if wait > 0:
-            logger.info(f"turn end held {int(wait * 1000)} ms (expects={self._state.expects}, {len(text.split())} words)")
+            logger.info(f"turn end held {int(wait * 1000)} ms (expects={expects}, {len(text.split())} words)")
         if wait <= 0:
             await super().report_user_turn_stopped(
                 enable_user_speaking_frames=enable_user_speaking_frames, confirms_speculation=confirms_speculation

@@ -598,6 +598,22 @@ def amounts_in(text: str) -> set[int]:
     return out
 
 
+_SUFFIX = {"st": "street", "ave": "avenue", "rd": "road", "dr": "drive", "ln": "lane", "blvd": "boulevard", "ct": "court",
+           "pl": "place", "pkwy": "parkway", "cir": "circle", "ter": "terrace", "hwy": "highway", "trl": "trail", "sq": "square"}
+_STREET_NAME = re.compile(rf"\b([A-Za-z][a-z]+)\s+({_STREET_WORDS})\b\.?", re.I)
+
+
+def streets_in(text: str) -> set[str]:
+    """"birch lane" for every street named in text (suffixes spelled out)."""
+    out = set()
+    for m in _STREET_NAME.finditer(text):
+        name, suffix = m.group(1).lower(), m.group(2).lower()
+        if name in ("the", "a", "your", "my", "that", "this", "on", "at", "in", "off"):
+            continue
+        out.add(f"{name} {_SUFFIX.get(suffix, suffix)}")
+    return out
+
+
 def _hours_in(text: str) -> set[int]:
     return {h % 12 for h, _m, _mer in times_in(text)}
 
@@ -646,6 +662,9 @@ class FactBook:
             return "fact_coverage"
         if _DISPATCH.search(text):
             return "fact_dispatch"
+        # Never an address the caller didn't give (a small model once made one up).
+        if not streets_in(text) <= streets_in(self.caller_text + " " + self.tool_text):
+            return "fact_address"
         return None
 
 
@@ -665,7 +684,7 @@ _SAFETY_INSTRUCTION = re.compile(
 )
 _SELF_PREFERENCE = re.compile(r"\b(?:works? (?:best |better )?for me|i'?d (?:go with|pick|suggest|recommend)|my (?:pick|preference)|i prefer)\b", re.I)
 _GARBAGE = re.compile(
-    r"\d{9,}|[^\s]{30,}|\bSTATE\b|for you only|never read (?:it )?out|office notes|\b(?:Known|Open|Goal|Still open|Already said|Move on next)\s*:",
+    r"[\u0370-\u1fff\u2e80-\uffff]|\d{9,}|[^\s]{30,}|\bSTATE\b|for you only|never read (?:it )?out|office notes|\b(?:Known|Open|Goal|Still open|Already said|Move on next)\s*:",
     re.I,
 )
 
