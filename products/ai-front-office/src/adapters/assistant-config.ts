@@ -76,15 +76,11 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
       // again (a marker left behind by a failed delete only makes the next save read the assistant: harmless).
       const hadMarker = Boolean(await store.getIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key));
       await store.saveIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key, "on");
-      let response: Response;
-      try {
-        response = await push(payload);
-      } catch (error) {
-        if (!hadMarker) await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch(() => undefined);
-        throw error;
-      }
+      // A timeout, network error or 5xx may still have been applied: the marker stays (the next save reads the
+      // assistant anyway). Only a definite refusal (4xx) takes back a marker this save added.
+      const response = await push(payload);
       if (!response.ok) {
-        if (!hadMarker) await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch(() => undefined);
+        if (!hadMarker && response.status >= 400 && response.status < 500) await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch(() => undefined);
         throw new Error(`Voice configuration update failed with HTTP ${response.status}`);
       }
       return;

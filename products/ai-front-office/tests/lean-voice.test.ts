@@ -242,11 +242,11 @@ describe("lean marker failure orders (Dec 2, round 3)", () => {
     expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
   });
 
-  it("going lean: the provider refuses, so the marker goes again and the config stays", async () => {
+  it("going lean: the provider refuses (4xx), so the marker goes again and the config stays", async () => {
     const store = new InMemoryStore();
     const config = createDemoConfig();
     await store.saveConfig(config);
-    const provider = telnyx(preLean, 503);
+    const provider = telnyx(preLean, 422);
     await expect(saveAssistantConfig(store, leanEnv, { ...config, businessName: "Changed" }, provider.fetcher, () => undefined)).rejects.toThrow("Voice configuration update failed");
     expect(await marker(store)).toBeNull();
     expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
@@ -276,5 +276,21 @@ describe("lean marker failure orders (Dec 2, round 3)", () => {
     await expect(saveAssistantConfig(store, baseEnv, { ...config, businessName: "Changed" }, provider.fetcher, () => undefined)).rejects.toThrow("Voice configuration update failed");
     expect(await marker(store)).toBe("on");
     expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
+  });
+
+  it("going lean: a 5xx or a network failure may have been applied, so the marker stays", async () => {
+    for (const failure of ["503", "network"] as const) {
+      const store = new InMemoryStore();
+      const config = createDemoConfig();
+      await store.saveConfig(config);
+      const fetcher = (async (_url: unknown, init?: RequestInit) => {
+        if (!init?.method) return Response.json(preLean);
+        if (failure === "network") throw new TypeError("fetch failed");
+        return Response.json({ errors: [] }, { status: 503 });
+      }) as unknown as typeof fetch;
+      await expect(saveAssistantConfig(store, leanEnv, { ...config, businessName: "Changed" }, fetcher, () => undefined)).rejects.toThrow();
+      expect([failure, await marker(store)]).toEqual([failure, "on"]);
+      expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
+    }
   });
 });
