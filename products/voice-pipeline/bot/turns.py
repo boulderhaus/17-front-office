@@ -162,6 +162,9 @@ def new_words(committed: str, interim: str) -> list[str]:
     return b[len(a):]
 
 
+# Voice v7: a released turn still open this long after its release is ended (real call 7).
+RELEASE_STUCK_S = 0.35
+
 # Voice v5: a reply released early is withdrawn if the caller goes on within this
 # long of its first audio (or before it has any).
 WITHDRAW_WINDOW_S = 0.7
@@ -434,6 +437,7 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         self._own_spec = False
         self._turn_expects = self._state.expects
         self._state.turn_expects = self._state.expects
+        self._state.release_reported = False
         self._state.release_reason = None
         self._state.flux_trigger = None
         task, self._release_task = self._release_task, None
@@ -446,6 +450,7 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         self._silence_task = self.create_task(self._silence_watch())
 
     async def handle_user_turn_stopped(self):
+        self._state.release_reported = False
         await self._cancel_silence()
         await super().handle_user_turn_stopped()
 
@@ -467,6 +472,8 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                     continue
                 if not silence_commit_ready(self._partial, self._turn_expects, quiet, self._silence_commit_s, self._stt_ended, self._vad_voiced):
                     continue
+                if s.is_bot_echo(self._partial):
+                    continue  # the bot's own words coming back are never the caller's turn
                 text = self._partial
                 logger.info(f"turn end on silence: {int(quiet * 1000)} ms quiet, transcript complete")
                 s.silence_commits += 1
@@ -492,6 +499,8 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         if now - self._partial_since < STABLE_SPECULATE_S or quiet < STABLE_SPECULATE_S or self._vad_voiced:
             return
         if looks_unfinished(self._partial, self._turn_expects) or not early_commit_ok(self._partial, self._turn_expects):
+            return
+        if self._state.is_bot_echo(self._partial):
             return
         from pipecat.utils.time import time_now_iso8601
 
@@ -562,6 +571,7 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
             and s.user_turn_open
             and not s.closing()
             and eager_release_ok(text, self._turn_expects)
+            and not s.is_bot_echo(text)
         )
 
     async def _release_on_eager(self, text: str) -> None:
@@ -584,6 +594,18 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
                 return
             s.eager_release_mono = time.monotonic()
             await self.report_user_turn_stopped(enable_user_speaking_frames=True)
+            # Voice v7 (real call 7): Pipecat won't end a turn while it thinks the caller is
+            # still speaking (Flux's start of turn, with Flux's own end swallowed as a
+            # duplicate and no voice detector stop after it), and the reply stayed held. A
+            # turn still open this long after its release, with no new words, is ended here.
+            words = self._partial
+            await asyncio.sleep(RELEASE_STUCK_S)
+            if (
+                s.user_turn_open and s.release_reported and self._partial == words and not self._vad_voiced
+                and not s.caller_voiced_now(0.3) and callable(s.force_turn_end)
+            ):
+                logger.warning("released turn didn't end: ending it")
+                await s.force_turn_end()
         except asyncio.CancelledError:
             pass
         finally:
@@ -610,6 +632,11 @@ class OttoTurnStopStrategy(EagerUserTurnStopStrategy):
         expects = self._turn_expects
         if not self._state.release_reason:
             self._state.release_reason = self._final_reason()
+        first = not self._state.release_reported
+        self._state.release_reported = True
+        if first and callable(self._state.on_release):
+            # Voice v7: every release, by any path, arms the dead-air watchdog.
+            self._state.on_release()
         wait = hold_open_s(text, expects, self._base_hold_s, self._unfinished_hold_s)
         self._state.hold_reason = (hold_reason(text, expects) or "base") if wait > 0 else None
         if wait > 0:

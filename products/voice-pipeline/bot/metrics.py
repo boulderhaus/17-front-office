@@ -69,6 +69,8 @@ class TurnRecord:
     mark_echo_at: float | None = None
     # Voice v6: a tool call the model made this turn (separate from its first words).
     model_tool_call_at: float | None = None
+    # Voice v7: the dead-air watchdog stepped in after this turn's release.
+    dead_air: bool = False
 
     def summary(self) -> dict:
         return {
@@ -97,6 +99,7 @@ class TurnRecord:
             "model_first_token_after_release_ms": _ms(self.eot, self.model_first_text),
             "first_audio_after_release_ms": _ms(self.eot, self.any_audio),
             "model_tool_call_after_release_ms": _ms(self.eot, self.model_tool_call_at),
+            "dead_air": self.dead_air,
             "release_reason": self.release_reason,
             "flux_trigger": self.flux_trigger,
             "withdrawn": self.withdrawn,
@@ -123,6 +126,7 @@ class CallMetrics:
     llm_tokens_out: int = 0
     stt_audio_seconds: float = 0.0
     tool_calls: int = 0
+    dead_air_steps: int = 0
     logged: list[dict] = field(default_factory=list)
     # Step B: loudness per source (sum of squares, samples) of what went out.
     levels: dict = field(default_factory=dict)
@@ -172,6 +176,11 @@ class CallMetrics:
             flux_trigger=flux_trigger,
         )
         return self.current
+
+    def dead_air(self) -> None:
+        self.dead_air_steps += 1
+        if self.current is not None:
+            self.current.dead_air = True
 
     def model_tool_call(self, now: float) -> None:
         if self.current is not None and self.current.model_tool_call_at is None:
@@ -289,6 +298,7 @@ class CallMetrics:
             "duration_s": round(duration_sec, 1),
             "turns": len(self.turns),
             "tool_calls": self.tool_calls,
+            "dead_air_steps": self.dead_air_steps,
             "chars_spoken": self.tts_chars,
             "stt_seconds": round(self.stt_audio_seconds, 1),
             "llm_tokens_in": self.llm_tokens_in,

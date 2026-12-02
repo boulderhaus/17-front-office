@@ -159,6 +159,8 @@ class Settings:
     # Wait this long for the server's lookups on a line that gives an address (G2).
     lookup_wait_s: float = 1.0
     # G6: a dual-channel Telnyx recording of our leg, only for these shops (recording consent).
+    # Voice v7: open the recognizer's socket at stream start.
+    stt_preconnect: bool = True
     lab_record: bool = False
     lab_record_tenant_ids: tuple = ()
     extra: dict = field(default_factory=dict)
@@ -225,6 +227,7 @@ class Settings:
             early_greeting=_on("EARLY_GREETING"),
             still_after_opener_s=_float("STILL_AFTER_OPENER_S", 0.9),
             lookup_wait_s=_float("LOOKUP_WAIT_S", 1.0),
+            stt_preconnect=_on("STT_PRECONNECT"),
             lab_record=_flag("LAB_RECORD"),
             lab_record_tenant_ids=tuple(t.strip() for t in _env("LAB_RECORD_TENANT_IDS").split(",") if t.strip()),
         )
