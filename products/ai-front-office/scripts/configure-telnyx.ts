@@ -247,10 +247,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           continue;
         }
         try {
-          const result = await telnyxRequest<Record<string, unknown>>(apiKey, `/ai/assistants/${encodeURIComponent(push.assistantId)}`, { method: "POST", body: JSON.stringify(push.update) });
-          // The shop's lean marker follows its assistant (src/voice/lean-voice.ts LEAN_MARKER).
+          // The shop's lean marker (src/voice/lean-voice.ts LEAN_MARKER) is stored before its assistant goes lean, and
+          // removed only after it is back; a marker left behind only makes the next owner save read the assistant.
           if (push.mode === "lean") await runtime.store.saveIntegrationSecret(push.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key, "on");
-          else if (push.leavesLean) await runtime.store.deleteIntegrationSecret(push.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key);
+          const result = await telnyxRequest<Record<string, unknown>>(apiKey, `/ai/assistants/${encodeURIComponent(push.assistantId)}`, { method: "POST", body: JSON.stringify(push.update) });
+          if (push.leavesLean) await runtime.store.deleteIntegrationSecret(push.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch((error: unknown) => console.warn(JSON.stringify({ event: "lean_marker_delete_failed", tenantId: push.tenantId, error: error instanceof Error ? error.message : String(error) })));
           if (push.assistantId === env.TELNYX_ASSISTANT_ID) updated = result;
         } catch (error) {
           failed.push({ tenantId: push.tenantId, assistantId: push.assistantId, error: error instanceof Error ? error.message : String(error) });

@@ -71,9 +71,22 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
     const lean = leanVoiceSettings(env);
     if (isLeanVoiceTenant(lean, value.tenantId)) {
       // The lean voice rollout: the shop's save keeps its assistant on the lean voice (read first, never pushed blind).
-      const response = await push(buildLeanAssistantPayload(value, env.PUBLIC_BASE_URL, lean, await read()));
-      if (!response.ok) throw new Error(`Voice configuration update failed with HTTP ${response.status}`);
+      const payload = buildLeanAssistantPayload(value, env.PUBLIC_BASE_URL, lean, await read());
+      // The marker first: if it can't be stored, nothing has changed at the provider. If the push then fails, it goes
+      // again (a marker left behind by a failed delete only makes the next save read the assistant: harmless).
+      const hadMarker = Boolean(await store.getIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key));
       await store.saveIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key, "on");
+      let response: Response;
+      try {
+        response = await push(payload);
+      } catch (error) {
+        if (!hadMarker) await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch(() => undefined);
+        throw error;
+      }
+      if (!response.ok) {
+        if (!hadMarker) await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch(() => undefined);
+        throw new Error(`Voice configuration update failed with HTTP ${response.status}`);
+      }
       return;
     }
     // A shop whose assistant was put on the lean voice (and is no longer listed): read it, always, so its pre-lean
@@ -105,7 +118,12 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
       response = await push(leavingLean(standard.payload, rawExisting));
     }
     if (!response.ok) throw new Error(`Voice configuration update failed with HTTP ${response.status}`);
-    if (wasLean) await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key);
+    // Only after the restore went through; a failed delete leaves a marker the next save simply reads again.
+    if (wasLean) {
+      await store.deleteIntegrationSecret(value.tenantId, LEAN_MARKER.provider, LEAN_MARKER.key).catch((error: unknown) => {
+        log({ level: "warn", event: "lean_marker_delete_failed", tenantId: value.tenantId, error: redactError(error) });
+      });
+    }
   };
   await update(config);
   try { await store.saveConfig(config); }

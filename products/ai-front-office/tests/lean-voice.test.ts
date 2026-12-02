@@ -215,3 +215,66 @@ describe("review fixes, round 2 (Dec 2)", () => {
     expect(posts[1]!.body!.instructions).not.toBe("{{otto_prompt}}");
   });
 });
+
+describe("lean marker failure orders (Dec 2, round 3)", () => {
+  const baseEnv = { ...demoEnvironment(), DEMO_MODE: false, TELNYX_API_KEY: "synthetic-provider-key", TELNYX_ASSISTANT_ID: "synthetic-assistant", PUBLIC_BASE_URL: BASE };
+  const leanEnv = { ...baseEnv, LEAN_VOICE_TENANT_IDS: "*" };
+  const preLean = { model: "zai-org/GLM-5.2", delegation_settings: null, instructions: "old", tools: [] };
+  const telnyx = (assistant: Record<string, unknown>, postStatus = 200) => {
+    const methods: string[] = [];
+    const fetcher = (async (_url: unknown, init?: RequestInit) => {
+      methods.push(init?.method ?? "GET");
+      if (!init?.method) return Response.json(assistant);
+      return postStatus === 200 ? Response.json({ id: "synthetic-assistant" }) : Response.json({ errors: [] }, { status: postStatus });
+    }) as unknown as typeof fetch;
+    return { methods, fetcher };
+  };
+  const marker = (store: InMemoryStore) => store.getIntegrationSecret("demo", LEAN_MARKER.provider, LEAN_MARKER.key);
+
+  it("going lean: the marker can't be stored, so nothing is pushed and nothing is saved", async () => {
+    const store = new InMemoryStore();
+    const config = createDemoConfig();
+    await store.saveConfig(config);
+    store.saveIntegrationSecret = async () => { throw new Error("db down"); };
+    const provider = telnyx(preLean);
+    await expect(saveAssistantConfig(store, leanEnv, { ...config, businessName: "Changed" }, provider.fetcher, () => undefined)).rejects.toThrow("db down");
+    expect(provider.methods).toEqual(["GET"]);
+    expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
+  });
+
+  it("going lean: the provider refuses, so the marker goes again and the config stays", async () => {
+    const store = new InMemoryStore();
+    const config = createDemoConfig();
+    await store.saveConfig(config);
+    const provider = telnyx(preLean, 503);
+    await expect(saveAssistantConfig(store, leanEnv, { ...config, businessName: "Changed" }, provider.fetcher, () => undefined)).rejects.toThrow("Voice configuration update failed");
+    expect(await marker(store)).toBeNull();
+    expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
+  });
+
+  it("leaving lean: the restore is pushed but the marker delete fails, so the save still completes and the marker stays", async () => {
+    const store = new InMemoryStore();
+    const config = createDemoConfig();
+    await store.saveConfig(config);
+    await store.saveIntegrationSecret("demo", LEAN_MARKER.provider, LEAN_MARKER.key, "on");
+    store.deleteIntegrationSecret = async () => { throw new Error("db down"); };
+    const { promote_to_main: _p, ...lean } = buildLeanAssistantPayload(config, BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "*" }), preLean);
+    const provider = telnyx({ ...preLean, ...lean });
+    await saveAssistantConfig(store, baseEnv, { ...config, businessName: "Changed" }, provider.fetcher, () => undefined);
+    expect(provider.methods).toEqual(["GET", "POST"]);
+    expect((await store.getConfig("demo")).businessName).toBe("Changed");
+    expect(await marker(store)).toBe("on");
+  });
+
+  it("leaving lean: the provider refuses the restore, so the marker stays for the next save", async () => {
+    const store = new InMemoryStore();
+    const config = createDemoConfig();
+    await store.saveConfig(config);
+    await store.saveIntegrationSecret("demo", LEAN_MARKER.provider, LEAN_MARKER.key, "on");
+    const { promote_to_main: _p, ...lean } = buildLeanAssistantPayload(config, BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "*" }), preLean);
+    const provider = telnyx({ ...preLean, ...lean }, 503);
+    await expect(saveAssistantConfig(store, baseEnv, { ...config, businessName: "Changed" }, provider.fetcher, () => undefined)).rejects.toThrow("Voice configuration update failed");
+    expect(await marker(store)).toBe("on");
+    expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
+  });
+});
