@@ -18,7 +18,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(lab: string | undefined, options: { labLine?: boolean; routeLabTo?: string; calendar?: InMemoryCalendar; testCallers?: string } = {}) {
+async function start(lab: string | undefined, options: { labLine?: boolean; routeLabTo?: string; calendar?: InMemoryCalendar; testCallers?: string; lean?: string } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -28,6 +28,7 @@ async function start(lab: string | undefined, options: { labLine?: boolean; rout
     TELNYX_PUBLIC_KEY: rawPublicKey, TELNYX_ASSISTANT_ID: "shop-assistant",
     ...(lab ? { LAB_S2S_ASSISTANT: lab } : {}),
     ...(options.testCallers ? { PIPELINE_TEST_CALLERS: options.testCallers } : {}),
+    ...(options.lean ? { LEAN_VOICE_TENANT_IDS: options.lean } : {}),
   });
   const store = new InMemoryStore();
   await store.saveConfig({ ...createDemoConfig("lab-shop"), paused: false, serviceAreaTerms: ["Lakeview IL", "62701"] });
@@ -138,5 +139,14 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
     const { init } = await start(undefined, { testCallers: CALLER });
     for (let i = 0; i < 11; i += 1) await init("shop-assistant", CALLER);
     expect((await init("shop-assistant", CALLER)).json.dynamic_variables?.call_access).toBe("blocked_daily_limit");
+  });
+
+  it("lean voice rollout: a listed shop's own assistant gets the call-start prompt; with it unset, nobody does", async () => {
+    const on = await start(undefined, { lean: "shop" });
+    const shop = await on.init("shop-assistant");
+    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("# Turn rules");
+    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("book_slot");
+    const off = await start(undefined, { lean: "someone-else" });
+    expect((await off.init("shop-assistant")).json.dynamic_variables).not.toHaveProperty("otto_prompt");
   });
 });

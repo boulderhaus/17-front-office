@@ -67,7 +67,8 @@ import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting,
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
-import { buildLabS2sPrompt, type LabS2sFacts } from "../voice/lab-s2s.js";
+import { buildLabS2sPrompt, LAB_S2S_TOOLS, type LabS2sFacts } from "../voice/lab-s2s.js";
+import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
 
 /** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
 const LAB_S2S_BUDGET_MS = 1_200;
@@ -5112,8 +5113,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // LAB ONLY (LAB_S2S_ASSISTANT): the lab's speech-to-speech assistant gets its whole prompt here, with the open
       // times fetched now and the shop's towns. No other assistant reaches this.
       // Only for that assistant AND only when it routed to the voice lab shop; anything unexpected: no prompt.
-      const labPrompt = labCall
-        ? await labS2sPrompt(config, admitted.access, callerPhone, localContext, initialization.data.payload.call_control_id, LAB_S2S_BUDGET_MS - (performance.now() - initReceived))
+      // The lean voice rollout (LEAN_VOICE_TENANT_IDS, off unless set): the shop's own assistant gets the same
+      // call-start prompt, with its own facts and the tools its lean assistant keeps.
+      const leanCall = !labCall && isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId);
+      const labPrompt = labCall || leanCall
+        ? await labS2sPrompt(config, admitted.access, callerPhone, localContext, initialization.data.payload.call_control_id, LAB_S2S_BUDGET_MS - (performance.now() - initReceived), labCall ? LAB_S2S_TOOLS : leanToolNames(config, dependencies.env.PUBLIC_BASE_URL))
         : null;
       // The speech-to-speech voice speaks the greeting as written and reads ASCII only (voiceAscii).
       const spoken = isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId) ? voiceAscii : (text: string) => text;
@@ -6041,7 +6045,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * `budgetMs` (the rest of LAB_S2S_BUDGET_MS since the webhook arrived); past it the prompt goes without them and the
    * stragglers are not awaited.
    */
-  async function labS2sPrompt(config: BusinessConfig, access: PipelineCallContext["callAccess"], callerPhone: string, local: { date: string; time: string }, callId: string, budgetMs: number): Promise<string> {
+  async function labS2sPrompt(config: BusinessConfig, access: PipelineCallContext["callAccess"], callerPhone: string, local: { date: string; time: string }, callId: string, budgetMs: number, toolNames: readonly string[]): Promise<string> {
     const abort = new AbortController();
     const enrich = (async (): Promise<{ ownerName: string | null; openTimes: LabS2sFacts["openTimes"] }> => {
       const ownerName = await ownerNameFor(config.tenantId).catch(() => null);
@@ -6067,7 +6071,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     return buildLabS2sPrompt(config, { callAccess: access, callerPhone, localDate: local.date, localTime: local.time, timezone: config.timezone, ownerName: facts?.ownerName ?? null }, {
       openTimes: facts?.openTimes ?? null,
       towns: callSteps(config).checkServiceArea ? config.serviceAreaTerms : [],
-    });
+    }, toolNames);
   }
 
   function enforceProviderRate(request: IncomingMessage, route: string): void {

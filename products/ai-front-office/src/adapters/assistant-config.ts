@@ -2,6 +2,7 @@ import type { Environment } from "../config/environment.js";
 import type { BusinessConfig } from "../domain/models.js";
 import type { Store } from "../ports.js";
 import { buildTelnyxAssistantUpdate } from "../voice/system-prompt.js";
+import { buildLeanAssistantPayload, isLeanVoiceTenant, leanVoiceSettings } from "../voice/lean-voice.js";
 import { buildShopAssistantPayload, isPayloadRejection, isSpeechToSpeechTenant, resolveVoiceMode, speechToSpeechConfigured, speechToSpeechSettings, standardVoicePayload, voiceRequest, type ShopAssistantPayload } from "../voice/voice-mode.js";
 import { redactError, withTimeout } from "../application/retry.js";
 import { TelnyxVoiceRoutingClient } from "./telnyx.js";
@@ -63,6 +64,13 @@ async function synchronize(store: Store, env: Environment, config: BusinessConfi
     };
     const push = (body: Record<string, unknown>): Promise<Response> => withTimeout(fetcher(url, { method: "POST", headers, body: JSON.stringify(body) }), 8_000);
     let built: ShopAssistantPayload | null = null;
+    const lean = leanVoiceSettings(env);
+    if (isLeanVoiceTenant(lean, value.tenantId)) {
+      // The lean voice rollout: the shop's save keeps its assistant on the lean voice (read first, never pushed blind).
+      const response = await push(buildLeanAssistantPayload(value, env.PUBLIC_BASE_URL, lean, await read()));
+      if (!response.ok) throw new Error(`Voice configuration update failed with HTTP ${response.status}`);
+      return;
+    }
     if (isSpeechToSpeechTenant(s2s, value.tenantId) || s2s.defaultMode === "speech_to_speech") {
       // Speech-to-speech by default or by the opt-in list (src/voice/voice-mode.ts), the demo line included: read the
       // assistant for its backend text model. A shop the default can't make speech-to-speech, or one opted out, gets
