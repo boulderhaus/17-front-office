@@ -503,6 +503,16 @@ describe("HTTP boundary", () => {
     // No recording notice by default, so consent is not recorded as given.
     expect((await store.getCallByProviderId("v3:signed-call"))?.consentState).toBe("unknown");
     expect(initBody.dynamic_variables.caller_reputation).toBe("unknown");
+    // Call recordings off (the default): the greeting is the shop's own, byte for byte, with no recording notice.
+    const recordedTenant = (await store.getCallByProviderId("v3:signed-call"))!.tenantId;
+    const shopConfig = await store.getConfig(recordedTenant);
+    expect(initBody.dynamic_variables.opening_greeting).toBe(shopConfig.greeting.trim());
+    // On: "This call may be recorded." is the first thing the caller hears, every call.
+    await store.saveConfig({ ...shopConfig, callRecordings: true });
+    const recordedInit = initialization.replace("event-initialization", "event-initialization-recorded").replace("v3:signed-call", "v3:signed-call-recorded");
+    const recordedBody = await (await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signedHeaders(recordedInit, privateKey, clock.now()), body: recordedInit })).json() as { dynamic_variables: { opening_greeting: string } };
+    expect(recordedBody.dynamic_variables.opening_greeting).toBe(`This call may be recorded. ${shopConfig.greeting.trim()}`);
+    await store.saveConfig(shopConfig);
 
     // Telnyx flag-mode screening reaches the assistant as a hint for a faster intent check, never a hang-up.
     const flagged = JSON.stringify({

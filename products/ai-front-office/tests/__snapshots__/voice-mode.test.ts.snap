@@ -114,7 +114,7 @@ ENDING THE CALL
     "noise_suppression": "disabled",
     "recording_settings": {
       "channels": "dual",
-      "enabled": true,
+      "enabled": false,
       "format": "mp3",
       "stop_on_conversation_end": true,
     },

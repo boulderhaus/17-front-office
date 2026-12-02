@@ -202,6 +202,16 @@ export class InMemoryStore implements Store {
       .map((call) => structuredClone(call));
   }
 
+  async listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]> {
+    const retryAfter = new Date(Date.parse(now) - 24 * 60 * 60_000).toISOString();
+    return [...this.calls.values()]
+      .filter((call) => call.recordingUrl !== null && call.startedAt < startedBefore)
+      .filter((call) => { const failed = this.retentionFailures.get(call.id); return !failed || failed < retryAfter; })
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+      .slice(0, limit)
+      .map((call) => structuredClone(call));
+  }
+
   async deleteCall(tenantId: string, callId: string): Promise<boolean> {
     const call = this.calls.get(callId);
     if (!call || call.tenantId !== tenantId) return false;

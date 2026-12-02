@@ -226,6 +226,11 @@ export interface BusinessConfig {
   serviceCategories: string[];
   requireDiagnosticFeeAcceptance: boolean;
   recordingDisclosure: string;
+  /**
+   * Call recordings add-on ($20 a month, see domain/recordings.ts): on only after the owner turned it on and the
+   * add-on was added to their subscription. Absent or false: no call is recorded.
+   */
+  callRecordings?: boolean;
   dataRetentionDays: number;
   supportEmail: string | null;
   flatMonthlyPriceCents: number;

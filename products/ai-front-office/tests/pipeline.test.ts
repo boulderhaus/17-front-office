@@ -124,12 +124,29 @@ describe("pipeline auth", () => {
 });
 
 describe("POST /pipeline/calls/start", () => {
+  it("records a call and says so first only with the call recordings add-on on (off: as before)", async () => {
+    const off = await start();
+    const offJson = await (await startCall(off.post)).response.json() as { greeting: string; greeting_variants: string[]; record_call: boolean };
+    const greeting = createDemoConfig("shop").greeting;
+    expect(offJson.record_call).toBe(false);
+    expect(offJson.greeting).toBe(greeting);
+    expect(offJson.greeting_variants.some((text) => text.includes("recorded"))).toBe(false);
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = null;
+    const on = await start({ config: { callRecordings: true } });
+    const onJson = await (await startCall(on.post)).response.json() as { greeting: string; greeting_variants: string[]; record_call: boolean };
+    expect(onJson.record_call).toBe(true);
+    expect(onJson.greeting).toBe(`This call may be recorded. ${greeting}`);
+    // Every variant the voice may pick starts with the notice, and there are as many as with it off.
+    expect(onJson.greeting_variants).toEqual(offJson.greeting_variants.map((text) => `This call may be recorded. ${text}`));
+  });
+
   it("finds the shop by the called number, makes the record once and returns the documented shape", async () => {
     const { post, store } = await start();
     const { callId, response } = await startCall(post);
     expect(response.status).toBe(200);
     const json = await response.json() as Record<string, unknown>;
-    expect(Object.keys(json).sort()).toEqual(["business_name", "call_access", "caller_phone", "greeting", "greeting_variants", "limits", "local_date", "local_time", "prompt", "questions", "tenant_id", "timezone", "tools"]);
+    expect(Object.keys(json).sort()).toEqual(["business_name", "call_access", "caller_phone", "greeting", "greeting_variants", "limits", "local_date", "local_time", "prompt", "questions", "record_call", "tenant_id", "timezone", "tools"]);
     expect(json).toMatchObject({ tenant_id: "shop", call_access: "allowed", caller_phone: CALLER, limits: { max_call_seconds: 420, wrap_up_after_seconds: 300 } });
     expect(String(json.prompt)).not.toContain("{{");
     const tools = json.tools as Array<{ name: string; path: string; parameters: { type: string } }>;

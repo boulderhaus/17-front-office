@@ -180,6 +180,8 @@ const schema = z.object({
   STRIPE_PRICE_ID_UNLIMITED_SOLO: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   STRIPE_PRICE_ID_UNLIMITED_TEAM: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   STRIPE_PRICE_ID_UNLIMITED_FLEET: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
+  /** The call recordings add-on ($20 a month, every plan): its own subscription item. Unset: recordings aren't sold and Settings doesn't offer them. */
+  STRIPE_PRICE_ID_RECORDINGS: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   /** Coupon applied once at checkout (50% off, duration once): "first month half off". Created by scripts/create-stripe-plans.ts. */
   STRIPE_FIRST_MONTH_COUPON_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional()),
   /** Limited-time switch for the first-month offer. false: no coupon at checkout and no "half off" copy anywhere. */

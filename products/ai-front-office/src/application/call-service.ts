@@ -19,7 +19,8 @@ import { isPipelineCall, PIPELINE_CALL_FLAG, PIPELINE_FALLBACK_FLAG } from "../d
 import { claimOnce } from "./claim-once.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
 import { buildCallPlan, EMERGENCY_GOODBYE_LINE, expectsForLine, nextStepFromFacts, type PlanExpects, type PlanStep } from "../domain/call-plan.js";
-import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
+import { WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
+import { callRecordingOn } from "../domain/recordings.js";
 import { pipelineGoals, type PipelineGoals } from "../voice/pipeline-goal.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
@@ -1386,7 +1387,7 @@ export class CallService {
   private bookingQualityFlags(call: CallRecord, booking: BookingRecord | null, config: BusinessConfig, confirmationQueued: boolean): string[] {
     const flags: string[] = [];
     if (!call.transcript?.trim()) flags.push("transcript_missing");
-    if (!call.recordingUrl && audioRecordingEnabled(config)) flags.push("recording_missing");
+    if (!call.recordingUrl && callRecordingOn(config)) flags.push("recording_missing");
     if (!call.fields.callerName?.trim()) flags.push("caller_name_missing");
     if (!isAllowedCustomerNumber(call.fields.callbackNumber ?? call.fromNumber)) flags.push("callback_number_invalid");
     // "What Otto does on a call": a step the shop switched off is never a gap in the call.
@@ -1408,7 +1409,7 @@ export class CallService {
   private handoffQualityFlags(call: CallRecord, config: BusinessConfig): string[] {
     const flags: string[] = [];
     if (!call.transcript?.trim()) flags.push("transcript_missing");
-    if (!call.recordingUrl && audioRecordingEnabled(config)) flags.push("recording_missing");
+    if (!call.recordingUrl && callRecordingOn(config)) flags.push("recording_missing");
     if (!isAllowedCustomerNumber(call.fields.callbackNumber ?? call.fromNumber)) flags.push("callback_number_invalid");
     if (!call.fields.problemDescription.trim()) flags.push("problem_description_missing");
     // Walk 12 round 2: urgent and emergency alerts carry the out-of-area line too, so the owner knows before calling.

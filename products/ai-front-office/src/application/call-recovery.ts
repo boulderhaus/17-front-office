@@ -5,6 +5,7 @@ import { CALL_TIME_LIMIT_SECONDS } from "../voice/system-prompt.js";
 import { BLIND_CLOSURE_FLAG, type CallService } from "./call-service.js";
 import { isPipelineCall } from "../domain/pipeline-call.js";
 import { redactError } from "./retry.js";
+import { callRecordingOn } from "../domain/recordings.js";
 
 /** What the voice provider can still tell us about a call whose end-of-call payload never arrived. */
 export interface ProviderCallHistory {
@@ -154,9 +155,18 @@ export class CallRecovery {
   }
 }
 
-/** The owner's recording link (the one the callback path stores), only when the provider really has a recording. */
+/**
+ * The owner's recording link (the one the callback path stores), only when the provider really has a recording and
+ * the shop has the call recordings add-on on. A shop with it off keeps no audio: anything the provider recorded
+ * anyway (an assistant not yet re-synced after the switch went off) is deleted, and no link is stored.
+ */
 export async function recordingLink(store: Store, recordings: CallRecordings | null, publicBaseUrl: string, call: Pick<CallRecord, "tenantId" | "providerCallId">): Promise<string | null> {
   if (!recordings) return null;
+  const config = await store.getConfig(call.tenantId).catch(() => null);
+  if (!config || !callRecordingOn(config)) {
+    await recordings.deleteForCall(call.providerCallId).catch(() => undefined);
+    return null;
+  }
   const available = await recordings.getDownloadUrl(call.providerCallId).then(Boolean).catch(() => false);
   if (!available) return null;
   const ownerPortal = await store.getOwnerAccountByTenant(call.tenantId) ? "/app" : "/admin";

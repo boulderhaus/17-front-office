@@ -20,6 +20,8 @@ export interface StripePrices {
   legacy?: string[];
   /** The Unlimited calls add-on, one price per plan: a second subscription item next to the plan's. */
   unlimited?: Partial<Record<PlanId, string>>;
+  /** The call recordings add-on: one price for every plan, its own subscription item. */
+  recordings?: string;
 }
 
 /** A refund made under the lead guarantee. */
@@ -115,6 +117,36 @@ export class StripeBillingClient {
 
   private unlimitedPrices(): string[] {
     return Object.values(this.prices.unlimited ?? {}).filter((value): value is string => Boolean(value));
+  }
+
+  /** The call recordings add-on's price, or undefined when it isn't sold here. */
+  get recordingsPrice(): string | undefined {
+    return this.prices.recordings;
+  }
+
+  /**
+   * Turn the call recordings add-on on or off on a subscription: its own item, added (billed from today, prorated)
+   * or removed (at once, prorated credit). The plan item and any other add-on (the retired boost) are never touched.
+   * Idempotent: on when it is already there, or off when it isn't, changes nothing.
+   */
+  async setRecordingsAddOn(subscriptionId: string, on: boolean): Promise<{ changed: boolean }> {
+    const price = requiredPrice(this.prices.recordings, "call recordings add-on");
+    const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
+    const item = (subscription.items?.data ?? []).find((entry) => entry.price?.id === price);
+    if (on && item) return { changed: false };
+    if (!on && !item?.id) return { changed: false };
+    if (on) {
+      const created = await this.post("subscription_items", new URLSearchParams({ subscription: subscriptionId, price, quantity: "1", proration_behavior: "create_prorations", "metadata[addon]": "recordings" }));
+      if (!created.ok) throw new Error(`Stripe recordings add-on failed with HTTP ${created.status}${created.payload.error?.message ? `: ${created.payload.error.message}` : ""}`);
+      return { changed: true };
+    }
+    const response = await withTimeout(this.fetcher(`https://api.stripe.com/v1/subscription_items/${encodeURIComponent(item!.id!)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${this.secretKey}`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ proration_behavior: "create_prorations" }),
+    }), 8_000);
+    if (!response.ok && response.status !== 404) throw new Error(`Stripe recordings add-on removal failed with HTTP ${response.status}`);
+    return { changed: true };
   }
 
   /** True when a subscription's prices include one of our plans (not just an add-on or a stranger's price). */

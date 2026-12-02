@@ -85,6 +85,11 @@ export interface Store {
   /** Expired calls, skipping any whose deletion failed within the last 24 hours before `now`. */
   listExpiredCalls(tenantId: string, endedBefore: string, limit: number, now: string): Promise<CallRecord[]>;
   markRetentionFailed(callId: string, at: string): Promise<void>;
+  /**
+   * Every shop's calls that still hold a recording and started before `startedBefore` (the 90-day keep), oldest
+   * first, at most `limit`, skipping any whose deletion failed within the last 24 hours before `now`.
+   */
+  listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]>;
   /** Remove every record for a shop. Provider call IDs are kept as tombstones so late webhooks cannot recreate calls. */
   deleteWorkspace(tenantId: string): Promise<void>;
   deleteCall(tenantId: string, callId: string): Promise<boolean>;

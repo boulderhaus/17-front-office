@@ -55,6 +55,8 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     // Walk 12 (D9/P11): the add-on is named for what it is (Busy season boost, it has a cap), and "fair use" is said plainly.
     ["the Busy season boost add-on included", "the Unlimited calls add-on included"],
     ["Busy season boost add-on Any plan can add Busy season boost:", "Unlimited calls add-on Any plan can add Unlimited calls:"],
+    // 2026-12-02: call recordings are a paid add-on, off until the owner turns it on, kept 90 days.
+    ["Calls answered for the business are transcribed so the owner can follow up. A call is recorded only if the business has turned on call recordings, a paid add-on; the caller then hears \"This call may be recorded.\" at the start of the call, and the recording is deleted after 90 days, or sooner with the call or the account.", "Calls answered for the business are transcribed so the owner can follow up, and recorded unless the business has chosen transcript-only."],
     ["up to 3 times the plan’s included calls in a billing period. Each counted call beyond that is", "up to fair use: 3 times the plan’s included calls in a billing period. Each counted call beyond fair use is"],
   ];
 

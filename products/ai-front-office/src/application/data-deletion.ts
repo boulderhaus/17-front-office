@@ -43,6 +43,28 @@ export class DataDeletionService {
     }
   }
 
+  /**
+   * Call recordings are kept RECORDING_KEEP_DAYS days: older ones are deleted at the provider and the call keeps its
+   * transcript, with no recording link. A failure backs off for 24 hours so one stuck call never blocks the rest.
+   */
+  async deleteOldRecordings(startedBefore: string, limit = 100, now = new Date().toISOString()): Promise<{ deleted: number; failed: number }> {
+    if (!this.recordings) return { deleted: 0, failed: 0 };
+    const calls = await this.store.listCallsWithRecordingsStartedBefore(startedBefore, limit, now);
+    let deleted = 0;
+    let failed = 0;
+    for (const call of calls) {
+      try {
+        await this.recordings.deleteForCall(call.providerCallId);
+        await this.store.saveCall({ ...call, recordingUrl: null, updatedAt: now });
+        deleted += 1;
+      } catch {
+        failed += 1;
+        await this.store.markRetentionFailed(call.id, now);
+      }
+    }
+    return { deleted, failed };
+  }
+
   async deleteExpired(tenantId: string, endedBefore: string, limit = 100, now = new Date().toISOString()): Promise<{ deleted: number; failed: number }> {
     const calls = await this.store.listExpiredCalls(tenantId, endedBefore, limit, now);
     let deleted = 0;

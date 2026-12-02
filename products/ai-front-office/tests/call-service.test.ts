@@ -403,6 +403,8 @@ describe("call outcomes", () => {
       ownerRealtimeSmsEnabled: true,
       bookingMode: "direct",
       customerSmsEnabled: true,
+      // A recorded call's booking needs its recording too.
+      callRecordings: true,
       priceSnippets: [{ label: "Diagnostic", text: "The diagnostic visit is $89." }],
     });
   }

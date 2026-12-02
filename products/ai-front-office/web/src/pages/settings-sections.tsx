@@ -25,7 +25,7 @@ import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVAC
 import { doneLine, forwardingOn } from "@/lib/line-status"
 import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
 import { ANYTIME_STEPS, AREA_NEEDED_HINT, callFlow, feeHint, hasSaved, type StepNeeds, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
-import type { ApiBackup, ApiSettings } from "@/lib/types"
+import type { ApiBackup, ApiRecordings, ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
 import { joinPrice, offeringSample, priceTextFor, splitPrice } from "@/lib/offerings"
@@ -172,7 +172,7 @@ function usePicks(value: string, saved: string, split: (value: string) => Picks,
 /* ---------------------------------------------------------------- Business details */
 
 export function BusinessSection() {
-  const { text, flag, set, bind, settings } = useSettings()
+  const { text, flag, set, bind, settings, patchSettings } = useSettings()
   const zones = ZONES.some(([zone]) => zone === text("timezone")) ? ZONES : [[text("timezone"), text("timezone")] as [string, string], ...ZONES]
   // Renamed the business while the greeting still says the old name: offer to change it there too, in one tap.
   const savedName = String(settings.values.businessName ?? "").trim()
@@ -210,6 +210,7 @@ export function BusinessSection() {
         <ToggleRow id="recordingNotice" label="Play a recording notice when a call is put through to you" checked={flag("recordingNotice")} onChange={(value) => set("recordingNotice", value)}
           hint={recordingHint(flag("recordingNotice"), text("serviceAreaTerms"))} />
       </SettingsCard>
+      {settings.recordings?.available && <CallRecordingsCard recordings={settings.recordings} onChange={(recordings) => patchSettings((current) => ({ ...current, recordings }))} />}
       <SettingsCard id="where-you-work" title="Where you work" description="Otto checks each caller’s address against this list.">
         <Field label="Cities and ZIP codes" hint="A city with its state, like “Sarasota FL”, or a 5-digit ZIP."><Textarea id="service-area" rows={2} placeholder="Sarasota FL, 34236" className={areaClass} {...bind("serviceAreaTerms")} /></Field>
         {/* Walk 12 (D10): the area check is on with no cities, so say what Otto does until there are some. */}
@@ -990,6 +991,40 @@ function OffNote({ children }: { children: ReactNode }) {
       <span>{children}</span>
       <Link to="/app/settings/answering#call-steps" className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">Turn it on</Link>
     </p>
+  )
+}
+
+/**
+ * Call recordings, a paid add-on: one switch, the price in plain words. On adds it to the plan and Otto starts every
+ * call with "This call may be recorded."; off takes it off the plan and stops recording at once.
+ */
+function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecordings; onChange: (recordings: ApiRecordings) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, flashSaved] = useSavedMark()
+  const price = `$${(recordings.priceCents / 100).toFixed(recordings.priceCents % 100 ? 2 : 0)}`
+  const toggle = async (on: boolean) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await api<{ recordings: ApiRecordings }>("/api/app/recordings", { method: "POST", body: { on } })
+      onChange(result.recordings)
+      flashSaved()
+      toast.success(on ? "Call recordings are on." : "Call recordings are off.")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "That didn’t go through. Try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <SettingsCard id="call-recordings" title="Call recordings" description={`${price} a month, added to your plan. Turn it off anytime.`}>
+      <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={busy} saved={saved}
+        hint={recordings.on ? `Callers hear “This call may be recorded.” first. Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
+        onChange={(on) => void toggle(on)} />
+      {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
+      {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}
+    </SettingsCard>
   )
 }
 

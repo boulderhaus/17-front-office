@@ -299,6 +299,16 @@ export class PostgresStore implements Store {
     return result.rows.map((row) => this.mapCall(row as Row));
   }
 
+  async listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]> {
+    const result = await this.#pool.query(
+      `SELECT * FROM calls WHERE recording_url_ciphertext IS NOT NULL AND started_at < $1
+         AND (retention_failed_at IS NULL OR retention_failed_at < $3::timestamptz - interval '24 hours')
+       ORDER BY started_at LIMIT $2`,
+      [startedBefore, limit, now],
+    );
+    return result.rows.map((row) => this.mapCall(row as Row));
+  }
+
   async deleteCall(tenantId: string, callId: string): Promise<boolean> {
     const client = await this.#pool.connect();
     try {

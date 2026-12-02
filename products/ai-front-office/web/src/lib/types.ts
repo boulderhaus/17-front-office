@@ -86,6 +86,14 @@ export interface ApiEmergency {
   timeline: Array<{ at: string; text: string }>
 }
 
+/** Settings, "Call recordings": a paid add-on. */
+export interface ApiRecordings {
+  available: boolean
+  on: boolean
+  priceCents: number
+  keepDays: number
+}
+
 /** Settings > Alerts, "Backup for emergencies". */
 export interface ApiBackup {
   available: boolean
@@ -293,6 +301,8 @@ export interface ApiSettings {
   /** Automated emergency calls to the owner's mobile: offered, and on only with the owner's recorded consent. */
   /** held: the urgent number may send every call to Otto, so urgent calls to it are skipped (push and email still go). */
   urgentCalls?: { available: boolean; on: boolean; disclosure: string; held?: boolean }
+  /** Call recordings add-on: offered (its price is set), on, the price and how long recordings are kept. Older servers leave it out. */
+  recordings?: ApiRecordings
   /** Backup for emergencies. Older servers leave it out. */
   backup?: ApiBackup
   /** Owner text alerts: live (approved), on (consent on file), and the saved mobile, masked. */

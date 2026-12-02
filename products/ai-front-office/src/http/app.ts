@@ -1,3 +1,5 @@
+import { callRecordingOn, greetingWithNotice, RECORDING_KEEP_DAYS, RECORDINGS_PRICE_CENTS } from "../domain/recordings.js";
+import { recordingLink } from "../application/call-recovery.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { continueOwnerAlertCall, ownerAlertState, urgentOwnerCallsConfigured } from "../adapters/telnyx-owner-call.js";
 import { backupCallState, continueBackupCall } from "../adapters/telnyx-backup-call.js";
@@ -723,6 +725,28 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       held: await dialsBackToOtto(dependencies.store, tenantId, phone),
     };
   };
+  /** Settings › Call recordings: offered only while the add-on's Stripe price is set; on only after the owner turned it on. */
+  const recordingsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; priceCents: number; keepDays: number }> => ({
+    available: Boolean(stripeClient?.recordingsPrice),
+    on: callRecordingOn(await dependencies.store.getConfig(tenantId)),
+    priceCents: RECORDINGS_PRICE_CENTS,
+    keepDays: RECORDING_KEEP_DAYS,
+  });
+  /** Turn recording on or off for a shop, and push it to the voice assistant (recording settings, the greeting). */
+  async function setCallRecordings(tenantId: string, on: boolean): Promise<void> {
+    const updated = await dependencies.store.withLock(`config:${tenantId}`, async () => {
+      const current = await dependencies.store.getConfig(tenantId);
+      if (callRecordingOn(current) === on) return null;
+      const next = { ...current, callRecordings: on };
+      await dependencies.store.saveConfig(next);
+      return next;
+    });
+    if (!updated) return;
+    await saveAssistantConfig(dependencies.store, dependencies.env, updated, dependencies.fetcher, log).catch((error: unknown) => {
+      // The calls themselves still follow the switch: off deletes any recording and stores no link (recordingLink).
+      log({ level: "error", event: "recordings_assistant_sync_failed", tenantId, on, error: safeError(error) });
+    });
+  }
   /** Owner texts: live (carrier approval recorded), on (consent on file and a mobile), and the mobile they go to. */
   const textsState = async (tenantId: string, full = false): Promise<{ live: boolean; on: boolean; mobile: string | null }> => {
     const [config, consent, phone] = await Promise.all([
@@ -1664,7 +1688,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    */
   async function callRecordingState(call: CallRecord, config: BusinessConfig): Promise<ApiRecordingState> {
     if (call.consentState === "declined") return "declined";
-    const none: ApiRecordingState = audioRecordingEnabled(config) ? "none" : "transcript_only";
+    // Recordings off: say so (an older recording from before still plays while it's kept).
+    const none: ApiRecordingState = callRecordingOn(config) ? "none" : "transcript_only";
     if (call.outcome === "in_progress") return "none";
     if (!recordingClient) return call.recordingUrl?.startsWith("https://") ? "unavailable" : none;
     const found = await recordingDownloadUrl(call.providerCallId).then((url) => Boolean(url), () => null);
@@ -1968,6 +1993,37 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       log({ level: "info", event: body.on ? "owner_calls_opted_in" : "owner_calls_opted_out", tenantId: account.tenantId, source: "settings" });
       return sendJson(response, 200, { urgentCalls: await urgentCallsState(account.tenantId) });
+    }
+    if (method === "POST" && url.pathname === "/api/app/recordings") {
+      // Settings › Call recordings: a $20 a month add-on. On: added to the Stripe subscription first, then recording
+      // starts. Off: recording stops first, then the add-on comes off the subscription.
+      if (!owner) throw new HttpError(403, "Only the owner can change call recordings");
+      const body = await readApiJson(request, session, 1_000) as { on?: unknown };
+      if (typeof body.on !== "boolean") throw new HttpError(400, "Say on or off");
+      const on = body.on;
+      if (!stripeClient?.recordingsPrice) throw new HttpError(409, "Call recordings aren’t available yet.");
+      await dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
+        const subscription = await dependencies.store.getSubscription(account.tenantId);
+        const subscriptionId = subscription?.providerSubscriptionId ?? null;
+        if (on) {
+          if (!subscriptionId || !hasPlanAccess(subscription?.status)) throw new HttpError(402, "Add your card in Plan and billing first, then turn this on.");
+          await stripeClient.setRecordingsAddOn(subscriptionId, true).catch((error: unknown) => {
+            log({ level: "error", event: "recordings_addon_failed", tenantId: account.tenantId, error: safeError(error) });
+            throw new HttpError(502, "That didn’t go through. Nothing was added. Try again.");
+          });
+          await setCallRecordings(account.tenantId, true);
+        } else {
+          await setCallRecordings(account.tenantId, false);
+          if (subscriptionId) {
+            await stripeClient.setRecordingsAddOn(subscriptionId, false).catch((error: unknown) => {
+              log({ level: "error", event: "recordings_addon_removal_failed", tenantId: account.tenantId, error: safeError(error) });
+              throw new HttpError(502, "Recording is off. Taking it off your bill didn’t go through. Try again.");
+            });
+          }
+        }
+      });
+      log({ level: "info", event: on ? "recordings_on" : "recordings_off", tenantId: account.tenantId });
+      return sendJson(response, 200, { recordings: await recordingsState(account.tenantId) });
     }
     if (method === "POST" && url.pathname === "/api/app/alerts/texts") {
       // The text-alert consent box in Settings › Alerts. Records consent exactly as the old setup page did: the
@@ -2359,6 +2415,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         // Changes on every save, from anywhere: a draft kept for a reload is used only while it still matches.
         version: revision ?? createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 24),
         urgentCalls: await urgentCallsState(account.tenantId),
+        recordings: await recordingsState(account.tenantId),
         backup: await backupSettings(dependencies.store, account.tenantId, urgentOwnerCallsConfigured(dependencies.env), owner),
         texts: await textsState(account.tenantId, owner),
         values: apiSettings(config, dependencies.clock.now()),
@@ -2640,6 +2697,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     updated.includedCalls = current.includedCalls;
     updated.overageCentsPerCall = current.overageCentsPerCall;
     updated.unlimitedCalls = current.unlimitedCalls === true;
+    // Call recordings follow their own switch (and the Stripe add-on), never a settings save.
+    updated.callRecordings = current.callRecordings === true;
     updated.customerSmsEnabled = current.customerSmsEnabled;
     // Only turning it on is refused without email: it is on by default, and saving another setting must still work.
     if (updated.ownerWeeklyEmailEnabled && !current.ownerWeeklyEmailEnabled && !(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL)) {
@@ -3453,6 +3512,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (isOnPlan(current, plan, unlimited)) return;
       await dependencies.store.saveConfig(onPlan(current, plan, unlimited));
     });
+    // The recordings add-on removed in Stripe (the billing portal, support): recording stops too. Stripe never turns
+    // it on by itself; only the owner's switch does.
+    const recordingsPrice = stripeClient?.recordingsPrice;
+    if (recordingsPrice && !priceIds.includes(recordingsPrice) && callRecordingOn(await dependencies.store.getConfig(tenantId))) {
+      await setCallRecordings(tenantId, false).catch((error: unknown) => log({ level: "error", event: "recordings_sync_off_failed", tenantId, error: safeError(error) }));
+      log({ level: "info", event: "recordings_off_from_stripe", tenantId });
+    }
     await recordUnlimitedObservation(dependencies.store, tenantId, { at: dependencies.clock.now().toISOString(), items: addOnItems, live: true });
   }
 
@@ -4944,16 +5010,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (callback.callStatus === "conversation_ended" && callback.providerCallId) {
         const existing = await dependencies.store.getCallByProviderId(callback.providerCallId);
         if (existing) {
-          const ownerPortal = await dependencies.store.getOwnerAccountByTenant(existing.tenantId) ? "/app" : "/admin";
-          // Only a recording Telnyx has: a shop that records transcript only (the recording notice on) has none, and a
-          // link saved anyway showed the owner a broken player (walk 12). A recording that lands later is found when the
-          // call is opened (see the call detail's recording lookup).
-          const recordingAvailable = recordingClient
-            ? await recordingClient.getDownloadUrl(callback.providerCallId).then(Boolean).catch(() => false)
-            : false;
-          const recordingUrl = recordingAvailable
-            ? `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}${ownerPortal}/provider/telnyx/recordings/${encodeURIComponent(callback.providerCallId)}`
-            : null;
+          // Only a recording Telnyx has, and only with the call recordings add-on on (off: anything recorded is
+          // deleted). A link saved without one showed the owner a broken player (walk 12). A recording that lands later
+          // is found when the call is opened (see the call detail's recording lookup).
+          const recordingUrl = await recordingLink(dependencies.store, recordingClient, dependencies.env.PUBLIC_BASE_URL, { tenantId: existing.tenantId, providerCallId: callback.providerCallId });
           trackFinalizedCall(await service.finalize(toTelnyxTexmlCallSummary(
             rawBody,
             existing.tenantId,
@@ -5148,13 +5208,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const existing = await dependencies.store.getCallByProviderId(ended.data.payload.call_control_id);
       const tenantId = existing?.tenantId ?? routedTenantId;
       if (tenantId !== routedTenantId) throw new HttpError(403, "Webhook assistant does not match the call tenant");
-      const recordingAvailable = recordingClient
-        ? await recordingClient.getDownloadUrl(ended.data.payload.call_control_id).then(Boolean).catch(() => false)
-        : false;
-      const ownerPortal = await dependencies.store.getOwnerAccountByTenant(tenantId) ? "/app" : "/admin";
-      const recordingUrl = recordingAvailable
-        ? `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}${ownerPortal}/provider/telnyx/recordings/${encodeURIComponent(ended.data.payload.call_control_id)}`
-        : null;
+      // Only with the call recordings add-on on; off, anything the provider recorded is deleted (see recordingLink).
+      const recordingUrl = await recordingLink(dependencies.store, recordingClient, dependencies.env.PUBLIC_BASE_URL, { tenantId, providerCallId: ended.data.payload.call_control_id });
       const summary = toTelnyxCallSummary(
         ended,
         rawBody,
@@ -5381,7 +5436,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       business_name: config.businessName,
       greeting: admitted.access === "forwarding_check" ? FORWARDING_CHECK_GREETING : admitted.access === "blocked_daily_limit" ? DAILY_LIMIT_GREETING : buildTelnyxGreeting(config),
       // The default greeting gets Otto's name and a few wordings (the voice picks one per call); a shop's own stays as is.
-      ...(admitted.access === "allowed" ? { greeting_variants: pipelineGreetings(buildTelnyxGreeting(config)) } : {}),
+      // With call recordings on, each one starts "This call may be recorded." (off: exactly as before).
+      ...(admitted.access === "allowed" ? { greeting_variants: pipelineGreetings(config.greeting.trim()).map((text) => greetingWithNotice(config, text)) } : {}),
+      // Call recordings add-on: record both sides of this call (the voice starts the recording). Off: never.
+      record_call: admitted.access === "allowed" && callRecordingOn(config),
       timezone: config.timezone,
       local_date: local.date,
       local_time: local.time,
@@ -5406,7 +5464,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!to) continue;
       const config = await dependencies.store.getConfig(tenantId).catch(() => null);
       if (!config) continue;
-      greetings.push({ to, variants: pipelineGreetings(buildTelnyxGreeting(config)) });
+      greetings.push({ to, variants: pipelineGreetings(config.greeting.trim()).map((text) => greetingWithNotice(config, text)) });
     }
     sendJson(response, 200, { greetings });
   }
@@ -6232,6 +6290,7 @@ export function createStripeClient(env: Environment, fetcher: typeof fetch): Str
     ...(prices.fleet ? { fleet: prices.fleet } : {}),
     legacy: Object.values(legacyPlanPriceIds(env)).flat(),
     unlimited: Object.fromEntries(Object.entries(unlimitedPriceIds(env)).filter(([, price]) => Boolean(price))) as Partial<Record<PlanId, string>>,
+    ...(env.STRIPE_PRICE_ID_RECORDINGS ? { recordings: env.STRIPE_PRICE_ID_RECORDINGS } : {}),
   }, fetcher);
 }
 
