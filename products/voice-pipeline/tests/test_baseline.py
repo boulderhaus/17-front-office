@@ -326,3 +326,10 @@ def test_the_callback_is_not_promised_twice():
     first = "Alright, Sam, the owner will call tomorrow morning to confirm. Take care!"
     assert _stream_guard(first, _GuardCall(), 3) == first
     assert _stream_guard("Got it, and what's the address there?", said, 2) == "Got it, and what's the address there?"
+
+
+def test_a_phone_number_is_never_read_out():
+    for text in ("No problem, bathroom sink works. Is 312-555-0132 the best number to reach you?", "Is (312) 555-0132 the best one?", "Is +1 312 555 0132 good?"):
+        outs = {_stream_guard(text, _GuardCall(), s) for s in range(25)}
+        assert len(outs) == 1 and "555" not in outs.pop()
+    assert _stream_guard("It's 42 Birch Lane, today at 3:41 PM.", _GuardCall(), 4) == "It's 42 Birch Lane, today at 3:41 PM."

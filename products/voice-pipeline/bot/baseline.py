@@ -550,6 +550,8 @@ CALLBACK_CLAUSE = re.compile(
     r"(?:give you a (?:quick )?call|call|reach|be in touch|get back)",
     re.I,
 )
+# 3. A phone number is never read out (gate interrupt2: "Is 312-555-0132 the best number to reach you?").
+PHONE = re.compile(r"(?<!\d)(?:\+?1[\s.-]*)?\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}(?!\d)")
 # Words that can start one of those phrases: held until the next word shows whether it does (a token or two).
 HOLD_WORDS = {
     "and", "so", "then", "the", "owner", "they", "he", "she", "we", "they'll", "he'll", "she'll", "we'll", "will", "is", "going",
@@ -583,7 +585,7 @@ class ReplyGuard:
         if i and not words[-1].group().endswith((" ", "\n", "\t")):
             i -= 1  # the last word may still be growing
         owner = _bare(getattr(getattr(self.call, "start", None), "owner_name", None) or "")
-        while i > 0 and (_bare(words[i - 1].group()) in HOLD_WORDS or (owner and _bare(words[i - 1].group()) == owner)):
+        while i > 0 and (_bare(words[i - 1].group()) in HOLD_WORDS or (owner and _bare(words[i - 1].group()) == owner) or re.search(r"\d", words[i - 1].group())):
             i -= 1
         cut = words[i].start() if i < len(words) else len(self.pending)
         out, self.pending = self.pending[:cut], self.pending[cut:]
@@ -621,6 +623,9 @@ class ReplyGuard:
                     self.dropping, self.keep_punct = True, keep
                     text = head
                 logger.info("repeated callback left out")
+        if PHONE.search(text):
+            text = PHONE.sub("the number you're calling from", text)
+            logger.info("phone number left unsaid")
         if not getattr(self.call, "booking_confirmed", False):
             for pattern, repl in CLAIMS:
                 text = pattern.sub(lambda m, r=repl: r[0].upper() + r[1:] if m.group(0)[0].isupper() else r, text)
