@@ -28,7 +28,7 @@ LONG_SOFT_CAP = SOFT_WORD_CAP
 LONG_HARD_CAP = HARD_WORD_CAP
 # The first chunk of a turn may be cut at a comma once it has this many words,
 # so the voice starts before the whole sentence exists.
-FIRST_CLAUSE_MIN_WORDS = 4
+FIRST_CLAUSE_MIN_WORDS = 3
 
 # ---------------------------------------------------------------------------
 # Markdown and banned phrases
@@ -196,6 +196,14 @@ _STREET_ABBR = {
     "Ter": "Terrace",
 }
 _PLAIN_INT = re.compile(r"(?<![\w.$])(\d{1,6})(?![\w:/%]|\.\d)")
+# Voice v5: a house number before a street in any case ("101 main street"), and one
+# the model wrote digit by digit ("1 0 1 Main Street"): said as a person says it,
+# never left to the voice to guess from digits.
+_STREET_SUFFIX = r"(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct|way|place|pl|parkway|pkwy|circle|cir|terrace|ter|trail|trl|highway|hwy)"
+_ADDRESS_LOOSE = re.compile(
+    rf"(?<![\w.$,])(\d{{1,5}}|\d(?:[ -]\d){{1,4}})(\s+(?:[nsew]\.?\s+)?(?:[A-Za-z][A-Za-z'-]*\s+){{1,3}}?{_STREET_SUFFIX}\b\.?)",
+    re.I,
+)
 
 
 def _money(m: re.Match) -> str:
@@ -211,7 +219,7 @@ def _address(m: re.Match) -> str:
     rest = m.group(2)
     for abbr, full in _STREET_ABBR.items():
         rest = re.sub(rf"\b{abbr}\b\.?", full, rest)
-    return say_house_number(int(m.group(1))) + rest
+    return say_house_number(int(re.sub(r"\D", "", m.group(1)))) + rest
 
 
 def _date(m: re.Match) -> str:
@@ -230,6 +238,7 @@ def speak_numbers(text: str) -> str:
     text = _DATE.sub(_date, text)
     text = _ORDINAL_NUM.sub(lambda m: _ORDINALS.get(int(m.group(1)), m.group(0)), text)
     text = _PERCENT.sub(lambda m: f"{say_number(int(m.group(1)))} percent", text)
+    text = _ADDRESS_LOOSE.sub(_address, text)
     text = _ADDRESS.sub(_address, text)
     text = _PLAIN_INT.sub(lambda m: say_number(int(m.group(1))), text)
     return text
@@ -346,6 +355,35 @@ def drop_leading_ack(text: str) -> str:
     return _tidy(rest) if rest.strip() else text
 
 
+_LEAD_ACK_WORD = re.compile(
+    r"^\s*(?:okay|ok|alright|all right|oh|ah|mm|mm-?hm|hmm|yeah|yep|sure|right|got it|gotcha|great|perfect|cool|thanks|thank you|no problem|sounds good)\b[,.!—-]*\s*",
+    re.I,
+)
+
+
+def strip_opener_echo(text: str, opener: str) -> str:
+    """Voice v5: the reply already began out loud with `opener` ("Oh, okay."): the
+    model's own opening acknowledgement, or the opener's words again, never follow
+    it ("Okay. Okay, so..." can't be spoken)."""
+    t = text
+    want = re.findall(r"[a-z']+", opener.lower())
+    for _ in range(4):
+        before = t
+        words = re.findall(r"[a-z']+", t.lower())
+        if want and words[: len(want)] == want:
+            # The opener's words again, with or without punctuation.
+            pattern = r"^\W*" + r"\W+".join(re.escape(w) for w in want) + r"\b[,.!—-]*\s*"
+            t = re.sub(pattern, "", t, flags=re.I)
+        m = _ACK_OPEN.match(t)
+        if m:
+            t = t[m.end():]
+        else:
+            t = _LEAD_ACK_WORD.sub("", t)
+        if t == before:
+            break
+    return _tidy(t)
+
+
 def truncate_words(text: str, limit: int) -> str:
     """At most `limit` words, cut at the last comma inside the limit when there is one."""
     ws = text.split()
@@ -390,6 +428,7 @@ def _find_boundary(buf: str, allow_comma: bool) -> int:
     return -1
 
 
+_WH_START = re.compile(r"^(?:and |so |oh |okay,? )?(?:who|what|what's|when|where|which|how|is|are|do|does|can|could|would|will|should)\b", re.I)
 _HOLD_PHRASE = re.compile(r"^(?:okay,? )?(?:one sec|just a sec|give me (?:one|a) sec|hang on|let me (?:check|look))\b[^.?!]*[.!]?$", re.I)
 _QUOTED = re.compile(r"[\"“]([^\"”]+)[\"”]")
 _CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a call|get back to you|reach out)\b", re.I)
@@ -682,6 +721,13 @@ _SAFETY_INSTRUCTION = re.compile(
     r"\b(?:leave (?:the|your) (?:house|home|building|place)|get (?:everyone )?out|evacuat\w*|call (?:9[\s-]?1[\s-]?1|nine one one)|9[\s-]?1[\s-]?1|nine one one|gas (?:utility|company))\b",
     re.I,
 )
+def _is_echo(reply: str, caller: str) -> bool:
+    """The reply is only the caller's own words said back ("One small dog.")."""
+    r = re.findall(r"[a-z0-9']+", reply.lower())
+    c = set(re.findall(r"[a-z0-9']+", caller.lower()))
+    return len(r) >= 2 and all(w in c for w in r)
+
+
 _SELF_PREFERENCE = re.compile(r"\b(?:works? (?:best |better )?for me|i'?d (?:go with|pick|suggest|recommend)|my (?:pick|preference)|i prefer)\b", re.I)
 _GARBAGE = re.compile(
     r"[\u0370-\u1fff\u2e80-\uffff]|\d{9,}|[^\s]{30,}|\bSTATE\b|for you only|never read (?:it )?out|office notes|\b(?:Known|Open|Goal|Still open|Already said|Move on next)\s*:",
@@ -793,6 +839,10 @@ class TurnShaper:
     callback_said: bool = False
     # The call is an emergency: the goodbye's callback is the emergency one.
     emergency: bool = False
+    # The caller's last line: a reply that only says it back is not a reply (T6c).
+    last_caller: str = ""
+    # Voice v5: the opener that already played this turn ("Oh, okay."), set by the enforcer.
+    opener: str = ""
 
     _buf: str = ""
     _words: int = 0
@@ -807,6 +857,8 @@ class TurnShaper:
     _turn_soft: int = SOFT_WORD_CAP
     _turn_hard: int = HARD_WORD_CAP
     _turn_sentences: int = MAX_SENTENCES
+    _address_said: bool = False
+    _piece_open: bool = False
 
     def start_turn(
         self,
@@ -830,6 +882,9 @@ class TurnShaper:
         self._skip_sentence = False
         self._post_tool = long_ok
         self._emitted = []
+        self._address_said = False
+        self._piece_open = False
+        self.opener = ""
         self.rules = {}
         self.exempt = exempt or closing
         self.closing = closing
@@ -881,6 +936,26 @@ class TurnShaper:
         if not self._done and not self.exempt and word_count(self._buf) > self._turn_hard:
             clause, self._buf = self._buf, ""
             out.extend(self._take(clause, force_cut=True))
+        return out
+
+    def take_first_piece(self, min_words: int = 4) -> list[str]:
+        """Voice v5: the first words of a reply when the model is slow to reach a clause
+        boundary: up to the last whole word, if they are a plain fragment (no digits, a
+        price or a question, which need their whole clause for the facts guard and the
+        voice's intonation). Nothing when a piece was already spoken."""
+        if self._done or self._emitted:
+            return []
+        buf = self._buf
+        cut = buf.rstrip().rfind(" ")
+        if cut <= 0 or not buf[cut:].strip():
+            return []
+        head = buf[:cut]
+        if word_count(head) < min_words or re.search(r"[\d$%]", head) or _WH_START.match(head.strip()):
+            return []
+        self._buf = buf[cut:].lstrip()
+        self._count("first_piece_early")
+        out = self._take(head.rstrip())
+        self._piece_open = bool(out)
         return out
 
     def finish(self, *, continues: bool = False) -> list[str]:
@@ -951,7 +1026,8 @@ class TurnShaper:
             self._count(r)
         if not text:
             return []
-        if self._emitted and self._emitted[-1].rstrip().endswith((",", ";", "—")) and raw.lstrip()[:1].islower():
+        continues, self._piece_open = self._piece_open, False
+        if self._emitted and (continues or self._emitted[-1].rstrip().endswith((",", ";", "—"))) and raw.lstrip()[:1].islower():
             # The rest of a sentence the first chunk began: not a new sentence.
             text = text[0].lower() + text[1:]
         # The get-out-and-call-911 instruction is never dropped, trimmed or de-duplicated.
@@ -961,6 +1037,13 @@ class TurnShaper:
             if stripped != text:
                 self._count("leading_ack_dropped")
             text = stripped
+        if self.opener and not self._emitted and not safety_here:
+            stripped = strip_opener_echo(text, self.opener)
+            if stripped != text:
+                self._count("opener_echo_dropped")
+            text = stripped
+            if not text:
+                return []
         if not self._emitted and self.ledger is not None and not safety_here and self.ledger.repeats_last_reply(text):
             self._count("repeat_dropped")
             return []
@@ -986,11 +1069,22 @@ class TurnShaper:
         if safety_here:
             self._skip_sentence = False
             return self._emit_sentence(text, is_question, is_sentence_end)
+        if self.last_caller and _is_echo(text, self.last_caller):
+            self._count("echo_dropped")
+            return []
         if self._skip_sentence:
             # The rest of a sentence whose start was blocked: not said either.
             self._skip_sentence = not is_sentence_end
             self._count("rest_of_blocked_sentence_dropped")
             return []
+        has_address = bool(streets_in(text)) or bool(_ADDRESS_LOOSE.search(raw))
+        if has_address and self._address_said and not is_question:
+            # Voice v5: an address is said at most once a reply (real call 5 read it back twice, two ways).
+            self._count("address_repeat_dropped")
+            self._skip_sentence = not is_sentence_end
+            return []
+        if has_address:
+            self._address_said = True
         rule = self.facts.violation(raw) if self.facts is not None else None
         if not rule and _SELF_PREFERENCE.search(text):
             # Otto never picks a time for the caller ("eight works best for me").

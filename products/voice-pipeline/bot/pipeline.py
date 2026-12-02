@@ -12,6 +12,7 @@ quiet for 4 s the caller hears a holding line, then a fallback and a hang-up
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import re
 import time
@@ -27,6 +28,7 @@ from pipecat.frames.frames import (
     LLMMessagesAppendFrame,
     LLMTextFrame,
     ManuallySwitchServiceFrame,
+    OutputTransportMessageUrgentFrame,
     STTUpdateSettingsFrame,
     TTSSpeakFrame,
 )
@@ -40,7 +42,6 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
 )
 from pipecat.runner.utils import parse_telephony_websocket
-from pipecat.serializers.telnyx import TelnyxFrameSerializer
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
@@ -49,11 +50,13 @@ from . import providers
 from .acks import clip_kinds, library_for
 from .config import Settings
 from .context_trim import KEEP_TURNS, shape_context
-from .goals import REPROMPT_NOTE, Goals, bank_question, call_summary, needs_move, pick_style, state_note, style_block
+from .goals import REPROMPT_NOTE, Goals, askable_goal, bank_question, call_summary, needs_move, pick_style, state_note, style_block
 from .endpointing import endpointing_for
 from .metrics import CallMetrics
 from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
-from .processors import CallerTap, StyleEnforcer, VoiceOut
+from .playout import MarkingTelnyxSerializer, rtt_mark
+from .processors import CallerTap, StyleEnforcer, VoiceOut, caller_asked_question
+from .silence_feeder import SilenceFeeder
 from .state import CallState
 from .style import (
     FactBook,
@@ -63,6 +66,8 @@ from .style import (
     closing_callback,
     emotion_for,
     expects_for_question,
+    is_yes_no,
+    word_count,
     pick_variant,
     question_from_hint,
 )
@@ -99,6 +104,46 @@ def stall_fallback(owner: str | None) -> str:
     who = owner or "the owner"
     return f"Sorry, I'm having trouble on my end, so I'll have {who} call you right back. Bye now."
 GOODBYE_HANGUP_DELAY_S = 2.5
+EMPTY_REPLY_RECHECK_S = 0.3
+# Voice v5: a reply's move is judged this long after it ends: a tool call can start
+# just after the text (real call 5 re-asked over a reply whose lookup was starting).
+MOVE_CHECK_S = 0.3
+# The tools a caller waits on: the only ones the talking model gets (voice v5). Notes
+# (save_intake, triage) are the server's, from each line it is sent.
+TALK_TOOLS = frozenset({"check_service_area", "check_availability", "book_slot", "get_approved_answer", "request_human"})
+_STREETISH = re.compile(r"\b\d+\s+\w+.*\b(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct|way|place|pl|circle|terrace|trail|highway)\b", re.I)
+
+
+def opener_class(text: str, expects: str | None) -> str:
+    """What the caller just did, for the opener (voice v5)."""
+    if caller_asked_question(text):
+        return "question"
+    if is_yes_no(text) or (expects == "yes_no" and word_count(text) <= 4):
+        return "yes_no"
+    if expects == "name" and word_count(text) <= 6:
+        return "name"
+    if expects == "address" or _STREETISH.search(text):
+        return "address"
+    if expects == "time":
+        return "time"
+    return "problem"
+
+
+def opener_note(opener: str) -> str:
+    return (
+        f'Your reply has already begun out loud with "{opener}" Carry straight on from it: '
+        "don't say it again, don't open with another acknowledgement (okay, oh, got it), and don't contradict it."
+    )
+
+
+def _norm_line(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9']+", str(text).lower()))
+
+
+def tools_for_talker(tools: list, save_intake: bool = False) -> list:
+    """Voice v5: the talking model keeps only the tools the caller waits on."""
+    keep = TALK_TOOLS | ({"save_intake"} if save_intake else set())
+    return [t for t in tools if t.name in keep]
 
 
 def _vad(settings: Settings):
@@ -172,6 +217,20 @@ class CallSession:
     context: object | None = None
     tools_in_flight: int = 0
     _group_ran: bool = False
+    _group_said: set = field(default_factory=set)
+    _lookups_said: set = field(default_factory=set)
+    _rechecked: bool = False
+    # Voice v5: openers (plan per caller turn, played ones by caller line), withdrawn replies.
+    acks: object | None = None
+    openers_on: bool = False
+    _opener_plan: tuple | None = None  # (normalized caller line, opener text, pcm)
+    _opener_note: str | None = None
+    _openers_used: set = field(default_factory=set)
+    _openers_played: dict = field(default_factory=dict)
+    _opener_pending: str | None = None
+    _withdrawn_line: str | None = None
+    _drop_next_assistant: bool = False
+    _move_task: asyncio.Task | None = None
 
     @property
     def owner(self) -> str | None:
@@ -180,16 +239,56 @@ class CallSession:
     # -- lines from either side --------------------------------------------------
 
     async def on_user_line(self, text: str) -> None:
-        self.transcript.add("user", text)
+        self._flush_opener()
+        self._drop_next_assistant = False
+        self.state.lookup_said_this_turn = False
+        if self._withdrawn_line is not None and self._replace_user_line(self._withdrawn_line, text):
+            # The redo of a withdrawn turn: the full line replaces the partial one.
+            pass
+        else:
+            self.transcript.add("user", text)
         self.facts.add_caller(text)
         self._idle_count = 0
         self._asked_expects = False
         self._reprompts = 0
+        self.state.asked_since_caller = False
         if self._goodbye_task and not self._goodbye_task.done():
             self._goodbye_task.cancel()
         if caller_reports_danger(text) and self.state.emergency_level != "life_safety":
             self._tasks.append(asyncio.create_task(self._safety_backstop()))
         await self._utterances.put(("user", text, _iso()))
+
+    def _replace_user_line(self, partial: str, full: str) -> bool:
+        for m in reversed(self.transcript.messages):
+            if m.get("role") == "user":
+                if _norm_line(m.get("content", "")) == _norm_line(partial):
+                    m["content"] = full.strip()
+                    return True
+                return False
+        return False
+
+    def _flush_opener(self) -> None:
+        """An opener that played with no reply line after it (a tool-only reply): its own line."""
+        said, self._opener_pending = self._opener_pending, None
+        if said:
+            self.transcript.add("assistant", said)
+            self._utterances.put_nowait(("assistant", said, _iso()))
+
+    async def on_withdraw(self) -> None:
+        """Voice v5: the caller went on right after an early release. The reply stops
+        (the start strategy interrupts), never enters the context, transcript or
+        server, and the caller's full line replaces the partial one."""
+        s = self.state
+        self._withdrawn_line = s.eager_release_text
+        self._drop_next_assistant = True
+        self._opener_pending = None
+        self.metrics.withdrawn()
+        s.goodbye_said = s.goodbye_before_release
+        s.asked_since_caller = False
+        if self._goodbye_task and not self._goodbye_task.done():
+            self._goodbye_task.cancel()
+        if self._move_task and not self._move_task.done():
+            self._move_task.cancel()
 
     async def on_line_extended(self, partial: str, full: str) -> None:
         """A silence-committed line turned out longer: the full line replaces it in the
@@ -225,8 +324,15 @@ class CallSession:
             self._prerecorded.append(said)
 
     async def on_assistant_line(self, text: str, interrupted: bool) -> None:
+        if self._drop_next_assistant:
+            # The withdrawn reply (voice v5): never in the transcript or on the server.
+            self._drop_next_assistant = False
+            return
         if not text.strip():
             return
+        opener, self._opener_pending = self._opener_pending, None
+        if opener and not _norm_line(text).startswith(_norm_line(opener)):
+            text = f"{opener} {text}"
         text = self._drop_prerecorded(text)
         if not text:
             return
@@ -292,6 +398,12 @@ class CallSession:
             await self.raise_emergency(answer.emergency_severity, answer.emergency_instruction)
             return
         if answer.hang_up:
+            if self.state.goodbye_said:
+                # T6: the goodbye was already said: no second one, just hang up after it plays.
+                self.state.hang_up_after_reply = True
+                if self._goodbye_task is None or self._goodbye_task.done():
+                    self._goodbye_task = asyncio.create_task(self._hang_up_after_goodbye(quiet_s=0.4, reason="server_hang_up"))
+                return
             # The goodbye is in next_question: the model says it, then the call ends.
             if answer.next_question and self.tap is not None:
                 self.state.hang_up_after_reply = True
@@ -338,6 +450,7 @@ class CallSession:
     async def set_expects(self, expects: str) -> None:
         self.state.expects = expects
         ep = endpointing_for(expects)
+        self.state.eot_timeout_ms = ep.eot_timeout_ms
         key = (ep.eot_threshold, ep.eot_timeout_ms)
         if key == self._endpointing or self.worker is None or self.stt is None:
             return
@@ -348,11 +461,20 @@ class CallSession:
 
     async def on_tool_result(self, name: str, result: dict, ms: int, tool_call_id: str | None = None) -> FastReply | None:
         self.metrics.tool(name, ms)
+        if self.tools_in_flight == 0:
+            self._group_said = set()  # a result with no group start of its own
         self.tools_in_flight = max(0, self.tools_in_flight - 1)
         self.state.tool_running = self.tools_in_flight > 0
         self.facts.add_tool(name, result)
         await self.steer(result, result.get("expects"))
         fast = self.fast_reply(result)
+        said_key = (name, str(result.get("status")), json.dumps(result.get("slots") or result.get("windows") or [], sort_keys=True, default=str))
+        if fast is not None and (name in self._group_said or said_key in self._lookups_said):
+            # The same lookup with the same answer: its line is said once a call.
+            fast = None
+        elif fast is not None:
+            self._group_said.add(name)
+            self._lookups_said.add(said_key)
         if fast is None:
             self.state.tool_result_pending_reply = True
             if self.tools_in_flight == 0:
@@ -393,6 +515,7 @@ class CallSession:
         so it isn't added twice."""
         s = self.state
         s.reply_text_started = True
+        s.lookup_said_this_turn = True
         self.metrics.fast_say(time.monotonic())
         text = fast.spoken
         if self.prosody:
@@ -427,8 +550,10 @@ class CallSession:
             await self.assistant_agg.push_context_frame(FrameDirection.UPSTREAM)
 
     def on_tools_started(self, count: int) -> None:
+        self.state.last_tool_start_mono = time.monotonic()
         self.tools_in_flight = count
         self._group_ran = False
+        self._group_said = set()
         self.state.tool_running = True
 
     # -- what the model is sent, and the move check (voice v3) -------------------
@@ -439,26 +564,147 @@ class CallSession:
         cutoff = users[-KEEP_TURNS] if len(users) >= KEEP_TURNS else 0
         summary = call_summary([(m["role"], m["content"]) for m in msgs[:cutoff]])
         streak_done = self._asking_streak >= 3
-        return state_note(self.goals, self.ledger.already_said(), summary, self.callback_said, 0 if streak_done else 1)
+        note = state_note(self.goals, self.ledger.already_said(), summary, self.callback_said, 0 if streak_done else 1)
+        return f"{note}\n{self._opener_note}" if self._opener_note else note
+
+    # -- voice v5: openers -----------------------------------------------------------
+
+    def plan_opener(self, caller_line: str) -> str | None:
+        """Decide, when the model's request for this caller line is built, whether its
+        reply begins with an opener: the model is told in that same request. Never on
+        the safety path or the goodbye, never a wording already played this call, and
+        at most two caller turns in three."""
+        key = _norm_line(caller_line)
+        if self._opener_plan is not None and self._opener_plan[0] == key:
+            return self._opener_plan[1]
+        s = self.state
+        plan = None
+        if self.openers_on and self.acks is not None and key:
+            safe = not (s.emergency_active or s.ending or s.closing() or caller_reports_danger(caller_line))
+            # The two reply turns before this caller turn (several requests can be built for one turn).
+            recs = ([self.metrics.current] if self.metrics.current is not None else []) + list(reversed(self.metrics.turns))
+            recent = [bool(r.opener) for r in recs if r.eot < (s.turn_open_mono or float("inf"))][:2]
+            rested = not (len(recent) == 2 and all(recent))
+            if safe and rested:
+                picked = self.acks.opener(opener_class(caller_line, s.turn_expects or s.expects), self._openers_used)
+                if picked:
+                    plan = (key, picked[0], picked[1])
+        self._opener_plan = plan or (key, None, None)
+        return plan[1] if plan else None
+
+    def take_opener(self) -> tuple[str, bytes] | None:
+        """VoiceOut, at release + OPENER_WAIT_S with no reply audio: this turn's opener."""
+        plan = self._opener_plan
+        if not plan or not plan[1] or plan[0] != _norm_line(self.state.last_user_text):
+            return None
+        _, text, pcm = plan
+        self._openers_used.add(text)
+        self._openers_played[plan[0]] = text
+        self._opener_pending = text
+        self.ledger.note_line(text)
+        ack, _rest = self.ledger.opening_ack(text)
+        if ack and ack not in self.ledger.acks:
+            self.ledger.acks.append(ack)
+        return text, pcm
+
+    def _place_openers(self, messages: list) -> list:
+        """A played opener is the start of its assistant turn in the model's context."""
+        if not self._openers_played:
+            return messages
+        out = list(messages)
+        for i, m in enumerate(out[:-1]):
+            if not (isinstance(m, dict) and m.get("role") == "user"):
+                continue
+            opener = self._openers_played.get(_norm_line(m.get("content", "")))
+            nxt = out[i + 1]
+            if not opener or not isinstance(nxt, dict) or nxt.get("role") != "assistant":
+                continue
+            content = nxt.get("content")
+            if isinstance(content, str) and not _norm_line(content).startswith(_norm_line(opener)):
+                out[i + 1] = {**nxt, "content": f"{opener} {content}".strip()}
+            elif content is None and nxt.get("tool_calls"):
+                out[i + 1] = {**nxt, "content": opener}
+        return out
+
+    def _drop_withdrawn(self, messages: list) -> list:
+        """The withdrawn reply and the partial caller line it answered leave the context
+        once the caller's full line is in (voice v5)."""
+        partial = self._withdrawn_line
+        if partial is None:
+            return messages
+        users = [i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"]
+        for n, i in enumerate(users[:-1]):
+            if _norm_line(messages[i].get("content", "")) == _norm_line(partial) and n == len(users) - 2:
+                end = users[n + 1]
+                keep = [m for m in messages[i + 1 : end] if not (isinstance(m, dict) and m.get("role") == "assistant" and not m.get("tool_calls"))]
+                self._withdrawn_line = None
+                return messages[:i] + keep + messages[end:]
+        return messages
 
     def shape(self, context) -> None:
         """Before every model request: the last few turns, the fast-path lines in
-        place, one fresh STATE note (context_trim.shape_context)."""
+        place, one fresh STATE note (context_trim.shape_context); for a caller turn,
+        this turn's opener decision goes in that same note."""
         try:
-            messages = context.get_messages()
+            messages = self._place_openers(self._drop_withdrawn(context.get_messages()))
+            last = messages[-1] if messages else None
+            self._opener_note = None
+            if isinstance(last, dict) and last.get("role") == "user":
+                opener = self.plan_opener(str(last.get("content") or ""))
+                self._opener_note = opener_note(opener) if opener else None
             shaped = shape_context(messages, self.spoken_after_tool, lambda _earlier: self.state_note_text())
+            self._opener_note = None
             context.set_messages(shaped)
         except Exception as e:  # noqa: BLE001 - never fail a turn over this
             logger.warning(f"context shaping skipped: {type(e).__name__}")
+
+    async def _recheck_move(self, asked: bool, made_move: bool, spoken: str, ended: float) -> None:
+        await asyncio.sleep(MOVE_CHECK_S)
+        s = self.state
+        if s.tool_running or self.tools_in_flight or s.last_tool_start_mono >= ended - 0.05 or s.response_has_tool_call:
+            return
+        self._rechecked = True
+        try:
+            await self.on_reply_done(asked, made_move, spoken)
+        finally:
+            self._rechecked = False
+
+    async def _recheck_empty(self, asked: bool, made_move: bool) -> None:
+        await asyncio.sleep(EMPTY_REPLY_RECHECK_S)
+        s = self.state
+        if s.tool_running or self.tools_in_flight or s.response_has_tool_call or s.reply_text_started:
+            return
+        self._rechecked = True
+        try:
+            await self.on_reply_done(asked, made_move, "")
+        finally:
+            self._rechecked = False
 
     async def on_reply_done(self, asked: bool, made_move: bool, spoken: str) -> None:
         """A reply ended. A reply that reacted but moved nothing on, with a goal still
         open, gets one more model pass ("you reacted but didn't move"); if that one
         also doesn't move, a question from a small varied bank. Never silence."""
         s = self.state
-        if spoken:
+        if spoken and not getattr(self, "_rechecked", False):
             self._asking_streak = self._asking_streak + 1 if asked else 0
-        if not needs_move(made_move, s.response_has_tool_call, s.last_user_text, self.goals, s.closing() or s.emergency_active, spoken):
+        if not spoken.strip() and not getattr(self, "_rechecked", False):
+            # An empty reply may be a tool call whose start arrives just after the end of
+            # its text: look again shortly (in the background) before repairing it; a
+            # bank question once landed on top of the model's own follow-up.
+            self._tasks.append(asyncio.create_task(self._recheck_empty(asked, made_move)))
+            return
+        if s.asked_since_caller or s.user_turn_open or s.caller_speaking or s.goodbye_said:
+            # A question this turn already went out, or the caller has the floor: never another.
+            return
+        if not needs_move(made_move, s.response_has_tool_call, s.last_user_text, self.goals, s.closing() or s.emergency_active, spoken, news=s.lookup_said_this_turn):
+            return
+        if not getattr(self, "_rechecked", False):
+            # Voice v5: judged a moment later, so a tool call starting right after the
+            # text counts (real call 5, 07:31:48: a re-ask over a lookup already running).
+            if self._move_task and not self._move_task.done():
+                self._move_task.cancel()
+            self._move_task = asyncio.create_task(self._recheck_move(asked, made_move, spoken, time.monotonic()))
+            self._tasks.append(self._move_task)
             return
         if self._reprompts == 0 and self.tap is not None:
             self._reprompts = 1
@@ -607,7 +853,7 @@ class CallSession:
     def reprompt_line(self) -> str:
         """After 6 s of quiet: if we never asked anything, the silence is ours, so ask
         the pending question; "You still there?" only after we did ask."""
-        question = bank_question(self.goals, self._bank_used) if self.goals.open_move else question_from_hint(self.state.pending_next_question)
+        question = bank_question(self.goals, self._bank_used) if askable_goal(self.goals) else question_from_hint(self.state.pending_next_question)
         if not self.state.last_turn_asked and question:
             logger.info("caller silent after a turn with no question: asking the pending question")
             self.state.last_turn_asked = True
@@ -711,14 +957,14 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     llm_choice = providers.pick_llm(settings)
     providers.log_choices(tts_choice, llm_choice)
 
-    serializer = TelnyxFrameSerializer(
+    serializer = MarkingTelnyxSerializer(
         stream_id=call_data["stream_id"],
         outbound_encoding=call_data.get("outbound_encoding") or "PCMU",
         inbound_encoding="PCMU",
         call_control_id=session.call_id,
         api_key=settings.telnyx_api_key or None,
         # Hang-ups go through CallControl after the goodbye has played.
-        params=TelnyxFrameSerializer.InputParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, auto_hang_up=False),
+        params=MarkingTelnyxSerializer.InputParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000, auto_hang_up=False),
     )
     mixer = None
     if settings.ambient == "room":
@@ -728,17 +974,34 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
-            audio_in_enabled=True, audio_out_enabled=True, add_wav_header=False, serializer=serializer, audio_out_mixer=mixer
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            add_wav_header=False,
+            serializer=serializer,
+            audio_out_mixer=mixer,
+            # Voice v5: 20 ms packets (Telnyx's smallest): the first reply audio leaves sooner.
+            audio_out_10ms_chunks=max(2, settings.out_chunk_ms // 10),
         ),
     )
 
     acks = None
-    if settings.ack_mode != "off":
+    kinds = clip_kinds(settings.ack_mode, settings.openers)
+    if kinds:
         acks = library_for(providers.clip_key(settings, tts_choice), providers.ack_renderer(settings, tts_choice), settings.ack_cache_dir)
         try:
-            await asyncio.wait_for(asyncio.shield(acks.ensure(clip_kinds(settings.ack_mode))), timeout=1.5)
+            await asyncio.wait_for(asyncio.shield(acks.ensure(kinds)), timeout=1.5)
         except TimeoutError:
             logger.warning("clips not ready in time; call continues without them")
+    session.acks = acks
+    session.openers_on = settings.openers and acks is not None
+    if settings.openers:
+        from .acks import OPENER_LINES
+
+        from .acks import OPENER_MAX_MS, duration_ms
+
+        usable = [t for t in OPENER_LINES if acks is not None and t in acks.clips and duration_ms(acks.clips[t]) <= OPENER_MAX_MS]
+        logger.info(f"openers: {len(usable)} of {len(OPENER_LINES)} short enough in this voice (<= {OPENER_MAX_MS} ms)" + ("" if usable else ": openers off for this call"))
+        session.openers_on = session.openers_on and bool(usable)
 
     stt = providers.build_stt(settings)
     session.stt = stt
@@ -753,19 +1016,24 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     session.tts_primary, session.tts_backup = tts, backup
     voice = ServiceSwitcher(services=[tts, backup], strategy_type=ServiceSwitcherStrategyManual)
 
-    context = LLMContext(tools=tools_schema(start.tools)) if start.tools else LLMContext()
+    # Voice v5: the talking model gets only the tools the caller waits on; the server takes the notes.
+    talk_tools = tools_for_talker(start.tools, settings.save_intake_tool)
+    if len(talk_tools) != len(start.tools):
+        logger.info(f"talking model tools: {', '.join(t.name for t in talk_tools) or 'none'} (notes are the server's)")
+    context = LLMContext(tools=tools_schema(talk_tools)) if talk_tools else LLMContext()
     user_agg, assistant_agg = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
             user_turn_strategies=UserTurnStrategies(
-                start=[BackchannelAwareStartStrategy(state, confirm_s=settings.barge_confirm_s)],
+                start=[BackchannelAwareStartStrategy(state, confirm_s=settings.barge_confirm_s, withdraw_window_s=settings.withdraw_window_s)],
                 stop=[
                     OttoTurnStopStrategy(
                         state,
                         base_hold_s=settings.hold_open_s,
                         unfinished_hold_s=settings.hold_open_unfinished_s,
                         silence_commit_s=settings.silence_commit_s,
-                        commit_transcript=lambda text: session.tap.commit(text),
+                        commit_transcript=lambda text, by="silence": session.tap.commit(text, by),
+                        eager_release=settings.eager_release,
                     )
                 ],
             ),
@@ -792,12 +1060,20 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         on_reply_done=session.on_reply_done,
     )
     session.shaper = style.shaper
+    style.first_piece_wait_s = settings.first_piece_wait_s
     session.voice_out = VoiceOut(state, acks, session.metrics, ack_mode=settings.ack_mode)
     session.voice_out.turn_end_listeners.append(session.on_turn_end)
+    session.voice_out.opener_wait_s = settings.opener_wait_s
+    if session.openers_on:
+        session.voice_out.opener_source = session.take_opener
+    session.voice_out.marks = settings.playout_marks
+    session.voice_out.stream_started_mono = state.started_mono
+    serializer.on_mark = session.voice_out.on_mark
+    state.on_withdraw = session.on_withdraw
 
     session.voice_tap = VoiceTap(state)
     pipeline = Pipeline(
-        [transport.input(), stt, session.tap, user_agg, llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
+        [transport.input(), SilenceFeeder(), stt, session.tap, user_agg, llm, style, session.voice_tap, voice, session.voice_out, transport.output(), assistant_agg]
     )
     worker = PipelineWorker(
         pipeline,
@@ -806,7 +1082,27 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     session.worker = worker
 
     session.assistant_agg = assistant_agg
-    register_tools(llm, session.api, start.tools, session.call_id, session.transcript, session.on_tool_result, session.run_model_now)
+    register_tools(
+        llm, session.api, talk_tools, session.call_id, session.transcript, session.on_tool_result, session.run_model_now,
+        spoke_already=lambda: state.model_text_this_response,
+    )
+
+    gate = getattr(llm, "_speculation_gate", None)
+    if gate is not None:
+        gate_process = gate.process
+
+        def watched(frame, direction):
+            # T9: the model's first words of a reply, held (speculative) or not.
+            if isinstance(frame, LLMTextFrame) and frame.text.strip():
+                now = time.monotonic()
+                if gate.is_speculating:
+                    if not state.spec_text_mono:
+                        state.spec_text_mono = now
+                else:
+                    session.metrics.model_text(now)
+            return gate_process(frame, direction)
+
+        gate.process = watched
 
     @llm.event_handler("on_before_process_frame")
     async def _on_llm_frame(_llm, frame):
@@ -855,6 +1151,10 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
             return
         session._tasks.append(asyncio.create_task(session._limits()))
         session._tasks.append(asyncio.create_task(session._voice_watch()))
+        if settings.playout_marks:
+            # The stream's round trip: a mark with nothing queued comes straight back.
+            serializer.rtt_sent_mono = time.monotonic()
+            await worker.queue_frame(OutputTransportMessageUrgentFrame(message=rtt_mark()))
         greeting = random.choice(start.greeting_variants) if start.greeting_variants else start.greeting
         session.ledger.note_line(greeting)
         session._tasks.append(asyncio.create_task(session.warm_llm(prompt)))

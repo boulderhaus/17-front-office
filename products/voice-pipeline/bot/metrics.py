@@ -50,6 +50,23 @@ class TurnRecord:
     final_eot: float | None = None
     any_audio: float | None = None
     content_overlap: bool | None = None
+    # T9: whether a speculative reply's words were ready at release, when the model's
+    # first words came (speculative or not), and why the release was held, if it was.
+    spec_ready: bool | None = None
+    model_first_text: float | None = None
+    hold_reason: str | None = None
+    # Voice v5: which event released the reply, whether it was withdrawn, the opener
+    # that played, when the first clause reached the voice, and Telnyx's playout
+    # confirmation (mark echo) for the first reply audio.
+    release_reason: str | None = None
+    flux_trigger: str | None = None
+    withdrawn: bool = False
+    opener: str | None = None
+    opener_at: float | None = None
+    first_clause_at: float | None = None
+    mark_sent_at: float | None = None
+    mark_audio_s: float = 0.0
+    mark_echo_at: float | None = None
 
     def summary(self) -> dict:
         return {
@@ -73,6 +90,23 @@ class TurnRecord:
             "final_eot_after_speech_ms": _ms(self.speech_end, self.final_eot),
             "release_after_speech_ms": _ms(self.speech_end, self.eot),
             "content_overlap": self.content_overlap,
+            "spec_ready": self.spec_ready,
+            "hold_reason": self.hold_reason,
+            "model_first_token_after_release_ms": _ms(self.eot, self.model_first_text),
+            "first_audio_after_release_ms": _ms(self.eot, self.any_audio),
+            "release_reason": self.release_reason,
+            "flux_trigger": self.flux_trigger,
+            "withdrawn": self.withdrawn,
+            "opener": self.opener,
+            "opener_after_release_ms": _ms(self.eot, self.opener_at),
+            "first_clause_after_release_ms": _ms(self.eot, self.first_clause_at),
+            # Our first write of reply audio to Telnyx's mark echo for it, less the audio
+            # ahead of the mark: network both ways plus Telnyx's own playout queue.
+            "telnyx_playout_ms": (
+                int(round((self.mark_echo_at - self.mark_sent_at - self.mark_audio_s) * 1000))
+                if self.mark_echo_at is not None and self.mark_sent_at is not None
+                else None
+            ),
         }
 
 
@@ -113,6 +147,10 @@ class CallMetrics:
         speech_end: float | None = None,
         eager_eot: float | None = None,
         final_eot: float | None = None,
+        spec_text: float | None = None,
+        hold_reason: str | None = None,
+        release_reason: str | None = None,
+        flux_trigger: str | None = None,
     ) -> TurnRecord:
         self.close_turn()
         eot = now or time.monotonic()
@@ -124,8 +162,44 @@ class CallMetrics:
             speech_end=speech_end if speech_end and speech_end <= eot else None,
             eager_eot=eager_eot,
             final_eot=final_eot,
+            spec_ready=bool(spec_text and spec_text <= eot),
+            model_first_text=spec_text if spec_text and spec_text <= eot else None,
+            hold_reason=hold_reason,
+            release_reason=release_reason,
+            flux_trigger=flux_trigger,
         )
         return self.current
+
+    def withdrawn(self) -> None:
+        if self.current is not None:
+            self.current.withdrawn = True
+
+    def opener(self, text: str, now: float) -> None:
+        if self.current is not None and self.current.opener is None:
+            self.current.opener = text
+            self.current.opener_at = now
+
+    def first_clause(self, now: float) -> None:
+        if self.current is not None and self.current.first_clause_at is None:
+            self.current.first_clause_at = now
+
+    def mark_sent(self, now: float, audio_s: float) -> bool:
+        """The first reply audio of this turn went to the transport, a mark behind it."""
+        if self.current is None or self.current.mark_sent_at is not None:
+            return False
+        self.current.mark_sent_at = now
+        self.current.mark_audio_s = audio_s
+        return True
+
+    def mark_echo(self, turn: int, now: float) -> None:
+        rec = self.current if self.current is not None and self.current.n == turn else next((t for t in self.turns if t.n == turn), None)
+        if rec is not None and rec.mark_echo_at is None:
+            rec.mark_echo_at = now
+
+    def model_text(self, now: float) -> None:
+        """The model's first words of this turn's reply (before any gate or enforcer)."""
+        if self.current is not None and self.current.model_first_text is None:
+            self.current.model_first_text = now
 
     def audio_out(self, now: float) -> None:
         """Any reply audio (live voice, a fast-path line, a hold clip) handed to the transport."""

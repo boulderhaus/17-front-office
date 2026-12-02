@@ -73,10 +73,49 @@ class CallState:
     eager_eot_mono: float = 0.0
     final_eot_mono: float = 0.0
     turn_open_mono: float = 0.0
+    # Why the end of this turn was held after Flux's final (T9), or None.
+    hold_reason: str | None = None
+    # A speculative reply's text was ready before the turn was released (T3/T9).
+    spec_text_mono: float = 0.0
+    # Since the caller's last line: a reply asked something (T6: one question per turn).
+    asked_since_caller: bool = False
+    stable_speculations: int = 0
     silence_commits: int = 0
     # The caller line the silence fallback committed: Flux's own late final for it is dropped.
     committed_text: str = ""
     expects: str | None = None
+    # Voice v5. What the caller was answering when this turn began.
+    turn_expects: str | None = None
+    # Which event released this turn's reply: eager | final | timeout | silence.
+    release_reason: str | None = None
+    # Flux's own trigger on its EndOfTurn, when it gave one.
+    flux_trigger: str | None = None
+    eot_timeout_ms: int = 0
+    # The reply was released at the eager end of turn on these words: watched for
+    # the caller going on (withdraw window) until Flux's own end of turn arrives.
+    committed_by: str = ""
+    eager_release_text: str = ""
+    eager_release_mono: float = 0.0
+    goodbye_before_release: bool = False
+    # First reply audio of this turn (opener, clip or voice) went out.
+    reply_audio_first_mono: float = 0.0
+    # The opener played this turn (its text), for the doubling guard.
+    opener_text_this_turn: str = ""
+    # A lookup's result was spoken (fast path) since the caller's last line: news is a move.
+    lookup_said_this_turn: bool = False
+    last_tool_start_mono: float = 0.0
+    withdrawn_count: int = 0
+    # The session's hook for a withdrawn reply (set by the session).
+    on_withdraw: object | None = None
+    withdraw_turn: object | None = None
+    withdraw_window_s: float = 0.7
+
+    def in_withdraw_window(self) -> bool:
+        """An early-released reply the caller can still take back by going on."""
+        if not self.eager_release_mono or self.user_turn_open or self.tool_running or self.response_has_tool_call or self.closing():
+            return False
+        first = self.reply_audio_first_mono
+        return not first or time.monotonic() - first <= self.withdraw_window_s
     tool_result_pending_reply: bool = False
     tool_running: bool = False
     # Ending

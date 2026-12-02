@@ -63,13 +63,6 @@ def test_summary_is_one_short_line():
     assert call_summary([]) is None
 
 
-def test_no_flat_hold_and_silence_commit_only_on_complete_words():
-    assert hold_open_s("It's Sam Carter.", "name", 0.0, 0.9) == 0.0
-    assert hold_open_s("It's forty two", "address", 0.0, 0.9) == 0.9
-    assert early_commit_ok("Hi, my kitchen faucet has a slow drip.", "free")
-    assert not early_commit_ok("Hi.", "free")
-
-
 def test_silence_fallback_waits_longest_for_a_free_statement():
     from bot.turns import silence_commit_for
 
@@ -95,12 +88,6 @@ def test_review_d5_silence_commit_waits_for_the_recognizer_the_voice_detector_an
     assert silence_commit_ready("Yes.", "yes_no", 0.5, 0.45, True, False)
 
 
-def test_a_long_statement_gets_a_beat_short_answers_none():
-    assert hold_open_s("Hi, um, my kitchen faucet has got this slow drip.", "free", 0.0, 0.9) == 0.55
-    assert hold_open_s("The first one works.", "free", 0.0, 0.9) == 0.0
-    assert hold_open_s("Yeah.", None, 0.0, 0.9) == 0.0
-
-
 def test_a_close_counts_as_the_move():
     g = Goals()
     g.update(GOAL)
@@ -118,7 +105,3 @@ def test_review_f4_an_emptied_reply_always_gets_a_repair():
     assert not needs_move(False, True, "ok", g, False, "")  # a tool call is coming
 
 
-def test_review_d5_a_single_name_and_a_long_answer_get_a_beat():
-    assert hold_open_s("My name is John.", "name", 0.0, 0.9) == 0.6
-    assert hold_open_s("It's Sam Carter.", "name", 0.0, 0.9) == 0.0
-    assert hold_open_s("Hi, um, my kitchen faucet, it's got this slow drip.", "name", 0.0, 0.9) == 0.55

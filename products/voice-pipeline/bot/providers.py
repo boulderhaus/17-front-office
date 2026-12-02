@@ -226,10 +226,11 @@ def build_tts(s: Settings, choice: TTSChoice):
             ),
         )
     if choice.provider == "deepgram":
-        from pipecat.services.deepgram.tts import DeepgramTTSService
+        # Aura over its websocket with early flushes on a budget (deepgram_tts.py).
+        from .deepgram_tts import FlushingDeepgramTTSService
 
-        return DeepgramTTSService(
-            api_key=s.deepgram_api_key, sample_rate=TTS_SAMPLE_RATE, settings=DeepgramTTSService.Settings(voice=choice.voice)
+        return FlushingDeepgramTTSService(
+            api_key=s.deepgram_api_key, sample_rate=TTS_SAMPLE_RATE, settings=FlushingDeepgramTTSService.Settings(voice=choice.voice)
         )
     if choice.provider == "cartesia":
         from pipecat.services.cartesia.tts import CartesiaTTSService, GenerationConfig

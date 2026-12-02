@@ -11,6 +11,11 @@ import type { AvailabilitySlot } from "../domain/models.js";
 import { CALENDAR_UNAVAILABLE_MESSAGE, NO_SLOTS_MESSAGE, OUTSIDE_AREA_TIMES_MESSAGE, TIMES_OFF_MESSAGE } from "../application/call-service.js";
 import { sayWithVariants } from "./owner-words.js";
 
+/** The calendar error that means the shop has no calendar Otto can read (rather than a failed read). */
+export function isNoCalendar(error: string | null | undefined): boolean {
+  return /not configured|not connected|revoked|expired|reconnect/i.test(error ?? "");
+}
+
 export interface PipelineSay {
   say: string;
   say_variants: string[];
@@ -79,7 +84,7 @@ function capitalized(text: string): string {
 export function pipelineSay(
   tool: "check_service_area" | "check_availability",
   result: { status?: unknown; message?: unknown; slots?: unknown },
-  options: { owner: string | null; timeZone: string; now: Date; widened?: boolean; coverage?: string | null },
+  options: { owner: string | null; timeZone: string; now: Date; widened?: boolean; coverage?: string | null; calendarError?: string | null },
 ): PipelineSay | null {
   if (tool === "check_service_area") {
     if (result.status === "covered") {
@@ -95,9 +100,22 @@ export function pipelineSay(
     return lines.length ? { say: lines[0]!, say_variants: lines } : null;
   }
   if (result.message === NO_SLOTS_MESSAGE) return options.widened ? sayWithVariants("no_times", options.owner) : null;
-  if (result.message === CALENDAR_UNAVAILABLE_MESSAGE) return sayWithVariants("calendar_down", options.owner);
+  // No calendar to read (none connected, or its access lapsed) is not a system failure: the owner sets the time.
+  if (result.message === CALENDAR_UNAVAILABLE_MESSAGE) return sayWithVariants(isNoCalendar(options.calendarError) ? "no_calendar" : "calendar_down", options.owner);
   if (result.message === TIMES_OFF_MESSAGE) return sayWithVariants("times_off", options.owner);
   // Not confirmed in the area: "outside" only when the check said outside. A shop with no area set is unconfirmed.
   if (result.message === OUTSIDE_AREA_TIMES_MESSAGE) return sayWithVariants(options.coverage === "outside" ? "outside_area" : "area_unconfirmed", options.owner);
   return null;
+}
+
+/**
+ * Voice v5: the pipeline's talking model has no save_intake (the server takes the notes from the caller's own words), so
+ * a lookup's instructions never tell it to call one: the preferred time is noted by the office from the caller's answer.
+ */
+export function pipelineMessage(message: string): string {
+  return message
+    .replace(/,? put it in save_intake access_notes \("Prefers: \.\.\."\),?/g, " (the office notes their answer),")
+    .replace(/Put when they'd like it in save_intake access_notes \("Prefers: \.\.\."\)/g, "Ask when they'd like it (the office notes it)")
+    .replace(/\s+,/g, ",")
+    .replace(/,,/g, ",");
 }

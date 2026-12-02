@@ -30,23 +30,6 @@ def test_echo_guard():
     assert louder_than_echo(-60, -20, bot_audio_recent=False)
 
 
-def test_unfinished_transcripts():
-    assert looks_unfinished("It's twelve thirty", "address")
-    assert looks_unfinished("Twelve thirty-four Maple", "address")
-    assert not looks_unfinished("Twelve thirty-four Maple Street", "address")
-    assert looks_unfinished("five five five, zero one zero", "phone")
-    assert not looks_unfinished("five five five zero one zero zero one nine nine", "phone")
-    assert looks_unfinished("The morning and", "time")
-    assert not looks_unfinished("The morning works.", "time")
-
-
-def test_hold_open_only_for_pieces():
-    assert hold_open_s("Yes.", "yes_no", 0.35, 0.9) == 0
-    assert hold_open_s("Yes.", None, 0.35, 0.9) == 0
-    assert hold_open_s("The morning works.", "time", 0.35, 0.9) == 0.35
-    assert hold_open_s("It's on Maple and", "address", 0.35, 0.9) == 0.9
-
-
 def test_echo_check_on_playout_clock():
     import time
 
@@ -77,30 +60,39 @@ def test_spurt_guard():
     assert s.in_spurt_guard()
 
 
-async def test_hold_uses_the_eager_words_when_the_final_has_not_arrived():
-    """The stop is decided on the eager transcript; a long opening statement still gets its beat."""
+
+
+def test_v4_t2_no_hold_unless_the_words_visibly_continue():
+    """T2: release on Flux's final; a hold (at most 400 ms) only on visibly unfinished words."""
+    for text, expects in (
+        ("Hi, um, my kitchen faucet has got this slow drip.", None),
+        ("My name is John.", "name"),
+        ("This one's fine.", "address"),
+        ("It's 42 Birch Lane in Lakeview.", "address"),
+        ("Twelve thirty-four Maple", "address"),
+        ("The morning works.", "time"),
+        ("Yes.", "yes_no"),
+    ):
+        assert hold_open_s(text, expects, 0.0, 0.4) == 0.0, text
+    for text, expects in (
+        ("It's twelve thirty", "address"),
+        ("It's on Maple and", "address"),
+        ("The morning and", "time"),
+        ("My name is", "name"),
+        ("five five five, zero one zero", "phone"),
+    ):
+        assert 0 < hold_open_s(text, expects, 0.0, 0.9) <= 0.4, text
+    assert not looks_unfinished("five five five zero one zero zero one nine nine", "phone")
+
+
+async def test_v4_t2_the_hold_reads_the_eager_words_and_records_its_reason():
     from bot.state import CallState
     from bot.turns import OttoTurnStopStrategy
 
-    st = OttoTurnStopStrategy(CallState())
-    st._partial = "Hi, um, my kitchen faucet has got this slow drip."
+    state = CallState()
+    st = OttoTurnStopStrategy(state, unfinished_hold_s=0.4)
+    st._partial = "It's on Maple and"
     created = []
     st.create_task = lambda coro, *a, **k: created.append(coro) or coro.close()
     await st.report_user_turn_stopped()
-    assert created  # a hold task, not an immediate stop
-
-
-async def test_review_d5_the_hold_uses_what_was_asked_when_the_caller_began():
-    """The server's answer to the caller's words can land before the turn ends and name the next goal's kind."""
-    from bot.state import CallState
-    from bot.turns import OttoTurnStopStrategy
-
-    state = CallState(expects="name")
-    st = OttoTurnStopStrategy(state)
-    st._turn_expects = "name"
-    st._partial = "My name is John."
-    state.expects = "address"  # the server moved on
-    created = []
-    st.create_task = lambda coro, *a, **k: created.append(coro) or coro.close()
-    await st.report_user_turn_stopped()
-    assert created  # held for the name, not judged as an address
+    assert created and state.hold_reason == "unfinished"

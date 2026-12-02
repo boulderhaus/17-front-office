@@ -64,6 +64,7 @@ def make_tool_handler(
     transcript: Transcript,
     on_result: Callable[..., Awaitable[FastReply | None]] | None = None,
     run_now: Callable[[], Awaitable[None]] | None = None,
+    spoke_already: Callable[[], bool] | None = None,
 ):
     async def handler(params) -> None:
         args = dict(params.arguments or {})
@@ -90,12 +91,23 @@ def make_tool_handler(
             else:
                 await params.result_callback(payload, properties=FunctionCallResultProperties(run_llm=fast.run_llm))
             return
+        if spec.name == "save_intake" and spoke_already is not None and spoke_already() and not _needs_follow_up(result):
+            # T5: the wrap-up was already spoken in this reply; the save runs behind it
+            # and needs no second model pass (a second pass said "One thing before I
+            # let you go" and asked the pets question again on real call 4).
+            await params.result_callback({**result, "note_for_assistant": "Saved. Already said: nothing to add."}, properties=FunctionCallResultProperties(run_llm=False))
+            return
         # The model tends to say "one sec" again after the answer is in: tell it not to.
         await params.result_callback({**result, "note_for_assistant": RESULT_NOTE})
 
     return handler
 
 
-def register_tools(llm, api: OttoApi, tools: list[ToolSpec], call_id: str, transcript: Transcript, on_result=None, run_now=None) -> None:
+def _needs_follow_up(result: dict) -> bool:
+    """A save answer the model must act on: an emergency, a step to take, a failure."""
+    return bool(result.get("emergency") or result.get("instruction") or result.get("next_step") or result.get("ok") is False)
+
+
+def register_tools(llm, api: OttoApi, tools: list[ToolSpec], call_id: str, transcript: Transcript, on_result=None, run_now=None, spoke_already=None) -> None:
     for spec in tools:
-        llm.register_function(spec.name, make_tool_handler(api, spec, call_id, transcript, on_result, run_now), timeout_secs=15)
+        llm.register_function(spec.name, make_tool_handler(api, spec, call_id, transcript, on_result, run_now, spoke_already), timeout_secs=15)

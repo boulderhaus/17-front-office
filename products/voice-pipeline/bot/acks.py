@@ -45,6 +45,22 @@ HOLD_CLASSES = {
     "thinking": ["Hmm, it's being slow.", "Bear with me a sec.", "Almost got it.", "Still loading, one moment.", "Still looking.", "Okay, nearly there."],
 }
 HOLD_LINES = [line for lines in HOLD_CLASSES.values() for line in lines]
+# Voice v5: openers. A tiny reaction a front-desk person makes while starting to
+# answer, by what the caller just did; played the instant the reply is released
+# when the model's words aren't ready, and the model continues from it. A
+# described problem gets neutral, sympathetic ones, never cheerful.
+OPENER_CLASSES = {
+    # Comma-free and short: a voice pauses at a comma (Aura rendered "Oh, okay." at 1.3 s).
+    "problem": ["Oh okay.", "Mm yeah.", "Ah okay.", "Mm.", "Oh.", "Hmm.", "Mm-hm."],
+    "name": ["Thanks.", "Thank you.", "Okay thanks.", "Great.", "Got it.", "Perfect."],
+    "yes_no": ["Okay.", "Alright.", "Sure.", "Got it.", "Good.", "Mm-hm."],
+    "address": ["Got it.", "Okay.", "Alright.", "Mm-hm.", "Gotcha.", "Okay got it."],
+    "question": ["Sure.", "Oh sure.", "Yeah.", "Hmm.", "Let's see.", "Good question."],
+    "time": ["Okay.", "Alright.", "Sure.", "Got it.", "Mm-hm.", "Okay sure."],
+}
+OPENER_LINES = list(dict.fromkeys(line for lines in OPENER_CLASSES.values() for line in lines))
+# Longer than this and it stops being a reaction (rendered lengths vary by voice).
+OPENER_MAX_MS = 550
 # Rendered in the same voice to measure its loudness, so clips match the live voice.
 REFERENCE_LINE = "Okay, I can get someone out to take a look at that for you."
 
@@ -71,6 +87,26 @@ def trim_silence(pcm: bytes, threshold: int = 300, pad_ms: int = 20, sample_rate
         clip[i] = int(clip[i] * gain)
         clip[-1 - i] = int(clip[-1 - i] * gain)
     return clip.tobytes()
+
+
+def tighten(pcm: bytes, max_gap_ms: int = 50, threshold: int = 300, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Inner pauses cut to max_gap_ms (10 ms blocks under `threshold`): voices pause
+    long at a comma ("Oh, okay." rendered at 1.3 s on Aura), and an opener is a
+    reaction, not a sentence (voice v5)."""
+    block = sample_rate // 100 * 2
+    keep = max(0, max_gap_ms // 10)
+    out = bytearray()
+    quiet: list[bytes] = []
+    for i in range(0, len(pcm), block):
+        chunk = pcm[i : i + block]
+        samples = array.array("h", chunk[: len(chunk) - len(chunk) % 2])
+        if samples and max(abs(x) for x in samples) < threshold:
+            quiet.append(chunk)
+            continue
+        out += b"".join(quiet[:keep])
+        quiet.clear()
+        out += chunk
+    return bytes(out)
 
 
 def rms(pcm: bytes) -> float:
@@ -116,6 +152,7 @@ class AckLibrary:
         """Render (or load) the clips of `kinds`: 'hold' alone for ACK_MODE=tools_only,
         so a paid voice isn't spent on acknowledgements that will never play."""
         wanted = [REFERENCE_LINE] + (ACK_LINES if "ack" in kinds else []) + (HOLD_LINES if "hold" in kinds else [])
+        wanted += [line for line in OPENER_LINES if "opener" in kinds and line not in wanted]
         wanted += [line for k in kinds if k in HOLD_CLASSES for line in HOLD_CLASSES[k] if line not in wanted]
         if self._ready and all(t in self.clips for t in wanted if t != REFERENCE_LINE):
             return
@@ -141,6 +178,9 @@ class AckLibrary:
                         continue
                     self.clips[text] = pcm
                     self._path(text).write_bytes(pcm)
+            for text in OPENER_LINES:
+                if text in self.clips:
+                    self.clips[text] = tighten(self.clips[text])
             ref = self.clips.pop(REFERENCE_LINE, None)
             if ref:
                 target = rms(ref)
@@ -168,6 +208,16 @@ class AckLibrary:
                     raise
             return b""
 
+    def opener(self, cls: str, used: set[str]) -> tuple[str, bytes] | None:
+        """An opener of class `cls` not used on this call (and short enough), or None.
+        Not marked used here: only one that plays is."""
+        lines = [t for t in OPENER_CLASSES.get(cls, []) if t in self.clips and t not in used]
+        lines = [t for t in lines if duration_ms(self.clips[t]) <= OPENER_MAX_MS]
+        if not lines:
+            return None
+        text = random.choice(lines)
+        return text, self.clips[text]
+
     def pick(self, kind: str, used: set[str] | None = None) -> tuple[str, bytes] | None:
         """A clip of `kind` ('ack' or 'hold'): none from `used` (this call's), never
         the same one twice running. When a call has used them all, hold lines may
@@ -189,8 +239,9 @@ class AckLibrary:
         return text, self.clips[text]
 
 
-def clip_kinds(ack_mode: str) -> tuple[str, ...]:
-    return ("ack", "hold") if ack_mode == "on" else ("hold",)
+def clip_kinds(ack_mode: str, openers: bool = False) -> tuple[str, ...]:
+    kinds = ("ack", "hold") if ack_mode == "on" else ("hold",) if ack_mode != "off" else ()
+    return kinds + (("opener",) if openers else ())
 
 
 _LIBRARIES: dict[str, AckLibrary] = {}

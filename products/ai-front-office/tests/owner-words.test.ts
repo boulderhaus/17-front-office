@@ -127,3 +127,16 @@ describe("review V4/V5", () => {
     expect(pipelineSay("check_service_area", { status: "unconfigured" }, opts)?.say).not.toMatch(/outside/);
   });
 });
+
+describe("review T7: no calendar connected is not a failure", () => {
+  const now = new Date("2026-12-01T15:00:00.000Z");
+  it("says the owner sets the time, never that the calendar failed", () => {
+    const opts = { owner: "Dale", timeZone: "America/Chicago", now };
+    const none = pipelineSay("check_availability", { status: "pending", message: CALENDAR_UNAVAILABLE_MESSAGE }, { ...opts, calendarError: "Calendar integration is not configured" });
+    expect(none?.say).toMatch(/Dale sets the visit times/);
+    for (const line of none?.say_variants ?? []) expect(line).not.toMatch(/can't|calendar isn't|pull up|loading/i);
+    expect(pipelineSay("check_availability", { status: "pending", message: CALENDAR_UNAVAILABLE_MESSAGE }, { ...opts, calendarError: "Google Calendar is not connected" })?.say).toMatch(/sets the visit times/);
+    // A real failure still says so, with the reason.
+    expect(pipelineSay("check_availability", { status: "pending", message: CALENDAR_UNAVAILABLE_MESSAGE }, { ...opts, calendarError: "Google Calendar freeBusy failed with HTTP 500" })?.say).toMatch(/calendar/);
+  });
+});

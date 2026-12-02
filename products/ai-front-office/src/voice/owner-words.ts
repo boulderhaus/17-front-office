@@ -56,6 +56,7 @@ export type CallbackReason =
   | "price_off"
   | "answer_off"
   | "calendar_down"
+  | "no_calendar"
   | "booking_failed"
   | "booking_pending"
   | "area_unconfirmed"
@@ -96,6 +97,11 @@ export function callbackLines(reason: CallbackReason, owner?: string | null): st
       return [
         `I can't pull up the calendar right now, so ${o} will call you to set a time.`,
         `The calendar isn't loading for me, so ${o} will give you a call to set a time.`,
+      ];
+    case "no_calendar":
+      return [
+        `${O} sets the visit times and will call you to pick one.`,
+        `${O} books the visits, so expect a call to set a time.`,
       ];
     case "booking_failed":
       return [

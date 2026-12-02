@@ -91,7 +91,8 @@ async def test_numbers_spoken_and_variants_not_repeated_in_a_call():
     s = session()
     times = {"status": "available", "say": "Okay, I've got tomorrow at 8 AM.", "say_variants": ["Okay, I've got tomorrow at 8 AM.", "The first opening is tomorrow at 8 AM."]}
     a = await s.on_tool_result("check_availability", dict(times), 40)
-    b = await s.on_tool_result("check_availability", dict(times), 40)
+    # A wider look with other slots is a new answer (the same answer again is said once a call).
+    b = await s.on_tool_result("check_availability", {**times, "slots": [{"start": "2026-12-03T14:00:00Z"}]}, 40)
     assert "eight" in a.spoken.lower() and "8" not in a.spoken
     assert a.spoken != b.spoken
 

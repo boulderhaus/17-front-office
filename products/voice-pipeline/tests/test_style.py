@@ -391,7 +391,8 @@ def test_goodbye_is_one_utterance_and_the_callback_is_said_once():
     shaper.start_turn(closing=True)
     out = stream(shaper, "Thanks so much, Sam.")
     # The completion (callback + bye) is one piece, not a separate "Bye." after a pause.
-    assert out == ["Thanks so much, Sam.", "The owner gets your details now and will call you to set it up. Bye now."]
+    assert out[-1] == "The owner gets your details now and will call you to set it up. Bye now."
+    assert " ".join(out[:-1]) == "Thanks so much, Sam."
     shaper.start_turn(closing=True)
     out = stream(shaper, "Dale will call you back to set it up. Thanks, bye!")
     assert "call you" not in " ".join(out) and out[-1].endswith("bye!")
