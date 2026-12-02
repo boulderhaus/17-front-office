@@ -370,8 +370,20 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
         Flux can be the bot's own words coming back."""
         s = self._state
         if not s.caller_over_echo():
+            heard = max(s.loud_recent_s, s.utterance_loud_s)
+            if heard < ECHO_MIN_SOUND_S and not getattr(self, "_echo_recheck", False):
+                # Audit B1: the 0.3 s test ran 0.23 s into the caller's sound, when it could not pass yet.
+                # Decide once there is 0.3 s of sound to judge.
+                self._echo_recheck = True
+                try:
+                    await asyncio.sleep(ECHO_MIN_SOUND_S - heard + 0.05)
+                    if s.caller_voiced_now(0.15) and not s.user_turn_open and (s.bot_speaking or s.bot_playing()):
+                        await self._open_over_bot(why)
+                finally:
+                    self._echo_recheck = False
+                return
             s.echo_rejections += 1
-            s.echo_suspect = True
+            # No sticky flag (audit B1): the transcript's words decide whether it was the bot's echo.
             logger.info(f"sound over bot looks like echo: no cut (in={s.input_peak_db:.0f} dB bot={s.bot_level_recent():.0f} dB)")
             return
         await self._open(why)
@@ -387,6 +399,9 @@ class BackchannelAwareStartStrategy(BaseUserTurnStartStrategy):
     async def cleanup(self):
         await self._cancel_confirm()
         await super().cleanup()
+
+
+ECHO_MIN_SOUND_S = 0.3  # caller sound needed before the loudness test can call it echo
 
 
 class OttoTurnStopStrategy(EagerUserTurnStopStrategy):

@@ -141,6 +141,16 @@ class CallState:
         """What the bot said lately (the greeting, its replies): an echo of it isn't the caller."""
         self.recent_bot_lines.append(text)
 
+    def words_match_bot(self, text: str) -> bool:
+        """Most of the transcript's words are the bot's recent words (no timing test)."""
+        import re as _re
+
+        words = _re.findall(r"[a-z0-9']+", text.lower())
+        if not words:
+            return False
+        bot = set(_re.findall(r"[a-z0-9']+", " ".join(self.recent_bot_lines).lower()))
+        return sum(1 for w in words if w in bot) / len(words) >= 0.8
+
     def is_bot_echo(self, text: str) -> bool:
         """Voice v7 (item 3): a transcript that is the bot's own words coming back (the
         greeting's echo in audio buffered before the recognizer connected)."""

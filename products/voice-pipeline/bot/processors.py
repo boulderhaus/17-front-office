@@ -242,7 +242,9 @@ class CallerTap(FrameProcessor):
                 logger.info("caller line during the goodbye: not answered")
                 self._swallow_stop = True
                 return
-            if not self._state.user_turn_open and (self._state.echo_suspect or not self._state.caller_over_echo()):
+            if not self._state.user_turn_open and (self._state.echo_suspect or not self._state.caller_over_echo()) and self._state.words_match_bot(text):
+                # Audit B1: the loudness/duration test alone dropped real answers said over Otto ("It's the
+                # kitchen"); an echo is dropped only when its words are Otto's own.
                 logger.info("echo transcript dropped")
                 self._swallow_stop = True
                 return

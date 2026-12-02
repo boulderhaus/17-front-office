@@ -284,3 +284,12 @@ async def test_short_line_and_words_behind_it_post_once():
     s._hold_post(f"{held[0]} This number is good.")
     await asyncio.sleep(pl.HELD_POST_S + 0.1)
     assert [p[1] for p in posts] == ["Yeah. This number is good."]
+
+
+def test_b1_only_otto_words_are_echo():
+    from bot.state import CallState
+
+    st = CallState()
+    st.note_bot_line("And which room is the faucet in?")
+    assert not st.words_match_bot("It's the kitchen.")
+    assert st.words_match_bot("which room is the faucet in")
