@@ -43,3 +43,30 @@ def test_level_meter_and_floor():
     assert s.caller_voiced_now()
     s.last_loud_mono = time.monotonic() - 0.5
     assert not s.caller_voiced_now()
+
+
+async def test_one_sec_only_before_lookups():
+    from bot.acks import HOLD_LINES, AckLibrary
+    from bot.metrics import CallMetrics
+    from bot.processors import HOLD_TOOLS, VoiceOut
+
+    lib = AckLibrary(voice_key="t", renderer=None, cache_dir=None)  # type: ignore[arg-type]
+    lib.clips = {t: b"\x00\x01" * 800 for t in HOLD_LINES}
+    played = []
+    vo = VoiceOut(CallState(), lib, CallMetrics())
+
+    async def fake_push(frame, direction=None):
+        played.append(frame)
+
+    vo.push_frame = fake_push
+    for name in ("save_intake", "triage_call", "mark_spam_call"):
+        assert not await vo.play_hold([name])
+    assert played == []
+    assert "check_availability" in HOLD_TOOLS and "check_service_area" in HOLD_TOOLS
+    assert await vo.play_hold(["check_service_area"])
+    assert len(played) == 1
+
+
+def test_goodbye_blocks_new_turns():
+    s = CallState(hang_up_after_reply=True)
+    assert s.closing()

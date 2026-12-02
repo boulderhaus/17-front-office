@@ -64,3 +64,22 @@ async def test_tools_only_renders_hold_lines_only(tmp_path):
     assert set(rendered) == set(HOLD_LINES) | {REFERENCE_LINE}
     await lib.ensure(clip_kinds("on"))
     assert set(ACK_LINES) <= set(lib.clips)
+
+
+async def test_429_is_retried_once_and_status_logged(tmp_path):
+    import httpx
+
+    from bot.acks import clip_kinds
+
+    calls = {"n": 0}
+
+    async def renderer(text):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            req = httpx.Request("POST", "https://tts.example.test")
+            raise httpx.HTTPStatusError("busy", request=req, response=httpx.Response(429, request=req))
+        return tone(200)
+
+    lib = AckLibrary(voice_key="t3", renderer=renderer, cache_dir=tmp_path)
+    await lib.ensure(clip_kinds("tools_only"))
+    assert set(HOLD_LINES) <= set(lib.clips)

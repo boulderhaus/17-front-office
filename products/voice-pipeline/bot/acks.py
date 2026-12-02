@@ -85,7 +85,7 @@ class AckLibrary:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _ready: bool = False
     _reference: bytes | None = None
-    _render_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(3))
+    _render_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
 
     def _path(self, text: str) -> Path:
         digest = hashlib.sha1(f"{self.voice_key}|{SAMPLE_RATE}|{text}".encode()).hexdigest()[:16]
@@ -112,7 +112,9 @@ class AckLibrary:
                 results = await asyncio.gather(*(self._render(t) for t in missing), return_exceptions=True)
                 for text, pcm in zip(missing, results):
                     if isinstance(pcm, BaseException) or not pcm:
-                        logger.warning(f"ack clip render failed ({type(pcm).__name__ if isinstance(pcm, BaseException) else 'empty'})")
+                        status = getattr(getattr(pcm, "response", None), "status_code", None)
+                        why = f"{type(pcm).__name__} {status or ''}".strip() if isinstance(pcm, BaseException) else "empty"
+                        logger.warning(f"ack clip render failed ({why})")
                         continue
                     self.clips[text] = pcm
                     self._path(text).write_bytes(pcm)
@@ -126,8 +128,19 @@ class AckLibrary:
 
     async def _render(self, text: str) -> bytes:
         assert self.renderer is not None
-        async with self._render_slots:  # paid voices cap concurrent requests
-            return trim_silence(await self.renderer(text))
+        # One at a time: paid voices cap concurrent requests (Cartesia answered 429
+        # "Too many concurrent requests" next to the live call's own socket), and
+        # a 429 gets one retry.
+        async with self._render_slots:
+            for attempt in range(2):
+                try:
+                    return trim_silence(await self.renderer(text))
+                except Exception as e:
+                    if attempt == 0 and getattr(getattr(e, "response", None), "status_code", None) == 429:
+                        await asyncio.sleep(1.0)
+                        continue
+                    raise
+            return b""
 
     def pick(self, kind: str, used: set[str] | None = None) -> tuple[str, bytes] | None:
         """A clip of `kind` ('ack' or 'hold'): none from `used` (this call's), never

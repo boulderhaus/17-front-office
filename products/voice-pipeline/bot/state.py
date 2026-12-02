@@ -25,6 +25,11 @@ class CallState:
     emergency_active: bool = False
     emergency_level: str | None = None  # urgent, then life_safety (once per level)
     hang_up_after_reply: bool = False
+    # The server's latest next step (its wording), until the agent asks a question.
+    pending_next_question: str | None = None
+    last_turn_asked: bool = True
+    goodbye_said: bool = False
+    response_has_tool_call: bool = False
     emergency_instruction: str | None = None
     emergency_reply_exempt: bool = False
     # Per bot reply
@@ -70,6 +75,10 @@ class CallState:
     # Ending
     ending: bool = False
     end_reason: str = ""
+
+    def closing(self) -> bool:
+        """The goodbye is under way: nothing the caller says cuts it or gets an answer."""
+        return self.hang_up_after_reply or self.ending
 
     def caller_voiced_now(self, window_s: float = 0.2) -> bool:
         return time.monotonic() - self.last_loud_mono < window_s
