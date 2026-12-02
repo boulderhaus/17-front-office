@@ -159,8 +159,8 @@ def test_hard_cap_on_run_on():
 
 
 def test_sentence_max():
-    out = shape_reply("Okay. Got it. Thanks. Sure. Right. Fine. More.")
-    assert out == "Okay. Got it. Thanks. Sure. Right."
+    out = shape_reply("It drips. It's old. It squeaks. It leaks. It rattles. It hums. It buzzes.")
+    assert out == "It drips. It's old. It squeaks. It leaks. It rattles."
 
 
 def test_emergency_exempt_from_cap():
@@ -201,7 +201,8 @@ def test_held_question_released_when_more_follows():
     shaper = TurnShaper(prev_turn_ended_with_question=True)
     shaper.start_turn()
     out = stream(shaper, "Got it. Is it leaking now? Okay.")
-    assert "Is it leaking now?" in out
+    # Voice v6: "Got it." rides with the question as one piece.
+    assert any("Is it leaking now?" in piece for piece in out)
 
 
 def test_streaming_releases_first_clause_before_reply_ends():

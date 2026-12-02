@@ -428,6 +428,20 @@ def _find_boundary(buf: str, allow_comma: bool) -> int:
     return -1
 
 
+# Voice v6 (G4): a line that says nothing by itself ("Great." "No problem." "One last thing.").
+_FILLER_LINE = re.compile(
+    r"^\W*(?:great|no problem|no worries|okay|ok|alright|all right|perfect|sure|got it|gotcha|sounds good|awesome|cool|right|"
+    r"(?:and |oh,? )?(?:one|just one) (?:last|more) thing|one quick (?:thing|question)|so|well|anyway|thanks|thank you)\W*$",
+    re.I,
+)
+# A promise with nothing behind it ("Let me have the owner follow up on that on the callback").
+_VAGUE_PROMISE = re.compile(
+    r"\b(?:follow(?:-| )?up on (?:that|this|it)|look into (?:that|this|it)|circle back|get back to you on (?:that|this|it)|"
+    r"(?:have|get) (?:the owner|him|her|them|someone|[A-Z][a-z]+) (?:to )?(?:follow(?:-| )?up|look into|check on) (?:that|this|it))\b",
+    re.I,
+)
+_ANYTHING_ELSE = re.compile(r"\banything else\b", re.I)
+_RECAP_LEAD = re.compile(r"^\W*(?:so|okay,? so|alright,? so|just to recap|to recap|so to recap|recap)\b", re.I)
 _WH_START = re.compile(r"^(?:and |so |oh |okay,? )?(?:who|what|what's|when|where|which|how|is|are|do|does|can|could|would|will|should)\b", re.I)
 _HOLD_PHRASE = re.compile(r"^(?:okay,? )?(?:one sec|just a sec|give me (?:one|a) sec|hang on|let me (?:check|look))\b[^.?!]*[.!]?$", re.I)
 _QUOTED = re.compile(r"[\"“]([^\"”]+)[\"”]")
@@ -843,6 +857,11 @@ class TurnShaper:
     last_caller: str = ""
     # Voice v5: the opener that already played this turn ("Oh, okay."), set by the enforcer.
     opener: str = ""
+    # Voice v6 (G4), set per reply by the enforcer from the call's state:
+    anything_else_asked: bool = False  # "anything else?" was asked already this call
+    own_questions_open: bool = False  # the shop's own questions come before the wrap-up
+    no_recap: bool = False  # nothing was booked: the close says what happens next, no recap
+    known_snippets: tuple = ()  # the caller's details on record, for spotting a recap
 
     _buf: str = ""
     _words: int = 0
@@ -859,6 +878,7 @@ class TurnShaper:
     _turn_sentences: int = MAX_SENTENCES
     _address_said: bool = False
     _piece_open: bool = False
+    _filler: str = ""
 
     def start_turn(
         self,
@@ -884,6 +904,7 @@ class TurnShaper:
         self._emitted = []
         self._address_said = False
         self._piece_open = False
+        self._filler = ""
         self.opener = ""
         self.rules = {}
         self.exempt = exempt or closing
@@ -938,6 +959,17 @@ class TurnShaper:
             out.extend(self._take(clause, force_cut=True))
         return out
 
+    def _is_recap(self, text: str) -> bool:
+        """A sentence listing two or more of the caller's details back ("So a slow kitchen
+        faucet drip, one small dog.")."""
+        words = set(re.findall(r"[a-z']{3,}", text.lower()))
+        hits = 0
+        for snippet in self.known_snippets:
+            mine = [w for w in re.findall(r"[a-z']{3,}", str(snippet).lower()) if w not in _CONTENT_STOP]
+            if mine and sum(1 for w in mine if w in words) >= min(2, len(mine)):
+                hits += 1
+        return hits >= 2 or (hits >= 1 and bool(_RECAP_LEAD.match(text)) and word_count(text) >= 6)
+
     def take_first_piece(self, min_words: int = 4) -> list[str]:
         """Voice v5: the first words of a reply when the model is slow to reach a clause
         boundary: up to the last whole word, if they are a plain fragment (no digits, a
@@ -965,6 +997,10 @@ class TurnShaper:
         if not self._done and self._buf.strip():
             out.extend(self._take(self._buf))
         self._buf = ""
+        if self._filler:
+            # A reply that was only "Great." (or ended on one) says nothing: it goes.
+            self._count("filler_only_dropped")
+            self._filler = ""
         if self.closing and (self._emitted or self._held_bye) and not continues:
             # Only a reply that says something is the goodbye (a tool-call-only
             # response isn't); complete it if the model left a part out, as one
@@ -1044,6 +1080,25 @@ class TurnShaper:
             text = stripped
             if not text:
                 return []
+        if not safety_here and not self.exempt:
+            if _FILLER_LINE.match(text):
+                # Never its own utterance: it rides with the next sentence or goes.
+                self._filler = f"{self._filler} {text}".strip()
+                return []
+            if _VAGUE_PROMISE.search(text):
+                self._count("vague_promise_dropped")
+                self._skip_sentence = not (text.rstrip()[-1:] in ".!?")
+                return []
+            if _ANYTHING_ELSE.search(text) and (self.anything_else_asked or self.own_questions_open):
+                self._count("anything_else_repeat_dropped" if self.anything_else_asked else "anything_else_early_dropped")
+                return []
+            if self.no_recap and self._is_recap(text):
+                self._count("recap_dropped")
+                self._skip_sentence = text.rstrip()[-1:] not in ".!?"
+                return []
+            if self._filler:
+                filler, self._filler = self._filler, ""
+                text = f"{filler} {text}"
         if not self._emitted and self.ledger is not None and not safety_here and self.ledger.repeats_last_reply(text):
             self._count("repeat_dropped")
             return []

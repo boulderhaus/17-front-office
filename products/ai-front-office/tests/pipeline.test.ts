@@ -410,6 +410,40 @@ describe("POST /pipeline/calls/utterance", () => {
     expect((await store.getCallByProviderId(callId))?.fields.callerName).toBe("Sam Carter");
   });
 
+  it("voice v6: the heard address gets the area check and then the open times in the same answer, once, recorded as a tool's", async () => {
+    const { post, store } = await start({ config: { customQuestions: [] } });
+    const { callId } = await startCall(post);
+    await say(post, callId, "assistant", "Thanks for calling, how can I help?");
+    await say(post, callId, "user", "My kitchen faucet keeps dripping.");
+    await say(post, callId, "assistant", "Oh no. What's the address there?");
+    const heard = await say(post, callId, "user", "100 Main Street, Springfield IL 62701.");
+    const lookups = heard.json.lookups as Array<{ tool: string; result: Record<string, unknown> }>;
+    expect(lookups?.[0]?.tool).toBe("check_service_area");
+    expect(typeof lookups[0]!.result.say).toBe("string");
+    expect(lookups[0]!.result.status).toBeTruthy();
+    const call = await store.getCallByProviderId(callId) as CallRecord;
+    const events = await store.listToolEvents(call.id);
+    expect(events.filter((event) => event.tool === "coverage.check")).toHaveLength(1);
+    expect(lookups[0]!.result.status).toBe("covered");
+    {
+      expect(lookups[1]?.tool).toBe("check_availability");
+      expect(events.filter((event) => event.tool === "calendar.availability")).toHaveLength(1);
+    }
+    // The next line runs neither again.
+    const next = await say(post, callId, "user", "Okay.");
+    expect(next.json.lookups).toBeUndefined();
+    expect((await store.listToolEvents(call.id)).filter((event) => event.tool === "coverage.check" || event.tool === "calendar.availability").length).toBe(events.filter((event) => event.tool === "coverage.check" || event.tool === "calendar.availability").length);
+  });
+
+  it("voice v6: the allow-listed shops' greetings, by the number callers dial", async () => {
+    const { post } = await start();
+    const response = await post("/pipeline/greetings", {});
+    expect(response.status).toBe(200);
+    const json = await response.json() as { greetings: Array<{ to: string; variants: string[] }> };
+    expect(json.greetings).toEqual([{ to: SHOP_NUMBER, variants: expect.arrayContaining([expect.stringMatching(/Otto/)]) }]);
+    expect((await post("/pipeline/greetings", {}, { authorization: "Bearer wrong-token-abcdefghijklmnopqrstuvwxyz" })).status).toBe(401);
+  });
+
   it("says hang up once the caller is leaving, and is refused for an unknown call", async () => {
     const { post } = await start();
     const { callId } = await startCall(post);

@@ -153,10 +153,14 @@ class CallerTap(FrameProcessor):
         self._swallow_stop = False
         self._recent_in: deque[float] = deque(maxlen=PEAK_FRAMES)
         self._loud_window: deque[float] = deque(maxlen=LOUD_WINDOW_FRAMES)
+        self.on_first_audio: Callable[[], None] | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame):
+            if self.on_first_audio is not None:
+                self.on_first_audio()
+                self.on_first_audio = None
             db = level_db(frame.audio)
             s = self._state
             s.input_db = smooth_db(s.input_db, db)
@@ -323,6 +327,7 @@ class StyleEnforcer(FrameProcessor):
         # Voice v5: the first words go to the voice this long after the model's first
         # token if no clause boundary has come (0 = off).
         self.first_piece_wait_s = 0.0
+        self.reply_flags: Callable[[], dict] | None = None
         self._first_piece_task: asyncio.Task | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
@@ -341,6 +346,9 @@ class StyleEnforcer(FrameProcessor):
             )
             self._closed = False
             self._cancel_first_piece()
+            # Voice v6 (G4): what this reply may say, from the call's state.
+            for key, value in (self.reply_flags() if self.reply_flags is not None else {}).items():
+                setattr(self.shaper, key, value)
             self._tagged = False
             # T6: one question per caller turn. A reply after this turn's question was
             # asked (a second pass, a glued "one thing before I let you go") is not said,
@@ -407,6 +415,8 @@ class StyleEnforcer(FrameProcessor):
             # T6: one goodbye a call, from one source: any spoken goodbye counts,
             # with or without a save in the same reply.
             self._state.goodbye_said = True
+        if self.shaper.spoken and re.search(r"\banything else\b", self.shaper.spoken, re.I):
+            self._state.anything_else_asked = True
         if self.shaper.asked:
             self._state.asked_since_caller = True
             self._state.pending_next_question = None
@@ -466,7 +476,8 @@ class VoiceOut(FrameProcessor):
         self.reply_audio_listeners: list[Callable[[], None]] = []
         # Voice v5: the opener (session.take_opener) and how long to wait for real audio first.
         self.opener_source: Callable[[], tuple[str, bytes] | None] | None = None
-        self.opener_wait_s = 0.12
+        self.opener_wait_s = 0.06
+        self.still_after_s = 0.9
         self._opener_task: asyncio.Task | None = None
         # Telnyx mark frames: one behind each turn's first reply audio.
         self.marks = False
@@ -578,6 +589,12 @@ class VoiceOut(FrameProcessor):
             self._cm.opener(text, now)
             await self._push_clip(pcm, now)
             logger.info(f"opener played ({len(pcm) * 1000 // (2 * SAMPLE_RATE)} ms)")
+            if self.still_after_s > 0:
+                await asyncio.sleep(len(pcm) / (2 * SAMPLE_RATE) + self.still_after_s)
+                # Voice v6 (G3d): the model's words still aren't out: one short "still with you" clip, never dead air.
+                if not (self.reply_audio_this_turn or s.reply_text_started or s.user_turn_open or s.ending or s.closing() or s.tool_running or s.hold_played_this_response):
+                    if await self._play_clip("still"):
+                        logger.info("still-with-you clip played: the reply was slow after the opener")
         except asyncio.CancelledError:
             pass
 
@@ -635,7 +652,8 @@ class VoiceOut(FrameProcessor):
             s = self._state
             self._cm.turn_ended(
                 now,
-                expects=s.expects,
+                # G7: what the caller was answering when the turn began (the label used to lag a turn).
+                expects=s.turn_expects if s.turn_expects is not None else s.expects,
                 speech_end=s.last_loud_mono or None,
                 eager_eot=s.eager_eot_mono or None,
                 final_eot=s.final_eot_mono or None,

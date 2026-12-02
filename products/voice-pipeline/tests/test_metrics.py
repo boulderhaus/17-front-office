@@ -9,7 +9,7 @@ TURN_KEYS = {
     "release_after_speech_ms", "content_overlap", "spec_ready", "hold_reason",
     "model_first_token_after_release_ms", "first_audio_after_release_ms",
     "release_reason", "flux_trigger", "withdrawn", "opener", "opener_after_release_ms",
-    "first_clause_after_release_ms", "telnyx_playout_ms",
+    "first_clause_after_release_ms", "telnyx_playout_ms", "model_tool_call_after_release_ms",
 }
 CALL_KEYS = {"duration_s", "turns", "tool_calls", "chars_spoken", "stt_seconds", "llm_tokens_in", "llm_tokens_out", "level_dbfs"}
 

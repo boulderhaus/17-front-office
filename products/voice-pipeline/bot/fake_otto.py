@@ -122,6 +122,7 @@ class _Call:
     user_lines: int = 0
     empty_looks: int = 0
     emergency: bool = False
+    times_looked: bool = False
 
 
 @dataclass
@@ -168,6 +169,8 @@ class FakeOttoServer:
             if self.utterance_status:
                 return httpx.Response(self.utterance_status, json={"error": "capture stopped"})
             return httpx.Response(200, json=self._utterance(body))
+        if path == "/pipeline/greetings":
+            return httpx.Response(200, json={"greetings": [{"to": "+15550100222", "variants": self._start({})["greeting_variants"]}]} if self.call_access == "allowed" else {"greetings": []})
         if path == "/pipeline/calls/ended":
             # 200 on every repeat (the server finalizes once).
             return httpx.Response(200, json={"ok": True})
@@ -255,9 +258,17 @@ class FakeOttoServer:
         elif asked == "name" and text.strip():
             c.known["name"] = re.sub(r"^(?:it's|this is|i'm)\s+", "", text.strip(" ."), flags=re.I)[:40]
             c.done.add("name")
+        lookups = []
         if _ADDRESS.search(text):
             c.known["address"] = _ADDRESS.search(text).group(0)
             c.done.add("address")
+            if "area" not in c.done:
+                # Voice v6: the server checks the area itself on the heard address, then the open times.
+                args = {"address": c.known["address"]}
+                lookups.append({"tool": "check_service_area", "arguments": args, "result": self._tool("/tools/check-service-area", {**args, "provider_call_id": call_id})})
+                if lookups[0]["result"].get("status") == "covered" and not c.times_looked:
+                    c.times_looked = True
+                    lookups.append({"tool": "check_availability", "arguments": {}, "result": self._tool("/tools/check-availability", {"provider_call_id": call_id})})
         if asked == "callback":
             c.known["callback"] = "taken (never read it out)"
             c.done.add("callback")
@@ -277,7 +288,7 @@ class FakeOttoServer:
         hint = {"name": "Can I get your name?", "callback": "Is the number you're calling from the best callback number?"}.get(g["goal"]["id"])
         if c.user_lines == 1 and not hint:
             hint = "Can I get your name?"
-        return {**({"next_question": f'next, ask the caller: "{hint}"'} if hint else {}), "expects": g["goal"]["expects"], **g}
+        return {**({"next_question": f'next, ask the caller: "{hint}"'} if hint else {}), "expects": g["goal"]["expects"], **g, **({"lookups": lookups} if lookups else {})}
 
     def _tool(self, path: str, body: dict) -> dict:
         call_id = str(body.get("provider_call_id"))

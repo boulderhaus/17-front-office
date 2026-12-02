@@ -67,6 +67,8 @@ class TurnRecord:
     mark_sent_at: float | None = None
     mark_audio_s: float = 0.0
     mark_echo_at: float | None = None
+    # Voice v6: a tool call the model made this turn (separate from its first words).
+    model_tool_call_at: float | None = None
 
     def summary(self) -> dict:
         return {
@@ -94,6 +96,7 @@ class TurnRecord:
             "hold_reason": self.hold_reason,
             "model_first_token_after_release_ms": _ms(self.eot, self.model_first_text),
             "first_audio_after_release_ms": _ms(self.eot, self.any_audio),
+            "model_tool_call_after_release_ms": _ms(self.eot, self.model_tool_call_at),
             "release_reason": self.release_reason,
             "flux_trigger": self.flux_trigger,
             "withdrawn": self.withdrawn,
@@ -169,6 +172,10 @@ class CallMetrics:
             flux_trigger=flux_trigger,
         )
         return self.current
+
+    def model_tool_call(self, now: float) -> None:
+        if self.current is not None and self.current.model_tool_call_at is None:
+            self.current.model_tool_call_at = now
 
     def withdrawn(self) -> None:
         if self.current is not None:

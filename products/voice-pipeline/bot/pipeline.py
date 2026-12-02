@@ -54,6 +54,7 @@ from .goals import REPROMPT_NOTE, Goals, askable_goal, bank_question, call_summa
 from .endpointing import endpointing_for
 from .metrics import CallMetrics
 from .otto_api import CallStart, OttoApi, Transcript, UtteranceAnswer
+from .greeting import EarlyGreeting, GreetingCache, PumpedWebSocket
 from .playout import MarkingTelnyxSerializer, rtt_mark
 from .processors import CallerTap, StyleEnforcer, VoiceOut, caller_asked_question
 from .silence_feeder import SilenceFeeder
@@ -72,7 +73,7 @@ from .style import (
     question_from_hint,
 )
 from .telnyx_call import CallControl
-from .tools import FastReply, register_tools, tools_schema
+from .tools import RESULT_NOTE, SAID_NOTE, FastReply, register_tools, tools_schema
 from .turns import BackchannelAwareStartStrategy, OttoTurnStopStrategy
 from .voice_guard import VoiceTap, decide
 
@@ -114,25 +115,38 @@ TALK_TOOLS = frozenset({"check_service_area", "check_availability", "book_slot",
 _STREETISH = re.compile(r"\b\d+\s+\w+.*\b(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct|way|place|pl|circle|terrace|trail|highway)\b", re.I)
 
 
+_PROBLEM_WORDS = re.compile(
+    r"\b(?:leak\w*|drip\w*|broke\w*|burst|clog\w*|backed up|won'?t|not working|stopped|quit|noise|smell\w*|flood\w*|water|heat\w*|"
+    r"furnace|boiler|ac|a/?c|toilet|sink|faucet|drain|pipe\w*|outlet|breaker|sparks?|power|cold|hot|running|damage\w*|problem|issue)\b",
+    re.I,
+)
+_JUST_A_NAME = re.compile(r"^\W*(?:(?:it'?s|this is|my name is|i'?m|name'?s)\s+)?[A-Z][a-z'-]+(?:\s+[A-Z][a-z'-]+){0,2}\W*$")
+
+
 def opener_class(text: str, expects: str | None) -> str:
-    """What the caller just did, for the opener (voice v5)."""
+    """What the caller just did, for the opener (voice v5; fitted in v6): an "Oh"-type
+    reaction only for a described problem; a name gets an acknowledgement."""
+    words = word_count(text)
     if caller_asked_question(text):
         return "question"
-    if is_yes_no(text) or (expects == "yes_no" and word_count(text) <= 4):
+    if is_yes_no(text) or (expects == "yes_no" and words <= 4):
         return "yes_no"
-    if expects == "name" and word_count(text) <= 6:
+    if _JUST_A_NAME.match(text.strip()) or (expects == "name" and words <= 6):
         return "name"
     if expects == "address" or _STREETISH.search(text):
         return "address"
     if expects == "time":
         return "time"
-    return "problem"
+    if _PROBLEM_WORDS.search(text) and words >= 3:
+        return "problem"
+    return "ack"
 
 
 def opener_note(opener: str) -> str:
     return (
-        f'Your reply has already begun out loud with "{opener}" Carry straight on from it: '
-        "don't say it again, don't open with another acknowledgement (okay, oh, got it), and don't contradict it."
+        f'You already said "{opener}" out loud: just a small reaction, nothing more. Now say the real reply: '
+        "answer them or ask your next question. Don't repeat or comment on that reaction, don't open with another "
+        "acknowledgement (okay, oh, got it), and don't contradict it."
     )
 
 
@@ -229,6 +243,18 @@ class CallSession:
     _openers_played: dict = field(default_factory=dict)
     _opener_pending: str | None = None
     _withdrawn_line: str | None = None
+    # Voice v6 (G2): the server's lookups (context messages by caller line), and requests waiting for them.
+    _office_seq: int = 0
+    _office_msgs: list = field(default_factory=list)
+    _office_tools_turn: dict = field(default_factory=dict)
+    _office_addresses: dict = field(default_factory=dict)
+    _answer_waits: dict = field(default_factory=dict)
+    _answered: set = field(default_factory=set)
+    _waiting_lookup: bool = False
+    _turn_reply_done: bool = False
+    # Voice v6 (G1): the greeting played straight to Telnyx, and the job that plays it.
+    early_greeting: object | None = None
+    greeting_job: asyncio.Task | None = None
     _drop_next_assistant: bool = False
     _move_task: asyncio.Task | None = None
 
@@ -240,6 +266,8 @@ class CallSession:
 
     async def on_user_line(self, text: str) -> None:
         self._flush_opener()
+        self._office_tools_turn = {}
+        self._turn_reply_done = False
         self._drop_next_assistant = False
         self.state.lookup_said_this_turn = False
         if self._withdrawn_line is not None and self._replace_user_line(self._withdrawn_line, text):
@@ -274,6 +302,46 @@ class CallSession:
             self.transcript.add("assistant", said)
             self._utterances.put_nowait(("assistant", said, _iso()))
 
+    def reply_flags(self) -> dict:
+        """Voice v6 (G4): what the next reply may say. The shop's own questions come before
+        "anything else?", which is asked once; with nothing booked the close is what happens
+        next, never a recap of the caller's details."""
+        known = self.goals.known
+        gid = str((self.goals.goal or {}).get("id") or "")
+        wrapping = gid in ("recap", "goodbye") or self.state.hang_up_after_reply
+        snippets = tuple(v for k, v in known.items() if k in ("problem", "name", "address") or k.startswith("answer:"))
+        return {
+            "anything_else_asked": self.state.anything_else_asked,
+            "own_questions_open": any(g.startswith("question_") for g in self.goals.open),
+            "no_recap": wrapping and not known.get("booking", "").startswith("confirmed"),
+            "known_snippets": snippets,
+        }
+
+    # -- voice v6: the early greeting -------------------------------------------------
+
+    async def play_greeting(self, text: str, pcm: bytes, source: str) -> str | None:
+        g = self.early_greeting
+        if g is None or g.cut:
+            return None
+        await g.play(text, pcm, source)
+        return text
+
+    async def render_and_play_greeting(self, cache, voice_key: str, renderer) -> str | None:
+        """No render for this number yet: render one wording now (the rest after the call)."""
+        start = self.start
+        if start is None:
+            return None
+        text = random.choice(start.greeting_variants) if start.greeting_variants else start.greeting
+        await cache.render(voice_key, renderer, [text])
+        pcm = cache.audio.get((voice_key, text))
+        return await self.play_greeting(text, pcm, "rendered") if pcm else None
+
+    def on_greeting_started(self, g) -> None:
+        self.state.add_playout(g.started_mono, g.duration_s, g.level_db)
+
+    def on_greeting_stopped(self, g) -> None:
+        self.state.playout_until_mono = time.monotonic()
+
     async def on_withdraw(self) -> None:
         """Voice v5: the caller went on right after an early release. The reply stops
         (the start strategy interrupts), never enters the context, transcript or
@@ -285,6 +353,11 @@ class CallSession:
         self.metrics.withdrawn()
         s.goodbye_said = s.goodbye_before_release
         s.asked_since_caller = False
+        # G7: a question in the withdrawn reply was never heard: what the caller answers is
+        # still what they were answering when the turn began.
+        self._asked_expects = False
+        if s.turn_expects:
+            await self.set_expects(s.turn_expects)
         if self._goodbye_task and not self._goodbye_task.done():
             self._goodbye_task.cancel()
         if self._move_task and not self._move_task.done():
@@ -360,7 +433,16 @@ class CallSession:
             if self._utterances_stopped:
                 continue
             answer = await self.api.utterance(self.call_id, role, text, at)
-            await self.act_on(answer)
+            try:
+                await self.act_on(answer)
+            finally:
+                if role == "user":
+                    # Voice v6 (G2): a model request held for this line's lookups goes on now.
+                    key = _norm_line(text)
+                    self._answered.add(key)
+                    fut = self._answer_waits.pop(key, None)
+                    if fut is not None and not fut.done():
+                        fut.set_result(True)
 
     async def _safety_backstop(self) -> None:
         """A5: the caller said gas, smoke, CO or fire. If the server hasn't raised the
@@ -423,7 +505,105 @@ class CallSession:
             else:
                 await self.end_call("server_hang_up", server_goodbye(self.owner))
             return
+        if answer.lookups:
+            await self.apply_lookups(answer.lookups)
         await self.steer({**answer.goals, **({"next_question": answer.next_question} if answer.next_question else {})}, answer.expects)
+
+    # -- voice v6 (G2): the server's own lookups ------------------------------------------
+
+    async def apply_lookups(self, lookups: list[dict]) -> None:
+        """Lookups the server ran on the caller's line (the area on the heard address, then
+        open times): the say line is spoken at once (the fast path), and the result goes in
+        the model's context as a finished tool call, so the model makes no tool round."""
+        user_key = _norm_line(self.state.last_user_text)
+        for lookup in lookups:
+            name, result, args = str(lookup["tool"]), dict(lookup["result"]), dict(lookup.get("arguments") or {})
+            self._office_seq += 1
+            tcid = f"office_{self._office_seq}"
+            self.transcript.add_tool_call(tcid, name, json.dumps(args))
+            self.transcript.add_tool_result(tcid, json.dumps(result))
+            self.facts.add_tool(name, result)
+            await self.steer(result, result.get("expects"))
+            self._office_tools_turn[name] = result
+            if name == "check_service_area" and args.get("address"):
+                self._office_addresses[_norm_line(str(args["address"]))] = result
+            fast = self.fast_reply(result)
+            said_key = (name, str(result.get("status")), json.dumps(result.get("slots") or result.get("windows") or [], sort_keys=True, default=str))
+            if fast is not None and said_key in self._lookups_said:
+                fast = None  # the same answer is said once a call
+            if fast is not None:
+                self._lookups_said.add(said_key)
+            payload = {**result, "already_said": fast.spoken, "note_for_assistant": SAID_NOTE} if fast else {**result, "note_for_assistant": RESULT_NOTE}
+            call = {"role": "assistant", "content": None, "tool_calls": [{"id": tcid, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+            self._office_msgs.append((user_key, tcid, [call, {"role": "tool", "tool_call_id": tcid, "content": json.dumps(payload)}]))
+            logger.info(f"office lookup: tool={name} status={result.get('status', '-')} said={'yes' if fast else 'no'}")
+            if fast is not None:
+                await self.speak_fast(fast, tcid)
+        if not self._waiting_lookup and self._turn_reply_done and not self.tools_in_flight and self.assistant_agg is not None and not self.state.ending and not self.state.user_turn_open:
+            # The model already answered this line without the result: it carries on from the say line.
+            await self.assistant_agg.push_context_frame(FrameDirection.UPSTREAM)
+
+    def office_result(self, name: str, args: dict) -> dict | None:
+        """A lookup the model asks for that the server already ran (same caller turn, or the
+        same address): its answer, without a second lookup or a second say line."""
+        if name == "check_service_area" and args.get("address"):
+            hit = self._office_addresses.get(_norm_line(str(args["address"])))
+            if hit is not None:
+                return hit
+        return self._office_tools_turn.get(name)
+
+    def lookup_expected(self, caller_line: str) -> bool:
+        """This line gives an address and the area isn't known yet: the server is checking it."""
+        if self.goals.known.get("coverage") or self.state.emergency_active:
+            return False
+        gid = str((self.goals.goal or {}).get("id") or "")
+        return self.state.turn_expects == "address" or gid in ("address", "area") or bool(_STREETISH.search(caller_line))
+
+    async def prepare(self, context) -> None:
+        """Before a model request for a caller's line that gives an address: wait (up to
+        LOOKUP_WAIT_S) for the server's answer to that line, so its lookups are in this
+        request and the model needs no tool round; then shape it as always."""
+        try:
+            msgs = context.get_messages()
+            last = msgs[-1] if msgs else None
+            if isinstance(last, dict) and last.get("role") == "user" and self.settings.lookup_wait_s > 0:
+                text = str(last.get("content") or "")
+                key = _norm_line(text)
+                if key and key not in self._answered and self.lookup_expected(text):
+                    fut = self._answer_waits.get(key)
+                    if fut is None:
+                        fut = asyncio.get_running_loop().create_future()
+                        self._answer_waits[key] = fut
+                    self._waiting_lookup = True
+                    started = time.monotonic()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(fut), timeout=self.settings.lookup_wait_s)
+                        logger.info(f"model request held {int((time.monotonic() - started) * 1000)} ms for the server's lookups")
+                    except TimeoutError:
+                        logger.info("server's lookups not back in time: the model goes on without them")
+                    finally:
+                        self._waiting_lookup = False
+        except Exception as e:  # noqa: BLE001 - never fail a turn over this
+            logger.warning(f"lookup wait skipped: {type(e).__name__}")
+        self.shape(context)
+
+    def _place_office_lookups(self, messages: list) -> list:
+        if not self._office_msgs:
+            return messages
+        present = {tc.get("id") for m in messages if isinstance(m, dict) for tc in (m.get("tool_calls") or [])}
+        out = list(messages)
+        for user_key, tcid, msgs in self._office_msgs:
+            if tcid in present:
+                continue
+            at = next((i for i in range(len(out) - 1, -1, -1) if isinstance(out[i], dict) and out[i].get("role") == "user" and _norm_line(out[i].get("content", "")) == user_key), None)
+            if at is None:
+                continue
+            # After the caller's line and any office lookups already placed after it.
+            j = at + 1
+            while j < len(out) and isinstance(out[j], dict) and (out[j].get("role") == "tool" or (out[j].get("role") == "assistant" and str((out[j].get("tool_calls") or [{}])[0].get("id", "")).startswith("office_"))):
+                j += 1
+            out[j:j] = msgs
+        return out
 
     @property
     def callback_said(self) -> bool:
@@ -457,7 +637,10 @@ class CallSession:
         self._endpointing = key
         delta = type(self.stt).Settings(eot_threshold=ep.eot_threshold, eot_timeout_ms=ep.eot_timeout_ms)
         await self.worker.queue_frame(STTUpdateSettingsFrame(delta=delta))
-        logger.info(f"endpointing expects={expects} eot_threshold={ep.eot_threshold} eot_timeout_ms={ep.eot_timeout_ms}")
+        logger.info(
+            f"endpointing expects={expects} eot_threshold={ep.eot_threshold} eot_timeout_ms={ep.eot_timeout_ms} "
+            f"eager_eot_threshold={self.settings.flux_eager_eot_threshold}"
+        )
 
     async def on_tool_result(self, name: str, result: dict, ms: int, tool_call_id: str | None = None) -> FastReply | None:
         self.metrics.tool(name, ms)
@@ -551,6 +734,7 @@ class CallSession:
 
     def on_tools_started(self, count: int) -> None:
         self.state.last_tool_start_mono = time.monotonic()
+        self.metrics.model_tool_call(self.state.last_tool_start_mono)
         self.tools_in_flight = count
         self._group_ran = False
         self._group_said = set()
@@ -565,6 +749,13 @@ class CallSession:
         summary = call_summary([(m["role"], m["content"]) for m in msgs[:cutoff]])
         streak_done = self._asking_streak >= 3
         note = state_note(self.goals, self.ledger.already_said(), summary, self.callback_said, 0 if streak_done else 1)
+        flags = self.reply_flags()
+        if flags["own_questions_open"]:
+            note += "\nThe shop's own question comes before any wrap-up or \"anything else?\"."
+        if flags["anything_else_asked"]:
+            note += "\n\"Anything else?\" was already asked: never again."
+        if flags["no_recap"]:
+            note += "\nNothing was booked: close with one short line on what happens next and why. No recap of their details."
         return f"{note}\n{self._opener_note}" if self._opener_note else note
 
     # -- voice v5: openers -----------------------------------------------------------
@@ -581,11 +772,8 @@ class CallSession:
         plan = None
         if self.openers_on and self.acks is not None and key:
             safe = not (s.emergency_active or s.ending or s.closing() or caller_reports_danger(caller_line))
-            # The two reply turns before this caller turn (several requests can be built for one turn).
-            recs = ([self.metrics.current] if self.metrics.current is not None else []) + list(reversed(self.metrics.turns))
-            recent = [bool(r.opener) for r in recs if r.eot < (s.turn_open_mono or float("inf"))][:2]
-            rested = not (len(recent) == 2 and all(recent))
-            if safe and rested:
+            # Voice v6 (G3): no two-in-three cap; a wording is still never repeated in a call.
+            if safe:
                 picked = self.acks.opener(opener_class(caller_line, s.turn_expects or s.expects), self._openers_used)
                 if picked:
                     plan = (key, picked[0], picked[1])
@@ -646,7 +834,7 @@ class CallSession:
         place, one fresh STATE note (context_trim.shape_context); for a caller turn,
         this turn's opener decision goes in that same note."""
         try:
-            messages = self._place_openers(self._drop_withdrawn(context.get_messages()))
+            messages = self._place_office_lookups(self._place_openers(self._drop_withdrawn(context.get_messages())))
             last = messages[-1] if messages else None
             self._opener_note = None
             if isinstance(last, dict) and last.get("role") == "user":
@@ -685,6 +873,7 @@ class CallSession:
         open, gets one more model pass ("you reacted but didn't move"); if that one
         also doesn't move, a question from a small varied bank. Never silence."""
         s = self.state
+        self._turn_reply_done = True
         if spoken and not getattr(self, "_rechecked", False):
             self._asking_streak = self._asking_streak + 1 if asked else 0
         if not spoken.strip() and not getattr(self, "_rechecked", False):
@@ -910,8 +1099,24 @@ class CallSession:
 ACTIVE_CALLS: set[CallSession] = set()
 
 
+def lab_record_for(settings: Settings, tenant_id: str | None) -> bool:
+    """G6: the lab's own recording, only with LAB_RECORD=on and only for a listed shop."""
+    return bool(settings.lab_record and tenant_id and tenant_id in settings.lab_record_tenant_ids)
+
+
+GREETINGS: GreetingCache | None = None
+
+
+def greeting_cache(settings: Settings) -> GreetingCache:
+    global GREETINGS
+    if GREETINGS is None:
+        GREETINGS = GreetingCache(settings.ack_cache_dir)
+    return GREETINGS
+
+
 async def run_call(websocket: WebSocket, settings: Settings) -> None:
     transport_type, call_data = await parse_telephony_websocket(websocket)
+    stream_started = time.monotonic()
     if transport_type != "telnyx":
         logger.warning(f"ws: not a Telnyx stream ({transport_type}); closing")
         await websocket.close()
@@ -923,29 +1128,70 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
     control = CallControl(settings)
     session = CallSession(settings=settings, api=api, control=control, call_id=call_id, from_number=from_number, to_number=to_number)
     session.state.call_id = call_id
+    session.state.started_mono = stream_started
     logger.info("call stream started")
-    if not await control.is_live_call(call_id):
+    # Voice v6 (G1): one reader of the websocket from now on, and the greeting straight to
+    # Telnyx the moment there is one, while the call's services are built.
+    tts_choice = providers.pick_tts(settings)
+    voice_key = providers.clip_key(settings, tts_choice)
+    cache = greeting_cache(settings)
+    greeting = EarlyGreeting(websocket.send_text, stream_started) if settings.early_greeting else None
+    pumped = PumpedWebSocket(websocket, greeting, encoding=call_data.get("outbound_encoding") or "PCMU")
+    pumped.start()
+    session.early_greeting = greeting
+    if greeting is not None:
+        greeting.on_started = session.on_greeting_started
+        greeting.on_stopped = session.on_greeting_stopped
+        cached = cache.pick(voice_key, to_number)
+        if cached:
+            session.greeting_job = asyncio.create_task(session.play_greeting(*cached, "cached"))
+    live = asyncio.create_task(control.is_live_call(call_id))
+    starting = asyncio.create_task(api.start_call(call_id, to_number, from_number, _iso()))
+    if not await live:
+        starting.cancel()
+        if greeting is not None:
+            await greeting.stop("not a live call")
+        pumped.stop()
         await websocket.close()
         await api.aclose()
         return
     ACTIVE_CALLS.add(session)
+    renderer = providers.ack_renderer(settings, tts_choice)
     try:
         try:
-            session.start = await api.start_call(call_id, to_number, from_number, _iso())
+            session.start = await starting
         except Exception as e:  # noqa: BLE001 - any failure: no conversation
             status = getattr(e, "status", None)
             logger.error(f"calls/start failed: {type(e).__name__} {status or ''}")
+            if greeting is not None:
+                await greeting.stop("call start failed")
             if status == 409:
                 # The call belongs to the Telnyx assistant: hang up without speaking.
                 await control.hang_up(call_id)
             # Otherwise closing the stream lets the TeXML <Redirect> take the caller to the fallback.
+            pumped.stop()
             await websocket.close()
             return
-        await _run_pipeline(websocket, settings, session, call_data)
+        start = session.start
+        if start.call_access != "allowed":
+            if greeting is not None:
+                await greeting.stop("call not let in")
+        else:
+            cache.remember(to_number, start.greeting_variants or [start.greeting])
+            if greeting is not None and session.greeting_job is None:
+                # No render yet for this number: render one now and play it the moment it's ready.
+                session.greeting_job = asyncio.create_task(session.render_and_play_greeting(cache, voice_key, renderer))
+        if lab_record_for(settings, start.tenant_id):
+            session._tasks.append(asyncio.create_task(control.record_start(call_id)))
+        await _run_pipeline(pumped, settings, session, call_data)
     finally:
         ACTIVE_CALLS.discard(session)
+        pumped.stop()
         await session.finish()
         await api.aclose()
+        if session.start is not None and session.start.call_access == "allowed":
+            # After each call: this number's wordings rendered for the next one.
+            asyncio.create_task(cache.render(voice_key, renderer, cache.variants.get(to_number, [])))
 
 
 async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallSession, call_data) -> None:
@@ -988,10 +1234,9 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     kinds = clip_kinds(settings.ack_mode, settings.openers)
     if kinds:
         acks = library_for(providers.clip_key(settings, tts_choice), providers.ack_renderer(settings, tts_choice), settings.ack_cache_dir)
-        try:
-            await asyncio.wait_for(asyncio.shield(acks.ensure(kinds)), timeout=1.5)
-        except TimeoutError:
-            logger.warning("clips not ready in time; call continues without them")
+        # Voice v6: never waited on: clips not ready yet are rendered in the background.
+        if not acks._ready:
+            session._tasks.append(asyncio.create_task(acks.ensure(kinds)))
     session.acks = acks
     session.openers_on = settings.openers and acks is not None
     if settings.openers:
@@ -1000,8 +1245,12 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         from .acks import OPENER_MAX_MS, duration_ms
 
         usable = [t for t in OPENER_LINES if acks is not None and t in acks.clips and duration_ms(acks.clips[t]) <= OPENER_MAX_MS]
-        logger.info(f"openers: {len(usable)} of {len(OPENER_LINES)} short enough in this voice (<= {OPENER_MAX_MS} ms)" + ("" if usable else ": openers off for this call"))
-        session.openers_on = session.openers_on and bool(usable)
+        logger.info(
+            f"openers: {len(usable)} of {len(OPENER_LINES)} short enough in this voice (<= {OPENER_MAX_MS} ms)"
+            + ("" if usable or not acks._ready else ": openers off for this call")
+            + ("" if acks._ready else " (clips still rendering)")
+        )
+        session.openers_on = session.openers_on and (bool(usable) or not acks._ready)
 
     stt = providers.build_stt(settings)
     session.stt = stt
@@ -1043,6 +1292,8 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     )
 
     session.tap = CallerTap(state, session.on_user_line, session.on_line_extended)
+    # Voice v6 (G1): the pipeline hears the caller from here; the early greeting's own watch stops.
+    session.tap.on_first_audio = lambda: setattr(websocket, "pipeline_listening", True)
     session.context = context
     session.llm = llm
     session.prosody = settings.prosody and tts_choice.provider == "cartesia"
@@ -1060,14 +1311,17 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
         on_reply_done=session.on_reply_done,
     )
     session.shaper = style.shaper
+    style.reply_flags = session.reply_flags
     style.first_piece_wait_s = settings.first_piece_wait_s
     session.voice_out = VoiceOut(state, acks, session.metrics, ack_mode=settings.ack_mode)
     session.voice_out.turn_end_listeners.append(session.on_turn_end)
     session.voice_out.opener_wait_s = settings.opener_wait_s
+    session.voice_out.still_after_s = settings.still_after_opener_s
     if session.openers_on:
         session.voice_out.opener_source = session.take_opener
     session.voice_out.marks = settings.playout_marks
-    session.voice_out.stream_started_mono = state.started_mono
+    # The early greeting logs its own first audio; this one only when the live voice greets.
+    session.voice_out.stream_started_mono = 0.0 if session.greeting_job is not None else state.started_mono
     serializer.on_mark = session.voice_out.on_mark
     state.on_withdraw = session.on_withdraw
 
@@ -1085,6 +1339,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     register_tools(
         llm, session.api, talk_tools, session.call_id, session.transcript, session.on_tool_result, session.run_model_now,
         spoke_already=lambda: state.model_text_this_response,
+        precheck=session.office_result,
     )
 
     gate = getattr(llm, "_speculation_gate", None)
@@ -1108,7 +1363,7 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
     async def _on_llm_frame(_llm, frame):
         # Every model request, from a caller turn or a tool result: the shaped context.
         if isinstance(frame, LLMContextFrame):
-            session.shape(frame.context)
+            await session.prepare(frame.context)
 
     @llm.event_handler("on_after_push_frame")
     async def _on_llm_push(_llm, frame):
@@ -1155,12 +1410,36 @@ async def _run_pipeline(websocket: WebSocket, settings: Settings, session: CallS
             # The stream's round trip: a mark with nothing queued comes straight back.
             serializer.rtt_sent_mono = time.monotonic()
             await worker.queue_frame(OutputTransportMessageUrgentFrame(message=rtt_mark()))
+        session._tasks.append(asyncio.create_task(session.warm_llm(prompt)))
+        if session.greeting_job is not None:
+            # Voice v6 (G1): the greeting went (or is going) straight to Telnyx.
+            session._tasks.append(asyncio.create_task(greet_after_early()))
+            return
+        await speak_greeting()
+
+    async def speak_greeting():
         greeting = random.choice(start.greeting_variants) if start.greeting_variants else start.greeting
         session.ledger.note_line(greeting)
-        session._tasks.append(asyncio.create_task(session.warm_llm(prompt)))
         if session.prosody:
             greeting = f'<emotion value="content"/>{greeting}'
         await worker.queue_frames([TTSSpeakFrame(greeting)])
+
+    async def greet_after_early():
+        try:
+            said = await asyncio.wait_for(asyncio.shield(session.greeting_job), timeout=4.0)
+        except Exception:  # noqa: BLE001 - the live voice says it instead
+            said = None
+        if not said:
+            g = session.early_greeting
+            if g is not None and g.cut:
+                return  # the caller spoke first: never restarted
+            logger.info("greeting: no early render, the live voice says it")
+            await speak_greeting()
+            return
+        session.ledger.note_line(said)
+        session.transcript.add("assistant", said)
+        context.add_message({"role": "assistant", "content": said})
+        await session._utterances.put(("assistant", said, _iso()))
 
     @transport.event_handler("on_client_disconnected")
     async def _on_disconnected(_transport, _client):

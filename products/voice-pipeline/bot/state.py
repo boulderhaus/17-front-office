@@ -105,6 +105,8 @@ class CallState:
     lookup_said_this_turn: bool = False
     last_tool_start_mono: float = 0.0
     withdrawn_count: int = 0
+    # Voice v6 (G4): "anything else?" was asked on this call (it is asked once).
+    anything_else_asked: bool = False
     # The session's hook for a withdrawn reply (set by the session).
     on_withdraw: object | None = None
     withdraw_turn: object | None = None

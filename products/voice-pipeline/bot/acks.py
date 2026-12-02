@@ -41,6 +41,8 @@ HOLD_CLASSES = {
         "Checking the schedule now.",
         "Okay, pulling that up.",
     ],
+    # Voice v6: the model's words not out 0.9 s after the opener ended: once, never dead air.
+    "still": ["Just a sec.", "One moment.", "Bear with me.", "Mm, one sec.", "Let me see here.", "Okay, one sec."],
     # A lookup that is taking a while.
     "thinking": ["Hmm, it's being slow.", "Bear with me a sec.", "Almost got it.", "Still loading, one moment.", "Still looking.", "Okay, nearly there."],
 }
@@ -51,11 +53,14 @@ HOLD_LINES = [line for lines in HOLD_CLASSES.values() for line in lines]
 # described problem gets neutral, sympathetic ones, never cheerful.
 OPENER_CLASSES = {
     # Comma-free and short: a voice pauses at a comma (Aura rendered "Oh, okay." at 1.3 s).
-    "problem": ["Oh okay.", "Mm yeah.", "Ah okay.", "Mm.", "Oh.", "Hmm.", "Mm-hm."],
-    "name": ["Thanks.", "Thank you.", "Okay thanks.", "Great.", "Got it.", "Perfect."],
+    # "Oh"-type reactions only for a described problem (voice v6: "Oh." after a name
+    # became "Oh, Sam."); everything else gets a plain acknowledgement.
+    "problem": ["Oh okay.", "Oh.", "Mm.", "Hmm.", "Ah okay.", "Mm yeah."],
+    "name": ["Got it.", "Okay.", "Perfect.", "Thanks.", "Thank you.", "Great."],
+    "ack": ["Okay.", "Got it.", "Alright.", "Sure.", "Mm-hm.", "Okay got it."],
     "yes_no": ["Okay.", "Alright.", "Sure.", "Got it.", "Good.", "Mm-hm."],
     "address": ["Got it.", "Okay.", "Alright.", "Mm-hm.", "Gotcha.", "Okay got it."],
-    "question": ["Sure.", "Oh sure.", "Yeah.", "Hmm.", "Let's see.", "Good question."],
+    "question": ["Sure.", "Yeah.", "Hmm.", "Let's see.", "Good question.", "Sure thing."],
     "time": ["Okay.", "Alright.", "Sure.", "Got it.", "Mm-hm.", "Okay sure."],
 }
 OPENER_LINES = list(dict.fromkeys(line for lines in OPENER_CLASSES.values() for line in lines))

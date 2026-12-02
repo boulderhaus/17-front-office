@@ -100,6 +100,8 @@ class UtteranceAnswer:
     not_ours: bool = False
     # Voice v3: the server's goals (goal, open_goals, known), passed on as they came.
     goals: dict = field(default_factory=dict)
+    # Voice v6: lookups the server ran itself on this line ({tool, arguments, result}).
+    lookups: list = field(default_factory=list)
 
     @classmethod
     def from_json(cls, data: dict | None) -> "UtteranceAnswer":
@@ -112,6 +114,7 @@ class UtteranceAnswer:
             expects=data.get("expects"),
             hang_up=bool(data.get("hang_up")),
             goals={k: data[k] for k in ("goal", "open_goals", "known") if k in data},
+            lookups=[x for x in data.get("lookups") or [] if isinstance(x, dict) and x.get("tool") and isinstance(x.get("result"), dict)],
         )
 
 
@@ -180,6 +183,11 @@ class OttoApi:
         # 503 "Call start is still in progress": a parallel start is slow. Once more.
         await asyncio.sleep(START_RETRY_S)
         return CallStart.from_json(await self._post("/pipeline/calls/start", body))
+
+    async def greetings(self) -> list[dict]:
+        """Voice v6: every allow-listed shop's greeting wordings, by the number callers dial."""
+        data = await self._post("/pipeline/greetings", {}, timeout=8.0)
+        return [g for g in data.get("greetings") or [] if isinstance(g, dict)]
 
     async def run_tool(self, path: str, call_id: str, arguments: dict) -> dict:
         body = {**arguments, "provider_call_id": call_id}
