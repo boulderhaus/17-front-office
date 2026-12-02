@@ -1,5 +1,5 @@
 import { callRecordingOn, greetingWithNotice, RECORDING_KEEP_DAYS, RECORDINGS_DEFAULT_CENTS, recordingsPriceIds } from "../domain/recordings.js";
-import { recordingLink } from "../application/call-recovery.js";
+import { recordingLink, registerPotentialRecording } from "../application/call-recovery.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { continueOwnerAlertCall, ownerAlertState, urgentOwnerCallsConfigured } from "../adapters/telnyx-owner-call.js";
 import { backupCallState, continueBackupCall } from "../adapters/telnyx-backup-call.js";
@@ -296,6 +296,8 @@ const pipelineEndedSchema = z.object({
   duration_sec: z.number().nonnegative().max(24 * 60 * 60),
   from: z.string().max(40).default(""),
   reason: z.string().max(200).nullable().optional(),
+  // The voice recorded this call for the voice lab (LAB_RECORD), not for the shop's recordings add-on.
+  lab_recorded: z.boolean().optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "tool", "system"]),
     content: z.string().max(20_000).optional(),
@@ -661,7 +663,7 @@ export type FrontOfficeHandler = RequestListener & {
   /** Brock's follow-up email for shops whose forwarding still isn't confirmed 20 minutes after asking for setup help. */
   runFounderFollowups(): Promise<{ queued: number }>;
   /** Call recordings: pending assistant changes and the Stripe add-on kept in step with the switch. */
-  runRecordingJobs(): Promise<{ settled: number; failed: number }>;
+
 };
 
 /** Telnyx's text model writes each call's summary when the key is set, never in demo or provider-test mode. */
@@ -737,56 +739,70 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     keepDays: RECORDING_KEEP_DAYS,
   });
   /**
-   * Turn recording on or off for a shop and push it to the voice assistant (recording settings, the greeting). The
-   * change is saved with callRecordingsSyncPending, so the greeting keeps saying "calls are recorded" until the
-   * assistant confirms it; a failed push throws (the owner is told) and is retried on the next save and by
-   * runRecordingJobs. A repeat with nothing pending changes nothing.
+   * Turn recording on or off for a shop and push it to the voice assistant (recording settings, the greeting). Read,
+   * push and commit all happen under the shop's config lock, so a newer settings save is never overwritten by an
+   * older snapshot. The change is first saved with callRecordingsSyncPending (the greeting keeps saying "calls are
+   * recorded" until the assistant confirms); saveAssistantConfig pushes it and saves the confirmed config. A failed
+   * push throws (the owner is told) and stays pending for the next save or settings load. A repeat with nothing
+   * pending changes nothing.
    */
   async function setCallRecordings(tenantId: string, on: boolean): Promise<void> {
-    const updated = await dependencies.store.withLock(`config:${tenantId}`, async () => {
-      const current = await dependencies.store.getConfig(tenantId);
-      if (callRecordingOn(current) === on && current.callRecordingsSyncPending !== true) return null;
-      const next = { ...current, callRecordings: on, callRecordingsSyncPending: true };
-      await dependencies.store.saveConfig(next);
-      return next;
-    });
-    if (!updated) return;
-    await syncRecordingAssistant(tenantId);
-  }
-  /** Push a pending recordings change to the voice assistant; clear the flag only once it took. Throws on failure. */
-  async function syncRecordingAssistant(tenantId: string): Promise<void> {
-    const config = await dependencies.store.getConfig(tenantId);
-    if (config.callRecordingsSyncPending !== true) return;
-    // The assistant gets the target state (its stored greeting without the pending notice); live calls get their
-    // greeting from the call-start webhook, which still says it until the flag clears.
-    await saveAssistantConfig(dependencies.store, dependencies.env, { ...config, callRecordingsSyncPending: false }, dependencies.fetcher, log).catch((error: unknown) => {
-      log({ level: "error", event: "recordings_assistant_sync_failed", tenantId, on: callRecordingOn(config), error: safeError(error) });
-      throw error;
-    });
     await dependencies.store.withLock(`config:${tenantId}`, async () => {
-      const latest = await dependencies.store.getConfig(tenantId);
-      // Only the state that was pushed: a switch flipped meanwhile stays pending for its own push.
-      if (latest.callRecordingsSyncPending === true && callRecordingOn(latest) === callRecordingOn(config)) await dependencies.store.saveConfig({ ...latest, callRecordingsSyncPending: false });
+      const current = await dependencies.store.getConfig(tenantId);
+      if (callRecordingOn(current) === on && current.callRecordingsSyncPending !== true) return;
+      const pending = { ...current, callRecordings: on, callRecordingsSyncPending: true };
+      await dependencies.store.saveConfig(pending);
+      await pushRecordingsLocked(pending);
+    });
+  }
+  /** Push a pending recordings change to the voice assistant, under the config lock. Throws on failure. */
+  async function syncRecordingAssistant(tenantId: string): Promise<void> {
+    await dependencies.store.withLock(`config:${tenantId}`, async () => {
+      const current = await dependencies.store.getConfig(tenantId);
+      if (current.callRecordingsSyncPending === true) await pushRecordingsLocked(current);
+    });
+  }
+  /** Caller holds config:<tenant>. On success saveAssistantConfig saves the config with the flag cleared. */
+  async function pushRecordingsLocked(current: BusinessConfig): Promise<void> {
+    await saveAssistantConfig(dependencies.store, dependencies.env, { ...current, callRecordingsSyncPending: false }, dependencies.fetcher, log).catch((error: unknown) => {
+      log({ level: "error", event: "recordings_assistant_sync_failed", tenantId: current.tenantId, on: callRecordingOn(current), error: safeError(error) });
+      throw error;
     });
   }
   const RECORDINGS_TOUCHED = { provider: "billing", key: "recordings_touched" } as const;
+  const RECORDINGS_OP = { provider: "billing", key: "recordings_op" } as const;
+  /**
+   * The Stripe idempotency key for one owner action (or settle), persisted before any Stripe write: an action's own
+   * retries reuse it (a settle that finishes an undone action of the same kind), a new action never does.
+   */
+  async function recordingsOp(tenantId: string, action: "on" | "off" | "settle", fresh: boolean): Promise<{ key: string; done: () => Promise<void> }> {
+    const raw = await dependencies.store.getIntegrationSecret(tenantId, RECORDINGS_OP.provider, RECORDINGS_OP.key);
+    type SavedOp = { id: string; action: string; done: boolean };
+    let saved: SavedOp | null = null;
+    try { saved = raw ? JSON.parse(raw) as SavedOp : null; } catch { saved = null; }
+    const op = !fresh && saved && !saved.done && saved.action === action ? saved : { id: randomUUID(), action, at: dependencies.clock.now().toISOString(), done: false };
+    await dependencies.store.saveIntegrationSecret(tenantId, RECORDINGS_OP.provider, RECORDINGS_OP.key, JSON.stringify(op));
+    return {
+      key: `${tenantId}:${op.id}`,
+      done: () => dependencies.store.saveIntegrationSecret(tenantId, RECORDINGS_OP.provider, RECORDINGS_OP.key, JSON.stringify({ ...op, done: true })),
+    };
+  }
   /** The shop's plan tier, which sets the recordings add-on's price. */
   async function shopTier(tenantId: string): Promise<PlanId> {
     return currentPlan(known, (await dependencies.store.getConfig(tenantId)).planId).id;
   }
-  /** Some tier of the recordings add-on is sold here. */
-  const recordingsSold = (): boolean => Boolean(stripeClient && (["solo", "team", "fleet"] as const).some((plan) => stripeClient.recordingsPriceFor(plan)));
   const recordingsSettledAt = new Map<string, number>();
   /**
-   * Bring the Stripe add-on in line with the switch (a timed-out add that landed later, two that both landed, an item
-   * removed in Stripe): off with an item, the item goes; on without one, recording goes off; more than one, the
-   * extras go. Then push any pending assistant change. Best effort: the caller logs a failure and tries again later.
+   * Bring the Stripe add-on in line with the switch, on a settings load or save and on Stripe's subscription webhook
+   * (never a timer): off with an item, the item goes; on without one, recording goes off; at another tier or more
+   * than one, it moves to the plan's tier and the extras go. Then push any pending assistant change. Best effort: the
+   * caller logs a failure, and the next load, save or webhook tries again.
    */
   async function settleRecordings(tenantId: string, options: { throttle?: boolean } = {}): Promise<void> {
     const nowMs = dependencies.clock.now().getTime();
     if (options.throttle && nowMs - (recordingsSettledAt.get(tenantId) ?? 0) < 60_000) return;
     recordingsSettledAt.set(tenantId, nowMs);
-    if (stripeClient && recordingsSold() && await dependencies.store.getIntegrationSecret(tenantId, RECORDINGS_TOUCHED.provider, RECORDINGS_TOUCHED.key)) {
+    if (stripeClient && await dependencies.store.getIntegrationSecret(tenantId, RECORDINGS_TOUCHED.provider, RECORDINGS_TOUCHED.key)) {
       await dependencies.store.withLock(`billing:${tenantId}`, async () => {
         const subscriptionId = (await dependencies.store.getSubscription(tenantId))?.providerSubscriptionId;
         if (!subscriptionId) return;
@@ -794,37 +810,24 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         const tier = await shopTier(tenantId);
         const items = await stripeClient.recordingsItems(subscriptionId);
         if (!on && items.length > 0) {
-          await stripeClient.setRecordingsAddOn(subscriptionId, false, `settle:${randomUUID()}`, tier);
+          const op = await recordingsOp(tenantId, "off", false);
+          await stripeClient.setRecordingsAddOn(subscriptionId, false, op.key, tier);
+          await op.done();
           log({ level: "warn", event: "recordings_addon_settled_off", tenantId, items: items.length });
         } else if (on && items.length === 0) {
           // Removed in Stripe (the billing portal, support): recording stops too. Stripe never turns it on by itself.
           await setCallRecordings(tenantId, false).catch(() => undefined);
           log({ level: "warn", event: "recordings_off_no_addon", tenantId });
-        } else if (on && !StripeBillingClient.recordingsSettled(items, true, stripeClient.recordingsPriceFor(tier))) {
+        } else if (on && stripeClient.recordingsPriceFor(tier) && !StripeBillingClient.recordingsSettled(items, true, stripeClient.recordingsPriceFor(tier))) {
           // A plan that changed tier (the item moves to that tier's price), or two items that both landed.
-          await stripeClient.setRecordingsAddOn(subscriptionId, true, `settle:${randomUUID()}`, tier);
+          const op = await recordingsOp(tenantId, "settle", false);
+          await stripeClient.setRecordingsAddOn(subscriptionId, true, op.key, tier);
+          await op.done();
           log({ level: "info", event: "recordings_addon_settled", tenantId, tier, items: items.length });
         }
       });
     }
     await syncRecordingAssistant(tenantId);
-  }
-  /** Every few minutes: every shop with a pending assistant change or a recordings add-on to keep in step. */
-  async function runRecordingJobs(): Promise<{ settled: number; failed: number }> {
-    const result = { settled: 0, failed: 0 };
-    for (const tenantId of await dependencies.store.listTenantIds()) {
-      const config = await dependencies.store.getConfig(tenantId).catch(() => null);
-      const touched = recordingsSold() && Boolean(await dependencies.store.getIntegrationSecret(tenantId, RECORDINGS_TOUCHED.provider, RECORDINGS_TOUCHED.key).catch(() => null));
-      if (!config || (config.callRecordingsSyncPending !== true && !touched)) continue;
-      try {
-        await settleRecordings(tenantId);
-        result.settled += 1;
-      } catch (error) {
-        result.failed += 1;
-        log({ level: "error", event: "recordings_settle_failed", tenantId, error: safeError(error) });
-      }
-    }
-    return result;
   }
   /** Owner texts: live (carrier approval recorded), on (consent on file and a mobile), and the mobile they go to. */
   const textsState = async (tenantId: string, full = false): Promise<{ live: boolean; on: boolean; mobile: string | null }> => {
@@ -947,7 +950,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       else sendJson(response, status, { error: message, request_id: requestId });
     });
   };
-  return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce(), runRecordingJobs });
+  return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce() });
 
   /**
    * The provider only hands a tool's body to the model on 2xx, so every voice tool failure answers 200 with
@@ -2081,33 +2084,37 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (typeof body.on !== "boolean") throw new HttpError(400, "Say on or off");
       const on = body.on;
       const tier = await shopTier(account.tenantId);
-      if (!stripeClient?.recordingsPriceFor(tier)) throw new HttpError(409, "Call recordings aren’t available yet.");
-      // From now on the add-on is kept in step with the switch (settings loads and runRecordingJobs).
+      // Only On needs a price for the shop's tier; Off always works (it removes any recordings item Stripe has).
+      if (on && !stripeClient?.recordingsPriceFor(tier)) throw new HttpError(409, "Call recordings aren’t available yet.");
+      // From now on the add-on is kept in step with the switch (settings loads and saves, Stripe's webhook).
       await dependencies.store.saveIntegrationSecret(account.tenantId, RECORDINGS_TOUCHED.provider, RECORDINGS_TOUCHED.key, dependencies.clock.now().toISOString());
-      const opKey = `${account.tenantId}:${randomUUID()}`;
+      // A fresh, persisted operation for this one owner action (its Stripe idempotency keys come from it).
+      const op = stripeClient ? await recordingsOp(account.tenantId, on ? "on" : "off", true) : null;
       let syncError: unknown = null;
       await dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
         const subscription = await dependencies.store.getSubscription(account.tenantId);
         const subscriptionId = subscription?.providerSubscriptionId ?? null;
         if (on) {
           if (!subscriptionId || !hasPlanAccess(subscription?.status)) throw new HttpError(402, "Add your card in Plan and billing first, then turn this on.");
-          await stripeClient.setRecordingsAddOn(subscriptionId, true, opKey, tier).catch((error: unknown) => {
+          await stripeClient!.setRecordingsAddOn(subscriptionId, true, op!.key, tier).catch((error: unknown) => {
             log({ level: "error", event: "recordings_addon_failed", tenantId: account.tenantId, error: safeError(error) });
             throw new HttpError(502, "That didn’t go through. Nothing was added. Try again.");
           });
+          await op!.done();
           await setCallRecordings(account.tenantId, true).catch((error: unknown) => { syncError = error; });
         } else {
           // Off first (the greeting keeps saying it until the assistant confirms), then off the bill.
           await setCallRecordings(account.tenantId, false).catch((error: unknown) => { syncError = error; });
-          if (subscriptionId) {
-            await stripeClient.setRecordingsAddOn(subscriptionId, false, opKey, tier).catch((error: unknown) => {
+          if (subscriptionId && stripeClient && op) {
+            await stripeClient.setRecordingsAddOn(subscriptionId, false, op.key, tier).catch((error: unknown) => {
               log({ level: "error", event: "recordings_addon_removal_failed", tenantId: account.tenantId, error: safeError(error) });
               throw new HttpError(502, "Recording is off. Taking it off your bill didn’t go through. Try again.");
             });
+            await op.done();
           }
         }
       });
-      if (syncError) throw new HttpError(502, on ? "Saved, but your phone line didn’t update yet. Otto keeps trying." : "Saved, but your phone line didn’t update yet. Until it does, callers still hear that calls are recorded. Otto keeps trying.");
+      if (syncError) throw new HttpError(502, on ? "Saved, but your phone line didn’t update yet. Try again in a minute." : "Saved, but your phone line didn’t update yet. Until it does, callers still hear that calls are recorded. Try again in a minute.");
       log({ level: "info", event: on ? "recordings_on" : "recordings_off", tenantId: account.tenantId });
       return sendJson(response, 200, { recordings: await recordingsState(account.tenantId) });
     }
@@ -5402,7 +5409,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    */
   async function admitCall(input: { tenantId: string; callerPhone: string; callControlId: string; occurredAt: string | null; eventId: string; fromNumberVerified: boolean; pipeline?: boolean; labS2s?: boolean }): Promise<
     | { access: "forwarding_check"; config: BusinessConfig }
-    | { access: "allowed" | "blocked_daily_limit"; config: BusinessConfig; call: CallRecord; local: { date: string; time: string } }
+    | { access: "allowed" | "blocked_daily_limit"; config: BusinessConfig; call: CallRecord; local: { date: string; time: string }; recordingRegistered: boolean }
   > {
     await requireOperational(input.tenantId);
     const config = await dependencies.store.getConfig(input.tenantId);
@@ -5428,7 +5435,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       consentState: config.recordingDisclosure.trim() ? "disclosed" : "unknown",
       ...(input.pipeline ? { pipeline: true } : {}),
     });
-    return { access, config, call, local: formatLocalCallContext(dependencies.clock.now(), config.timezone) };
+    // Call recordings: the call is registered as one that may have audio before any recording can start, so a
+    // recording that lands late, a call closed by the backstop or by recovery, or a failed delete is still found.
+    const recordingRegistered = await registerPotentialRecording(dependencies.store, call, config, dependencies.clock.now());
+    if (!recordingRegistered) log({ level: "error", event: "recording_registration_failed", tenantId: input.tenantId });
+    return { access, config, call, local: formatLocalCallContext(dependencies.clock.now(), config.timezone), recordingRegistered };
   }
 
   /** The voice pipeline's bearer token, compared in constant time. Only /pipeline/* and /tools/* ever ask. */
@@ -5511,7 +5522,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const record = access === "forwarding_check" ? null : await dependencies.store.getCallByProviderId(input.call_id);
     if (access !== "forwarding_check" && !record) throw new HttpError(409, "No pipeline call with that id");
     const config = await dependencies.store.getConfig(tenantId);
-    const admitted = { access, config, call: record, local: formatLocalCallContext(dependencies.clock.now(), config.timezone) };
+    // Call recordings: registered (durably) before the voice can start a recording; idempotent with the admission's.
+    const recordingRegistered = record && access === "allowed" ? await registerPotentialRecording(dependencies.store, record, config, dependencies.clock.now()) : false;
+    const admitted = { access, config, call: record, local: formatLocalCallContext(dependencies.clock.now(), config.timezone), recordingRegistered };
     const local = admitted.local;
     const ownerName = await ownerNameFor(tenantId).catch(() => null);
     const context = { callAccess: admitted.access, callerPhone, localDate: local.date, localTime: local.time, timezone: config.timezone, ownerName };
@@ -5525,7 +5538,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // With call recordings on, each one says "calls are recorded" after the shop's name (off: exactly as before).
       ...(admitted.access === "allowed" ? { greeting_variants: pipelineGreetings(config.greeting.trim()).map((text) => greetingWithNotice(config, text)) } : {}),
       // Call recordings add-on: record both sides of this call (the voice starts the recording). Off: never.
-      record_call: admitted.access === "allowed" && callRecordingOn(config),
+      // Never when the call couldn't be registered as recorded first (its audio would go untracked).
+      record_call: admitted.access === "allowed" && callRecordingOn(config) && admitted.recordingRegistered,
       timezone: config.timezone,
       local_date: local.date,
       local_time: local.time,
@@ -5593,8 +5607,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       },
     });
     // The call recordings add-on: the voice records the call (record_call) and the link is kept like any other call's.
-    // Off: no link, and a lab recording (deliberate, the voice lab's own) is tracked and gone after 90 days.
-    const recordingUrl = await recordingLink(dependencies.store, recordingClient, dependencies.env.PUBLIC_BASE_URL, { tenantId: existing.tenantId, providerCallId: input.call_id }, { deleteWhenOff: false, now: dependencies.clock.now() });
+    // Off: no link, and the audio is deleted, except a recording the voice says is the lab's own (lab_recorded):
+    // that one is tracked and gone after 90 days.
+    const recordingUrl = await recordingLink(dependencies.store, recordingClient, dependencies.env.PUBLIC_BASE_URL, { tenantId: existing.tenantId, providerCallId: input.call_id }, { deleteWhenOff: input.lab_recorded !== true, now: dependencies.clock.now() });
     const summary = toTelnyxCallSummary(ended, rawBody, existing.tenantId, dependencies.clock.now(), recordingUrl);
     // Runs only while the call has no end: a retry after a failure part-way finishes it, a repeat changes nothing.
     const finalized = await service.finalizeReported(summary);

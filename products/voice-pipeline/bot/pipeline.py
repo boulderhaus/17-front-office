@@ -200,6 +200,8 @@ class CallSession:
     stt: object | None = None
     # The greeting played from the cache before calls/start answered (records_call checks it is current).
     cached_greeting_text: str | None = None
+    # This call is recorded for the voice lab (LAB_RECORD), not the shop's add-on: told to the server at the end.
+    lab_recorded: bool = False
     _finished: bool = False
     _utterances: asyncio.Queue = field(default_factory=asyncio.Queue)
     _tasks: list[asyncio.Task] = field(default_factory=list)
@@ -1168,7 +1170,8 @@ class CallSession:
         self.metrics.log_totals(duration)
         if self.start is not None:
             await self.api.end_call(
-                self.call_id, _iso(), duration, self.from_number, self.state.end_reason or "caller_hangup", self.transcript.messages
+                self.call_id, _iso(), duration, self.from_number, self.state.end_reason or "caller_hangup", self.transcript.messages,
+                lab_recorded=self.lab_recorded,
             )
 
 
@@ -1300,6 +1303,7 @@ async def run_call(websocket: WebSocket, settings: Settings) -> None:
                 # No render yet for this number: render one now and play it the moment it's ready.
                 session.greeting_job = asyncio.create_task(session.render_and_play_greeting(cache, voice_key, renderer))
         if records_call(settings, start, session.cached_greeting_text):
+            session.lab_recorded = lab_record_for(settings, start.tenant_id)
             session._tasks.append(asyncio.create_task(control.record_start(call_id)))
         await _run_pipeline(pumped, settings, session, call_data)
     finally:

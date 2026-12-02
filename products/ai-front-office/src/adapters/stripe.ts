@@ -147,11 +147,21 @@ export class StripeBillingClient {
     return cents;
   }
 
-  /** The subscription's recordings add-on items right now, at any tier (normally zero or one). */
+  /**
+   * A subscription item that is the call recordings add-on: marked by our own item metadata (otto_addon=recordings,
+   * set on every item we create), so an item at any price is found (a legacy price, a tier no longer configured), and
+   * never one at a price we sell for another reason. Items made before the marker carry addon=recordings or a
+   * recordings price.
+   */
+  isRecordingsItem(entry: { price?: { id?: string } | null; metadata?: Record<string, unknown> | null }): boolean {
+    const metadata = entry.metadata ?? {};
+    return metadata.otto_addon === "recordings" || metadata.addon === "recordings" || Boolean(entry.price?.id && this.recordingsPrices().includes(entry.price.id));
+  }
+
+  /** The subscription's recordings add-on items right now, at any price (normally zero or one). */
   async recordingsItems(subscriptionId: string): Promise<Array<{ id: string; price: string }>> {
-    const prices = this.recordingsPrices();
-    const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
-    return (subscription.items?.data ?? []).flatMap((entry) => typeof entry.id === "string" && entry.price?.id && prices.includes(entry.price.id) ? [{ id: entry.id, price: entry.price.id }] : []);
+    const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string }; metadata?: Record<string, unknown> }> } };
+    return (subscription.items?.data ?? []).flatMap((entry) => typeof entry.id === "string" && this.isRecordingsItem(entry) ? [{ id: entry.id, price: entry.price?.id ?? "" }] : []);
   }
 
   /** On: exactly one recordings item, at the plan's tier. Off: none. */
@@ -163,8 +173,9 @@ export class StripeBillingClient {
    * Turn the call recordings add-on on or off on a subscription, at the price for the shop's plan tier (Solo, Team,
    * Fleet): its own item, added (billed from today, prorated), moved to another tier's price when the plan changed,
    * or removed (at once, prorated credit). The plan item and any other add-on (the retired boost) are never touched.
-   * Idempotent: already as asked changes nothing. Every write carries a Stripe idempotency key (`opKey` names this
-   * one request: the same key never adds a second item). A request that fails or times out may still have gone
+   * Idempotent: already as asked changes nothing. Every write carries a Stripe idempotency key derived from `opKey`,
+   * the persisted id of the one owner action (or settle) this is: its own retries reuse it, a later action never does
+   * (Solo to Team, back, and to Team again are three keys). A request that fails or times out may still have gone
    * through, so Stripe is read again and brought to what was asked before this returns; it throws only when that
    * can't be confirmed.
    */
@@ -187,21 +198,21 @@ export class StripeBillingClient {
 
   private async writeRecordings(subscriptionId: string, on: boolean, price: string | undefined, present: Array<{ id: string; price: string }>, opKey: string): Promise<void> {
     if (on && price && present.length === 0) {
-      const created = await this.post("subscription_items", new URLSearchParams({ subscription: subscriptionId, price, quantity: "1", proration_behavior: "create_prorations", "metadata[addon]": "recordings" }), `recordings-on:${subscriptionId}:${opKey}`);
+      const created = await this.post("subscription_items", new URLSearchParams({ subscription: subscriptionId, price, quantity: "1", proration_behavior: "create_prorations", "metadata[otto_addon]": "recordings" }), `recordings-on:${opKey}`);
       if (!created.ok) throw new Error(`Stripe recordings add-on failed with HTTP ${created.status}${created.payload.error?.message ? `: ${created.payload.error.message}` : ""}`);
       return;
     }
     // On at another tier: the first item moves to this tier's price (prorated), keyed by item and price.
     const [first] = present;
     if (on && price && first && first.price !== price) {
-      const moved = await this.post(`subscription_items/${encodeURIComponent(first.id)}`, new URLSearchParams({ price, quantity: "1", proration_behavior: "create_prorations" }), `recordings-tier:${first.id}:${price}`);
+      const moved = await this.post(`subscription_items/${encodeURIComponent(first.id)}`, new URLSearchParams({ price, quantity: "1", proration_behavior: "create_prorations" }), `recordings-tier:${opKey}:${first.id}`);
       if (!moved.ok) throw new Error(`Stripe recordings add-on tier change failed with HTTP ${moved.status}${moved.payload.error?.message ? `: ${moved.payload.error.message}` : ""}`);
     }
     // Off: every recordings item. On with more than one (two requests both landed): all but the first.
     for (const { id } of on ? present.slice(1) : present) {
       const response = await withTimeout(this.fetcher(`https://api.stripe.com/v1/subscription_items/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        headers: { authorization: `Bearer ${this.secretKey}`, "content-type": "application/x-www-form-urlencoded", "idempotency-key": `recordings-off:${id}` },
+        headers: { authorization: `Bearer ${this.secretKey}`, "content-type": "application/x-www-form-urlencoded", "idempotency-key": `recordings-off:${opKey}:${id}` },
         body: new URLSearchParams({ proration_behavior: "create_prorations" }),
       }), 8_000);
       if (!response.ok && response.status !== 404) throw new Error(`Stripe recordings add-on removal failed with HTTP ${response.status}`);
@@ -242,9 +253,9 @@ export class StripeBillingClient {
     const items = subscription.items?.data ?? [];
     const ours = this.planPrices();
     const addOns = this.unlimitedPrices();
-    const item = items.find((entry) => entry.price?.id && ours.includes(entry.price.id));
+    const item = items.find((entry) => entry.price?.id && ours.includes(entry.price.id) && !this.isRecordingsItem(entry));
     if (!item?.id) throw new Error("Stripe subscription has no Call Otto plan item");
-    const addOnItem = items.find((entry) => entry.price?.id && addOns.includes(entry.price.id));
+    const addOnItem = items.find((entry) => entry.price?.id && addOns.includes(entry.price.id) && !this.isRecordingsItem(entry));
     const changes: Array<{ id?: string; price?: string; deleted?: boolean }> = [];
     if (item.price?.id !== price) changes.push({ id: item.id, price });
     if (addOnPrice && !addOnItem) changes.push({ price: addOnPrice });
@@ -254,9 +265,8 @@ export class StripeBillingClient {
     // confirms is one total (plan, boost and recordings) and Stripe bills exactly that. A tier it isn't sold at:
     // left as it is (settleRecordings deals with it).
     const recordingsPrice = this.recordingsPriceFor(plan);
-    const recordingsPrices = this.recordingsPrices();
-    for (const entry of items) {
-      if (entry.id && entry.price?.id && recordingsPrice && recordingsPrices.includes(entry.price.id) && entry.price.id !== recordingsPrice) changes.push({ id: entry.id, price: recordingsPrice });
+    for (const entry of items as Array<{ id?: string; price?: { id?: string }; metadata?: Record<string, unknown> }>) {
+      if (entry.id && recordingsPrice && this.isRecordingsItem(entry) && entry.price?.id !== recordingsPrice) changes.push({ id: entry.id, price: recordingsPrice });
     }
     return { changes, items: items as Array<Record<string, unknown>> };
   }

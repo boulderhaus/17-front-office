@@ -1,4 +1,6 @@
 BEGIN;
+-- Never queue behind a long lock on calls (the foreign key below): fail fast and run again.
+SET LOCAL lock_timeout = '5s';
 
 -- Call recordings add-on (12-02, review P1): which calls may have audio at Telnyx, apart from the call's link. A
 -- recording can land after the call ends, a lookup can fail, a delete can fail: each call that may have a recording

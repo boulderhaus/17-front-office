@@ -28,7 +28,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string; testCallers?: string } = {}) {
+async function start(options: { token?: string | null; config?: Partial<BusinessConfig>; tenants?: string; testCallers?: string; fetcher?: typeof fetch } = {}) {
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
   const env = loadEnvironment({
@@ -39,12 +39,13 @@ async function start(options: { token?: string | null; config?: Partial<Business
     ...(options.token === null ? {} : { PIPELINE_TOKEN: options.token ?? TOKEN }),
     PIPELINE_TENANT_IDS: options.tenants ?? "other-shop, shop",
     ...(options.testCallers === undefined ? {} : { PIPELINE_TEST_CALLERS: options.testCallers }),
+    ...(options.fetcher ? { TELNYX_API_KEY: "KEY_synthetic" } : {}),
   });
   const store = new InMemoryStore();
   await store.saveConfig({ ...createDemoConfig("shop"), paused: false, ...options.config });
   await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", SHOP_NUMBER);
   await store.saveProviderRoute({ provider: "telnyx", externalId: "shop-assistant", tenantId: "shop", createdAt: now.toISOString(), updatedAt: now.toISOString() });
-  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null }));
+  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, callSummarizer: null, ...(options.fetcher ? { fetcher: options.fetcher } : {}) }));
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no address");
@@ -272,6 +273,47 @@ describe("tools with the pipeline token", () => {
     const json = await (await post("/tools/save-intake", intake(callId), { authorization: "Bearer wrong-token-abcdefghijklmnopqrstuvwxyz-0", "x-otto-call-id": callId })).json() as Record<string, unknown>;
     expect(json.ok).toBe(false);
     expect((await store.getCallByProviderId(callId))?.fields.callerName ?? null).toBeNull();
+  });
+});
+
+describe("call recordings on the pipeline: registered before recording, lab recordings only when said so", () => {
+  it("registers the call as recorded before answering record_call, and never asks to record one it couldn't register", async () => {
+    const on = await start({ config: { callRecordings: true } });
+    const { callId, response } = await startCall(on.post);
+    expect(((await response.json()) as { record_call: boolean }).record_call).toBe(true);
+    const record = (await on.store.getCallByProviderId(callId))!;
+    // Durably there before the voice starts the recording: covers a call closed by the backstop or recovery too.
+    expect(await on.store.getCallRecordingTrack(record.id)).toMatchObject({ state: "open", keepUntil: new Date(Date.parse(record.startedAt) + 90 * 86_400_000).toISOString() });
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = null;
+    const failing = await start({ config: { callRecordings: true } });
+    let tries = 0;
+    failing.store.trackCallRecording = async () => { tries += 1; throw new Error("database blip"); };
+    const refused = await startCall(failing.post);
+    expect(((await refused.response.json()) as { record_call: boolean }).record_call).toBe(false);
+    // Tried more than once (at the admission and at the start).
+    expect(tries).toBeGreaterThanOrEqual(3);
+  });
+
+  it("keeps an off shop's recording only when the voice says it is the lab's own", async () => {
+    const audio = new Set<string>();
+    const fetcher = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname !== "api.telnyx.com") return new Response("{}", { status: 404 });
+      const id = url.searchParams.get("filter[call_control_id]");
+      if ((init?.method ?? "GET") === "DELETE") { audio.clear(); return new Response(null, { status: 204 }); }
+      return Response.json({ data: id && audio.has(id) ? [{ id: "rec-1", download_urls: { mp3: "https://recordings.example/synthetic.mp3" } }] : [] });
+    }) as typeof fetch;
+    const shop = await start({ fetcher });
+    const end = (callId: string, extra: Record<string, unknown>) => shop.post("/pipeline/calls/ended", { call_id: callId, ended_at: new Date(now.getTime() + 60_000).toISOString(), duration_sec: 60, from: CALLER, reason: "caller_hangup", messages: [], ...extra });
+    const lab = await startCall(shop.post);
+    audio.add(lab.callId);
+    expect((await end(lab.callId, { lab_recorded: true })).status).toBe(200);
+    expect(audio.has(lab.callId)).toBe(true);
+    const plain = await startCall(shop.post);
+    audio.add(plain.callId);
+    expect((await end(plain.callId, {})).status).toBe(200);
+    expect(audio.has(plain.callId)).toBe(false);
   });
 });
 

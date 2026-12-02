@@ -513,6 +513,9 @@ describe("HTTP boundary", () => {
     const recordedBody = await (await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signedHeaders(recordedInit, privateKey, clock.now()), body: recordedInit })).json() as { dynamic_variables: { opening_greeting: string } };
     expect(recordedBody.dynamic_variables.opening_greeting).toBe(shopConfig.greeting.trim().replace(`${shopConfig.businessName}.`, `${shopConfig.businessName}, calls are recorded.`));
     expect(recordedBody.dynamic_variables.opening_greeting).toContain(", calls are recorded");
+    // Registered as recorded at the call's start, before the assistant can record anything.
+    const recordedCall = (await store.getCallByProviderId("v3:signed-call-recorded"))!;
+    expect(await store.getCallRecordingTrack(recordedCall.id)).toMatchObject({ state: "open" });
     await store.saveConfig(shopConfig);
 
     // Telnyx flag-mode screening reaches the assistant as a hint for a faster intent check, never a hang-up.

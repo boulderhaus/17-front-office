@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
@@ -23,17 +24,17 @@ const SESSION_KEY = "session-signing-key-abcdefghijklmnopqrstuvwxyz";
 
 /** A fake Stripe: one subscription with the plan item and (optionally) the retired boost's item. */
 function fakeStripe(options: { boost?: boolean } = {}) {
-  const items = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }, ...(options.boost ? [{ id: "si_boost", price: { id: "price_boost_synthetic" } }] : [])];
+  const items: Array<{ id: string; price: { id: string }; metadata?: Record<string, string> }> = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }, ...(options.boost ? [{ id: "si_boost", price: { id: "price_boost_synthetic" } }] : [])];
   const requests: Array<{ method: string; path: string; body: string; key: string | null }> = [];
   // "timeout-landed": the create times out but Stripe made the item; "timeout-later": it times out and the item lands
   // only later (landLater); null: answers at once.
-  const control: { create: null | "timeout-landed" | "timeout-later"; pendingPrice: string | null; telnyxOk: boolean; telnyxPushes: number } = { create: null, pendingPrice: null, telnyxOk: true, telnyxPushes: 0 };
+  const control: { create: null | "timeout-landed" | "timeout-later"; pendingPrice: string | null; telnyxOk: boolean; telnyxPushes: number; onPush: (() => void) | null } = { create: null, pendingPrice: null, telnyxOk: true, telnyxPushes: 0, onPush: null };
   const byKey = new Map<string, string>();
   let made = 0;
   const fetcher = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("https://api.telnyx.com/v2/ai/assistants/")) {
-      if ((init?.method ?? "GET") === "POST") control.telnyxPushes += 1;
+      if ((init?.method ?? "GET") === "POST") { control.telnyxPushes += 1; const hook = control.onPush; control.onPush = null; hook?.(); await new Promise((resolve) => setTimeout(resolve, 30)); }
       return control.telnyxOk ? Response.json({ data: { id: "assistant-synthetic" } }) : Response.json({ errors: [{ detail: "busy" }] }, { status: 503 });
     }
     if (!url.startsWith("https://api.stripe.com/v1/")) return new Response("{}", { status: 404 });
@@ -49,7 +50,7 @@ function fakeStripe(options: { boost?: boolean } = {}) {
       const id = `si_recordings_${++made}`;
       if (key) byKey.set(key, id);
       if (control.create === "timeout-later") { control.pendingPrice = price; throw new Error("The operation was aborted due to timeout"); }
-      items.push({ id, price: { id: price } });
+      items.push({ id, price: { id: price }, metadata: { otto_addon: new URLSearchParams(String(init?.body)).get("metadata[otto_addon]") ?? "" } });
       if (control.create === "timeout-landed") throw new Error("The operation was aborted due to timeout");
       return Response.json({ id });
     }
@@ -87,6 +88,8 @@ describe("call recordings add-on: Stripe", () => {
     expect(await client.setRecordingsAddOn("sub_synthetic", true, "k1", "solo")).toEqual({ changed: true });
     expect(await client.setRecordingsAddOn("sub_synthetic", true, "k1", "solo")).toEqual({ changed: false });
     expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost", "si_recordings_1"]);
+    // Marked as ours, so it is found at any price later.
+    expect(stripe.items[2]!.metadata).toEqual({ otto_addon: "recordings" });
     const added = stripe.requests.find((request) => request.path === "subscription_items")!;
     expect(new URLSearchParams(added.body).get("price")).toBe("price_recordings_synthetic");
     expect(await client.setRecordingsAddOn("sub_synthetic", false, "k2", "solo")).toEqual({ changed: true });
@@ -95,9 +98,25 @@ describe("call recordings add-on: Stripe", () => {
     // Nothing else was written: only the recordings item was added and removed.
     expect(stripe.requests.filter((request) => request.method !== "GET").map((request) => `${request.method} ${request.path}`)).toEqual(["POST subscription_items", "DELETE subscription_items/si_recordings_1"]);
     // Every write carries an idempotency key.
-    expect(stripe.requests.filter((request) => request.method !== "GET").map((request) => request.key)).toEqual(["recordings-on:sub_synthetic:k1", "recordings-off:si_recordings_1"]);
+    expect(stripe.requests.filter((request) => request.method !== "GET").map((request) => request.key)).toEqual(["recordings-on:k1", "recordings-off:k2:si_recordings_1"]);
     // Not sold here: refuses rather than guessing a price.
     await expect(new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic" }, stripe.fetcher).setRecordingsAddOn("sub_synthetic", true, "k1", "solo")).rejects.toThrow("not configured");
+  });
+});
+
+describe("call recordings add-on: our items, at any price", () => {
+  it("finds an item by its marker at a price no longer sold, never duplicates it, and Off removes it with no price configured", async () => {
+    const stripe = fakeStripe({ boost: true });
+    stripe.items.push({ id: "si_legacy", price: { id: "price_old_recordings" }, metadata: { otto_addon: "recordings" } });
+    const sold = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", unlimited: { solo: "price_boost_synthetic" }, recordings: { solo: "price_rs" } }, stripe.fetcher);
+    expect(await sold.recordingsItems("sub_synthetic")).toEqual([{ id: "si_legacy", price: "price_old_recordings" }]);
+    // On: the legacy item moves to today's price; no second item.
+    await sold.setRecordingsAddOn("sub_synthetic", true, "op1", "solo");
+    expect(stripe.items.filter((item) => item.id !== "si_plan" && item.id !== "si_boost").map((item) => [item.id, item.price.id])).toEqual([["si_legacy", "price_rs"]]);
+    // Off with no recordings price configured at all: still removed.
+    const unsold = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", unlimited: { solo: "price_boost_synthetic" } }, stripe.fetcher);
+    expect(await unsold.setRecordingsAddOn("sub_synthetic", false, "op2", "solo")).toEqual({ changed: true });
+    expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost"]);
   });
 });
 
@@ -115,9 +134,9 @@ describe("call recordings add-on: priced by plan tier", () => {
     const client = new StripeBillingClient("sk_test_synthetic_key_0000", { base: "price_solo_synthetic", recordings: { solo: "price_rs", team: "price_rt", fleet: "price_rf" } }, stripe.fetcher);
     await client.setRecordingsAddOn("sub_synthetic", true, "a", "solo");
     expect(await client.setRecordingsAddOn("sub_synthetic", true, "b", "team")).toEqual({ changed: true });
-    expect(stripe.items).toEqual([{ id: "si_plan", price: { id: "price_solo_synthetic" } }, { id: "si_boost", price: { id: "price_boost_synthetic" } }, { id: "si_recordings_1", price: { id: "price_rt" } }]);
+    expect(stripe.items.map((item) => [item.id, item.price.id])).toEqual([["si_plan", "price_solo_synthetic"], ["si_boost", "price_boost_synthetic"], ["si_recordings_1", "price_rt"]]);
     const moved = stripe.requests.find((request) => request.method === "POST" && request.path === "subscription_items/si_recordings_1")!;
-    expect(moved.key).toBe("recordings-tier:si_recordings_1:price_rt");
+    expect(moved.key).toBe("recordings-tier:b:si_recordings_1");
     // Off removes it at any tier.
     expect(await client.setRecordingsAddOn("sub_synthetic", false, "c", "fleet")).toEqual({ changed: true });
     expect(stripe.items.map((item) => item.id)).toEqual(["si_plan", "si_boost"]);
@@ -212,11 +231,45 @@ describe("call recordings add-on: Settings", () => {
     expect(after.recordings).toMatchObject({ on: true, priceCents: 4_000 });
     expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings")).map((item) => item.price.id)).toEqual(["price_recordings_team_synthetic"]);
     expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings"))).toHaveLength(1);
+    // Back to Solo and to Team again: every move has its own idempotency key (never a replay of the first).
+    for (const planId of ["solo", "team"] as const) {
+      await store.saveConfig({ ...(await store.getConfig(tenantId)), planId });
+      clock.ms += 2 * 60_000;
+      await settings();
+    }
+    const moveKeys = stripe.requests.filter((request) => request.method === "POST" && request.path.startsWith("subscription_items/")).map((request) => request.key);
+    expect(moveKeys).toHaveLength(3);
+    expect(new Set(moveKeys).size).toBe(3);
+    expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings")).map((item) => item.price.id)).toEqual(["price_recordings_team_synthetic"]);
     // Fleet shows $60 by default.
     await store.saveConfig({ ...(await store.getConfig(tenantId)), planId: "fleet" });
     clock.ms += 2 * 60_000;
     expect((await settings()).recordings.priceCents).toBe(6_000);
     expect(stripe.items.filter((item) => item.price.id.startsWith("price_recordings")).map((item) => item.price.id)).toEqual(["price_recordings_fleet_synthetic"]);
+  });
+
+  it("allows Off on a tier with no recordings price, removing the item", async () => {
+    const { store, tenantId, stripe, toggle } = await shop();
+    expect((await toggle(true)).status).toBe(200);
+    // The shop is now on a tier whose recordings price isn't configured here (or no longer is).
+    await store.saveConfig({ ...(await store.getConfig(tenantId)), planId: "pro" });
+    stripe.items.find((item) => item.id.startsWith("si_recordings"))!.price = { id: "price_unknown_tier" };
+    expect((await toggle(false)).status).toBe(200);
+    expect(stripe.items.filter((item) => item.id.startsWith("si_recordings"))).toHaveLength(0);
+    expect((await store.getConfig(tenantId)).callRecordings).toBe(false);
+  });
+
+  it("never saves an older snapshot over a settings save made while the line was updating", async () => {
+    const { store, tenantId, stripe, toggle, base, cookie } = await shop({ telnyx: true });
+    const { csrf, values } = await (await fetch(`${base}/api/app/settings`, { headers: { cookie } })).json() as { csrf: string; values: Record<string, unknown> };
+    let save: Promise<Response> | null = null;
+    // While Otto pushes the recordings change to the line, the owner saves a new greeting in another tab.
+    stripe.control.onPush = () => { save = fetch(`${base}/api/app/settings`, { method: "PUT", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ ...values, greeting: "Thanks for calling, this is the new greeting." }) }); };
+    expect((await toggle(true)).status).toBe(200);
+    expect((await save!)!.status).toBe(200);
+    const config = await store.getConfig(tenantId);
+    expect(config.greeting).toBe("Thanks for calling, this is the new greeting.");
+    expect(config).toMatchObject({ callRecordings: true, callRecordingsSyncPending: false });
   });
 
   it("settles a timed-out add: one that went through counts; one that lands after Off is removed on the next load", async () => {
@@ -242,7 +295,7 @@ describe("call recordings add-on: Settings", () => {
   });
 
   it("never reports Off as done while the phone line still records, and keeps saying so until it is", async () => {
-    const { store, tenantId, stripe, toggle, handler } = await shop({ telnyx: true });
+    const { store, tenantId, stripe, toggle, settings, clock } = await shop({ telnyx: true });
     expect((await toggle(true)).status).toBe(200);
     expect(await store.getConfig(tenantId)).toMatchObject({ callRecordings: true, callRecordingsSyncPending: false });
     // The assistant update fails: not "saved", the greeting still discloses, and the change is pending.
@@ -259,9 +312,10 @@ describe("call recordings add-on: Settings", () => {
     const pushes = stripe.control.telnyxPushes;
     expect((await toggle(false)).status).toBe(502);
     expect(stripe.control.telnyxPushes).toBeGreaterThan(pushes);
-    // The periodic pass pushes it once the line answers; then the greeting is the shop's own again.
+    // No timer: the next settings load pushes it once the line answers; then the greeting is the shop's own again.
     stripe.control.telnyxOk = true;
-    expect(await handler.runRecordingJobs()).toMatchObject({ settled: 1, failed: 0 });
+    clock.ms += 2 * 60_000;
+    await settings();
     const done = await store.getConfig(tenantId);
     expect(done).toMatchObject({ callRecordings: false, callRecordingsSyncPending: false });
     expect(buildTelnyxGreeting(done)).toBe(done.greeting.trim());
@@ -390,6 +444,13 @@ describe("call recordings add-on: audio is tracked apart from its link", () => {
     await recordingLink(store, recordings.port, "https://front-office.example", other, { now });
     await deletion.deleteCall("shop", other.id);
     expect(recordings.audio.has(other.providerCallId)).toBe(false);
+  });
+});
+
+describe("call recordings add-on: migration 025", () => {
+  it("fails fast rather than queue behind a lock on calls", () => {
+    const sql = readFileSync(new URL("../migrations/025_call_recordings.sql", import.meta.url), "utf8");
+    expect(sql).toMatch(/BEGIN;\n[\s\S]*SET LOCAL lock_timeout = '5s';[\s\S]*CREATE TABLE IF NOT EXISTS call_recordings/);
   });
 });
 

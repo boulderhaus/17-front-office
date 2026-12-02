@@ -30,6 +30,8 @@ export const RECORDING_KEEP_DAYS = 90;
 export const RECORDING_RECHECK_MS = 15 * 60_000;
 /** Telnyx can finish a recording after the call: "none left" counts only this long after the call ended. */
 export const RECORDING_SETTLE_MS = 60 * 60_000;
+/** A call registered before it ends is taken to last at most this long (calls are cut at seven minutes). */
+export const RECORDING_CALL_SPAN_MS = 30 * 60_000;
 /** The fewest words (Brock, Dec 2), said inside the greeting. */
 export const RECORDING_NOTICE_WORDS = "calls are recorded";
 

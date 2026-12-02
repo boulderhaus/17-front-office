@@ -198,9 +198,6 @@ const runWorker = async (): Promise<void> => {
       // and keyed in the outbox, so every replica may run it.
       nextFounderAt = Date.now() + 60_000;
       const founder = await handler.runFounderFollowups();
-      // Call recordings: a pending assistant change or an add-on out of step, retried every minute.
-      const recordings = await handler.runRecordingJobs();
-      if (recordings.settled + recordings.failed > 0) logger({ level: recordings.failed > 0 ? "error" : "info", event: "recordings_cycle", ...recordings });
       if (founder.queued > 0) logger({ level: "info", event: "founder_followup_cycle", ...founder });
     }
     if (lineHealth && Date.now() >= nextLineHealthAt) {

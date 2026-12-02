@@ -214,7 +214,7 @@ class OttoApi:
             return UtteranceAnswer()
         return UtteranceAnswer.from_json(data)
 
-    async def end_call(self, call_id: str, ended_at: str, duration_sec: float, from_: str, reason: str, messages: list[dict]) -> None:
+    async def end_call(self, call_id: str, ended_at: str, duration_sec: float, from_: str, reason: str, messages: list[dict], lab_recorded: bool = False) -> None:
         body = {
             "call_id": call_id,
             "ended_at": ended_at,
@@ -223,6 +223,9 @@ class OttoApi:
             "reason": reason,
             "messages": messages,
         }
+        # Only a lab recording is kept after the call when the shop's recordings are off (the server deletes the rest).
+        if lab_recorded:
+            body["lab_recorded"] = True
         for attempt in range(3):
             try:
                 await self._post("/pipeline/calls/ended", body, timeout=15.0)

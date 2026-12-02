@@ -33,3 +33,23 @@ def test_records_only_with_the_add_on_and_a_current_greeting():
 def test_lab_recording_unchanged():
     lab = Settings(lab_record=True, lab_record_tenant_ids=("shop",), telnyx_api_key="x")
     assert records_call(lab, _start(), None) is True
+
+
+async def test_end_call_says_lab_recorded_only_for_lab_recordings():
+    from bot.otto_api import OttoApi
+
+    sent: list[dict] = []
+
+    class Api(OttoApi):
+        def __init__(self) -> None:  # noqa: D401 - no client needed
+            pass
+
+        async def _post(self, route, body, headers=None, timeout=None):  # type: ignore[override]
+            sent.append(body)
+            return {}
+
+    api = Api()
+    await api.end_call("v3:x", "2026-12-02T00:00:00Z", 10, "+15555550142", "caller_hangup", [])
+    await api.end_call("v3:x", "2026-12-02T00:00:00Z", 10, "+15555550142", "caller_hangup", [], lab_recorded=True)
+    assert "lab_recorded" not in sent[0]
+    assert sent[1]["lab_recorded"] is True
