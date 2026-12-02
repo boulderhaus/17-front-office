@@ -7,7 +7,7 @@ def test_recommended_defaults(monkeypatch):
     s = Settings.from_env()
     assert s.tts_provider == "auto" and s.llm_provider == "telnyx"
     assert s.ack_mode == "tools_only"
-    assert s.flux_eager_eot_threshold == 0.5
+    assert s.flux_eager_eot_threshold == 0.4 and s.flux_eot_timeout_ms == 600
 
 
 def test_eager_off(monkeypatch):

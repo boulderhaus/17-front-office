@@ -55,9 +55,9 @@ class Settings:
     ack_delay_s: float = 0.25
     silence_reprompt_s: float = 6.0
     flux_eot_threshold: float = 0.7
-    flux_eot_timeout_ms: int = 800
+    flux_eot_timeout_ms: int = 600
     # Speculative replies on Flux's early end-of-turn signal; "off" disables.
-    flux_eager_eot_threshold: float | None = 0.5
+    flux_eager_eot_threshold: float | None = 0.4
     # Experiments (contract A4, A6): all off by default except "one sec" on tools.
     ack_mode: str = "tools_only"  # off | tools_only | on
     ambient: str = "off"  # off | room
@@ -81,7 +81,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        eager = _env("FLUX_EAGER_EOT_THRESHOLD", "0.5").lower()
+        eager = _env("FLUX_EAGER_EOT_THRESHOLD", "0.4").lower()
         return cls(
             pipeline_token=_env("PIPELINE_TOKEN"),
             otto_api_base=_env("OTTO_API_BASE", "https://callotto.co").rstrip("/"),
@@ -102,7 +102,7 @@ class Settings:
             ack_delay_s=_float("ACK_DELAY_S", 0.25),
             silence_reprompt_s=_float("SILENCE_REPROMPT_S", 6.0),
             flux_eot_threshold=_float("FLUX_EOT_THRESHOLD", 0.7),
-            flux_eot_timeout_ms=int(_float("FLUX_EOT_TIMEOUT_MS", 800)),
+            flux_eot_timeout_ms=int(_float("FLUX_EOT_TIMEOUT_MS", 600)),
             flux_eager_eot_threshold=None if eager in ("", "off", "0", "none") else float(eager),
             ack_mode=_choice("ACK_MODE", ("off", "tools_only", "on"), "tools_only"),
             ambient=_choice("AMBIENT", ("off", "room"), "off"),

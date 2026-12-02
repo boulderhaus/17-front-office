@@ -19,7 +19,7 @@ class Endpointing:
 
 # Flux accepts eot_timeout_ms from 500.
 TIGHT = Endpointing(eot_threshold=0.6, eot_timeout_ms=500)
-DEFAULT = Endpointing(eot_threshold=0.7, eot_timeout_ms=800)
+DEFAULT = Endpointing(eot_threshold=0.7, eot_timeout_ms=600)
 RELAXED = Endpointing(eot_threshold=0.8, eot_timeout_ms=900)
 
 _BY_EXPECTS = {
