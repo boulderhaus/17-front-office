@@ -66,7 +66,11 @@ import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, ve
 import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, CALL_TIME_LIMIT_SECONDS, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
 import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-prompt.js";
-import { buildPipelinePrompt, buildPipelineTools } from "../voice/pipeline-prompt.js";
+import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
+import { buildLabS2sPrompt, type LabS2sFacts } from "../voice/lab-s2s.js";
+
+/** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
+const LAB_S2S_BUDGET_MS = 1_200;
 import { pipelineMessage, pipelineSay } from "../voice/pipeline-say.js";
 import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
@@ -74,7 +78,7 @@ import { PipelineConductors } from "../application/pipeline-conductors.js";
 import { claimOnce } from "../application/claim-once.js";
 import { conductorQuestions } from "../application/call-conductor.js";
 import { isPipelineCall } from "../domain/pipeline-call.js";
-import { isVoiceLabTenant } from "../application/voice-lab.js";
+import { isVoiceLabTenant, readVoiceLabLine } from "../application/voice-lab.js";
 import { FAILED_TOOL_STATUSES, failureVariants, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, withNextQuestion, withNextQuestionHint, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
 import { callScreeningSetting, ensureCallEndCallback, ensureInboundCallScreening, NumberUnavailableError, TelnyxProvisioner } from "../adapters/telnyx-provisioning.js";
 import { AMD_ENDED_EVENT, FORWARDING_CHECK_SPEECH, forwardingCheckState, GREETING_ENDED_EVENT, SCREENING_DETECTED_EVENT, TelnyxForwardingClient } from "../adapters/telnyx-forwarding.js";
@@ -5081,6 +5085,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return sendJson(response, 200, { received: true });
     }
     if (envelope.data.event_type === "assistant.initialization") {
+      const initReceived = performance.now();
       const initialization = asTelnyxInitialization(envelope);
       const tenantId = await tenantForAssistant(initialization.data.payload.assistant_id);
       const callerPhone = initialization.data.payload.telnyx_end_user_target ?? "unknown";
@@ -5101,6 +5106,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         });
       }
       const localContext = admitted.local;
+      // LAB ONLY (LAB_S2S_ASSISTANT): the lab's speech-to-speech assistant gets its whole prompt here, with the open
+      // times fetched now and the shop's towns. No other assistant reaches this.
+      // Only for that assistant AND only when it routed to the voice lab shop; anything unexpected: no prompt.
+      const labPrompt = await labTenantFor(initialization.data.payload.assistant_id) === tenantId
+        ? await labS2sPrompt(config, admitted.access, callerPhone, localContext, initialization.data.payload.call_control_id, LAB_S2S_BUDGET_MS - (performance.now() - initReceived))
+        : null;
       // The speech-to-speech voice speaks the greeting as written and reads ASCII only (voiceAscii).
       const spoken = isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId) ? voiceAscii : (text: string) => text;
       return sendJson(response, 200, {
@@ -5116,6 +5127,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           call_access: admitted.access,
           caller_reputation: callerReputation(initialization.data.payload),
           owner_transfer_targets: [],
+          ...(labPrompt ? { otto_prompt: labPrompt } : {}),
         },
         conversation: { metadata: { tenant_id: config.tenantId } },
       });
@@ -5988,12 +6000,70 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   async function tenantForAssistant(assistantId: string): Promise<string> {
+    // LAB ONLY, resolved first: the lab assistant serves the voice lab shop and nothing else (labTenantFor).
+    const lab = await labTenantFor(assistantId);
+    if (lab) return lab;
     const route = await dependencies.store.getProviderRoute("telnyx", assistantId);
     if (route) return route.tenantId;
     if (assistantId === dependencies.env.TELNYX_ASSISTANT_ID || (dependencies.env.DEMO_MODE && !dependencies.env.TELNYX_ASSISTANT_ID)) {
       return dependencies.env.DEFAULT_TENANT_ID;
     }
     throw new HttpError(403, "Webhook assistant is not assigned to a tenant");
+  }
+
+  /**
+   * LAB ONLY: the voice lab shop's id when `assistantId` is the lab assistant (LAB_S2S_ASSISTANT) and every condition
+   * holds: it is not the default assistant, no shop's stored route names it, and the recorded voice lab line is a
+   * complimentary lab shop. Anything else, or any error: null, and routing is exactly as without the lab.
+   */
+  async function labTenantFor(assistantId: string): Promise<string | null> {
+    const lab = dependencies.env.LAB_S2S_ASSISTANT;
+    if (!lab || assistantId !== lab || lab === dependencies.env.TELNYX_ASSISTANT_ID) return null;
+    try {
+      if (await dependencies.store.getProviderRoute("telnyx", lab)) {
+        log({ level: "error", event: "lab_s2s_assistant_is_a_shop_route" });
+        return null;
+      }
+      const line = await readVoiceLabLine(dependencies.store);
+      return line && await isVoiceLabTenant(dependencies.store, line.tenantId) ? line.tenantId : null;
+    } catch (error) {
+      log({ level: "warn", event: "lab_s2s_route_failed", error: redactError(error) });
+      return null;
+    }
+  }
+
+  /**
+   * LAB ONLY: the lab assistant's prompt for this call. The owner's name and the open times are fetched within
+   * `budgetMs` (the rest of LAB_S2S_BUDGET_MS since the webhook arrived); past it the prompt goes without them and the
+   * stragglers are not awaited.
+   */
+  async function labS2sPrompt(config: BusinessConfig, access: PipelineCallContext["callAccess"], callerPhone: string, local: { date: string; time: string }, callId: string, budgetMs: number): Promise<string> {
+    const abort = new AbortController();
+    const enrich = (async (): Promise<{ ownerName: string | null; openTimes: LabS2sFacts["openTimes"] }> => {
+      const ownerName = await ownerNameFor(config.tenantId).catch(() => null);
+      if (access !== "allowed" || !callSteps(config).offerTimes || abort.signal.aborted) return { ownerName, openTimes: null };
+      const now = dependencies.clock.now();
+      const result = await service.checkAvailability({ tenantId: config.tenantId, providerCallId: callId, windowStart: now.toISOString(), windowEnd: new Date(now.getTime() + 7 * 24 * 60 * 60_000).toISOString(), signal: abort.signal });
+      const openTimes = result.status === "available" && result.slots.length && result.spokenSummary ? { spoken: result.spokenSummary, starts: result.slots.map((slot) => slot.start) } : null;
+      return { ownerName, openTimes };
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, budgetMs)); });
+    const facts = await Promise.race([enrich.catch((error: unknown) => {
+      log({ level: "warn", event: "lab_s2s_facts_failed", error: redactError(error) });
+      return null;
+    }), late]);
+    clearTimeout(timer);
+    if (!facts) {
+      abort.abort();
+      // A straggler that fails later is never an unhandled rejection.
+      void enrich.catch(() => undefined);
+      log({ level: "warn", event: "lab_s2s_facts_late", budgetMs: Math.round(budgetMs) });
+    }
+    return buildLabS2sPrompt(config, { callAccess: access, callerPhone, localDate: local.date, localTime: local.time, timezone: config.timezone, ownerName: facts?.ownerName ?? null }, {
+      openTimes: facts?.openTimes ?? null,
+      towns: callSteps(config).checkServiceArea ? config.serviceAreaTerms : [],
+    });
   }
 
   function enforceProviderRate(request: IncomingMessage, route: string): void {
