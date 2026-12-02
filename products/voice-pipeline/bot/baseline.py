@@ -74,6 +74,8 @@ MAX_TOKENS = 250
 LIMIT_LINE = "I've got to let you go now. The shop has all your details. Bye now."
 STOPPED_LINE = "I've got to let you go now. Someone from the shop will call you back. Bye now."
 NOT_LET_IN_LINE = "Sorry, this line can't take this call right now. Please call the shop directly. Bye now."
+# Otto telling the caller the owner will call them (the gate's own pattern, plus "reach out" and "be in touch").
+CALLBACK = re.compile(r"\b(call (?:you )?back|call you (?:to|with|about)|give you a (?:quick )?call|get back to you|reach out|be in touch|call to (?:confirm|set|lock))\b", re.I)
 GOODBYE = re.compile(r"\b(?:good)?bye\b|\bhave a (?:good|great|nice) (?:one|day|night|evening|afternoon)\b|\btake care\b(?!\s+of)", re.I)
 TOOLS = ("check_service_area", "check_availability", "save_intake", "book_slot")
 # What the model sees of a tool's answer: the facts, never the server's steering (goals, next question, say lines).
@@ -108,7 +110,7 @@ TURN_RULES = """# Turn rules
 1. One or two sentences per turn.
 2. At most one question per turn, at the end.
 3. Join a brief affirmation and your next move in one sentence ("Thanks, Sam, and is this the best number for you?"). Never a short sentence on its own, and never a bare one-word turn ("Okay." on its own).
-4. The recap is one line.
+4. The recap is one line, and it repeats nothing you already said: once you have told them the owner will call, never say it again, not in the recap or the goodbye.
 5. Before check_service_area, check_availability or book_slot, say one short line first ("Let me check that."), then call it. save_intake needs no preamble."""
 
 SAFETY = """# Safety
@@ -430,6 +432,7 @@ class BaselineCall:
         self.ending = False
         self.end_reason: str | None = None
         self.idle_count = 0
+        self.callback_said = False
         self._posts: asyncio.Queue = asyncio.Queue()
         self._stopped_posting = False
         self._tasks: list[asyncio.Task] = []
@@ -482,6 +485,9 @@ class BaselineCall:
                     result = {"ok": False, "status": "unavailable", "message": "Couldn't reach the office. Don't guess: the owner will call them back."}
                 if spec.name == "check_service_area" and args.get("address") and result.get("status") in ("covered", "outside", "unconfigured"):
                     self.checked_addresses.append(str(args["address"]))
+            if self.callback_said:
+                # Said once a call: every later tool answer reminds the model (item 6).
+                result["callback_promised"] = "already told them the owner will call; don't say it again"
             ms = int((time.monotonic() - started) * 1000)
             self.metrics.tool(spec.name, ms)
             logger.info(f"tool={spec.name} ms={ms} status={result.get('status', '-')}")
@@ -529,6 +535,8 @@ class BaselineCall:
             return
         self.transcript.add("assistant", text)
         self.post("assistant", text)
+        if not self.callback_said and any(CALLBACK.search(s) and not s.rstrip().endswith("?") for s in re.split(r"(?<=[.!?])\s+", text)):
+            self.callback_said = True
         if GOODBYE.search(text) and not self.ending and (self._hangup is None or self._hangup.done()):
             self._hangup = asyncio.create_task(self._hang_up_after_goodbye())
 

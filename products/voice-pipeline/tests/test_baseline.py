@@ -142,3 +142,18 @@ def test_book_slot_has_no_fee_question():
     book = next(t for t in baseline_tools(start) if t.name == "book_slot")
     assert "diagnostic_fee_accepted" not in book.parameters["properties"] and book.parameters["required"] == ["slot_start"]
     assert isinstance(book, ToolSpec)
+
+
+def test_callback_promise_is_noticed_and_questions_are_not():
+    import asyncio
+
+    from bot.baseline import BaselineCall
+
+    call = BaselineCall.__new__(BaselineCall)
+    call.callback_said, call.ending, call._hangup = False, False, None
+    call.transcript = type("T", (), {"add": lambda *a: None})()
+    call.post = lambda *a: None
+    asyncio.run(call.on_assistant_line("Is this the best number to call you back on?"))
+    assert not call.callback_said
+    asyncio.run(call.on_assistant_line("I've put in the request, and the owner will call you back to confirm."))
+    assert call.callback_said
