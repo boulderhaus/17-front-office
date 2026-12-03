@@ -8,6 +8,8 @@ import { backupGotItWords } from "../domain/emergency-backup.js";
 import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from "./backup-routes.js";
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
+import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
+import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
 import { readFile } from "node:fs/promises";
@@ -63,7 +65,7 @@ import { CALL_STEP_KEYS, callSteps, hiddenCallPathSteps, MAX_CUSTOM_QUESTION_LEN
 import { TRADES, tradeForShopName, tradeShortLabel } from "../domain/trades.js";
 import type { BusinessConfig, CallbackTask, CallRecord, OwnerAccount, PilotSignup, SubscriptionRecord, UsageSummary } from "../domain/models.js";
 import type { OwnerSession } from "../security/owner-auth.js";
-import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, PASSWORDLESS_HASH, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
+import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, OWNER_APP_SESSION_TTL_SECONDS, PASSWORDLESS_HASH, renewedAppSession, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
 import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, verifiedSignupEmail, type PendingSignup } from "./owner-sign-in.js";
 import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, CALL_TIME_LIMIT_SECONDS, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
@@ -81,6 +83,7 @@ const LAB_S2S_BUDGET_MS = 1_200;
 /** A Chase call's own call-control events (the assistant's events fall through to the usual handlers). */
 const CHASE_CONTROL_EVENTS = new Set(["call.initiated", "call.answered", "call.hangup", "call.machine.premium.detection.ended"]);
 import { pipelineMessage, pipelineSay } from "../voice/pipeline-say.js";
+import { ownerTextDraft } from "../domain/owner-text-draft.js";
 import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
 import { PipelineConductors } from "../application/pipeline-conductors.js";
@@ -714,6 +717,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const service = new CallService(dependencies.store, dependencies.calendar, dependencies.clock, dependencies.env.PUBLIC_BASE_URL, {
     ownerEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
+    nativePush: nativePushPlatforms(dependencies.env),
     urgentCallAvailable: urgentOwnerCallsConfigured(dependencies.env),
     // A speech-to-speech shop's tool answers follow its call plan; the standard voice's stay as they were.
     speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId),
@@ -726,6 +730,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     publicBaseUrl: dependencies.env.PUBLIC_BASE_URL,
     emailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
+    nativePush: nativePushPlatforms(dependencies.env),
     log: (entry) => log(entry),
   });
   /** Live custom-voice-pipeline calls' conductors (/pipeline/calls/utterance); only with PIPELINE_TOKEN set. */
@@ -741,6 +746,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     },
   });
   const vapid = dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY ? { publicKey: dependencies.env.VAPID_PUBLIC_KEY } : null;
+  /** The Call Otto phone app's pushes (PUSH_ENABLED, off by default): which platforms this server can reach. */
+  const nativePush = nativePushPlatforms(dependencies.env);
+  /** Every kind of phone a push can reach here: web push browsers and the app. */
+  const pushReach: PushReach = { web: Boolean(vapid), ...nativePush };
   /** Automated emergency calls to the owner: offered when configured; on only with recorded consent. */
   const urgentCallsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; disclosure: string; held: boolean }> => {
     const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary");
@@ -1281,6 +1290,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.end(asset);
       return;
     }
+    // The phone app's links: an emailed sign-in link or call link opens in the app when it's installed.
+    if (method === "GET" && url.pathname === "/.well-known/apple-app-site-association") {
+      const files = appLinkFiles(dependencies.env);
+      if (!files.apple) throw new HttpError(404, "Not found");
+      response.setHeader("cache-control", "public, max-age=3600");
+      return sendJson(response, 200, files.apple);
+    }
+    if (method === "GET" && url.pathname === "/.well-known/assetlinks.json") {
+      const files = appLinkFiles(dependencies.env);
+      if (!files.android) throw new HttpError(404, "Not found");
+      response.setHeader("cache-control", "public, max-age=3600");
+      return sendJson(response, 200, files.android);
+    }
     if (method === "GET" && url.pathname === "/") {
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
       return sendHtml(response, 200, analyticsPage(renderLanding(config, undefined, { supportEmail: dependencies.env.SUPPORT_EMAIL ?? null, trialDays: stripeClient ? trialDays : 0, plans: plansForSale, textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED })));
@@ -1637,8 +1659,31 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return redirect(response, "/login");
     }
     if (method === "GET" && url.pathname === "/logout") {
-      response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
-      return redirect(response, "/");
+      // The phone app: this phone's alerts end with the session, in this same request (no second call to lose).
+      // The revoke is committed first (retried, else a durable "revoked at" every send checks); only then do the
+      // cookies go. If neither can be written, the sign-out doesn't happen and the owner is asked to try again.
+      const appDevice = readCookie(request, APP_DEVICE_COOKIE);
+      // This sign-in is marked signed out first, so a phone registration still in flight under it can't switch the
+      // phone back on after the revoke below (registerNativeDevice checks it under the phone's lock).
+      const ending = verifyOwnerSession(readCookie(request, "afo_owner"), dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
+      if (ending) {
+        try {
+          await markSessionSignedOut(dependencies.store, ending, dependencies.clock.now().toISOString());
+        } catch (error) {
+          log({ level: "error", event: "push_native_signout_failed", error: safeError(error) });
+          // The phone app can't sign out without it; a browser (no app pushes to stop) signs out all the same.
+          if (appDevice || isOwnerAppRequest(request.headers["user-agent"])) throw new HttpError(503, "We couldn’t sign this phone out. Check your connection and try again.");
+        }
+      }
+      if (appDevice && !await signOutPhone(dependencies.store, appDevice, dependencies.clock.now().toISOString())) {
+        log({ level: "error", event: "push_native_signout_failed" });
+        throw new HttpError(503, "We couldn’t sign this phone out. Check your connection and try again.");
+      }
+      response.setHeader("set-cookie", appDevice
+        ? [clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"), clearAppDeviceCookie(dependencies.env.NODE_ENV === "production")]
+        : clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
+      // The phone app has no homepage to show: back to its sign-in screen.
+      return redirect(response, isOwnerAppRequest(request.headers["user-agent"]) ? "/login" : "/");
     }
     // Google sign-in returns to the calendar-connect callback (its one registered redirect URI); its signed state routes it here.
     if (method === "GET" && url.pathname === GOOGLE_SIGN_IN_CALLBACK && isSignInState(url.searchParams.get("state"))) return signIn.googleCallback(request, response, url);
@@ -1939,7 +1984,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       preview: false,
     });
     // Opaque ids only, so the browser can identify the owner and group by shop without email or phone.
-    const push = { publicKey: vapid?.publicKey ?? null, devices: vapid ? (await listPushSubscriptions(dependencies.store, account.tenantId)).length : 0 };
+    // The app's own alerts (native) only when this server can send them; the shape is unchanged otherwise.
+    const push = nativePush.ios || nativePush.android
+      ? { publicKey: vapid?.publicKey ?? null, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()), native: nativePush }
+      : { publicKey: vapid?.publicKey ?? null, devices: vapid ? (await listPushSubscriptions(dependencies.store, account.tenantId)).length : 0 };
     // Backup for emergencies: the listed calls' follow-ups (their timelines), plus any still open on an older call.
     const followups = new Map((await dependencies.store.listEmergencyFollowupsForCalls(account.tenantId, model.calls.map((call) => call.id))).map((item) => [item.callId, item]));
     for (const open of await dependencies.store.listOpenEmergencyFollowups(account.tenantId, 20)) followups.set(open.callId, open);
@@ -2039,7 +2087,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const { session, account } = auth;
     const method = request.method ?? "GET";
     const owner = account.role !== "member";
-    if (method === "GET" && url.pathname === "/api/app/dashboard") return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+    if (method === "GET" && url.pathname === "/api/app/dashboard") {
+      // The phone app keeps the owner signed in while they use it (see renewedAppSession); the web is unchanged.
+      const renewed = isOwnerAppRequest(request.headers["user-agent"]) ? renewedAppSession(session, account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime()) : null;
+      if (renewed) response.setHeader("set-cookie", ownerSessionCookie(renewed, dependencies.env.NODE_ENV === "production", OWNER_APP_SESSION_TTL_SECONDS));
+      return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+    }
     // Review 11-30: anything here that emails someone, places a call or spends our money (invitations, the
     // confirm-email link, emailed setup steps, a carrier lookup, a test call, the setup-help call, speech-to-text)
     // needs a shop on a plan. A signup that has not paid, or a lapsed shop, gets one plain line instead.
@@ -2220,6 +2273,50 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (optedInPhone) await queueOwnerOptInConfirmation(account.tenantId, optedInPhone, `owner-optin:${account.tenantId}:${dependencies.clock.now().toISOString()}`);
       log({ level: "info", event: body.on ? "owner_texts_opted_in" : "owner_texts_opted_out", tenantId: account.tenantId, source: "settings" });
       return sendJson(response, 200, { texts: await textsState(account.tenantId, owner) });
+    }
+    // The Call Otto phone app (APNs on iPhone, FCM on Android): the same alerts as web push, to the app.
+    if (method === "POST" && url.pathname === "/api/app/push/native/register") {
+      const body = await readApiJson(request, session, 4_000) as { environment?: unknown };
+      const device = parseNativeDevice(body);
+      if (!device) throw new HttpError(400, "This phone couldn’t turn on alerts. Close the app and try again.");
+      if (!nativePush[device.platform]) throw new HttpError(404, "Alerts in the app aren’t available yet. Texts and emails still work.");
+      if (!limiter.allow(`push-native:${account.tenantId}`, 20, 60 * 60_000)) throw new HttpError(429, "Too many tries. Please try again in a bit.");
+      const now = dependencies.clock.now().toISOString();
+      // The phone now belongs to this account and shop only: whoever was signed in on it before stops getting pushes.
+      // The app reopening re-sends its token and keeps what sending already learned (a development build's sandbox).
+      const { known, signedOut } = await registerNativeDevice(dependencies.store, {
+        tenantId: account.tenantId, accountId: account.id, sessionVersion: account.sessionVersion ?? 0, now,
+        keepEnvironment: body.environment === undefined, device, session,
+      });
+      // This session signed out while the registration was on its way: the phone stays off.
+      if (signedOut) return sendJson(response, 401, { error: "Sign in again", login: "/login" });
+      const id = nativeDeviceId(device.token);
+      // Signing out on this phone (GET /logout) revokes it in the same request that clears the session.
+      response.setHeader("set-cookie", appDeviceCookie(id, dependencies.env.NODE_ENV === "production"));
+      // A first alert right away, to this phone only, so the owner sees it work. Not again each time the app opens.
+      if (!known) {
+        await dependencies.store.enqueueNotification(ownerPushNotification({
+          tenantId: account.tenantId, callId: null, destinationRef: `device:${id}`, now,
+          keyBase: `push-native-welcome:${account.tenantId}:${account.id}:${id}`,
+          message: { title: "Call alerts are on", body: "You’ll get an alert like this for every new call.", url: "/app", tag: "push-welcome" },
+        }));
+        log({ level: "info", event: "push_native_registered", tenantId: account.tenantId, device: id, platform: device.platform });
+        telemetry.capture("push_alerts_on", account.id, account.tenantId);
+      }
+      return sendJson(response, 200, { on: true, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) });
+    }
+    if (method === "POST" && url.pathname === "/api/app/push/native/unregister") {
+      const body = await readApiJson(request, session, 4_000) as { token?: unknown };
+      if (typeof body.token === "string") {
+        for (const token of new Set([body.token.toLowerCase(), body.token])) {
+          // Only this shop's phone: another shop's binding for the same token is left alone.
+          const binding = await readNativeBinding(dependencies.store, nativeDeviceId(token));
+          if (binding?.tenantId === account.tenantId) await revokeNativeDevice(dependencies.store, nativeDeviceId(token));
+        }
+        await removeNativeDevices(dependencies.store, account.tenantId, [body.token.toLowerCase(), body.token]);
+      }
+      response.setHeader("set-cookie", clearAppDeviceCookie(dependencies.env.NODE_ENV === "production"));
+      return sendJson(response, 200, { on: false, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) });
     }
     if (method === "POST" && url.pathname === "/api/app/push/unsubscribe") {
       const body = await readApiJson(request, session, 4_000) as { endpoint?: unknown };
@@ -2707,8 +2804,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ]);
       const config = await dependencies.store.getConfig(account.tenantId);
       const recordingState = await callRecordingState(call, config);
+      // "Text them": drafted here so the words live in one place; the owner's own phone sends it, never us.
+      const textDraft = ownerTextDraft({
+        shop: config.businessName, timeZone: config.timezone, now: dependencies.clock.now(), phone: apiCall(call, config).phone, call,
+        booking, task: task && task.tenantId === account.tenantId ? task : null,
+      });
       const detail: ApiCallDetail = {
-        call: apiCall(call, config),
+        call: { ...apiCall(call, config), textDraft },
         recordingUrl: recordingState === "available" ? `/app/provider/telnyx/recordings/${encodeURIComponent(call.providerCallId)}?stream=1` : null,
         recordingState,
         booking: booking ? { status: booking.status, requestedStart: booking.requestedStart } : null,
@@ -2716,6 +2818,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         alerts: notifications.filter((item) => item.channel === "sms" && item.tenantId === account.tenantId).map((item) => ({ priority: item.priority, state: item.state })),
         canDelete: owner,
         path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
+        textDraft,
       };
       return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null, ...(chaseContext ? await chaseOnCall(chaseContext, call) : {}) });
     }
@@ -3924,7 +4027,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function announceLineLive(account: OwnerAccount, businessName: string, smsRefs: string[], inboundNumber: string, now: string): Promise<void> {
     try {
       const email = dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL ? account.email : null;
-      const pushOn = Boolean(vapid) && (await listPushSubscriptions(dependencies.store, account.tenantId)).length > 0;
+      const pushOn = await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) > 0;
       for (const notification of lineLiveNotifications({ tenantId: account.tenantId, businessName, inboundNumber, baseUrl: dependencies.env.PUBLIC_BASE_URL, email, pushOn, smsRefs, now })) {
         await dependencies.store.enqueueNotification(notification);
       }

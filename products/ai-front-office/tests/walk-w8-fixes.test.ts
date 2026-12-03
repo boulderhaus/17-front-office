@@ -11,6 +11,7 @@ import { FAIR_USE_LINE, planCatalog } from "../src/domain/plans.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { maskedPhone, ownerMobileShown } from "../src/http/owner-api-model.js";
 import { SERVICE_WORKER } from "../src/http/pwa.js";
+import { ownerTextDraft } from "../src/domain/owner-text-draft.js";
 import { setupCardLine, setupCardSteps, testProven } from "../web/src/lib/dial-done.js";
 import { nextStepAdds, outcomeWords, visitWords } from "../web/src/lib/format.js";
 import { alertsProblem, SlowCheck } from "../web/src/lib/install.js";
@@ -20,11 +21,17 @@ import { OUTCOME_CHOICES, outcomeLabel } from "../web/src/lib/outcome.js";
 import { askWorker, currentWorker, pushCardState, rememberEndpoint, rememberedEndpoint } from "../web/src/lib/push-worker.js";
 import { applyDraft, draftOf, readDraft, writeDraft } from "../web/src/lib/settings-draft.js";
 import { alertPercents } from "../web/src/lib/settings-picks.js";
-import { smsDraft } from "../web/src/lib/sms-draft.js";
 import { initials, personLabel } from "../web/src/lib/team.js";
 import { pendingWords, readPendingWords, rowsFrom, WORD_NEEDS_SOUND, writePendingWords } from "../web/src/lib/words.js";
 
 const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
+const draftFor = (input: { callerName?: string | null; problem?: string | null; category?: string | null; shop?: string; outcome?: "booked" | "handoff_queued"; requestedStart?: string | null; task?: { status: string } | null; emergency?: boolean }) => ownerTextDraft({
+  shop: input.shop ?? "Sample Plumbing", timeZone: "America/New_York", now: new Date("2026-11-30T15:00:00.000Z"), phone: "+15555550142",
+  booking: null, task: input.task ?? null,
+  call: { outcome: input.outcome ?? "handoff_queued", durationSeconds: 90, emergency: input.emergency ? { emergency: true, severity: "life_safety", category: "gas", confidence: 0.9, evidence: ["gas"], immediateInstruction: "Leave now" } as never : null,
+    fields: { callerName: input.callerName ?? null, companyName: null, callbackNumber: "+15555550142", address: "12 Elm St, Springfield, IL", serviceCategory: input.category ?? null, serviceCategoryConfidence: 0.9, problemDescription: input.problem ?? "", equipmentDetails: null, accessNotes: null, requestedStart: input.requestedStart ?? null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 } },
+})!.body;
+
 const memory = () => { const data = new Map<string, string>(); return { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value), removeItem: (key: string) => void data.delete(key) }; };
 
 describe("1. the phone-alerts card can't freeze the page (walk 11-30)", () => {
@@ -226,12 +233,12 @@ describe("6, 7. a booked call, and one name per state", () => {
   it("the Text draft confirms a booked visit instead of asking for a time", () => {
     const when = visitWords("2026-12-01T19:00:00.000Z", "America/New_York");
     expect(when).toBe("Tue, Dec 1 at 2:00 PM");
-    const draft = smsDraft({ callerName: "Dana Miller", problem: "Kitchen sink is leaking", shop: "Walt's Plumbing", bookedFor: when });
-    expect(draft).toBe("Hi Dana, this is Walt's Plumbing. Confirming your visit on Tue, Dec 1 at 2:00 PM. See you then.");
+    // The server writes the draft now (src/domain/owner-text-draft.ts): a booked call confirms its time.
+    const draft = draftFor({ callerName: "Dana Miller", problem: "Kitchen sink is leaking", shop: "Walt's Plumbing", outcome: "booked", requestedStart: "2026-12-01T19:00:00.000Z" });
+    expect(draft).toBe("Hi Dana, this is Walt's Plumbing. Confirming Tue 2pm at 12 Elm St. Reply here if anything changes.");
     expect(draft).not.toContain("good time");
-    expect(smsDraft({ callerName: null, problem: null, shop: null, bookedFor: when })).toBe("Hi. Confirming your visit on Tue, Dec 1 at 2:00 PM. See you then.");
     // Not booked: the draft still asks.
-    expect(smsDraft({ callerName: "Dana", problem: "Kitchen sink is leaking", shop: "Walt's Plumbing" })).toContain("When's a good time for us to come by?");
+    expect(draftFor({ callerName: "Dana", problem: "Kitchen sink is leaking", shop: "Walt's Plumbing" })).toContain("When's a good time to call you back?");
   });
 
   it("a booked call shows no Call back line, and gets Change time next to Reopen", () => {

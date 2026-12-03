@@ -12,6 +12,7 @@ import { renderJoinPage } from "../admin/team.js";
 import { PASSWORD_MIN_LENGTH } from "../admin/render.js";
 import { createPasswordResetToken, mintOwnerSession, ownerSessionCookie, type OwnerSession } from "../security/owner-auth.js";
 import { HttpError, parseForm, readBody, redirect, sendHtml, sendJson } from "./security.js";
+import { removeAccountPushDevices } from "../adapters/native-push.js";
 
 interface Context { env: Environment; store: Store; clock: Clock }
 
@@ -187,6 +188,8 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
     if (!target || target.tenantId !== account.tenantId || target.role !== "member") throw new HttpError(404, "Teammate not found");
     await store.updateOwnerAccountStatus(target.id, "suspended", context.clock.now().toISOString());
     await store.deleteIntegrationSecret(account.tenantId, "google", `refresh_token:${target.id}`);
+    // Their phones stop getting the shop's alerts now (app and browser), not only when they next open the app.
+    await removeAccountPushDevices(store, account.tenantId, target.id);
     return sendJson(response, 200, { removed: true });
   }
   /**

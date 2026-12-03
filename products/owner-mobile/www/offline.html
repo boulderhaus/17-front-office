@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Call Otto</title>
+<style>
+  :root { --ink: #0b2545; --paper: #faf8f1; --yellow: #e9f447; --muted: #4a5568; color-scheme: light; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink); }
+  body {
+    font: 500 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: grid; place-items: center;
+    padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  }
+  main { width: 100%; max-width: 360px; display: grid; gap: 16px; text-align: center; }
+  .mark { width: 72px; height: 72px; margin: 0 auto; border-radius: 18px; background: var(--yellow); display: grid; place-items: center; font: 800 28px/1 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -0.02em; }
+  h1 { margin: 0; font-size: 24px; line-height: 1.25; text-wrap: balance; }
+  p { margin: 0; color: var(--muted); }
+  button {
+    min-height: 52px; width: 100%; border: 0; border-radius: 12px; background: var(--ink); color: #fff;
+    font: 650 17px/1.2 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer;
+  }
+  button:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  button[disabled] { opacity: .7; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true">CO</div>
+  <h1>No connection</h1>
+  <p>Otto is still answering your calls. Connect to Wi-Fi or data to see them.</p>
+  <button type="button" id="retry">Try again</button>
+  <p role="status" aria-live="polite" id="status"></p>
+</main>
+<script src="server.js"></script>
+<script>
+  // Back to the owner app once the phone is online again (the app's own start page).
+  var retry = document.getElementById("retry");
+  var status = document.getElementById("status");
+  var start = window.CALLOTTO_SERVER_URL || "https://callotto.co/app";
+  function go() {
+    retry.disabled = true;
+    status.textContent = "Trying…";
+    window.location.replace(start);
+    setTimeout(function () { retry.disabled = false; status.textContent = navigator.onLine ? "Still can’t reach Call Otto. Try again in a moment." : "Still offline."; }, 6000);
+  }
+  retry.addEventListener("click", go);
+  window.addEventListener("online", go);
+  // Shown while the phone says it is online (a cancelled load, a blip): try once more on its own, never in a loop.
+  try {
+    var last = Number(sessionStorage.getItem("otto.offlineRetry") || 0);
+    if (navigator.onLine && Date.now() - last > 30000) {
+      sessionStorage.setItem("otto.offlineRetry", String(Date.now()));
+      setTimeout(go, 1500);
+    }
+  } catch (error) { /* storage blocked: the button still works */ }
+</script>
+</body>
+</html>

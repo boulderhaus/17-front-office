@@ -239,6 +239,30 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Za-z0-9_-]{87}$/, "VAPID_PUBLIC_KEY must be a base64url P-256 public key").optional()),
   VAPID_PRIVATE_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Za-z0-9_-]{43}$/, "VAPID_PRIVATE_KEY must be a base64url P-256 private key").optional()),
   VAPID_SUBJECT: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^(mailto:\S+@\S+|https:\/\/\S+)$/).default("mailto:hello@bydutchworks.com")),
+  /**
+   * Native push for the Call Otto phone app, next to texts, emails and web push (never instead of them). Off unless
+   * "true". APNs (iPhone): the .p8 auth key's id, the Apple team and the key itself (PEM, PEM with literal \n, or
+   * base64 of the file; a secret). FCM (Android): a Google service account JSON with Firebase Messaging access (a secret).
+   */
+  PUSH_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  // Read only with PUSH_ENABLED=true, and never fatal: a bad or partial credential turns that platform off and is
+  // logged at start-up (nativePushStatus in adapters/native-push.ts).
+  APNS_KEY_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  APNS_TEAM_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  APNS_PRIVATE_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  /** The app's bundle id: APNs' topic. */
+  APNS_BUNDLE_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().default("co.callotto.app")),
+  FCM_SERVICE_ACCOUNT_JSON: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  FCM_PROJECT_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  /**
+   * The phone app's identity, so emailed sign-in links and call links open in the app (not a secret): Apple's
+   * "TEAMID.bundle.id" for /.well-known/apple-app-site-association, and the Android package with its signing
+   * certificate's SHA-256 fingerprint(s), comma-separated, for /.well-known/assetlinks.json. Unset serves neither.
+   */
+  // Never fatal either: a malformed value serves nothing (appLinkFiles in http/app-links.ts) and is logged at start-up.
+  OWNER_APP_APPLE_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  OWNER_APP_ANDROID_PACKAGE: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  OWNER_APP_ANDROID_SHA256: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   RESEND_API_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("re_").optional()),
   RESEND_FROM_EMAIL: z.preprocess((value) => value === "" ? undefined : value, z.string().email().optional()),
   /** Display name on owner emails: "Call Otto <hello@callotto.co>". No angle brackets or quotes, so it cannot break the header. */

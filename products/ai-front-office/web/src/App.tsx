@@ -2,6 +2,8 @@ import { useEffect, useMemo } from "react"
 import { createBrowserRouter, Navigate, Route, RouterProvider, Routes, useLocation } from "react-router-dom"
 import { Toaster } from "@/components/ui/sonner"
 import { OutcomeDialogHost } from "@/components/app/outcome-dialog"
+import { MapsChooserHost } from "@/components/app/maps-chooser"
+import { TextUnavailableHost } from "@/components/app/text-unavailable"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppShell, type BackLink } from "@/components/app/shell"
@@ -16,6 +18,7 @@ import { useApi } from "@/lib/api"
 import { identifyOwner } from "@/lib/analytics"
 import { ModeContext, useMediaQuery, type AppMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
+import { isNativeApp, nativePlatform, refreshNativeAlerts, startNativeApp } from "@/lib/native"
 import type { ApiDashboard } from "@/lib/types"
 
 /**
@@ -47,6 +50,17 @@ function Workspace({ base }: { base: "/app" | "/demo" }) {
   const member = dashboard.data?.viewer.role === "member"
   const mode = useMemo<AppMode>(() => ({ base, preview, member, dashboard: dashboard.data, reload: dashboard.reload }), [base, preview, member, dashboard.data, dashboard.reload])
   useEffect(() => identifyOwner(dashboard.data?.analytics), [dashboard.data?.analytics])
+  // The phone app: an alert that arrives while it's open, or coming back to it, shows the new calls.
+  const reloadDashboard = dashboard.reload
+  useEffect(() => {
+    if (!isNativeApp()) return
+    const refresh = () => void reloadDashboard()
+    window.addEventListener("otto:refresh", refresh)
+    return () => window.removeEventListener("otto:refresh", refresh)
+  }, [reloadDashboard])
+  const platform = nativePlatform()
+  const nativeAlerts = !preview && platform !== null && dashboard.data?.push?.native?.[platform] === true
+  useEffect(() => { if (nativeAlerts) void refreshNativeAlerts() }, [nativeAlerts])
   const ready = (node: React.ReactNode) => (dashboard.data ? node : dashboard.error ? <p className="rounded-xl border bg-card p-4">{dashboard.error}</p> : <Loading />)
   // Walk 11-30: a brand-new signup that hasn't paid goes to the card step, never the dashboard (the server
   // redirects a fresh page load; this covers moves inside the app). Settings stays open: the mobile lives there.
@@ -96,6 +110,10 @@ function Layout() {
       </Routes>
       {/* Every Done asks what happened, in one place (walk 11-30). */}
       <OutcomeDialogHost />
+      {/* The iPhone app's "which maps app" choice, the first time Map is tapped. */}
+      {isNativeApp() && <MapsChooserHost />}
+      {/* The iPhone app's Text where this device can't text: the draft, to copy. */}
+      {isNativeApp() && <TextUnavailableHost />}
       {/* One toast host for the whole app, always at the top. One toast shows at a time, the newest: four undo toasts stacked over the header (walk 11-30). */}
       {/* On a phone it sits over the top bar, so it leaves quickly and can be swiped or closed to reach Back. */}
       <Toaster position={phone ? "top-center" : "top-right"} offset={phone ? { top, left: 12, right: 12 } : { top: 16, right: 24 }} mobileOffset={{ top, left: 8, right: 8 }} duration={phone ? 2500 : 4000} visibleToasts={1} richColors closeButton />
@@ -106,6 +124,9 @@ function Layout() {
 // A data router (not <BrowserRouter>), so Settings can hold the owner on the page while an edit is unsaved
 // (useBlocker), including the browser's Back. The routes themselves are unchanged, below the one catch-all.
 const router = createBrowserRouter([{ path: "*", element: <Layout /> }])
+
+// The phone app: a tap on a call alert or an emailed call link opens that call (no-op in a browser).
+startNativeApp((path) => void router.navigate(path))
 
 export default function App() {
   return <RouterProvider router={router} />

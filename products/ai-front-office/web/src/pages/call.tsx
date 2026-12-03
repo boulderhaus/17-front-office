@@ -147,7 +147,7 @@ export function CallPage() {
       {/* Reach out first (Call, Text, Map), then the call's details, then Done and Later: read it, then file it. The
           same order as the Calls pane. Otto's path, the recording and the transcript come after (walk 12: Done sat two
           screens down, under the transcript). */}
-      <ActionBar call={call} reachNote={<CallBackNote call={call} />} confirming={confirmingTime(call, task)} />
+      <ActionBar call={call} reachNote={<CallBackNote call={call} />} confirming={confirmingTime(call, task)} draft={detail.data?.textDraft ?? null} />
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
       {!spam && <StatusBar actions={tiles(task, () => detail.reload(), undefined, call)} className="rounded-xl border bg-card p-4" />}
