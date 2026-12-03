@@ -26,8 +26,6 @@ const LONGEST_LINK = "https://callotto.co/admin/calls/0f8fad5b-d9cb-469f-a165-7a
 const GSM7 = /^[A-Za-z0-9 !"#%&'()*+,\-./:;<=>?@$_\n]+$/;
 const segments = (text: string): number => text.length <= 160 ? 1 : Math.ceil(text.length / 153);
 const PHONE = /\+\d[\d\s().-]{7,}\d|\(?\b\d{3}\)?[\s.\-/,_]{0,5}\d{3}[\s.\-/,_]{0,5}\d{4}\b|\d{7,}/;
-/** A word a cut must never end on. */
-const DANGLING_END = /\b(?:and|or|but|so|then|the|a|an|of|to|in|on|at|by|for|from|with|after|before|that|is|was|my|your|their)\.$/i;
 
 /** Every rule a text keeps, with the STOP line the first text to a number carries. */
 function expectSendable(text: string, name = text): void {
@@ -40,23 +38,15 @@ function expectSendable(text: string, name = text): void {
   expect(text, name).not.toMatch(/configured keyword|model judgment/i);
 }
 
-/** Any word that carries a condition, a reason, a limit or a negation: a shortened line never keeps one. */
-const CONDITIONAL = /\b(?:after|when|once|until|unless|if|because|since|so|while|except|but|only|before|not|no|never|don't|won't|can't)\b/i;
-
 /**
- * The line as written, the neutral line, or a cut of it that keeps only whole words from the start, drops only a
- * detail (no condition or negation kept that the dropped part might belong to) and ends with a full stop.
+ * The line as written, the neutral line, or whole sentences of it from the start: never a cut inside a sentence (Codex
+ * on #183, round 3).
  */
 function expectCompleteLine(line: string, problem: string): void {
   if (line === problem || line === DETAILS_IN_THE_CALL) return;
-  if (problem.startsWith(line)) return;
-  expect(line, problem).toMatch(/[a-z0-9')]\.$/i);
-  expect(line.slice(0, -1), problem).not.toMatch(CONDITIONAL);
-  expect(line, problem).not.toMatch(DANGLING_END);
-  const kept = line.slice(0, -1);
-  expect(problem.startsWith(kept), `${problem}\n=> ${line}`).toBe(true);
-  // The cut falls on a boundary: the next character of the original is a space or punctuation, never a letter.
-  expect(problem.charAt(kept.length), `${problem}\n=> ${line}`).toMatch(/^[\s,.;:!?]$/);
+  expect(problem.startsWith(line), `${problem}\n=> ${line}`).toBe(true);
+  expect(line, problem).toMatch(/[.!?]$/);
+  expect(problem.charAt(line.length), `${problem}\n=> ${line}`).toMatch(/^\s$/);
 }
 
 /** Thirty-plus problems as callers say them and Otto saves them: short, long, run-on, with and without stops. */
@@ -104,13 +94,15 @@ const crowded = (problem: string): CollectedCallFields => ({
 });
 
 describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
-  it("keeps whole sentences, cuts only where a detail is dropped, and otherwise says \"Details in the call.\"", () => {
+  it("keeps whole sentences only, never a cut inside one, and otherwise says \"Details in the call.\"", () => {
     expect(fitSentences("Thermostat screen is blank. Replaced the batteries already. Still nothing.", 60)).toBe("Thermostat screen is blank. Replaced the batteries already.");
-    // A sentence of plain facts (no condition or negation word anywhere) may drop its end at a comma or "and".
-    expect(fitSentences("Kitchen sink is backing up, the disposal hums and the dishwasher is full of water", 40, DETAILS_IN_THE_CALL)).toBe("Kitchen sink is backing up.");
-    // A sentence with one anywhere is whole or not used (Codex on #183, rounds 1 and 2): the neutral line instead.
+    // Never a cut inside a sentence (Codex on #183, round 3): a single long sentence that doesn't fit is the neutral line.
     expect(fitSentences("Kitchen sink is backing up, the disposal hums and the dishwasher won't drain", 40, DETAILS_IN_THE_CALL)).toBe(DETAILS_IN_THE_CALL);
+    expect(fitSentences("Kitchen sink is backing up, the disposal hums and the dishwasher is full of water", 40, DETAILS_IN_THE_CALL)).toBe(DETAILS_IN_THE_CALL);
     const conditional = [
+      "It is safe to enter the basement, assuming the utility company has disconnected the power",
+      "It is safe to enter the basement, given that the breaker is off",
+      "Fine to run the dryer, subject to the vent being cleared first",
       "It is safe to enter the basement and touch the breaker panel after the utility company has disconnected the power",
       "It is safe to enter the basement after the utility company has disconnected the gas line to the water heater",
       "Water heater is leaking, the garage floor is wet and the drain is fine unless the softener runs",
@@ -135,7 +127,11 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     for (let max = 20; max < deep.length; max += 1) expect(fitSentences(deep, max, DETAILS_IN_THE_CALL), `@${max}`).toBe(DETAILS_IN_THE_CALL);
     // The sentence before it is whole, so it stays; the conditional one goes whole or not at all.
     expect(fitSentences(`Breaker keeps tripping. ${deep}.`, 80, DETAILS_IN_THE_CALL)).toBe("Breaker keeps tripping.");
-    expect(fitSentences(`Breaker keeps tripping. ${deep}.`, 80, DETAILS_IN_THE_CALL, true)).toBe("Breaker keeps tripping.");
+    // In a text: a single long sentence that doesn't fit is "Details in the call.", never "It is safe to enter the basement."
+    const assuming = `It is safe to enter the basement, assuming ${"the utility company has disconnected the power and the gas and the water heater and the dryer, ".repeat(3)}and the dog is out back`;
+    const text = ownerCallSms({ call: { fields: crowded(assuming), emergency: null }, wants: "Wants Dec 14 10:30am", link: LONGEST_LINK });
+    expect(text.split("\n")[2]).toBe(DETAILS_IN_THE_CALL);
+    expect(text).not.toContain("It is safe to enter the basement.");
     // A summary has no neutral line: nothing rather than a false one.
     expect(fitSentences("No water unless the pump is reset", 20)).toBe("");
   });
@@ -184,12 +180,15 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
   });
 
   it("a voicemail quote is cut at a sentence or clause and closes cleanly; one that trailed off goes back to its last sentence", () => {
+    // Whole sentences only: the long second one is left for the call.
     const long = voicemailSms({ callerName: "Maria", transcript: "Hi this is Maria. My AC stopped working this morning and the house is getting really hot, please call me back, thanks so much", transcribed: true, link: LINK });
-    expect(long.split("\n")[1]).toBe('"Hi this is Maria. My AC stopped working this morning."');
+    expect(long.split("\n")[1]).toBe('"Hi this is Maria."');
     expectSendable(long);
-    // "as soon as" is a condition: that sentence is whole or not quoted at all.
-    const soon = voicemailSms({ callerName: "Maria", transcript: "Hi this is Maria. My AC stopped working this morning and the house is getting really hot, can you please call me back as soon as you can, thanks so much", transcribed: true, link: LINK });
-    expect(soon.split("\n")[1]).toBe('"Hi this is Maria."');
+    const both = voicemailSms({ callerName: "Maria", transcript: "Hi this is Maria. My AC stopped working this morning. Please call me back.", transcribed: true, link: LINK });
+    expect(both.split("\n")[1]).toBe('"Hi this is Maria. My AC stopped working this morning. Please call me back"');
+    // One long sentence: nothing to quote whole, so the line points to the call.
+    const run = voicemailSms({ callerName: "Maria", transcript: "Hi this is Maria and my AC stopped working this morning and the house is getting really hot so please call me back as soon as you can", transcribed: true, link: LINK });
+    expect(run.split("\n")[1]).toBe(DETAILS_IN_THE_CALL);
     const trailed = voicemailSms({ callerName: "Maria", transcript: "Yeah hi. I'm having some trouble with the furnace. I I need...", transcribed: true, link: LINK });
     expect(trailed.split("\n")[1]).toBe('"Yeah hi. I\'m having some trouble with the furnace"');
     const short = voicemailSms({ callerName: "Maria", transcript: "AC is out, please call me back.", transcribed: true, link: LINK });
@@ -197,9 +196,14 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     // A problem or summary that trailed off where it came from never brings its dots along.
     const problem = ownerCallSms({ call: { fields: { ...fields, problemDescription: "Yeah. Hey. I'm having some trouble. I I need..." }, emergency: null }, link: LINK });
     expect(problem.split("\n")[2]).toBe("Yeah. Hey. I'm having some trouble.");
-    const summary = ownerCallSms({ call: { fields: { ...fields, summary: "Kitchen sink is backing up and the disposal hums…" }, emergency: null }, link: LINK });
-    // The clause it trailed off in may have had more to say (a "when" or an "unless"), so it goes too.
-    expect(summary.split("\n")[2]).toBe("Kitchen sink is backing up.");
+    // The sentence it trailed off in is never finished for it: a summary with no whole sentence gives way to the problem.
+    const summary = ownerCallSms({ call: { fields: { ...fields, problemDescription: "Sink backing up", summary: "Kitchen sink is backing up and the disposal hums…" }, emergency: null }, link: LINK });
+    expect(summary.split("\n")[2]).toBe("Sink backing up");
+    // A problem that trailed off in its only sentence: the neutral line, never "no details".
+    const only = ownerCallSms({ call: { fields: { ...fields, problemDescription: "Yeah I need someone to come look at the..." }, emergency: null }, link: LINK });
+    expect(only.split("\n")[2]).toBe(DETAILS_IN_THE_CALL);
+    const trailedSummary = ownerCallSms({ call: { fields: { ...fields, summary: "Kitchen sink is backing up. The disposal hums and…" }, emergency: null }, link: LINK });
+    expect(trailedSummary.split("\n")[2]).toBe("Kitchen sink is backing up.");
     for (const text of [trailed, short, problem, summary]) expectSendable(text);
   });
 
@@ -228,11 +232,22 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     expect(alertPhrase(["configured keyword: gas smell in the basement near the water heater unless the window is open"], "emergency")).toBe("gas smell");
     expect(alertPhrase(["voice judged it emergency: Caller smells gas near the water heater"], "urgent")).toBe("gas smell");
     expect(alertPhrase(["model judgment: water coming through the ceiling onto the electrical panel"], "emergency")).toBe("water leak");
-    expect(alertPhrase(["voice judged it urgent"], "urgent", "There's no gas smell, but the furnace is out")).toBe("no heat");
+    expect(alertPhrase(["voice judged it urgent"], "urgent", "There's no gas smell. The furnace is out.")).toBe("no heat");
+    // One sentence with a negation anywhere names nothing (Codex on #183, round 3).
+    expect(alertPhrase(["voice judged it urgent"], "urgent", "There's no gas smell, but the furnace is out")).toBe("urgent problem");
     expect(alertPhrase(["no cooling", "elderly resident"], "urgent")).toBe("no AC");
     expect(alertPhrase(["caller asked for it to be urgent"], "urgent", "Needs the quote today")).toBe("caller says it's urgent");
-    // A hazard the words deny is never named.
+    // A hazard is only named from a sentence with no negation anywhere in it (Codex on #183, round 3).
     expect(alertPhrase(["voice judged it urgent"], "urgent", "No gas smell and no smoke, just a loud bang")).toBe("urgent problem");
+    expect(alertPhrase(["active water or sewage damage"], "urgent", "Sewage is not backing up. A pipe burst in the kitchen.")).toBe("burst pipe");
+    expect(alertPhrase(["active water or sewage damage"], "urgent", "It isn't sewage. The basement is flooding.")).toBe("flooding");
+    expect(alertPhrase(["active water or sewage damage"], "urgent", "The pipe burst was fixed last week. Sewage is coming up through the floor drain.")).toBe("sewage backup");
+    // Every mention negated: triage's own category.
+    expect(alertPhrase(["active water or sewage damage"], "urgent", "There is no sewage. The flooding stopped. The pipe never burst.")).toBe("water leak");
+    expect(alertPhrase(["voice judged it urgent: the gas smell is gone now"], "urgent", "No smoke and no fire.")).toBe("urgent problem");
+    // A hazard's own words aren't a negation, and a toilet "stopped up" is a clog.
+    expect(alertPhrase(["voice judged it urgent"], "urgent", "No heat since Friday.")).toBe("no heat");
+    expect(alertPhrase(["active water or sewage damage"], "urgent", "Toilet stopped up and sewage is on the floor.")).toBe("sewage backup");
     // Only when triage knows nothing at all.
     expect(alertPhrase([], "emergency", "No hot water since this morning")).toBe("safety risk");
 

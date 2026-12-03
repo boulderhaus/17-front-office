@@ -276,7 +276,7 @@ export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emerge
   const toldWords = ` ${sameWords(input.told)} `;
   const saysMore = clauses(rest).some((clause) => sameWords(clause) !== "" && !toldWords.includes(` ${sameWords(clause)} `));
   const news: OwnerCallNews = {
-    problem: saysMore ? fresh(fitSentences(withoutPhoneNumbers(gsm7(rest)), 300) || null) : null,
+    problem: saysMore ? fresh(fitSentences(withoutPhoneNumbers(gsm7(rest)), 300, DETAILS_IN_THE_CALL)) : null,
     place: fresh(place),
     when: fresh(input.booked ? `Booked ${clean(input.booked, 24)}` : input.wants ? clean(input.wants, 30) || null : null),
   };
@@ -304,7 +304,7 @@ export function ownerCallUpdateSms(input: { call: Pick<CallRecord, "fields">; ne
   if (summary) return ownerCallText([`${who} ended`, `${generic} ended`], summary, input.news.place, [input.news.when], "See the call", input.link);
   // A short problem says it in the headline; a longer one is the lead, fitted like any other (never cut in a headline).
   const problem = input.news.problem;
-  if (problem && problem.length <= 50) {
+  if (problem && problem.length <= 50 && problem !== DETAILS_IN_THE_CALL) {
     return ownerCallText([`${who} ended - ${lowerFirst(problem)}`, `${generic} ended - ${lowerFirst(problem)}`, `${generic} ended`], null, input.news.place, [input.news.when], "See the call", input.link);
   }
   return ownerCallText([`${who} ended`, `${generic} ended`], problem, input.news.place, [input.news.when], "See the call", input.link);
@@ -410,12 +410,11 @@ export function pausedVoicemailNote(stopForwardingCode: string | null): string {
 }
 
 /**
- * A caller's words for a quote: plain quotes inside turned to apostrophes, at most `max` characters. Whole when they
- * fit; otherwise whole sentences, then as much of the next as a safe cut keeps (see fitSentences), so the quote closes
- * cleanly. "" when nothing can be kept without changing what they said.
+ * A caller's words for a quote: plain quotes inside turned to apostrophes, at most `max` characters, in whole
+ * sentences only (see fitSentences). "" when not even the first sentence fits.
  */
 function quoteWords(words: string, max: number): string {
-  return fitSentences(words.replace(/"/g, "'"), max, "", true);
+  return fitSentences(words.replace(/"/g, "'"), max);
 }
 
 /** "Otto: " and the headline, the detail lines that are known, a blank line, and the one labelled link. */
@@ -491,69 +490,32 @@ export const DETAILS_IN_THE_CALL = "Details in the call.";
 
 /**
  * At most `max` characters that say only what the text said, never "..." (Brock, Dec 2: no cliffhangers). Whole when
- * it fits, else its whole sentences that fit. A sentence is only shortened at a safe cut (see safeCut): at a comma, a
- * semicolon or " and ", dropping a detail, never a condition, a reason, a limit or a negation the rest depends on
- * ("It is safe to enter the basement after the utility company has disconnected the gas" is never "It is safe to
- * enter the basement."). With nothing that fits, `fallback` ("Details in the call." in a text; "" for a summary).
- * `extend`: after whole sentences, as much of the next one as a safe cut keeps (a caller's words that open with "Hi,
- * it's Maria.").
+ * it fits, else its whole sentences that fit. Never a cut inside a sentence (Codex on #183, round 3): any clause can be
+ * the condition the rest depends on ("It is safe to enter the basement, assuming the power is off"), so a sentence is
+ * whole or not used. With not even the first sentence fitting, `fallback` ("Details in the call." in a text; "" for a
+ * summary or a quote).
  */
-export function fitSentences(text: string, max: number, fallback = "", extend = false): string {
+export function fitSentences(text: string, max: number, fallback = ""): string {
   if (text.length <= max) return text;
   let kept = "";
-  let next = "";
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
     const joined = kept ? `${kept} ${sentence}` : sentence;
-    if (joined.length > max) { next = sentence; break; }
+    if (joined.length > max) break;
     kept = joined;
   }
-  if (kept && !(extend && next)) return kept;
-  const room = max - (kept ? kept.length + 1 : 0) - 1;
-  const cut = room >= 12 ? safeCut(next, room) : null;
-  if (cut) return kept ? `${kept} ${cut}.` : `${cut}.`;
   return kept || fallback;
 }
 
 /**
  * Text that trailed off where it came from (a transcript or a model that stopped mid-thought: "I'm having some trouble.
- * I I need..."): back to its last whole sentence, else its last whole word with a full stop, so a text never repeats a
- * cliffhanger. `raw` is the text as written; `cleaned` the same after gsm7 (which drops the "..." itself).
+ * I I need..."): back to its last whole sentence, else nothing (the sentence it trailed off in is never finished for
+ * it), so a text never repeats a cliffhanger. `raw` is the text as written; `cleaned` the same after gsm7 (which drops
+ * the "..." itself).
  */
 function noTrailOff(raw: string, cleaned: string): string {
   if (!/(?:\.{2,}|\u2026)\s*$/.test(raw.trim()) || !cleaned) return cleaned;
   const end = Math.max(cleaned.lastIndexOf(". "), cleaned.lastIndexOf("! "), cleaned.lastIndexOf("? "));
-  if (end > 0) return cleaned.slice(0, end + 1);
-  // No whole sentence: only what a safe cut keeps (the end may have been about to say "unless..."), else nothing.
-  const cut = safeCut(cleaned, cleaned.length);
-  return cut ? `${cut}.` : "";
-}
-
-/**
- * Words that carry a condition, a reason, a limit, an exception or a negation, anywhere in a sentence. A sentence with
- * one is never cut at all: kept whole or not used (Codex on #183, round 2: "It is safe to enter the basement and touch
- * the breaker panel after the utility company has disconnected the power" is never "It is safe to enter the basement.").
- */
-// "so" as in "so the neighbors have it", never "thanks so much" or "so far".
-const CONDITION_WORDS = "after|when|whenever|once|until|till|unless|if|because|since|so(?!\\s+(?:much|many|far|very|bad|badly|long|hot|cold|wet|sorry|glad)\\b)|while|except|but|only|before|provided|as long as|as soon as|though|although|otherwise|without|not|no|never|nor|cannot|can't|don't|doesn't|didn't|won't|wouldn't|shouldn't|isn't|aren't|wasn't|weren't|cant|dont|doesnt|didnt|wont|wouldnt|shouldnt|isnt|arent|wasnt|werent|nothing|nobody|none";
-const HAS_CONDITION = new RegExp(`\\b(?:${CONDITION_WORDS})\\b`, "i");
-
-/**
- * The longest start of one sentence, at most `max` characters, cut at a comma, a semicolon or before " and ", not
- * ending on a joining word. Only when the WHOLE sentence has no condition or negation word anywhere: then every part
- * of it is a plain fact and dropping the end drops only a detail. Null otherwise (the caller keeps the previous whole
- * sentence or the neutral line, never a shortened claim).
- */
-function safeCut(sentence: string, max: number): string | null {
-  if (HAS_CONDITION.test(sentence)) return null;
-  let best: string | null = null;
-  for (const match of sentence.matchAll(/[,;](?=\s)|\s(?=and\s)/g)) {
-    if (match.index > max) break;
-    const kept = sentence.slice(0, match.index).replace(/[\s,;:-]+$/, "");
-    // Any whole clause of two words or more beats "Details in the call.": a short true line says more than none.
-    if (kept.length > max || !/\S\s+\S/.test(kept) || DANGLING.test(kept)) continue;
-    best = kept;
-  }
-  return best;
+  return end > 0 ? cleaned.slice(0, end + 1) : "";
 }
 
 /** The start of `value` up to a word boundary at or before `max`; "" when the first word alone is longer (never mid-word). */
@@ -594,8 +556,11 @@ export function ownerTextParts(body: string): { headline: string; details: strin
  */
 function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null; place: string | null } {
   const where = streetAndCity(call.fields.address);
-  const problem = noTrailOff(call.fields.problemDescription, withoutPhoneNumbers(gsm7(call.fields.problemDescription)).replace(/\s+([.,!?])/g, "$1").trim());
-  return { problem: problem ? fitSentences(problem, 300) : null, place: where ? clean(where, 44) || null : null };
+  const said = withoutPhoneNumbers(gsm7(call.fields.problemDescription)).replace(/\s+([.,!?])/g, "$1").trim();
+  const problem = noTrailOff(call.fields.problemDescription, said);
+  // Whole sentences, or the neutral line when the caller said something no whole sentence of fits (never dropped).
+  const line = problem ? fitSentences(problem, 300, DETAILS_IN_THE_CALL) : /[A-Za-z]/.test(said) ? DETAILS_IN_THE_CALL : null;
+  return { problem: line, place: where ? clean(where, 44) || null : null };
 }
 
 /**
@@ -672,8 +637,9 @@ function beyondTheAsk(problem: string, quotes: readonly string[]): string {
  * What the hazard is, in the plain word triage found, for an emergency or urgent headline (Codex on #183, round 2: the
  * owner always sees it). In order: triage's own category ("possible gas leak" is "gas leak", "loss of heat" is "no
  * heat"; active water is "sewage backup", "burst pipe" or "flooding" when the caller's words say which), the owner's own
- * keyword, whole; a hazard named in a longer keyword or in the voice's or the model's reason; "vulnerable person"; that
- * reason when it is a few words; "caller says it's urgent". Only when triage knows none of these: "safety risk" or
+ * keyword, whole; a hazard named in a longer keyword, in the voice's or the model's reason or in the caller's words (only
+ * from a sentence that negates nothing); "vulnerable person"; that reason when it is a few words and negates nothing;
+ * "caller says it's urgent". Only when triage knows none of these: "safety risk" or
  * "urgent problem". Never cut: whole or not used.
  */
 export function alertPhrase(evidence: readonly string[], kind: "emergency" | "urgent", words = ""): string {
@@ -699,7 +665,7 @@ export function alertPhrase(evidence: readonly string[], kind: "emergency" | "ur
     if (named) return named;
   }
   if (items.some((item) => item.toLowerCase() === "vulnerable occupant")) return "vulnerable person";
-  const reason = reasons.map((item) => withoutPhoneNumbers(item).replace(/[.!\s]+$/, "")).find((item) => item.length <= 28 && !item.includes("(number)"));
+  const reason = reasons.map((item) => withoutPhoneNumbers(item).replace(/[.!\s]+$/, "")).find((item) => item.length <= 28 && !item.includes("(number)") && !NEGATION.test(item));
   if (reason) return lowerFirst(reason);
   if (items.some((item) => item.toLowerCase() === "caller asked for it to be urgent")) return "caller says it's urgent";
   return kind === "emergency" ? "safety risk" : "urgent problem";
@@ -748,16 +714,27 @@ const NAMED_HAZARDS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(?:no ac|no a\/c|no cooling|ac (?:is )?out|air conditioner (?:is )?(?:out|broken))\b/i, "no AC"],
 ];
 
-/** The first hazard `words` name, never one the same clause denies ("no gas smell", "not flooding"). */
+/**
+ * The first hazard `words` name (in the table's order), only from a sentence with no negation anywhere in it (Codex on
+ * #183, round 3): "Sewage is not backing up. A pipe burst in the kitchen." is a burst pipe. The hazard's own words
+ * ("no heat", "no AC") aren't a negation. Null when every mention is negated: the caller falls back to triage's own
+ * category.
+ */
 function hazardIn(words: string, table: ReadonlyArray<readonly [RegExp, string]> = NAMED_HAZARDS): string | null {
+  const sentences = words.split(/(?<=[.!?])\s+|\n+/).filter((sentence) => sentence.trim());
   for (const [pattern, name] of table) {
-    const match = pattern.exec(words);
-    if (!match) continue;
-    const clause = words.slice(0, match.index).split(/[.,;:!?\n]/).at(-1) ?? "";
-    if (/(?:\b(?:no|not|never|without)|n't)\s+(?:[\w']+\s+){0,2}$/i.test(clause)) continue;
-    return name;
+    const plain = sentences.find((sentence) => pattern.test(sentence) && !NEGATION.test(withoutHazards(sentence)));
+    if (plain) return name;
   }
   return null;
+}
+
+/** A sentence that says a thing isn't so, or isn't so any more. */
+const NEGATION = /\b(?:no|not|never|without|none|nothing|stopped(?!\s+up)|fixed|gone|cannot|isnt|arent|wasnt|werent|dont|doesnt|didnt|wont|cant|hasnt|havent|hadnt)\b|n't\b/i;
+
+/** The sentence without the hazards it names, so "no heat" itself isn't read as a negation. */
+function withoutHazards(sentence: string): string {
+  return NAMED_HAZARDS.reduce((rest, [pattern]) => rest.replace(new RegExp(pattern.source, "gi"), " "), sentence);
 }
 
 /** GSM-7, no phone number, at most `max` characters. */
