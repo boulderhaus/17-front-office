@@ -10,7 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
-import { HANDOFF_NEXTS, HANDOFF_PAGES, createHandoff, handoffDoneUrl, handoffReturn, isHandoffState, renderHandoffExpired, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
+import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, isHandoffState, renderHandoffExpired, renderHandoffPage, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
 import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
@@ -67,7 +67,7 @@ import { CALL_STEP_KEYS, callSteps, hiddenCallPathSteps, MAX_CUSTOM_QUESTION_LEN
 import { TRADES, tradeForShopName, tradeShortLabel } from "../domain/trades.js";
 import type { BusinessConfig, CallbackTask, CallRecord, OwnerAccount, PilotSignup, SubscriptionRecord, UsageSummary } from "../domain/models.js";
 import type { OwnerSession } from "../security/owner-auth.js";
-import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, OWNER_APP_SESSION_TTL_SECONDS, PASSWORDLESS_HASH, renewedAppSession, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
+import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, OWNER_APP_SESSION_TTL_SECONDS, PASSWORDLESS_HASH, renewedAppSession, sessionMatchesAccount, SHEET_SESSION_TTL_SECONDS, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
 import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, verifiedSignupEmail, type PendingSignup } from "./owner-sign-in.js";
 import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, CALL_TIME_LIMIT_SECONDS, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
@@ -678,8 +678,8 @@ const WEBSITE_NOT_AVAILABLE = "Filling from your website isn’t available right
 const PLAN_NEEDED = "This turns on once your plan is active. Add or update your card in Plan and billing.";
 /** Opt-in confirmation texts one shop may cause in any 24 hours (a new or changed mobile each sends one), counted in the database. */
 const OPT_IN_TEXTS_PER_DAY = 3;
-const UNPAID_OPEN_PATH = /^\/app\/(?:start|settings)(?:\/|$)/i;
-const OWNER_APP_PATH = /^\/app(?:\/(?:start|jobs|calendar|team|settings|settings\/[a-z-]{1,40}|calls|calls\/[0-9a-f-]{36}))?\/?$/i;
+const UNPAID_OPEN_PATH = /^\/app\/(?:start|settings|sheet)(?:\/|$)/i;
+const OWNER_APP_PATH = /^\/app(?:\/(?:start|jobs|calendar|team|settings|settings\/[a-z-]{1,40}|sheet\/(?:billing|chase|recordings)|calls|calls\/[0-9a-f-]{36}))?\/?$/i;
 const DEMO_APP_PATH = /^\/demo(?:\/(?:jobs|calendar|calls|calls\/[A-Za-z0-9-]{1,64}))?\/?$/;
 function isOwnerAppPath(pathname: string): boolean { return OWNER_APP_PATH.test(pathname); }
 /** Signed out on an owner-app page (say, a phone that scanned the setup QR code): sign in, then land back on it. */
@@ -1428,40 +1428,53 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     // The iPhone app's checkout and billing sheet (app-handoff.ts): spend the one-time handoff, then Stripe Checkout
     // (returning to /handoff/done with the app's state) or the billing page, signed in inside the sheet only.
+    // Whatever goes wrong here, the sheet shows a page that says so and links nowhere (walk 12-03).
     if (method === "GET" && url.pathname === "/handoff") {
       response.setHeader("cache-control", "no-store");
       response.setHeader("referrer-policy", "no-referrer");
       const state = url.searchParams.get("state");
       const now = dependencies.clock.now();
-      if (!limiter.allow(`${ip}:handoff`, 30, 60 * 60_000)) throw new HttpError(429, "Too many requests");
-      const handoff = isHandoffState(state) ? await spendHandoff(dependencies.store, url.searchParams.get("token") ?? "", now) : null;
-      const owner = handoff ? await dependencies.store.getOwnerAccountById(handoff.accountId) : null;
-      if (!handoff || !owner || owner.tenantId !== handoff.tenantId || owner.status === "suspended" || !isHandoffState(state)) {
-        return sendHtml(response, 410, renderHandoffExpired());
+      if (!limiter.allow(`${ip}:handoff`, 30, 60 * 60_000)) return sendHtml(response, 429, renderHandoffPage(HANDOFF_TOO_MANY.title, HANDOFF_TOO_MANY.message));
+      let next: HandoffNext | null = null;
+      try {
+        const handoff = isHandoffState(state) ? await spendHandoff(dependencies.store, url.searchParams.get("token") ?? "", now) : null;
+        const owner = handoff ? await dependencies.store.getOwnerAccountById(handoff.accountId) : null;
+        if (!handoff || !owner || owner.tenantId !== handoff.tenantId || owner.status === "suspended" || !isHandoffState(state)) {
+          return sendHtml(response, 410, renderHandoffExpired());
+        }
+        next = handoff.next;
+        if (handoff.next === "checkout") {
+          const base = dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "");
+          // Nothing to pay here (checkout off, already paid, a payment still processing, no mobile yet): back to the
+          // app, which goes to the page that says so.
+          const back = (to: string) => redirect(response, handoffReturn({ kind: "checkout", status: "done", state, to: to.startsWith(base) ? to.slice(base.length) : to }));
+          if (!stripeClient || isCompStatus((await dependencies.store.getSubscription(owner.tenantId))?.status)) return back("/app/start");
+          const requested = normalizePlanId(handoff.plan ?? null);
+          const target = await startCheckout(owner, "start", requested && plans.some((plan) => plan.id === requested) ? requested : undefined, handoff.unlimited ?? undefined, {
+            successUrl: handoffDoneUrl(base, "checkout", "success", state),
+            cancelUrl: handoffDoneUrl(base, "checkout", "cancel", state),
+          }).catch((error: unknown) => {
+            if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
+            throw error;
+          });
+          // Only Stripe's own pages stay in the sheet. One of our pages (already paid, a payment still processing) goes
+          // back to the app: the sheet isn't signed in, so it would only show a sign-in page there.
+          const toStripe = target.startsWith("https://") && target !== base && !target.startsWith(`${base}/`);
+          telemetry.capture("checkout_started", owner.id, owner.tenantId, { result: toStripe ? "stripe" : "not_needed", via: "app_sheet" });
+          return toStripe ? redirect(response, target) : back(target);
+        }
+        // Billing, Chase or call recordings: that one page in sheet mode, signed in inside the sheet only. The session
+        // carries the page and this opening's state, so its Done returns to the app through /handoff/done.
+        const page = handoff.next;
+        const sheetSession = mintOwnerSession(owner, dependencies.env.SESSION_SIGNING_KEY!, now.getTime(), undefined, { page, state });
+        response.setHeader("set-cookie", ownerSessionCookie(sheetSession, dependencies.env.NODE_ENV === "production", SHEET_SESSION_TTL_SECONDS));
+        return redirect(response, HANDOFF_PAGES[page]);
+      } catch (error) {
+        log({ level: "error", event: "app_handoff_failed", next, error: error instanceof Error ? error.message : String(error) });
+        const failed = next === "checkout" ? HANDOFF_CHECKOUT_FAILED : HANDOFF_BILLING_FAILED;
+        if (!response.headersSent) return sendHtml(response, error instanceof HttpError && error.status === 429 ? 429 : 502, renderHandoffPage(failed.title, failed.message));
+        return;
       }
-      if (handoff.next === "checkout") {
-        const base = dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "");
-        // Nothing to pay here (checkout off, already paid, a payment still processing, no mobile yet): back to the
-        // app, which goes to the page that says so.
-        const back = (to: string) => redirect(response, handoffReturn({ kind: "checkout", status: "done", state, to: to.startsWith(base) ? to.slice(base.length) : to }));
-        if (!stripeClient || isCompStatus((await dependencies.store.getSubscription(owner.tenantId))?.status)) return back("/app/start");
-        const requested = normalizePlanId(handoff.plan ?? null);
-        const target = await startCheckout(owner, "start", requested && plans.some((plan) => plan.id === requested) ? requested : undefined, handoff.unlimited ?? undefined, {
-          successUrl: handoffDoneUrl(base, "checkout", "success", state),
-          cancelUrl: handoffDoneUrl(base, "checkout", "cancel", state),
-        }).catch((error: unknown) => {
-          if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
-          throw error;
-        });
-        // Only Stripe's own pages stay in the sheet. One of our pages (already paid, a payment still processing) goes
-        // back to the app: the sheet isn't signed in, so it would only show a sign-in page there.
-        const toStripe = target.startsWith("https://") && target !== base && !target.startsWith(`${base}/`);
-        telemetry.capture("checkout_started", owner.id, owner.tenantId, { result: toStripe ? "stripe" : "not_needed", via: "app_sheet" });
-        return toStripe ? redirect(response, target) : back(target);
-      }
-      const page = HANDOFF_PAGES[handoff.next as Exclude<HandoffNext, "checkout">];
-      response.setHeader("set-cookie", ownerSessionCookie(mintOwnerSession(owner, dependencies.env.SESSION_SIGNING_KEY!, now.getTime()), dependencies.env.NODE_ENV === "production"));
-      return redirect(response, page);
     }
     if (method === "GET" && url.pathname === "/handoff/done") {
       response.setHeader("cache-control", "no-store");
@@ -2248,7 +2261,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // The phone app keeps the owner signed in while they use it (see renewedAppSession); the web is unchanged.
       const renewed = isOwnerAppRequest(request.headers["user-agent"]) ? renewedAppSession(session, account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime()) : null;
       if (renewed) response.setHeader("set-cookie", ownerSessionCookie(renewed, dependencies.env.NODE_ENV === "production", OWNER_APP_SESSION_TTL_SECONDS));
-      return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+      // sheet: this is the iPhone app's billing sheet (a session from GET /handoff), so the web shows that one page.
+      return sendJson(response, 200, { ...await ownerDashboardModel(account, session.csrf), sheet: session.sheet ?? null });
     }
     // Review 11-30: anything here that emails someone, places a call or spends our money (invitations, the
     // confirm-email link, emailed setup steps, a carrier lookup, a test call, the setup-help call, speech-to-text)
@@ -3316,6 +3330,28 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // (the mobile lives there); a teammate never pays, so is never sent there. A lapsed shop (past due, unpaid,
     // canceled) and a live shop set up by hand are not new signups: they reach the dashboard, where "Paused for
     // billing" says what to do.
+    // The iPhone app's billing sheet (app-handoff.ts): a session made there sees its one page and nothing else, Stripe's
+    // own pages coming back included (?billing=back, ?card=done stay on it). Any other session asking for a sheet page
+    // gets the normal one, with the app around it: sheet mode is the session's, never the address's.
+    if (method === "GET" && isOwnerAppPath(url.pathname)) {
+      const asked = sheetPageOf(url.pathname);
+      if (session.sheet && asked !== session.sheet.page) {
+        // A plan started inside the sheet comes back from Stripe Checkout to an app page the sheet never shows. Confirm
+        // the payment here (the setup screen does it for a browser), so a late webhook can't leave the sheet saying
+        // "Start your plan" to someone who just paid. The session Stripe names, else the shop's own open checkout.
+        // Whatever fails here (the lookup, Stripe), the sheet still gets its page.
+        if (!member && url.searchParams.get("checkout") === "success") {
+          try {
+            const sessionId = url.searchParams.get("session_id") ?? await openCheckoutId(account.tenantId);
+            if (sessionId && /^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) await confirmCheckout(account, sessionId);
+          } catch (error) {
+            log({ level: "warn", event: "sheet_checkout_confirm_failed", tenantId: account.tenantId, error: safeError(error) });
+          }
+        }
+        return redirect(response, `${HANDOFF_PAGES[session.sheet.page]}${url.search}`);
+      }
+      if (!session.sheet && asked) return redirect(response, SHEET_FALLBACK_PAGES[asked]);
+    }
     if (method === "GET" && !member && stripeClient && isOwnerAppPath(url.pathname) && !UNPAID_OPEN_PATH.test(url.pathname)
       && isUnpaidSignup(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status) && await loadOwnerWebIndex()) {
       return redirect(response, "/app/start");
@@ -3751,6 +3787,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * the API, so the line can turn on now instead of waiting for the webhook. The webhook still
    * lands later and reconciles the same record.
    */
+  /** The shop's open Stripe Checkout Session id, if one is on file. */
+  async function openCheckoutId(tenantId: string): Promise<string | null> {
+    const saved = await dependencies.store.getIntegrationSecret(tenantId, "stripe", "open_checkout");
+    if (!saved) return null;
+    try { const id = (JSON.parse(saved) as { id?: unknown }).id; return typeof id === "string" ? id : null; } catch { return null; }
+  }
+
   async function confirmCheckout(account: OwnerAccount, sessionId: string): Promise<void> {
     if (!stripeClient) return;
     // Paid already, or complimentary (never read from or written by Stripe).
@@ -7481,6 +7524,8 @@ function wantsPage(request: IncomingMessage): boolean {
 
 /** The error as a page with a way back: Calls for the owner app, the home page anywhere else. */
 function errorPage(status: number, message: string, path: string): string {
+  // The iPhone app's checkout and billing sheet: never a link out of it (walk 12-03).
+  if (path === "/handoff" || path === "/handoff/done") return renderHandoffPage("This couldn’t open", "Close this window and try again from the app.");
   const inApp = path === "/app" || path.startsWith("/app/");
   const back = inApp ? { href: "/app", label: "Back to Calls" } : { href: "/", label: "Go to the home page" };
   if (status === 404) return renderErrorPage({ status, title: "Page not found", message: "This page doesn’t exist, or it moved.", back });

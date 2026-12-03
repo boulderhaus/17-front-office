@@ -240,6 +240,11 @@ export interface ApiDashboard {
   checkoutConfigured: boolean
   /** A brand-new signup that has not paid: only this owner is sent to the card step. Older servers leave it out. */
   needsCard?: boolean
+  /**
+   * The iPhone app's billing sheet: this sign-in was made by GET /handoff for one page (lib/sheet-mode.ts), shown
+   * alone with Done. Null for every other session; older servers leave it out.
+   */
+  sheet?: { page: string; state: string } | null
   billing: { status: string; trialEndsAt: string | null; /** Free creator access: when it ends. Null otherwise. */ creatorUntil: string | null; chargeNote: string | null; planId: PlanId; plans: ApiPlan[]; unlimited: boolean }
   /** The lead guarantee, decided by the server: the refund button shows only when state is "eligible". */
   guarantee: Guarantee
