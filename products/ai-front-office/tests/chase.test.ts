@@ -2491,11 +2491,13 @@ describe("Chase review round 3 (#196): ordering and recovery edges", () => {
     nowMs += 10_000;
     await shop.handler.runChase();
     expect(actions(shop, callControlId, "hangup")).toHaveLength(2);
-    // Then it goes through: nothing pending, and the chase's own due time is back.
+    // Then the provider accepts it: still kept (an accepted request is not proof), until the call's hang-up webhook.
     shop.failTelnyx(null);
     nowMs += 10_000;
     await shop.handler.runChase();
     expect(actions(shop, callControlId, "hangup")).toHaveLength(3);
+    expect((await shop.store.getChase(missed.id))!.hangUps).toMatchObject([{ callControlId, attempts: 3 }]);
+    await shop.webhook("call.hangup", "evt-24-hangup", { call_control_id: callControlId, client_state: state, hangup_cause: "normal_clearing" });
     const done = (await shop.store.getChase(missed.id))!;
     expect(done.hangUps ?? []).toEqual([]);
     // Another: the call's own hang-up webhook clears it without a retry.
@@ -2566,9 +2568,139 @@ describe("Chase review round 3 (#196): ordering and recovery edges", () => {
     expect((await shop.store.getChase(missed.id))!.status).not.toBe("calling");
   });
 
-  it("(g) errors on these paths are logged without phone numbers", () => {
-    const logged = chaseError(new Error("Telnyx refused +15555550142 (555) 555-0142: busy"));
-    expect(logged).not.toMatch(/\d{3}/);
-    expect(logged).toContain("[number]");
+  it("(g, f) errors on these paths are logged as a fixed code, never the exception's own text", () => {
+    expect(chaseError(new Error("Telnyx refused +15555550142 for Sam Carter: my kitchen is flooding"))).toBe("error:Error");
+    expect(chaseError(new Error("Telnyx chase request failed with HTTP 422"))).toBe("http_422");
+    expect(chaseError(new Error("no answer within 8000 ms"))).toBe("timeout");
+    expect(chaseError(Object.assign(new Error("Sam Carter hung up"), { name: "AbortError" }))).toBe("aborted");
+    expect(chaseError(new TypeError("fetch failed"))).toBe("network");
+    expect(chaseError("+15555550142 Sam")).toBe("error:string");
+  });
+});
+
+describe("Chase review of #198: tombstones, hang-up deadlines, and durable hang-ups", () => {
+  type Shop = Awaited<ReturnType<typeof app>>;
+  async function dialed() {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 2, mode: "intake" });
+    const missed = await shop.hangUp(`v3:incoming-${randomUUID()}`);
+    minutes(2);
+    expect(await shop.handler.runChase()).toEqual({ dialed: 1, stopped: 0 });
+    const dial = shop.telnyx.at(-1)!;
+    return { shop, missed, callControlId: `v3:chase-${shop.telnyx.length}`, state: String(dial.body.client_state) };
+  }
+  const actions = (shop: Shop, callControlId: string, action: string) => shop.telnyx.filter((request) => request.url === `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/${action}`);
+  /** Every chase row written, in order. */
+  function writes(store: InMemoryStore): ChaseItemWrite[] {
+    const saved: ChaseItemWrite[] = [];
+    const original = store.saveChase.bind(store);
+    store.saveChase = async (item) => {
+      saved.push(structuredClone(item));
+      return original(item);
+    };
+    return saved;
+  }
+  type ChaseItemWrite = Parameters<InMemoryStore["saveChase"]>[0];
+
+  it("Codex's repro 1: recovery reads the call back's record, the record is dropped meanwhile; it is never saved back and no callback task is made", async () => {
+    const { shop, callControlId, state } = await dialed();
+    await shop.webhook("call.answered", "evt-41-answered", { call_control_id: callControlId, client_state: state });
+    await shop.webhook("call.speak.ended", "evt-41-spoken", { call_control_id: callControlId, client_state: state });
+    await shop.webhook("call.machine.premium.detection.ended", "evt-41-human", { call_control_id: callControlId, client_state: state, result: "human_residence" });
+    const record = (await shop.store.getCallByProviderId(callControlId))!;
+    expect(record).toBeTruthy();
+    nowMs += 36 * 60_000;
+    // Recovery's read of the record (under the call's lock) lets the drop in: a late machine verdict drops the record.
+    let fire!: () => void;
+    const dropping = new Promise<void>((resolve) => { fire = resolve; }).then(() => shop.webhook("call.machine.premium.detection.ended", "evt-41-machine", { call_control_id: callControlId, client_state: state, result: "machine" }));
+    const original = shop.store.getCall.bind(shop.store);
+    let armed = true;
+    shop.store.getCall = async (id: string) => {
+      const read = await original(id);
+      if (armed && id === record.id) {
+        armed = false;
+        fire();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return read;
+    };
+    await new CallService(shop.store, new InMemoryCalendar(), clock, "https://front-office.example").recoverStaleCalls(shop.tenantId);
+    expect((await dropping).status).toBe(200);
+    expect(await shop.store.getCallByProviderId(callControlId)).toBeNull();
+    expect(await shop.store.isProviderCallDeleted(callControlId)).toBe(true);
+    expect((await shop.store.listCallbackTasks(shop.tenantId, 100)).filter((task) => task.callId === record.id)).toEqual([]);
+    // And once dropped, a later recovery or end never brings it back.
+    await new CallService(shop.store, new InMemoryCalendar(), clock, "https://front-office.example").recoverStaleCalls(shop.tenantId);
+    expect(await shop.store.getCallByProviderId(callControlId)).toBeNull();
+  });
+
+  it("Codex's repro 2: hang-up retries never stand in for the call back's own time (16:00 stays 16:00)", async () => {
+    for (const how of ["every try fails, to the cap", "accepted, then the call's hang-up webhook"] as const) {
+      nowMs = WED_10AM;
+      const store = new InMemoryStore();
+      await store.saveConfig(shopConfig("shop"));
+      await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", LINE);
+      await saveChaseSettings(store, "shop", ON);
+      const chase = new Chase(store, clock, { available: async () => true, hangUp: async () => { if (how === "every try fails, to the cap") throw new Error("outage"); }, dial: async () => ({ kind: "placed", callControlId: "v3:next" }) });
+      const call = missedCall("shop");
+      await store.saveCall(call);
+      await chase.afterCall(call);
+      const at16 = new Date(WED_10AM + 60 * 60_000).toISOString();
+      await store.saveChase({ ...(await store.getChase(call.id))!, dueAt: at16 });
+      // An earlier dial's call must still be hung up.
+      await chase.mustHangUp(call.id, "v3:earlier", "test");
+      // Accepted tries count too (only the webhook confirms): two here, well inside the cap.
+      for (let step = 0; step < (how === "every try fails, to the cap" ? 4 : 2); step += 1) {
+        expect((await store.getChase(call.id))!.hangUpResumeAt, `${how}, step ${step}`).toBe(at16);
+        nowMs += 10_000;
+        await chase.runOnce();
+      }
+      if (how === "accepted, then the call's hang-up webhook") {
+        expect((await store.getChase(call.id))!.hangUps).toHaveLength(1);
+        await chase.callGone(call.id, "v3:earlier");
+      }
+      const after = (await store.getChase(call.id))!;
+      expect(after.hangUps ?? [], how).toEqual([]);
+      expect(after.dueAt, how).toBe(at16);
+      expect(after.status, how).toBe("waiting");
+    }
+  });
+
+  it("a machine, a failed start, and a STOP while calling: the chase's change and the hang-up work are one write", async () => {
+    for (const what of ["machine", "failed start", "stop"] as const) {
+      const { shop, missed, callControlId, state } = await dialed();
+      await shop.webhook("call.answered", `evt-43-answered-${what}`, { call_control_id: callControlId, client_state: state });
+      await shop.webhook("call.speak.ended", `evt-43-spoken-${what}`, { call_control_id: callControlId, client_state: state });
+      const saved = writes(shop.store);
+      if (what === "machine") {
+        await shop.webhook("call.machine.premium.detection.ended", "evt-43-machine", { call_control_id: callControlId, client_state: state, result: "machine" });
+      } else if (what === "failed start") {
+        shop.failTelnyx(/ai_assistant_start/);
+        await shop.webhook("call.machine.premium.detection.ended", "evt-43-human", { call_control_id: callControlId, client_state: state, result: "human_residence" });
+      } else {
+        await shop.webhook("message.received", "evt-43-stop", { id: "msg-evt-43-stop", autoresponse_type: "stop", from: { phone_number: CALLER }, to: [{ phone_number: LINE }], text: "STOP" });
+      }
+      // The first write that takes the chase off this call already carries the call to hang up.
+      const transition = saved.find((item) => item.callId === missed.id && item.status !== "calling");
+      expect(transition, what).toBeTruthy();
+      expect(transition!.hangUps?.map((entry) => entry.callControlId), what).toEqual([callControlId]);
+      expect(actions(shop, callControlId, "hangup").length, what).toBeGreaterThan(0);
+      server?.close();
+      server = null;
+    }
+  });
+
+  it("(e) a deleted (non-Chase) call's end: 200, nothing recreated, and any audio the provider kept for it is deleted", async () => {
+    const shop = await app(false);
+    const id = `v3:incoming-${randomUUID()}`;
+    const call = await shop.hangUp(id);
+    await shop.store.deleteCall(shop.tenantId, call.id);
+    const before = shop.telnyx.length;
+    const response = await shop.webhook("call.conversation.ended", "evt-44-end-again", { assistant_id: "assistant-shop", call_control_id: id, from: CALLER, duration_sec: 8, messages: [] });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ deleted: true });
+    expect(await shop.store.getCallByProviderId(id)).toBeNull();
+    expect(shop.telnyx.slice(before).some((request) => request.url.startsWith("https://api.telnyx.com/v2/recordings?") && request.url.includes(encodeURIComponent(id)))).toBe(true);
   });
 });
