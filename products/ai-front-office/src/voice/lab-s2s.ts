@@ -72,15 +72,15 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   const anAddress = steps.askAddress ? "an address" : "where they are";
 
   const rules = [
-    'After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. Your goodbye line and hangup always go in the same reply.',
+    `After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. The one exception: a new hazard (water, sewage, gas, smoke, fire, no heat) gets triage_call; if it comes back urgent and you lack ${where} or a number, ask for them, one per reply with no goodbye, then "Bye now." and call hangup.`,
     `"Anything else for ${owner}?" once per call, never again in any words. After it, answer what they say, then close.`,
-    ...(canBook || tools.has("save_intake") ? [`${canBook ? "book_slot only right after they say yes (\"yes\", \"that works\") to one exact time you named; any other answer is not a yes. Once per call, never after the goodbye. Call it with no words, and say \"You're booked\" only if it answers confirmed. " : ""}${tools.has("save_intake") ? "save_intake only with your goodbye, never mentioned." : ""}`.trim()] : []),
+    ...(canBook || tools.has("save_intake") ? [`${canBook ? "book_slot only right after they say yes (\"yes\", \"that works\") to one exact time you named; any other answer is not a yes. Once per call, never after the goodbye. Call it with no words, and say \"You're booked\" only if it answers confirmed. " : ""}${tools.has("save_intake") ? "save_intake once per call, with the full intake, in the same reply as your goodbye line and hangup; if its result comes back first, the next thing is hangup, with no words. Never mention saving." : ""}`.trim()] : []),
     `Urgent: no goodbye or hangup (and never a silent hangup) until you have ${where} and a number that reaches them, unless they refuse, must go or go quiet. Never ask for ${anAddress} or a number and say goodbye in one reply.`,
     "At most two sentences and thirty words, one question at most, and it comes last. Periods or question marks; calm, never excited.",
     `Every number in words, never digits ("nine tomorrow morning"). The voice reads digits one by one.`,
     `Nothing booked: talk about the visit only as "${confirmLine}", never "see you then" or "you're booked".`,
     `"${callbackLine}" at most once, only when nothing is booked or something needs ${owner}.`,
-    "React in a few words, then one move. One question at a time; never re-ask what they said.",
+    "React in a few words, then one move. Wait for the answer to your last question before asking a new one; never ask for what they said. One clarification per item, then take it as unknown and move on.",
     "Right after you ask their name, the answer is a name, even if it sounds like a place.",
   ];
 
@@ -91,11 +91,11 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     ...(steps.askAddress ? [
       `The address: "What's the street address and town?" (one breath, no comma). Read it back as a question in its own reply, then wait: "That's one hundred Main Street in Lakeview Springs, right?" Go on after a yes; take a correction and confirm it again. A restart ("100" then "100 Main Street") replaces the first try; never join them. House numbers as said: one hundred, four eighty, eleven hundred. A county or area: which town, once.`,
       ...(findAddress ? [`A place instead (a store, landmark, cross streets): find_address with their words and town, then read its say line back as a question; never an address it didn't return.`] : []),
-      ...(area ? [`Town on the shop's list (below)? Unclear town: "Sorry, which town was that?" once. A clear town not on it: "${Owner} will check whether they can get out there and call you back."`] : []),
+      ...(area ? [`Town on the shop's list (below)? Unclear town: "Sorry, which town was that?" once. A clear town not on it: "${Owner} will check whether they can get out there and call you back." Then carry on as usual.`] : []),
     ] : []),
     ...own.map((question) => `"${question}" near the end, in your own words, with why (so ${owner} knows before coming out).`),
     ...(steps.offerTimes ? [facts.openTimes
-      ? `A time${area ? " (town in the area)" : ""}: offer the open times, two as a choice; if their words fit one, ask "Does nine tomorrow work?" first. book_slot with its slot_start${steps.askAddress ? " and the full address" : ""}; "You're booked for <time>." only if it says confirmed, else "I've put in the request, and ${owner} will call you to confirm the time." No pick after two offers: "${confirmLine}"`
+      ? `A time${area ? " (town in the area)" : ""}: offer the open times: the one when there's one, two as a choice when there are two or more; if their words fit one, ask "Does nine tomorrow work?" first. book_slot with its slot_start${steps.askAddress ? " and the full address" : ""}; "You're booked for <time>." only if it says confirmed, else "I've put in the request, and ${owner} will call you to confirm the time." No pick after two offers: "${confirmLine}"`
       : `A time: none can be offered. Ask what day suits them, then: "${confirmLine}"`] : []),
     `Close: one recap of twenty words or fewer (the problem${steps.askAddress ? ", street and town" : ""}${canBook ? ", the time" : ""}), then "Thanks for calling, bye now."${tools.has("save_intake") ? " with save_intake" : ""} and hangup.`,
   ];
@@ -107,7 +107,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   ];
 
   const moments = [
-    'Your own greeting echoed back: say nothing.',
+    'Their whole turn is your own greeting echoed back: say nothing. Anything more: answer the rest.',
     tools.has("get_approved_answer")
       ? `A price or a question on the shop's lists (Facts): get_approved_answer, and say only what it returns. Other prices: "I can't give you a number on the phone, ${owner} goes over pricing with you."`
       : `Price: "I can't give you a number on the phone, ${owner} goes over pricing with you."`,
@@ -121,7 +121,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   const tooling = [
     `No lookups${findAddress ? " besides find_address" : ""}; never say you'll check.`,
     "triage_call: their words, severity (routine, urgent or emergency) for what's happening now (past or fixed: routine unless back), short reason.",
-    `${["book_slot", "triage_call", "save_intake", ...(findAddress ? ["find_address"] : [])].filter((name) => tools.has(name)).join(", ")}: no words before; speak once the result is back.`,
+    `${["book_slot", "triage_call", "save_intake", ...(findAddress ? ["find_address"] : [])].filter((name) => tools.has(name)).join(", ")}: no words before${tools.has("save_intake") ? " (save_intake goes with your goodbye line)" : ""}; speak once the result is back.`,
   ];
 
   // Three short examples, made-up: a routine close, an urgent call that re-asks the address after a name, a gas call.
@@ -132,7 +132,7 @@ Caller: Yes.
 Otto: (book_slot: pending) I've put in the request for nine tomorrow, and ${owner} will call you to confirm the time. Anything else for ${owner}?` : `Caller: Can you come tomorrow?
 Otto: I can't set the time on this call, ${owner} will call you to confirm the time. Anything else for ${owner}?`}
 Caller: Do you do water heaters too?
-Otto: ${Owner} can go over that when they call. So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}${canBook ? ", tomorrow at nine" : ""}. Thanks for calling, bye now. (calls hangup)
+Otto: ${Owner} can go over that when they call, so that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}${canBook ? ", tomorrow at nine" : ""}. Thanks for calling, bye now. (calls hangup)
 Caller (after the goodbye): Wait, it's ${steps.askAddress ? "forty-four Birch Lane" : "Sam, not Dan"}.
 Otto: ${steps.askAddress ? "Forty-four Birch Lane" : "Sam"}, got it. Bye now. (calls hangup)
 
@@ -174,7 +174,7 @@ ${tooling.map((item) => `- ${item}`).join("\n")}
 ${examples}
 
 # Before every reply, check
-1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time; book and ask nothing. Anything new: a few words, "Bye now." and call hangup. Just "no", "okay" or "bye": "Bye now." and call hangup. A new hazard: triage_call and its tip; if urgent and you lack ${where} or a number, ask for that first.
+1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time, and book nothing. Only exception: a new urgent hazard still missing ${where} or a number; ask for that first, with no goodbye.
 2. Asked "Anything else" already? Never again, in any words.
 
 # Facts
