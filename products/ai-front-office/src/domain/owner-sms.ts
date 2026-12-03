@@ -226,10 +226,11 @@ export function ownerCallSms(input: OwnerCallTextInput): string {
   const wants = input.wants ? clean(input.wants, 30) || null : null;
   const outside = outsideAreaLine(input.call, summary);
   if ((kind === "emergency" || kind === "urgent") && input.call.emergency) {
-    const what = alertPhrase(input.call.emergency.evidence, kind);
+    const what = alertPhrase(input.call.emergency.evidence, kind, `${input.call.fields.problemDescription ?? ""}. ${input.call.fields.summary ?? ""}`);
     const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}`;
     const lead = summary ?? (problem && sameWords(problem) === sameWords(what) ? null : problem);
-    return ownerCallText([name ? `${head} at ${name}'s` : head, head], lead, place, [outside, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
+    // The problem line gets the room first: the city, the name, the street and the extra lines go before it is shortened.
+    return ownerCallText([name ? `${head} at ${name}'s` : head, head], lead, place, [outside, wants], kind === "emergency" ? "Call now" : "Call back", input.link, true);
   }
   if (kind === "owner") {
     return ownerCallText([`URGENT - ${name ?? "a caller"} wants you`, "URGENT - a caller wants you"], summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), place, [outside, wants], "Call back", input.link);
@@ -423,7 +424,7 @@ function ownerTextBudget(): number {
  * (`headlines`: with the name first, then without), and last the lead and the other lines go. Nothing is cut with
  * "..." or cut into a claim it didn't make (Brock, Dec 2: no cliffhangers).
  */
-function ownerCallText(headlines: readonly string[], lead: string | null, place: string | null, details: ReadonlyArray<string | null>, label: string, link: string): string {
+function ownerCallText(headlines: readonly string[], lead: string | null, place: string | null, details: ReadonlyArray<string | null>, label: string, link: string, leadFirst = false): string {
   const extras = details.filter((line): line is string => Boolean(line));
   const text = (head: string, leadLine: string | null, placeLine: string | null, rest: readonly string[]) => {
     const lines = [leadLine, placeLine, ...rest].filter((line): line is string => Boolean(line));
@@ -440,6 +441,21 @@ function ownerCallText(headlines: readonly string[], lead: string | null, place:
   };
   const [full = "", ...shorter] = headlines;
   if (fits(text(full, lead, place, extras))) return text(full, lead, place, extras);
+  if (leadFirst && lead) {
+    // An emergency or urgent text: everything else gives way before the problem line does. The problem whole with the
+    // most that still fits around it; else the most of it the sparest text has room for, and back what then fits.
+    const last = shorter.at(-1) ?? full;
+    const layouts: Array<readonly [string, string | null, readonly string[]]> = [
+      [full, street, extras], [last, street, extras], [last, null, extras], [last, null, extras.slice(0, 1)], [last, null, []],
+    ];
+    for (const [head, placeLine, rest] of layouts) if (fits(text(head, lead, placeLine, rest))) return text(head, lead, placeLine, rest);
+    const room = ownerTextBudget() - text(last, null, null, []).length - 2;
+    const line = fitSentences(lead, room, DETAILS_IN_THE_CALL);
+    const best = line.length <= room ? line : DETAILS_IN_THE_CALL;
+    for (const [head, placeLine, rest] of [[full, place, extras] as const, ...layouts]) {
+      if (fits(text(head, best, placeLine, rest))) return text(head, best, placeLine, rest);
+    }
+  }
   if (street !== place && fits(text(full, lead, street, extras))) return text(full, lead, street, extras);
   for (const head of [full, ...shorter]) {
     const line = fitted(head, street);
@@ -481,7 +497,7 @@ export function fitSentences(text: string, max: number, fallback = "", extend = 
   }
   if (kept && !(extend && next)) return kept;
   const room = max - (kept ? kept.length + 1 : 0) - 1;
-  const cut = room >= 12 ? safeCut(kept ? next : text, room) : null;
+  const cut = room >= 12 ? safeCut(next, room) : null;
   if (cut) return kept ? `${kept} ${cut}.` : `${cut}.`;
   return kept || fallback;
 }
@@ -501,28 +517,28 @@ function noTrailOff(raw: string, cleaned: string): string {
 }
 
 /**
- * Words that carry a condition, a reason, a limit, an exception or a negation. A cut keeps none of them (what follows
- * may be part of it) and drops nothing that starts with one: "No water unless the pump is reset" is never "No water.",
- * and "Do not come before 9, the dog bites" is never cut at all.
+ * Words that carry a condition, a reason, a limit, an exception or a negation, anywhere in a sentence. A sentence with
+ * one is never cut at all: kept whole or not used (Codex on #183, round 2: "It is safe to enter the basement and touch
+ * the breaker panel after the utility company has disconnected the power" is never "It is safe to enter the basement.").
  */
-const CONDITION_WORDS = "after|when|whenever|once|until|till|unless|if|because|since|so|while|except|but|only|before|provided|as long as|as soon as|though|although|otherwise|without|not|no|never|nor|cannot|can't|don't|doesn't|didn't|won't|wouldn't|shouldn't|isn't|aren't|wasn't|weren't|nothing|nobody|none";
+// "so" as in "so the neighbors have it", never "thanks so much" or "so far".
+const CONDITION_WORDS = "after|when|whenever|once|until|till|unless|if|because|since|so(?!\\s+(?:much|many|far|very|bad|badly|long|hot|cold|wet|sorry|glad)\\b)|while|except|but|only|before|provided|as long as|as soon as|though|although|otherwise|without|not|no|never|nor|cannot|can't|don't|doesn't|didn't|won't|wouldn't|shouldn't|isn't|aren't|wasn't|weren't|cant|dont|doesnt|didnt|wont|wouldnt|shouldnt|isnt|arent|wasnt|werent|nothing|nobody|none";
 const HAS_CONDITION = new RegExp(`\\b(?:${CONDITION_WORDS})\\b`, "i");
-const STARTS_CONDITION = new RegExp(`^(?:${CONDITION_WORDS})\\b`, "i");
 
 /**
- * The longest start of `text`, at most `max` characters, that drops only a detail: cut at a comma, a semicolon or
- * before " and ", where the part kept has no condition or negation in it, the part dropped starts none, and the kept
- * part doesn't end on a joining word. Null when there is no such cut (the caller falls back, never shortens a claim).
+ * The longest start of one sentence, at most `max` characters, cut at a comma, a semicolon or before " and ", not
+ * ending on a joining word. Only when the WHOLE sentence has no condition or negation word anywhere: then every part
+ * of it is a plain fact and dropping the end drops only a detail. Null otherwise (the caller keeps the previous whole
+ * sentence or the neutral line, never a shortened claim).
  */
-function safeCut(text: string, max: number): string | null {
+function safeCut(sentence: string, max: number): string | null {
+  if (HAS_CONDITION.test(sentence)) return null;
   let best: string | null = null;
-  for (const match of text.matchAll(/[,;](?=\s)|\s(?=and\s)/g)) {
+  for (const match of sentence.matchAll(/[,;](?=\s)|\s(?=and\s)/g)) {
     if (match.index > max) break;
-    const kept = text.slice(0, match.index).replace(/[\s,;:-]+$/, "");
-    const dropped = text.slice(match.index).replace(/^[\s,;]+/, "").replace(/^and\s+/i, "");
+    const kept = sentence.slice(0, match.index).replace(/[\s,;:-]+$/, "");
     // Any whole clause of two words or more beats "Details in the call.": a short true line says more than none.
-    if (kept.length > max || !/\S\s+\S/.test(kept)) continue;
-    if (HAS_CONDITION.test(kept) || STARTS_CONDITION.test(dropped) || DANGLING.test(kept)) continue;
+    if (kept.length > max || !/\S\s+\S/.test(kept) || DANGLING.test(kept)) continue;
     best = kept;
   }
   return best;
@@ -640,22 +656,97 @@ function beyondTheAsk(problem: string, quotes: readonly string[]): string {
   return kept.length === parts.length && kept.every((part, index) => part === parts[index]) ? problem.trim() : kept.join(", ");
 }
 
-/** Emergency evidence in a headline's few words: "possible gas leak" is "gas leak", "loss of heat" is "no heat". */
-function alertPhrase(evidence: readonly string[], kind: "emergency" | "urgent"): string {
-  const first = evidence.map((item) => item.trim()).find(Boolean) ?? "";
-  const plain = first.replace(/^(?:configured keyword|model judgment):\s*/i, "").replace(/^(?:possible|reported)\s+/i, "");
-  const words = withoutPhoneNumbers(gsm7(PLAIN_EVIDENCE[plain.toLowerCase()] ?? plain));
-  // Whole, or a safe cut (a detail dropped), else the plain category: a headline never changes meaning (Codex on #183).
-  const phrase = words.length <= 28 ? words : safeCut(words, 28);
-  return phrase || (kind === "emergency" ? "safety risk" : "urgent problem");
+/**
+ * What the hazard is, in the plain word triage found, for an emergency or urgent headline (Codex on #183, round 2: the
+ * owner always sees it). In order: triage's own category ("possible gas leak" is "gas leak", "loss of heat" is "no
+ * heat"; active water is "sewage backup", "burst pipe" or "flooding" when the caller's words say which), the owner's own
+ * keyword, whole; a hazard named in a longer keyword or in the voice's or the model's reason; "vulnerable person"; that
+ * reason when it is a few words; "caller says it's urgent". Only when triage knows none of these: "safety risk" or
+ * "urgent problem". Never cut: whole or not used.
+ */
+export function alertPhrase(evidence: readonly string[], kind: "emergency" | "urgent", words = ""): string {
+  const items = evidence.map((item) => gsm7(item).trim()).filter(Boolean);
+  const said = gsm7(words);
+  const keywords = items.map((item) => /^configured keyword:\s*(.+)$/i.exec(item)?.[1]?.trim() ?? "");
+  // The first that triage put on the call: its own category, or the owner's keyword when it fits a headline whole.
+  for (const [index, item] of items.entries()) {
+    const category = TRIAGE_HAZARD[item.toLowerCase()];
+    if (category === ACTIVE_WATER_EVIDENCE) return waterHazard(said);
+    if (category) return category;
+    const keyword = keywords[index]!;
+    if (keyword && keyword.length <= 60 && !withoutPhoneNumbers(keyword).includes("(number)")) return keyword;
+  }
+  // Everything else triage or the voice wrote: a model's or the voice's reason, or a plain note ("no cooling").
+  const reasons = items
+    .filter((item, index) => !keywords[index] && !/^(?:vulnerable occupant|caller asked for it to be urgent|voice judged it (?:urgent|emergency))$/i.test(item))
+    .map((item) => item.replace(/^(?:model judgment|voice judged it (?:urgent|emergency)):\s*/i, "").trim())
+    .filter(Boolean);
+  // Then the caller's own words, when triage or the voice said only that it was urgent.
+  for (const reason of [...keywords.filter(Boolean), ...reasons, said]) {
+    const named = hazardIn(reason);
+    if (named) return named;
+  }
+  if (items.some((item) => item.toLowerCase() === "vulnerable occupant")) return "vulnerable person";
+  const reason = reasons.map((item) => withoutPhoneNumbers(item).replace(/[.!\s]+$/, "")).find((item) => item.length <= 28 && !item.includes("(number)"));
+  if (reason) return lowerFirst(reason);
+  if (items.some((item) => item.toLowerCase() === "caller asked for it to be urgent")) return "caller says it's urgent";
+  return kind === "emergency" ? "safety risk" : "urgent problem";
 }
 
-const PLAIN_EVIDENCE: Readonly<Record<string, string>> = {
+const ACTIVE_WATER_EVIDENCE = "active water";
+
+/** Triage's evidence (src/domain/triage.ts) in the owner's words. */
+const TRIAGE_HAZARD: Readonly<Record<string, string>> = {
+  "reported immediate danger": "immediate danger",
+  "reported smoke": "smoke",
+  "possible gas leak": "gas leak",
+  "possible carbon monoxide exposure": "carbon monoxide",
+  "possible fire": "fire",
+  "possible gas or smoke smell": "gas or smoke smell",
+  "possible gas smell": "gas smell",
+  "possible smoke smell": "smoke smell",
+  // The voice gave the safety instruction (call-service.ts): it doesn't say which.
+  "possible gas, smoke or fire": "gas, smoke or fire",
+  "active water or sewage damage": ACTIVE_WATER_EVIDENCE,
   "loss of heat": "no heat",
   "loss of cooling": "no AC",
-  "active water or sewage damage": "water damage",
-  "carbon monoxide exposure": "carbon monoxide",
 };
+
+/** Which water hazard the caller's words name: sewage, a burst pipe, flooding; else "water leak". */
+function waterHazard(words: string): string {
+  return hazardIn(words, WATER_HAZARDS) ?? "water leak";
+}
+
+const WATER_HAZARDS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:sewage|sewer|septic)\b/i, "sewage backup"],
+  [/\b(?:(?:burst|bursting|busted|broken|split)\s+(?:water\s+)?pipes?|pipes?\s+(?:(?:has|have|just)\s+)?(?:burst|busted|broke|split))\b/i, "burst pipe"],
+  [/\bflood(?:ed|ing|s)?\b/i, "flooding"],
+  [/\b(?:water (?:is |keeps? )?(?:pouring|coming|gushing|spraying|rushing|leaking|everywhere|through)|(?:leaking|dripping) (?:water|through))\b/i, "water leak"],
+];
+
+const NAMED_HAZARDS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:carbon[ -]?monoxide|co (?:alarms?|detectors?))\b/i, "carbon monoxide"],
+  [/\b(?:gas (?:leak|leaking)|leaking gas)\b/i, "gas leak"],
+  [/\b(?:gas (?:smell|odor)|smell(?:s|ed|ing)? (?:of |like )?(?:natural )?gas)\b/i, "gas smell"],
+  [/\b(?:on fire|caught fire|fire in|flames?)\b/i, "fire"],
+  [/\b(?:smoke|smoky|burning smell)\b/i, "smoke"],
+  ...WATER_HAZARDS,
+  [/\b(?:sparks?|sparking|exposed wires?|wires? (?:are |is )?(?:sparking|smoking|melting))\b/i, "sparks"],
+  [/\b(?:no heat|heat (?:is )?out|furnace (?:is )?out|freezing)\b/i, "no heat"],
+  [/\b(?:no ac|no a\/c|no cooling|ac (?:is )?out|air conditioner (?:is )?(?:out|broken))\b/i, "no AC"],
+];
+
+/** The first hazard `words` name, never one the same clause denies ("no gas smell", "not flooding"). */
+function hazardIn(words: string, table: ReadonlyArray<readonly [RegExp, string]> = NAMED_HAZARDS): string | null {
+  for (const [pattern, name] of table) {
+    const match = pattern.exec(words);
+    if (!match) continue;
+    const clause = words.slice(0, match.index).split(/[.,;:!?\n]/).at(-1) ?? "";
+    if (/(?:\b(?:no|not|never|without)|n't)\s+(?:[\w']+\s+){0,2}$/i.test(clause)) continue;
+    return name;
+  }
+  return null;
+}
 
 /** GSM-7, no phone number, at most `max` characters. */
 function clean(value: string, max: number): string {

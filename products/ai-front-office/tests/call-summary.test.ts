@@ -149,7 +149,9 @@ describe("owner texts with the summary", () => {
     // cut mid-word (Codex on #183), which leaves the room for the whole first sentence.
     expect(texts[0]!.split("\n")[0]).toBe("Otto: New call");
     expect(texts[0]!.split("\n")[2]).toBe("Water is pouring through the upstairs ceiling onto the electrical panel and the breaker keeps tripping.");
-    expect(texts[2]!.split("\n")[2]).toMatch(/^Water is pouring through the upstairs ceiling [^.]*\.$/);
+    // An emergency gives the problem the room first (Codex on #183, round 2): the whole summary, the hazard on top.
+    expect(texts[2]!.split("\n")[0]).toBe("Otto: EMERGENCY - water leak");
+    expect(texts[2]!.split("\n")[2]).toBe("Water is pouring through the upstairs ceiling onto the electrical panel and the breaker keeps tripping. Wants someone tonight, call.");
     for (const text of texts) expect(text).not.toMatch(/\.\.\.|\u2026/);
     // With room (a short name, place and link), all of it, the number taken out.
     expect(ownerCallSms({ call: { fields: { ...longest, callerName: "Maria", address: "41 Palm Ave, Springfield", humanRequested: false }, emergency: null }, link: LINK }).split("\n")[2])
