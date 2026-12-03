@@ -181,6 +181,12 @@ export interface Store {
   releaseSmsStopNotice(notificationId: string): Promise<void>;
   /** Forget a number's STOP notice so the next owner text carries it again (after the number re-subscribes). */
   resetSmsStopNotice(phone: string): Promise<void>;
+  /**
+   * A texted STOP or START, applied exactly once: in one transaction, the webhook's event id is recorded and every
+   * listed shop's opt-out for the number is set (START also clears the number's stop-notice claim). False, with
+   * nothing changed, when the event was already applied. A failure changes nothing and records nothing.
+   */
+  applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean>;
   savePilotSignup(signup: PilotSignup): Promise<void>;
   listPilotSignups(limit: number): Promise<PilotSignup[]>;
   createOwnerWorkspace(input: OwnerWorkspaceInput): Promise<boolean>;

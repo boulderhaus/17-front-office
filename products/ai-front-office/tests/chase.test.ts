@@ -1438,3 +1438,90 @@ describe("Chase review round 2", () => {
     expect(await store.isChaseDoNotCall("shop", "+15555550100")).toBe(false);
   });
 });
+
+describe("Chase review round 4", () => {
+  const consentText = (shop: Awaited<ReturnType<typeof app>>, id: string, action: "stop" | "start", phone = "+15555550170") =>
+    shop.webhook("message.received", id, { id: `msg-${id}`, autoresponse_type: action, from: { phone_number: phone }, to: [{ phone_number: LINE }], text: action.toUpperCase() });
+
+  for (const flag of [false, true]) {
+    it(`STOP and START apply exactly once: a redelivered START never undoes a later STOP; a duplicate STOP changes nothing (Chase ${flag ? "on" : "off"}) (r4 P1)`, async () => {
+      const shop = await app(flag);
+      const phone = "+15555550170";
+      expect((await consentText(shop, "evt-start-1", "start")).status).toBe(200);
+      expect(await shop.store.isSmsOptedOut(shop.tenantId, phone)).toBe(false);
+      expect((await consentText(shop, "evt-stop-1", "stop")).status).toBe(200);
+      expect(await shop.store.isSmsOptedOut(shop.tenantId, phone)).toBe(true);
+      // Telnyx redelivers the first START: it is a duplicate and changes nothing.
+      const again = await consentText(shop, "evt-start-1", "start");
+      expect(await again.json()).toMatchObject({ duplicate: true });
+      expect(await shop.store.isSmsOptedOut(shop.tenantId, phone)).toBe(true);
+      // A redelivered STOP: a duplicate, still opted out.
+      expect(await (await consentText(shop, "evt-stop-1", "stop")).json()).toMatchObject({ duplicate: true });
+      expect(await shop.store.isSmsOptedOut(shop.tenantId, phone)).toBe(true);
+      // A failure records nothing (not the opt-out, not the event): the redelivery applies it.
+      const save = shop.store.setSmsOptOut.bind(shop.store);
+      let failing = true;
+      shop.store.setSmsOptOut = async (...args) => { if (failing) throw new Error("synthetic database outage"); return save(...args); };
+      expect((await consentText(shop, "evt-start-2", "start")).status).toBeGreaterThanOrEqual(500);
+      expect(await shop.store.isSmsOptedOut(shop.tenantId, phone)).toBe(true);
+      failing = false;
+      const redelivered = await consentText(shop, "evt-start-2", "start");
+      expect(await redelivered.json()).not.toHaveProperty("duplicate");
+      expect(await shop.store.isSmsOptedOut(shop.tenantId, phone)).toBe(false);
+    });
+  }
+
+  for (const state of ["on", "sync-pending"] as const) {
+    it(`the call back's opening carries the recording notice while recordings are ${state} (r4 P1)`, async () => {
+      const shop = await app(true);
+      await shop.paid();
+      await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+      const config = await shop.store.getConfig(shop.tenantId);
+      await shop.store.saveConfig(state === "on" ? { ...config, callRecordings: true } : { ...config, callRecordings: false, callRecordingsSyncPending: true });
+      await shop.hangUp(`v3:incoming-rec-${state}`, "+15555550171");
+      minutes(2);
+      await shop.handler.runChase();
+      const dial = shop.telnyx.findLast((request) => request.url === "https://api.telnyx.com/v2/calls")!;
+      const callControlId = `v3:chase-${shop.telnyx.indexOf(dial) + 1}`;
+      const clientState = String(dial.body.client_state);
+      await shop.webhook("call.answered", `evt-rec-${state}-answered`, { call_control_id: callControlId, client_state: clientState });
+      await shop.webhook("call.machine.premium.detection.ended", `evt-rec-${state}-human`, { call_control_id: callControlId, client_state: clientState, result: "human_residence" });
+      const start = shop.telnyx.findLast((request) => request.url.endsWith("/actions/ai_assistant_start"))!;
+      const opening = "Hi, this is Otto from Suncoast Plumbing, calls are recorded, returning your call from a few minutes ago, what can we help with?";
+      expect(start.body.greeting).toBe(opening);
+      expect((start.body.assistant as { greeting: string; dynamic_variables: Record<string, string> }).dynamic_variables.opening_greeting).toBe(opening);
+      // The call back is registered for the recording rules (kept 90 days, or deleted) like any call.
+      const record = (await shop.store.getCallByProviderId(callControlId))!;
+      expect(await shop.store.getCallRecordingTrack(record.id)).toMatchObject({ state: "open" });
+    });
+  }
+
+  it("deleting a call stops its waiting chase before cleanup starts: nothing dials during the recording cleanup (r4 P2)", async () => {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    await store.saveConfig(shopConfig("shop"));
+    await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", LINE);
+    await saveChaseSettings(store, "shop", ON);
+    const dials: ChaseDialInput[] = [];
+    const chase = new Chase(store, clock, { available: async () => true, dial: async (input) => { dials.push(input); return { kind: "placed", callControlId: "v3:x" }; } });
+    let release!: () => void;
+    const cleanup = new Promise<void>((resolve) => { release = resolve; });
+    let cleaning!: () => void;
+    const started = new Promise<void>((resolve) => { cleaning = resolve; });
+    const deletion = new DataDeletionService(store, { deleteForCall: async () => { cleaning(); await cleanup; } }, clock, { beforeCallDeleted: (_tenantId, callId) => chase.cancel({ callId }, "the call was deleted").then(() => undefined) });
+    const call = missedCall("shop", { recordingUrl: "https://front-office.example/app/provider/telnyx/recordings/x" });
+    await store.saveCall(call);
+    await chase.afterCall(call);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "waiting" });
+    minutes(2);
+    const removing = deletion.deleteCall("shop", call.id);
+    await started;
+    // The recordings are still being deleted and the chase is due: it was stopped first, so it never dials.
+    expect(await store.getChase(call.id)).toMatchObject({ status: "stopped" });
+    expect(await chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect(dials).toHaveLength(0);
+    release();
+    expect(await removing).toBe(true);
+    expect(await store.getChase(call.id)).toBeNull();
+  });
+});

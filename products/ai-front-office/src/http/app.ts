@@ -5311,22 +5311,22 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const received = asTelnyxMessageReceived(envelope);
       const action = received.data.payload.autoresponse_type?.toUpperCase();
       const phone = received.data.payload.from.phone_number;
-      const consent = (action === "STOP" || action === "START") && /^\+1[2-9]\d{9}$/.test(phone);
-      // The opt-out (or back in) is saved before the event is marked done: a write that fails answers 5xx and Telnyx
-      // redelivers it, so a STOP is never lost. The writes are idempotent, so a redelivery redoes them harmlessly.
-      const tenants = consent ? await dependencies.store.listTenantIds() : [];
-      if (consent) await Promise.all(tenants.map((tenantId) => dependencies.store.setSmsOptOut(tenantId, phone, action === "STOP")));
-      // Chase (only while CHASE_ENABLED): a call back to this number in flight or live is hung up (best effort; the
-      // checks at pick-up hang up anything it misses).
-      if (consent && action === "STOP" && chase) {
-        await chase.cancel({ phone }, "they texted STOP").catch((error) => log({ level: "error", event: "chase_cancel_failed", error: safeError(error) }));
+      if ((action === "STOP" || action === "START") && /^\+1[2-9]\d{9}$/.test(phone)) {
+        const tenants = await dependencies.store.listTenantIds();
+        // Applied exactly once, atomically: an event already applied changes nothing (a redelivered START can never
+        // undo a later STOP), and a failure records nothing, so Telnyx's redelivery applies it.
+        if (!await dependencies.store.applySmsConsent({ eventId: telnyxEventId(envelope, rawBody), phone, optedOut: action === "STOP", tenantIds: tenants })) {
+          return sendJson(response, 200, { received: true, duplicate: true });
+        }
+        log({ level: "info", event: "sms_consent_changed", action, tenantCount: tenants.length });
+        // Chase (only while CHASE_ENABLED): a call back to this number in flight or live is hung up (best effort; the
+        // checks at pick-up hang up anything it misses).
+        if (action === "STOP" && chase) {
+          await chase.cancel({ phone }, "they texted STOP").catch((error) => log({ level: "error", event: "chase_cancel_failed", error: safeError(error) }));
+        }
+        return sendJson(response, 200, { received: true });
       }
       if (!await dependencies.store.claimWebhook(telnyxEventId(envelope, rawBody))) return sendJson(response, 200, { received: true, duplicate: true });
-      if (consent) {
-        // Re-subscribed: the next owner text tells them how to stop again.
-        if (action === "START") await dependencies.store.resetSmsStopNotice(phone);
-        log({ level: "info", event: "sms_consent_changed", action, tenantCount: tenants.length });
-      }
       return sendJson(response, 200, { received: true });
     }
     if (envelope.data.event_type === "assistant.initialization") {
@@ -6399,6 +6399,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       startedAt: occurredAt ?? dependencies.clock.now().toISOString(), consentState: config.recordingDisclosure.trim() ? "disclosed" : "unknown", chase: true,
     });
     await chase.linkChaseCall({ tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, generation: state.generation }, record.id);
+    // Call recordings: the call back may be recorded like any call, so it is registered (kept 90 days, or deleted) first.
+    if (!await registerPotentialRecording(dependencies.store, record, config, dependencies.clock.now())) log({ level: "error", event: "recording_registration_failed", tenantId: state.tenantId });
     const variables = await chaseVariables(state.tenantId, record);
     if (!variables) throw new Error("Chase call has no chase");
     const tools = chaseTools(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
@@ -6419,7 +6421,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const config = await dependencies.store.getConfig(tenantId);
     const now = dependencies.clock.now();
     const local = formatLocalCallContext(now, config.timezone);
-    const opening = chaseOpening({ shop: config.businessName, missedAt: missed.endedAt ?? missed.startedAt, now, mode: item.mode });
+    // Call recordings on (or a change not yet confirmed by the assistant): the opening says so, like every greeting.
+    const opening = greetingWithNotice(config, chaseOpening({ shop: config.businessName, missedAt: missed.endedAt ?? missed.startedAt, now, mode: item.mode }));
     return {
       tenant_id: tenantId, business_name: config.businessName, call_direction: "outbound_chase", opening_greeting: opening, caller_phone: item.phone,
       current_local_date: local.date, current_local_time: local.time, business_timezone: config.timezone, call_access: "allowed",

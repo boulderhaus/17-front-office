@@ -580,6 +580,25 @@ export class InMemoryStore implements Store {
     this.smsStopNotices.delete(phone);
   }
 
+  async applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean> {
+    if (this.webhookEvents.has(input.eventId)) return false;
+    // Like the transaction: all of it or none of it.
+    const optOuts = new Map(this.smsOptOuts);
+    const notices = new Map(this.smsStopNotices);
+    try {
+      for (const tenantId of input.tenantIds) await this.setSmsOptOut(tenantId, input.phone, input.optedOut);
+      if (!input.optedOut) await this.resetSmsStopNotice(input.phone);
+    } catch (error) {
+      this.smsOptOuts.clear();
+      for (const [key, value] of optOuts) this.smsOptOuts.set(key, value);
+      this.smsStopNotices.clear();
+      for (const [key, value] of notices) this.smsStopNotices.set(key, value);
+      throw error;
+    }
+    this.webhookEvents.set(input.eventId, new Date().toISOString());
+    return true;
+  }
+
   async savePilotSignup(signup: PilotSignup): Promise<void> {
     const key = signup.email.toLowerCase();
     const existing = this.pilotSignups.get(key);

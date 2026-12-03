@@ -857,6 +857,35 @@ export class PostgresStore implements Store {
     await this.#pool.query("DELETE FROM sms_stop_notices WHERE phone_hash=$1", [this.cryptoBox.hashLookup(phone)]);
   }
 
+  async applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean> {
+    const phoneHash = this.cryptoBox.hashLookup(input.phone);
+    const client = await this.#pool.connect();
+    try {
+      await client.query("BEGIN");
+      // The event first: a redelivery (or a second replica with it) waits here, then finds it applied and changes nothing.
+      const claimed = await client.query("INSERT INTO webhook_events(event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id", [input.eventId]);
+      if (claimed.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+      for (const tenantId of input.tenantIds) {
+        await client.query(
+          `INSERT INTO sms_opt_outs(tenant_id,phone_hash,opted_out,updated_at) VALUES($1,$2,$3,now())
+           ON CONFLICT (tenant_id,phone_hash) DO UPDATE SET opted_out=EXCLUDED.opted_out,updated_at=now()`,
+          [tenantId, phoneHash, input.optedOut],
+        );
+      }
+      if (!input.optedOut) await client.query("DELETE FROM sms_stop_notices WHERE phone_hash=$1", [phoneHash]);
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async savePilotSignup(signup: PilotSignup): Promise<void> {
     await this.#pool.query(
       `INSERT INTO pilot_signups(

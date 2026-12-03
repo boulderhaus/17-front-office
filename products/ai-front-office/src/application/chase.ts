@@ -100,20 +100,22 @@ export class Chase {
 
   /**
    * Stop every call back in flight or live for this number (any shop, after a STOP), shop (Chase off, shop deleted)
-   * or call (deleted). The caller has already written the suppression, so the next check stops anything waiting; this
-   * marks each calling one stopped and hangs it up now when the provider's call id is known. One whose id isn't known
-   * yet (being dialed) is hung up the moment its dial answers (see dialAttempt). Best effort per call: a hang-up that
-   * fails is logged, and the call is still stopped by the checks when it picks up.
+   * or call (deleted). The caller has already written the suppression (STOP, do-not-call, the switch), so the next
+   * check stops anything waiting; this marks each calling one stopped and hangs it up now when the provider's call id
+   * is known. One whose id isn't known yet (being dialed) is hung up the moment its dial answers (see dialAttempt).
+   * For a call being deleted, the suppression is this: its chase is stopped here, waiting or calling, under the
+   * chase's lock, before any cleanup starts, so nothing dials it while its recordings are being deleted. Best effort
+   * per call: a hang-up that fails is logged, and the call is still stopped by the checks when it picks up.
    */
   async cancel(filter: { tenantId?: string; phone?: string; callId?: string }, note: string): Promise<number> {
     const live = filter.callId
-      ? [await this.store.getChase(filter.callId)].filter((item): item is ChaseItem => item?.status === "calling")
+      ? [await this.store.getChase(filter.callId)].filter((item): item is ChaseItem => item?.status === "calling" || item?.status === "waiting")
       : await this.store.listCallingChases({ ...(filter.tenantId ? { tenantId: filter.tenantId } : {}), ...(filter.phone ? { phone: filter.phone } : {}) });
     let hungUp = 0;
     for (const candidate of live) {
       const stopped = await this.store.withLock(chaseCallLock(candidate.callId), async () => {
         const item = await this.store.getChase(candidate.callId);
-        if (!item || item.status !== "calling") return null;
+        if (!item || (item.status !== "calling" && !(filter.callId && item.status === "waiting"))) return null;
         await this.stop(item, note);
         return item;
       });
