@@ -22,6 +22,7 @@ import { ModeContext, useMediaQuery, type AppMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
 import { isNativeApp, nativePlatform, refreshNativeAlerts, startNativeApp } from "@/lib/native"
 import { readSheetMode, sheetPageOfPath, sheetRedirect } from "@/lib/sheet-mode"
+import { startMoneyReturns } from "@/lib/handoff"
 import type { ApiDashboard } from "@/lib/types"
 
 /**
@@ -49,7 +50,12 @@ function Loading() {
 
 function Workspace({ base }: { base: "/app" | "/demo" }) {
   const preview = base === "/demo"
-  const dashboard = useApi<ApiDashboard>(preview ? "/api/demo/dashboard" : "/api/app/dashboard")
+  const location = useLocation()
+  // The iPhone app's billing page reads its own small model (/api/app/sheet's `dashboard`), never the owner dashboard:
+  // a billing session can't read that (src/http/app.ts billingSheetModel).
+  const onSheet = !preview && sheetPageOfPath(location.pathname) !== null
+  const loaded = useApi<ApiDashboard & { dashboard?: ApiDashboard }>(preview ? "/api/demo/dashboard" : onSheet ? "/api/app/sheet" : "/api/app/dashboard")
+  const dashboard = { data: onSheet ? loaded.data?.dashboard ?? null : loaded.data, error: loaded.error, reload: loaded.reload }
   const member = dashboard.data?.viewer.role === "member"
   const mode = useMemo<AppMode>(() => ({ base, preview, member, dashboard: dashboard.data, reload: dashboard.reload }), [base, preview, member, dashboard.data, dashboard.reload])
   useEffect(() => identifyOwner(dashboard.data?.analytics), [dashboard.data?.analytics])
@@ -69,7 +75,6 @@ function Workspace({ base }: { base: "/app" | "/demo" }) {
   // redirects a fresh page load; this covers moves inside the app). Settings stays open: the mobile lives there.
   // The server decides who that is: a lapsed shop (past due, canceled) or one set up by hand is not sent there,
   // so it sees its calls and "Paused for billing".
-  const location = useLocation()
   // The iPhone app's billing sheet (lib/sheet-mode.ts): its one page, alone, whatever link inside it was followed.
   // Decided by the server's answer only; until it comes, a sheet address shows nothing of the app.
   if (!preview) {
@@ -111,10 +116,10 @@ function Root() {
 }
 
 function Layout() {
-  // Phones and tablets: the top bar (56px) carries no page title, so a toast laid over it is where eyes are and
-  // never covers the page's name. Computers: top right, clear of the title on the left.
+  // Phones and tablets: just under the top bar, where eyes are, never over its menu button. Computers: top right.
   const phone = useMediaQuery("(max-width: 1023px)")
-  const top = "calc(env(safe-area-inset-top) + 4px)"
+  // Below the phone's top bar (56px), never over it: an Undo toast sat on the menu button (walk 12-03 re-check).
+  const top = "calc(env(safe-area-inset-top) + 62px)"
   return (
     <TooltipProvider delayDuration={200}>
       <Routes>
@@ -143,6 +148,8 @@ const router = createBrowserRouter([{ path: "*", element: <Layout /> }])
 
 // The phone app: a tap on a call alert or an emailed call link opens that call (no-op in a browser).
 startNativeApp((path) => void router.navigate(path))
+// The iPhone app's Safari openings (checkout, billing): their return links and coming back by hand.
+startMoneyReturns()
 
 export default function App() {
   return <RouterProvider router={router} />

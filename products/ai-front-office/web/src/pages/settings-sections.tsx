@@ -19,7 +19,7 @@ import { useMode } from "@/lib/mode"
 import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeStart, PlanId } from "@/lib/types"
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
 import { isNativeApp } from "@/lib/native"
-import { openSheet, usesSheet, type SheetPage } from "@/lib/handoff"
+import { openMoneyPage, opensInSafari, useMoneyReturns, usesSheet, type SheetPage } from "@/lib/handoff"
 import { readSheetMode } from "@/lib/sheet-mode"
 import { CALENDAR_IN_BROWSER } from "@/lib/calendar-connect"
 import { deleteConfirmed, deleteConfirmProblem } from "@/lib/delete-account"
@@ -1123,23 +1123,33 @@ function OffNote({ children }: { children: ReactNode }) {
  * greeting with "calls are recorded"; off takes it off the plan and stops recording at once.
  */
 /**
- * A paid add-on in the iPhone app: its state and a button to the billing sheet, never a switch that charges the card
- * from inside the app (Apple allows a link out to buy, not an in-app charge; walk 12-02). Changes made in the sheet
- * show here when it closes.
+ * A paid add-on in the iPhone app: its state and a button out to callotto.co in Safari, never a switch that charges
+ * the card from inside the app (Apple allows a link out to buy, not an in-app charge; walk 12-02, phase 3). Changes
+ * made there show here when the owner comes back.
  */
-function AddOnInSheet({ page, label, on, hint, onDone }: { page: SheetPage; label: string; on: boolean; hint: string; onDone: () => void }) {
+/**
+ * Opens Plan and billing or an add-on outside the app (lib/handoff.ts): in Safari, the page is refreshed when the
+ * owner comes back (by its return link or by hand); on build 2, when its sheet closes.
+ */
+function useBillingOpener(page: SheetPage, onDone: () => void, failed: string) {
   const [busy, setBusy] = useState(false)
-  const manage = async () => {
+  useMoneyReturns("billing", { onReturn: onDone, onResume: onDone })
+  const open = async () => {
     setBusy(true)
     try {
-      await openSheet(page)
+      const opened = await openMoneyPage(page)
+      if (opened.via === "sheet") onDone()
     } catch (problem) {
-      toast.error(problem instanceof Error ? problem.message : "That didn’t open. Please try again.")
+      toast.error(problem instanceof Error ? problem.message : failed)
     } finally {
       setBusy(false)
-      onDone()
     }
   }
+  return { busy, open }
+}
+
+function AddOnInSheet({ page, label, on, hint, onDone }: { page: SheetPage; label: string; on: boolean; hint: string; onDone: () => void }) {
+  const { busy, open: manage } = useBillingOpener(page, onDone, "That didn’t open. Please try again.")
   return (
     <div className="grid gap-3">
       <div className="flex min-h-11 items-center justify-between gap-3">
@@ -1917,20 +1927,9 @@ function CancelCard({ summary, tz, onSummary }: { summary: BillingSummary | null
 }
 
 function ManageBillingCard({ onDone }: { onDone: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const manage = async () => {
-    setBusy(true)
-    try {
-      await openSheet("billing")
-    } catch (problem) {
-      toast.error(problem instanceof Error ? problem.message : "Billing didn’t open. Please try again.")
-    } finally {
-      setBusy(false)
-      onDone()
-    }
-  }
+  const { busy, open: manage } = useBillingOpener("billing", onDone, "Billing didn’t open. Please try again.")
   return (
-    <SettingsCard title="Plan, card and bills" description="Change your plan or card, or see your bills, on callotto.co.">
+    <SettingsCard title="Plan, card and bills" description={opensInSafari() ? "Change your plan or card, or see your bills, on callotto.co. Opens Safari." : "Change your plan or card, or see your bills, on callotto.co."}>
       <Button size="tap" variant="outline" className={actionClass} disabled={busy} onClick={() => void manage()}>
         {busy ? <Loader2 className="motion-safe:animate-spin" /> : <ExternalLink />}Manage plan and billing
       </Button>
@@ -2123,8 +2122,8 @@ export function PlanSection() {
       </section>
 
       {/* The app never charges anything itself (App Store rule 3.1.1): in the iPhone app the plan, card, bills and
-          add-ons open on callotto.co in the app's sheet, already signed in, and this page refreshes when it closes
-          (lib/handoff.ts). The Android app still opens them in the browser. */}
+          add-ons open on callotto.co in Safari, under a billing-only sign-in, and this page refreshes when the owner
+          comes back (lib/handoff.ts). The Android app still opens them in the browser. */}
       {native && !comp && (usesSheet()
         ? <ManageBillingCard onDone={() => void reload()} />
         : (
@@ -2174,7 +2173,7 @@ export function PlanSection() {
       {!comp && !plan.paid && !native && (
         <SettingsCard title="Start your plan" description="Add a card to start answering calls.">
           {billingNote && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{billingNote}</p>}
-          <form method="post" action="/app/billing/checkout">
+          <form method="post" action={readSheetMode(dashboard?.sheet) ? "/app/billing/checkout?as=billing" : "/app/billing/checkout"}>
             <input type="hidden" name="csrf" value={csrf} />
             {/* Paying from here continues setup, where the line turns on the moment the owner is back. */}
             <input type="hidden" name="from" value="start" />
@@ -2285,6 +2284,10 @@ export function DataSection() {
     })
     return () => cancelAnimationFrame(frame)
   }, [deleteBack, badPassword, badConfirm, askPassword])
+  // Return in either box never sends the form: only the red button deletes (walk 12-03 re-check).
+  const holdReturn = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault()
+  }
   const checkConfirm = (event: React.FormEvent<HTMLFormElement>) => {
     const typed = new FormData(event.currentTarget).get("confirm")
     if (deleteConfirmed(typeof typed === "string" ? typed : "")) return
@@ -2324,10 +2327,10 @@ export function DataSection() {
             <p className="text-[15px]">This deletes <strong>{settings.businessName || "this shop"}</strong> for good.</p>
             {problem && <p role="alert" id="delete-problem" tabIndex={-1} className="rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-900">{problem}</p>}
             <Pair>
-              <Field label="Type DELETE"><Input id="delete-confirm" name="confirm" autoComplete="off" required defaultValue={problem && !badConfirm && askPassword ? "DELETE" : undefined} aria-invalid={badConfirm || undefined} aria-describedby={badConfirm ? "delete-problem" : undefined} onInput={() => setTypedWrong(false)} className={fieldClass} /></Field>
+              <Field label="Type DELETE"><Input id="delete-confirm" name="confirm" autoComplete="off" required defaultValue={problem && !badConfirm && askPassword ? "DELETE" : undefined} aria-invalid={badConfirm || undefined} aria-describedby={badConfirm ? "delete-problem" : undefined} onInput={() => setTypedWrong(false)} onKeyDown={holdReturn} enterKeyHint="done" className={fieldClass} /></Field>
               {askPassword ? (
                 <Field label="Your password">
-                  <Input id="delete-password" name="password" type="password" autoComplete="current-password" required aria-invalid={deleteBack === "password" || undefined} aria-describedby={badPassword && problem ? "delete-problem" : undefined} className={fieldClass} />
+                  <Input id="delete-password" name="password" type="password" autoComplete="current-password" required onKeyDown={holdReturn} enterKeyHint="done" aria-invalid={deleteBack === "password" || undefined} aria-describedby={badPassword && problem ? "delete-problem" : undefined} className={fieldClass} />
                 </Field>
               ) : null}
             </Pair>

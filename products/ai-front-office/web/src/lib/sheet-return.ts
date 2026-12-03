@@ -28,3 +28,12 @@ export function readSheetReturn(link: string | undefined | null): SheetResult {
   }
 }
 
+
+/**
+ * The card step's button words. In the iPhone app that opens Safari (phase 3) it says where it goes: "Pay $24.50 on
+ * callotto.co", with "Opens Safari. Secure checkout by Stripe." under it. `amount`: today's charge, or null for none.
+ */
+export function payLabel(amount: string | null, safari: boolean): string {
+  const what = amount ? `Pay ${amount}` : "Add card"
+  return safari ? `${what} on callotto.co` : what
+}

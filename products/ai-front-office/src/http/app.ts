@@ -10,7 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
-import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, isHandoffState, renderHandoffExpired, renderHandoffPage, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
+import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, handoffReturnWords, handoffVia, isHandoffState, renderHandoffExpired, renderHandoffPage, renderHandoffReturn, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
 import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
@@ -67,7 +67,7 @@ import { CALL_STEP_KEYS, callSteps, hiddenCallPathSteps, MAX_CUSTOM_QUESTION_LEN
 import { TRADES, tradeForShopName, tradeShortLabel } from "../domain/trades.js";
 import type { BusinessConfig, CallbackTask, CallRecord, OwnerAccount, PilotSignup, SubscriptionRecord, UsageSummary } from "../domain/models.js";
 import type { OwnerSession } from "../security/owner-auth.js";
-import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, OWNER_APP_SESSION_TTL_SECONDS, PASSWORDLESS_HASH, renewedAppSession, sessionMatchesAccount, SHEET_SESSION_TTL_SECONDS, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
+import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, OWNER_APP_SESSION_TTL_SECONDS, PASSWORDLESS_HASH, renewedAppSession, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession, BILLING_SESSION_COOKIE, billingSessionCookie, billingSessionKey, clearBillingSessionCookie, mintBillingSession, verifyBillingSession, type BillingSession } from "../security/owner-auth.js";
 import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, verifiedSignupEmail, type PendingSignup } from "./owner-sign-in.js";
 import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, CALL_TIME_LIMIT_SECONDS, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
@@ -1377,8 +1377,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.end(asset);
       return;
     }
-    if (method === "GET" && url.pathname === "/assets/faq.js") {
-      const asset = await readFile(resolve(process.cwd(), "public/assets/faq.js"));
+    if (method === "GET" && (url.pathname === "/assets/faq.js" || url.pathname === "/assets/handoff-return.js")) {
+      const asset = await readFile(resolve(process.cwd(), `public/assets/${url.pathname === "/assets/faq.js" ? "faq.js" : "handoff-return.js"}`));
       response.setHeader("content-type", "text/javascript; charset=utf-8");
       response.setHeader("cache-control", "public, max-age=86400");
       response.end(asset);
@@ -1434,20 +1434,22 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         preview: true,
       }));
     }
-    // The iPhone app's checkout and billing sheet (app-handoff.ts): spend the one-time handoff, then Stripe Checkout
-    // (returning to /handoff/done with the app's state) or the billing page, signed in inside the sheet only.
-    // Whatever goes wrong here, the sheet shows a page that says so and links nowhere (walk 12-03).
+    // Paying and billing from the iPhone app (app-handoff.ts): spend the one-time handoff, then Stripe Checkout
+    // (returning to /handoff/done with the app's state) or the billing page under a billing-only session. In Safari
+    // (via=safari, build 3) every return is a page with one "Open Call Otto" button; build 2's sheet gets a redirect.
+    // Whatever goes wrong here, the page says so and links nowhere (walk 12-03).
     if (method === "GET" && url.pathname === "/handoff") {
       response.setHeader("cache-control", "no-store");
       response.setHeader("referrer-policy", "no-referrer");
       const state = url.searchParams.get("state");
+      const via = handoffVia(url.searchParams.get("via"));
       const now = dependencies.clock.now();
       if (!limiter.allow(`${ip}:handoff`, 30, 60 * 60_000)) return sendHtml(response, 429, renderHandoffPage(HANDOFF_TOO_MANY.title, HANDOFF_TOO_MANY.message));
       let next: HandoffNext | null = null;
       try {
         const handoff = isHandoffState(state) ? await spendHandoff(dependencies.store, url.searchParams.get("token") ?? "", now) : null;
         const owner = handoff ? await dependencies.store.getOwnerAccountById(handoff.accountId) : null;
-        if (!handoff || !owner || owner.tenantId !== handoff.tenantId || owner.status === "suspended" || !isHandoffState(state)) {
+        if (!handoff || !owner || owner.tenantId !== handoff.tenantId || owner.status === "suspended" || owner.role === "member" || !isHandoffState(state)) {
           return sendHtml(response, 410, renderHandoffExpired());
         }
         next = handoff.next;
@@ -1455,27 +1457,32 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const base = dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "");
           // Nothing to pay here (checkout off, already paid, a payment still processing, no mobile yet): back to the
           // app, which goes to the page that says so.
-          const back = (to: string) => redirect(response, handoffReturn({ kind: "checkout", status: "done", state, to: to.startsWith(base) ? to.slice(base.length) : to }));
+          const back = (to: string) => {
+            const link = handoffReturn({ kind: "checkout", status: "done", state, to: to.startsWith(base) ? to.slice(base.length) : to });
+            return via === "safari" ? sendHtml(response, 200, renderHandoffReturn(handoffReturnWords("checkout", "done"), link)) : redirect(response, link);
+          };
           if (!stripeClient || isCompStatus((await dependencies.store.getSubscription(owner.tenantId))?.status)) return back("/app/start");
           const requested = normalizePlanId(handoff.plan ?? null);
           const target = await startCheckout(owner, "start", requested && plans.some((plan) => plan.id === requested) ? requested : undefined, handoff.unlimited ?? undefined, {
-            successUrl: handoffDoneUrl(base, "checkout", "success", state),
-            cancelUrl: handoffDoneUrl(base, "checkout", "cancel", state),
+            successUrl: handoffDoneUrl(base, "checkout", "success", state, via),
+            cancelUrl: handoffDoneUrl(base, "checkout", "cancel", state, via),
           }).catch((error: unknown) => {
             if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
             throw error;
           });
-          // Only Stripe's own pages stay in the sheet. One of our pages (already paid, a payment still processing) goes
-          // back to the app: the sheet isn't signed in, so it would only show a sign-in page there.
+          // Only Stripe's own pages are opened. One of our pages (already paid, a payment still processing) goes back to
+          // the app: nobody is signed in here, so it would only show a sign-in page.
           const toStripe = target.startsWith("https://") && target !== base && !target.startsWith(`${base}/`);
-          telemetry.capture("checkout_started", owner.id, owner.tenantId, { result: toStripe ? "stripe" : "not_needed", via: "app_sheet" });
+          telemetry.capture("checkout_started", owner.id, owner.tenantId, { result: toStripe ? "stripe" : "not_needed", via: via === "safari" ? "app_safari" : "app_sheet" });
           return toStripe ? redirect(response, target) : back(target);
         }
-        // Billing, Chase or call recordings: that one page in sheet mode, signed in inside the sheet only. The session
-        // carries the page and this opening's state, so its Done returns to the app through /handoff/done.
+        // Billing, Chase or call recordings: that one page, under a billing-only session (owner-auth.ts BillingSession):
+        // its own cookie, so a callotto.co sign-in already in this browser is never replaced; recorded here, so Done
+        // ends it; and held to that page and its routes (billingAllows).
         const page = handoff.next;
-        const sheetSession = mintOwnerSession(owner, dependencies.env.SESSION_SIGNING_KEY!, now.getTime(), undefined, { page, state });
-        response.setHeader("set-cookie", ownerSessionCookie(sheetSession, dependencies.env.NODE_ENV === "production", SHEET_SESSION_TTL_SECONDS));
+        const minted = mintBillingSession(owner, dependencies.env.SESSION_SIGNING_KEY!, now.getTime(), { page, state, via });
+        await dependencies.store.saveIntegrationSecret(PLATFORM_TENANT_ID, "app-billing-session", billingSessionKey(minted.session.sid), JSON.stringify({ accountId: owner.id, expiresAt: minted.session.expiresAt }));
+        response.setHeader("set-cookie", billingSessionCookie(minted.value, dependencies.env.NODE_ENV === "production"));
         return redirect(response, HANDOFF_PAGES[page]);
       } catch (error) {
         log({ level: "error", event: "app_handoff_failed", next, error: error instanceof Error ? error.message : String(error) });
@@ -1493,7 +1500,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if ((kind !== "checkout" && kind !== "billing") || (status !== "success" && status !== "cancel" && status !== "done") || !isHandoffState(state)) {
         return sendHtml(response, 400, renderHandoffExpired());
       }
-      return redirect(response, handoffReturn({ kind: kind as HandoffKind, status: status as HandoffStatus, state, sessionId: url.searchParams.get("session_id") }));
+      let via = handoffVia(url.searchParams.get("via"));
+      // Billing's Done ends that opening's billing session on the server, then hands back to the app.
+      if (kind === "billing") {
+        const billing = await billingAuth(request);
+        if (billing && billing.billing.state === state) {
+          via = billing.billing.via;
+          await dependencies.store.deleteIntegrationSecret(PLATFORM_TENANT_ID, "app-billing-session", billingSessionKey(billing.billing.sid));
+          response.setHeader("set-cookie", clearBillingSessionCookie(dependencies.env.NODE_ENV === "production"));
+        }
+      }
+      const link = handoffReturn({ kind: kind as HandoffKind, status: status as HandoffStatus, state, sessionId: url.searchParams.get("session_id") });
+      if (via === "safari") return sendHtml(response, 200, renderHandoffReturn(handoffReturnWords(kind as HandoffKind, status as HandoffStatus), link));
+      return redirect(response, link);
     }
     // The call-back link from an owner text: a short stored code (or, from texts sent before 11-30, a token signed for
     // the call and its shop), one call, 7 days, no sign-in needed.
@@ -1688,7 +1707,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const again = mintOwnerSession(existing, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
           response.setHeader("set-cookie", [ownerSessionCookie(again, dependencies.env.NODE_ENV === "production"), signIn.clearPendingIdentity()]);
           // A double tap on the last button: land where the first tap did (the card), not past it.
-          // The iPhone app pays in its own sheet from the card step, never in this web view.
+          // The iPhone app pays in Safari from the card step (app-handoff.ts), never in this web view.
           if (stripeClient && existing.status === "pending_activation" && !isOwnerAppRequest(request.headers["user-agent"])) {
             const target = await startCheckout(existing, "start", plan.id).catch(() => null);
             if (target) return redirect(response, target);
@@ -1749,7 +1768,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         }
       }
       // Straight to the card: one tap from "Continue" to Stripe. If Stripe is slow, the next screen has the button.
-      // In the iPhone app, the card step is that next screen: it opens Checkout in the app's sheet (app-handoff.ts).
+      // In the iPhone app, the card step is that next screen: it opens Checkout in Safari (app-handoff.ts).
       if (stripeClient && !isOwnerAppRequest(request.headers["user-agent"])) {
         const target = await startCheckout(account, "start", plan.id).catch((error) => {
           log({ level: "warn", event: "signup_checkout_failed", tenantId, error: safeError(error) });
@@ -2110,12 +2129,87 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   // ---- Owner JSON API ------------------------------------------------------------
+  /**
+   * Everything a billing session ever gets about the shop (Codex round 1 on #194): whose billing it is, the plan, its
+   * prices, the month's call count, the lead guarantee's state and the billing status. Picked field by field from the
+   * dashboard model, so nothing new added there can reach a billing page by accident: no calls, transcripts, callers,
+   * tasks, greeting, hours, forwarding or setup links.
+   */
+  async function billingSheetModel(account: OwnerAccount, billing: BillingSession, csrf: string) {
+    const full = await ownerDashboardModel(account, csrf);
+    return {
+      csrf,
+      sheet: { page: billing.page, state: billing.state, via: billing.via, email: account.email },
+      viewer: { role: "owner" as const, status: full.viewer.status },
+      shop: { businessName: full.shop.businessName, timezone: full.shop.timezone },
+      paid: full.paid,
+      checkoutConfigured: full.checkoutConfigured,
+      billing: full.billing,
+      guarantee: full.guarantee,
+      usage: full.usage,
+    };
+  }
+  /** Settings › Plan and billing's plan block (the settings answer and the billing page's own). */
+  function settingsPlan(config: BusinessConfig, subscription: SubscriptionRecord | null) {
+    const current = currentPlan(known, config.planId);
+    // Already on Unlimited at a legacy price (Team at $179.99): its total is what Stripe charges, not today's.
+    const offer = config.unlimitedCalls === true ? billedPlan(known, config, { live: liveSubscription(subscription) }) : current;
+    return {
+      id: current.id, label: current.label, flatMonthlyPriceCents: config.flatMonthlyPriceCents, includedCalls: config.includedCalls, overageCentsPerCall: config.overageCentsPerCall,
+      paid: hasPlanAccess(subscription?.status), plans: apiPlans(config.timezone, config.unlimitedCalls === true),
+      // Legacy Pro keeps working but is no longer sold: the owner sees it as current and can move to Solo, Team or Fleet.
+      sold: current.sold,
+      unlimited: config.unlimitedCalls === true,
+      unlimitedOffer: config.unlimitedCalls === true && offer.unlimited ? { addOnCents: offer.unlimited.addOnCents, priceCents: offer.unlimited.priceCents, fairUseCalls: offer.unlimited.fairUseCalls } : null,
+    };
+  }
   async function authenticateOwner(request: IncomingMessage): Promise<{ session: OwnerSession; account: OwnerAccount } | null> {
     const session = verifyOwnerSession(readCookie(request, "afo_owner"), dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
     if (!session) return null;
     const account = await dependencies.store.getOwnerAccountById(session.accountId);
     if (!account || account.tenantId !== session.tenantId || account.status === "suspended" || !sessionMatchesAccount(session, account)) return null;
     return { session, account };
+  }
+  /**
+   * The iPhone app's billing-only session (owner-auth.ts BillingSession): a good signature, still on record (Done
+   * deletes it), an owner account that still matches it. Its `session` is the plain fields the routes use (csrf).
+   */
+  async function billingAuth(request: IncomingMessage): Promise<{ session: OwnerSession; account: OwnerAccount; billing: BillingSession } | null> {
+    const billing = verifyBillingSession(readCookie(request, BILLING_SESSION_COOKIE), dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
+    if (!billing) return null;
+    const record = await dependencies.store.getIntegrationSecret(PLATFORM_TENANT_ID, "app-billing-session", billingSessionKey(billing.sid));
+    if (!record) return null;
+    const account = await dependencies.store.getOwnerAccountById(billing.accountId);
+    if (!account || account.tenantId !== billing.tenantId || account.status === "suspended" || account.role === "member" || (account.sessionVersion ?? 0) !== billing.sv) return null;
+    return { session: { accountId: billing.accountId, tenantId: billing.tenantId, csrf: billing.csrf, expiresAt: billing.expiresAt, sv: billing.sv }, account, billing };
+  }
+  /**
+   * Which sign-in a request is under. The sheet page and the calls it makes (the X-CallOtto-Billing header, or ?as=billing
+   * on its forms) use only the billing session. Anywhere else a normal callotto.co sign-in wins; a browser with only a
+   * billing session (Stripe coming back to a plan page) is under it, and held to its page.
+   */
+  async function ownerAuth(request: IncomingMessage, url: URL): Promise<{ session: OwnerSession; account: OwnerAccount; billing: BillingSession | null } | null> {
+    const asked = request.headers["x-callotto-billing"] === "1" || url.searchParams.get("as") === "billing";
+    if (asked) return billingAuth(request);
+    if (sheetPageOf(url.pathname)) {
+      const billing = await billingAuth(request);
+      if (billing) return billing;
+    }
+    const normal = await authenticateOwner(request);
+    if (normal) return { ...normal, billing: null };
+    return billingAuth(request);
+  }
+  /**
+   * What a billing session may call (phase 3): its page's own data (/api/app/sheet), everything Plan and billing does
+   * (quote, change, card, bills, cancel), and on an add-on's page that add-on alone. Never the dashboard or anything
+   * about calls, settings, the team, exports or the account (Codex round 1 on #194: the dashboard carried them).
+   */
+  function billingAllowsApi(billing: BillingSession, method: string, pathname: string): boolean {
+    if (method === "GET" && pathname === "/api/app/sheet") return true;
+    if (billing.page === "chase") return pathname === "/api/app/chase";
+    if (billing.page === "recordings") return pathname === "/api/app/recordings";
+    if (method === "GET") return pathname === "/api/app/billing/summary" || pathname === "/api/app/billing/details";
+    return method === "POST" && /^\/api\/app\/billing\/(?:preview|card|card\/complete|card\/sync|cancel|keep|change|plan|unlimited)$/.test(pathname);
   }
   async function readApiJson(request: IncomingMessage, session: OwnerSession, limit: number): Promise<unknown> {
     // JSON plus a header token: a cross-site form can send neither.
@@ -2265,17 +2359,33 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   async function handleOwnerApi(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
-    const auth = await authenticateOwner(request);
+    const auth = await ownerAuth(request, url);
     if (!auth) return sendJson(response, 401, { error: "Sign in again", login: "/login" });
-    const { session, account } = auth;
+    const { session, account, billing } = auth;
     const method = request.method ?? "GET";
     const owner = account.role !== "member";
+    // A billing session reaches its page's routes and nothing else (billingAllowsApi).
+    if (billing && !billingAllowsApi(billing, method, url.pathname)) throw new HttpError(403, "This page can only change billing.");
     if (method === "GET" && url.pathname === "/api/app/dashboard") {
       // The phone app keeps the owner signed in while they use it (see renewedAppSession); the web is unchanged.
       const renewed = isOwnerAppRequest(request.headers["user-agent"]) ? renewedAppSession(session, account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime()) : null;
       if (renewed) response.setHeader("set-cookie", ownerSessionCookie(renewed, dependencies.env.NODE_ENV === "production", OWNER_APP_SESSION_TTL_SECONDS));
-      // sheet: this is the iPhone app's billing sheet (a session from GET /handoff), so the web shows that one page.
-      return sendJson(response, 200, { ...await ownerDashboardModel(account, session.csrf), sheet: session.sheet ?? null });
+      // A billing session never gets here (billingAllowsApi): its page reads /api/app/sheet.
+      return sendJson(response, 200, { ...await ownerDashboardModel(account, session.csrf), sheet: null });
+    }
+    // The billing page's own data: the plan and the add-ons, never the shop's settings (a billing session can't read
+    // /api/app/settings).
+    if (method === "GET" && url.pathname === "/api/app/sheet") {
+      if (!billing) throw new HttpError(403, "This is the billing page’s own data.");
+      await settleRecordings(account.tenantId, { throttle: true }).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId: account.tenantId, error: safeError(error) }));
+      const [config, subscription] = await Promise.all([dependencies.store.getConfig(account.tenantId), dependencies.store.getSubscription(account.tenantId)]);
+      return sendJson(response, 200, {
+        csrf: session.csrf, version: "sheet", values: {}, businessName: config.businessName, shopId: account.tenantId,
+        plan: settingsPlan(config, subscription),
+        recordings: await recordingsState(account.tenantId),
+        ...(chaseContext ? { chase: await chaseCard(chaseContext, account.tenantId) } : {}),
+        dashboard: await billingSheetModel(account, billing, session.csrf),
+      });
     }
     // Review 11-30: anything here that emails someone, places a call or spends our money (invitations, the
     // confirm-email link, emailed setup steps, a carrier lookup, a test call, the setup-help call, speech-to-text)
@@ -2742,8 +2852,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "POST" && url.pathname === "/api/app/onboarding/activate") {
       if (!owner) throw new HttpError(403, "Only the owner can turn on the line");
       const body = await readApiJson(request, session, 1_000) as { sessionId?: unknown };
-      const sessionId = typeof body.sessionId === "string" && /^cs_[A-Za-z0-9_]{6,200}$/.test(body.sessionId) ? body.sessionId : null;
-      if (sessionId) await confirmCheckout(account, sessionId);
+      // The Stripe session the return link named; else (phase 3: the owner switched back from Safari by hand, with no
+      // link) the shop's own open checkout, so a paid one is confirmed without waiting for the webhook.
+      const named = typeof body.sessionId === "string" && /^cs_[A-Za-z0-9_]{6,200}$/.test(body.sessionId) ? body.sessionId : null;
+      const sessionId = named ?? await openCheckoutId(account.tenantId);
+      if (sessionId && /^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) await confirmCheckout(account, sessionId);
       const activation = await activateLine(account);
       const refreshed = await dependencies.store.getOwnerAccountById(account.id) ?? account;
       return sendJson(response, 200, { ...(await ownerDashboardModel(refreshed, session.csrf)), activation });
@@ -2798,7 +2911,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!owner) throw new HttpError(403, "Only the owner can change the card");
       const body = await readApiJson(request, session, 1_000) as { hosted?: unknown };
       if (!limiter.allow(`card-change:${account.tenantId}`, 20, 60 * 60_000)) throw new HttpError(429, "Please try again in a bit.");
-      return sendJson(response, 200, await startCardChange(account, body.hosted === true));
+      return sendJson(response, 200, await startCardChange(account, body.hosted === true, billing ? "/app/sheet/billing" : "/app/settings/plan"));
     }
     if (method === "POST" && url.pathname === "/api/app/billing/card/complete") {
       if (!owner) throw new HttpError(403, "Only the owner can change the card");
@@ -2838,7 +2951,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!plan) throw new HttpError(400, "Pick a plan");
       if (!limiter.allow(`plan-change:${account.tenantId}`, 10, 60 * 60_000)) throw new HttpError(429, "That’s a lot of plan changes. Please try again in a bit.");
       await applyChange(account, plan, unlimited, parseConfirm(body.confirm));
-      return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+      // The billing page gets its own small model, never the owner dashboard (calls, transcripts, setup).
+      return sendJson(response, 200, billing ? await billingSheetModel(account, billing, session.csrf) : await ownerDashboardModel(account, session.csrf));
     }
     if (method === "POST" && url.pathname === "/api/app/billing/lead-refund") {
       if (!owner) throw new HttpError(403, "Only the owner can request the refund");
@@ -2910,19 +3024,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         signIn: { hasPassword: !isPasswordless(account.passwordHash), recent: signedInRecently(session) },
         businessName: config.businessName,
         shopId: account.tenantId,
-        plan: (() => {
-          const current = currentPlan(known, config.planId);
-          // Already on Unlimited at a legacy price (Team at $179.99): its total is what Stripe charges, not today's.
-          const offer = config.unlimitedCalls === true ? billedPlan(known, config, { live: liveSubscription(subscription) }) : current;
-          return {
-            id: current.id, label: current.label, flatMonthlyPriceCents: config.flatMonthlyPriceCents, includedCalls: config.includedCalls, overageCentsPerCall: config.overageCentsPerCall,
-            paid: hasPlanAccess(subscription?.status), plans: apiPlans(config.timezone, config.unlimitedCalls === true),
-            // Legacy Pro keeps working but is no longer sold: the owner sees it as current and can move to Solo, Team or Fleet.
-            sold: current.sold,
-            unlimited: config.unlimitedCalls === true,
-            unlimitedOffer: config.unlimitedCalls === true && offer.unlimited ? { addOnCents: offer.unlimited.addOnCents, priceCents: offer.unlimited.priceCents, fairUseCalls: offer.unlimited.fairUseCalls } : null,
-          };
-        })(),
+        plan: settingsPlan(config, subscription),
         integrations: {
           googleAvailable: anyGoogleClient(dependencies.env),
           googleConnected,
@@ -3305,16 +3407,44 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   async function handleOwner(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
-    const sessionValue = readCookie(request, "afo_owner");
-    const session = verifyOwnerSession(sessionValue, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
-    if (!session) return redirect(response, request.method === "GET" ? loginReturningTo(url) : "/login");
-    const account = await dependencies.store.getOwnerAccountById(session.accountId);
-    if (!account || account.tenantId !== session.tenantId || account.status === "suspended" || !sessionMatchesAccount(session, account)) {
-      response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
-      return redirect(response, "/login");
+    const auth = await ownerAuth(request, url);
+    if (!auth) {
+      // A billing page or one of its forms whose billing session is gone (Done, 30 minutes): only that cookie goes, and
+      // the page says to close it. A callotto.co sign-in in the same browser is never touched (Codex round 1 on #194).
+      if (url.searchParams.get("as") === "billing" || sheetPageOf(url.pathname)) {
+        response.setHeader("cache-control", "no-store");
+        if (readCookie(request, BILLING_SESSION_COOKIE)) response.setHeader("set-cookie", clearBillingSessionCookie(dependencies.env.NODE_ENV === "production"));
+        return sendHtml(response, 410, renderHandoffExpired());
+      }
+      // A sign-in cookie that no longer matches its account is cleared; nothing else is touched.
+      if (readCookie(request, "afo_owner")) response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
+      return redirect(response, request.method === "GET" ? loginReturningTo(url) : "/login");
     }
+    const { session, account, billing } = auth;
     const method = request.method ?? "GET";
     const member = account.role === "member";
+    // The iPhone app's billing session (owner-auth.ts BillingSession): its one page, and the two forms that page posts
+    // (Stripe's billing page, starting a plan). Any other page goes back to its page, Stripe's ?billing=, ?card= and
+    // ?checkout= kept; anything else is refused. A plan paid from here comes back to the page: confirmed right here,
+    // the Stripe session named or the shop's own open checkout, so a late webhook can't leave it saying "Start your plan".
+    if (billing) {
+      const own = HANDOFF_PAGES[billing.page];
+      const allowedForm = method === "POST" && (url.pathname === "/app/billing/portal" || url.pathname === "/app/billing/checkout") && billing.page === "billing";
+      if (!allowedForm) {
+        if (method !== "GET" || !isOwnerAppPath(url.pathname)) throw new HttpError(403, "This page can only change billing.");
+        if (url.searchParams.get("checkout") === "success") {
+          try {
+            const sessionId = url.searchParams.get("session_id") ?? await openCheckoutId(account.tenantId);
+            if (sessionId && /^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) await confirmCheckout(account, sessionId);
+          } catch (error) {
+            log({ level: "warn", event: "billing_checkout_confirm_failed", tenantId: account.tenantId, error: safeError(error) });
+          }
+        }
+        if (sheetPageOf(url.pathname) !== billing.page) return redirect(response, `${own}${url.search}`);
+        if (await sendOwnerWeb(response)) return;
+        throw new HttpError(503, "Billing isn’t available right now.");
+      }
+    }
     // The old all-in-one setup page. Its one job left (text-alert consent) lives in Settings › Alerts now.
     if (url.pathname === "/app/setup") {
       if (method !== "GET") throw member ? new HttpError(403, "Only the owner can change the shop’s call setup") : new HttpError(405, "Method not allowed");
@@ -3343,28 +3473,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // (the mobile lives there); a teammate never pays, so is never sent there. A lapsed shop (past due, unpaid,
     // canceled) and a live shop set up by hand are not new signups: they reach the dashboard, where "Paused for
     // billing" says what to do.
-    // The iPhone app's billing sheet (app-handoff.ts): a session made there sees its one page and nothing else, Stripe's
-    // own pages coming back included (?billing=back, ?card=done stay on it). Any other session asking for a sheet page
-    // gets the normal one, with the app around it: sheet mode is the session's, never the address's.
-    if (method === "GET" && isOwnerAppPath(url.pathname)) {
-      const asked = sheetPageOf(url.pathname);
-      if (session.sheet && asked !== session.sheet.page) {
-        // A plan started inside the sheet comes back from Stripe Checkout to an app page the sheet never shows. Confirm
-        // the payment here (the setup screen does it for a browser), so a late webhook can't leave the sheet saying
-        // "Start your plan" to someone who just paid. The session Stripe names, else the shop's own open checkout.
-        // Whatever fails here (the lookup, Stripe), the sheet still gets its page.
-        if (!member && url.searchParams.get("checkout") === "success") {
-          try {
-            const sessionId = url.searchParams.get("session_id") ?? await openCheckoutId(account.tenantId);
-            if (sessionId && /^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) await confirmCheckout(account, sessionId);
-          } catch (error) {
-            log({ level: "warn", event: "sheet_checkout_confirm_failed", tenantId: account.tenantId, error: safeError(error) });
-          }
-        }
-        return redirect(response, `${HANDOFF_PAGES[session.sheet.page]}${url.search}`);
-      }
-      if (!session.sheet && asked) return redirect(response, SHEET_FALLBACK_PAGES[asked]);
-    }
+    // A billing page asked for without the billing session (handled above): the normal page, with the app around it.
+    // Billing mode is the session's, never the address's.
+    if (method === "GET" && sheetPageOf(url.pathname)) return redirect(response, SHEET_FALLBACK_PAGES[sheetPageOf(url.pathname)!]);
     if (method === "GET" && !member && stripeClient && isOwnerAppPath(url.pathname) && !UNPAID_OPEN_PATH.test(url.pathname)
       && isUnpaidSignup(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status) && await loadOwnerWebIndex()) {
       return redirect(response, "/app/start");
@@ -3435,7 +3546,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (wantsPage(request)) return redirect(response, "/app/settings/plan?billing=none");
         throw new HttpError(409, "No paid subscription to manage yet");
       }
-      const portalUrl = await stripeClient.createPortal(subscription.providerCustomerId, `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app/settings/plan?billing=back`).catch(() => null);
+      const portalUrl = await stripeClient.createPortal(subscription.providerCustomerId, `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}${billing ? "/app/sheet/billing" : "/app/settings/plan"}?billing=back`).catch(() => null);
       if (!portalUrl) {
         if (wantsPage(request)) return redirect(response, "/app/settings/plan?billing=unavailable");
         throw new HttpError(502, "Billing could not be opened. Please retry; your subscription has not changed.");
@@ -3457,7 +3568,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const returnTo = form.get("from") === "start" ? "start" : "app";
       const requested = normalizePlanId(form.get("plan"));
       const unlimitedField = form.get("unlimited");
-      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : asksForAddOn(unlimitedField)).catch((error: unknown) => {
+      // From the billing page (a billing session): Stripe comes back to that page, which confirms the payment.
+      const sheetBase = `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app/sheet/billing`;
+      const returns = billing ? { successUrl: `${sheetBase}?checkout=success&session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${sheetBase}?checkout=cancelled` } : undefined;
+      const target = await startCheckout(account, returnTo, requested && plans.some((plan) => plan.id === requested) ? requested : undefined, unlimitedField === null ? undefined : asksForAddOn(unlimitedField), returns).catch((error: unknown) => {
         // No mobile yet: to the one place it's added, then back to the card.
         if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
         throw error;
@@ -3745,7 +3859,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // The open session is reused only for the same plan and Unlimited choice, at the same Stripe prices, coupon and
       // trial (round 2: a session made before a price change was handed back after the new price was checked).
       const addOns = `${plan.id}${unlimited ? "+unlimited" : ""}`;
-      // The app's sheet returns to its own pages (with that opening's state), so its session is never handed to the web
+      // The app's opening returns to its own pages (with that opening's state), so its session is never handed to the web
       // card step or another opening, nor theirs to it.
       const charges = [plan.priceId ?? "", unlimited ? plan.unlimited?.priceId ?? "" : "", couponId ?? "", String(trialDays), ...(returns ? [`${returns.successUrl}|${returns.cancelUrl}`] : [])].join("|");
       const now = dependencies.clock.now();
@@ -3978,18 +4092,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * Start a card change: Stripe's embedded form on our page when a publishable key is set and Stripe agrees,
    * otherwise Stripe's own card page, which sends the owner back to Plan and billing by itself. Charges nothing.
    */
-  async function startCardChange(account: OwnerAccount, hosted: boolean): Promise<{ mode: "embedded"; clientSecret: string; publishableKey: string; uiMode: "embedded" | "embedded_page" } | { mode: "hosted"; url: string }> {
+  async function startCardChange(account: OwnerAccount, hosted: boolean, planPage: "/app/settings/plan" | "/app/sheet/billing"): Promise<{ mode: "embedded"; clientSecret: string; publishableKey: string; uiMode: "embedded" | "embedded_page" } | { mode: "hosted"; url: string }> {
     const { client, customerId } = await billedSubscription(account);
     const base = dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "");
     const publishableKey = dependencies.env.STRIPE_PUBLISHABLE_KEY;
     if (publishableKey && !hosted) {
-      const embedded = await client.createCardSetup({ customerId, tenantId: account.tenantId, returnUrl: `${base}/app/settings/plan?card=done&session_id={CHECKOUT_SESSION_ID}` }).catch((error) => {
+      const embedded = await client.createCardSetup({ customerId, tenantId: account.tenantId, returnUrl: `${base}${planPage}?card=done&session_id={CHECKOUT_SESSION_ID}` }).catch((error) => {
         log({ level: "warn", event: "card_setup_embedded_failed", tenantId: account.tenantId, error: safeError(error) });
         return null;
       });
       if (embedded) return { mode: "embedded", clientSecret: embedded.clientSecret, publishableKey, uiMode: embedded.uiMode };
     }
-    const url = await client.createCardUpdatePortal(customerId, `${base}/app/settings/plan`, `${base}/app/settings/plan?card=back`).catch((error) => {
+    const url = await client.createCardUpdatePortal(customerId, `${base}${planPage}`, `${base}${planPage}?card=back`).catch((error) => {
       log({ level: "warn", event: "card_update_page_failed", tenantId: account.tenantId, error: safeError(error) });
       return null;
     });

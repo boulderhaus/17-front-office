@@ -50,8 +50,8 @@ export interface TaskDeps {
   gate: TaskGate
 }
 
-/** 8 seconds: long enough to read "Marked done." and reach Undo. */
-export const UNDO_MS = 8000
+/** 5 seconds: long enough to read "Marked done." and reach Undo, short enough not to sit in the way (walk 12-03). */
+export const UNDO_MS = 5000
 
 /** A click this soon after a save is the second half of a double-click, not a new decision about the next caller. */
 export const QUIET_MS = 400

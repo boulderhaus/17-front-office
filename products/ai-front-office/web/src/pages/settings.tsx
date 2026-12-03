@@ -100,9 +100,9 @@ function sessionStore(): Storage | null {
  * The settings form's state: the saved settings, the edits on top, and what saves them. Settings keeps it across its
  * pages; the iPhone app's billing sheet (pages/sheet.tsx) uses it for its one page.
  */
-export function useSettingsState() {
+export function useSettingsState(path: "/api/app/settings" | "/api/app/sheet" = "/api/app/settings") {
   const { reload: reloadDashboard } = useMode()
-  const settings = useApi<ApiSettings>("/api/app/settings")
+  const settings = useApi<ApiSettings>(path)
   const [values, setValues] = useState<SettingsValues | null>(null)
   const [saving, setSaving] = useState(false)
   const [urgentBusy, setUrgentBusy] = useState(false)
@@ -165,14 +165,14 @@ export function useSettingsState() {
   const reloadSettings = useCallback(async () => {
     const ticket = ++refreshes.current
     try {
-      const next = await api<ApiSettings>("/api/app/settings")
+      const next = await api<ApiSettings>(path)
       if (ticket !== refreshes.current) return
       if (next.csrf) setCsrf(next.csrf)
       setSettings(next)
     } catch {
       // Couldn't read them: the page keeps what it has.
     }
-  }, [setSettings])
+  }, [setSettings, path])
   // Back in view (another tab, the phone unlocked, a page restored from the back-forward cache): the server's
   // settings again, so a page left open never shows, or saves on top of, what was true when it loaded (walk 12).
   useEffect(() => {
