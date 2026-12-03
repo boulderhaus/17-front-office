@@ -34,18 +34,34 @@ export interface OwnerTextDraftInput {
 const HUNG_UP_SECONDS = 15;
 
 const LINK = /\bhttps?:\/\/\S+|\bwww\.\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|co|io|us|biz|info|app)\b\S*/gi;
-/** Ten-digit and seven-digit numbers in any common spelling, with or without +1. */
-const PHONE = /(?:\+?1[\s.-]*)?(?:\(\s*\d{3}\s*\)|\b\d{3})[\s.-]*\d{3}[\s.-]*\d{4}\b|\b\d{3}[\s.-]\d{4}\b|\d{7,}/g;
-/** A price in any spelling: $500, 500$, USD 500, 500 USD, 500 dollars, 500 bucks, and the bare words. */
-const PRICE = /(?:\$|\bUSD\b)\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:\$|\bUSD\b|\bdollars?\b|\bbucks\b)|\$|\bUSD\b|\bdollars?\b|\bbucks\b/gi;
-const DASH = /[‒-―−]/g;
+/**
+ * A run of digits split by spaces, dots, dashes, slashes or parentheses (941/555/0142, (941) 555-0142, 941.555.0142,
+ * +1 941 555 0142): a phone number when it holds 7 or more digits in all. Shorter runs stay (a street number, a zip,
+ * "2:30pm").
+ */
+const DIGIT_RUN = /\+?\(?\d[\d\s./()\-]*\d\)?|\d/g;
+const PHONE_DIGITS = 7;
+function isPhoneRun(run: string): boolean {
+  return (run.match(/\d/g)?.length ?? 0) >= PHONE_DIGITS;
+}
+/**
+ * A price in any spelling, the currency touching the digits or not: $500, 500$, USD500, 500USD, USD 500, 500 usd,
+ * 500 dollars, 500 bucks; and the bare words and sign.
+ */
+const PRICE = /(?:\$|(?<![A-Za-z])USD)\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:\$|USD(?![A-Za-z])|dollars?\b|bucks\b)|\$|(?<![A-Za-z])USD(?![A-Za-z])|\bdollars?\b|\bbucks\b/gi;
+const DASH = /[\u2012-\u2015\u2212]/g;
 
-/** Anything a draft must never carry; checked on the finished text. */
+/** Takes out every phone-number-length digit run, leaving shorter ones. */
+function withoutPhones(text: string): string {
+  return text.replace(DIGIT_RUN, (run) => (isPhoneRun(run) ? " " : run));
+}
+
+/** Anything a draft must never carry; checked on the finished text, each kind on its own. */
 export function draftProblems(text: string): string[] {
   const found: string[] = [];
   if (new RegExp(LINK.source, "i").test(text)) found.push("link");
-  if (new RegExp(PHONE.source).test(text)) found.push("phone number");
-  if (new RegExp(PRICE.source, "i").test(text)) found.push("price");
+  if ((text.match(DIGIT_RUN) ?? []).some(isPhoneRun) || /\d{7,}/.test(text.replace(/\D+/g, (gap) => (gap.length <= 3 && /^[\s./()\-+]+$/.test(gap) ? "" : " ")))) found.push("phone number");
+  if (new RegExp(PRICE.source, "i").test(text) || /\d\s*(?:usd|\$)|(?:usd|\$)\s*\d/i.test(text)) found.push("price");
   if (new RegExp(DASH.source).test(text)) found.push("dash");
   return found;
 }
@@ -57,7 +73,7 @@ export function draftProblems(text: string): string[] {
  */
 export function cleanDraftField(value: string | null | undefined): { text: string; dirty: boolean } {
   const original = (value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(DASH, "-").replace(/\s+/g, " ").trim();
-  const text = original.replace(LINK, " ").replace(PHONE, " ").replace(PRICE, " ")
+  const text = withoutPhones(original.replace(LINK, " ")).replace(PRICE, " ")
     .replace(/\s+([,.;:!?])/g, "$1").replace(/\(\s*\)/g, " ").replace(/\s+/g, " ").replace(/^[\s,.;:-]+|[\s,;:-]+$/g, "").trim();
   return { text, dirty: text !== original };
 }

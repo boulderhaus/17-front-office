@@ -79,10 +79,22 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
     expect(cleanDraftField("Bright Coast Heating & Air")).toEqual({ text: "Bright Coast Heating & Air", dirty: false });
   });
 
+  it("catches currency touching the digits and numbers split by slashes (review round 3)", () => {
+    for (const bad of ["Budget USD500", "Budget 500USD", "Budget usd 500", "Call 941/555/0142", "Call (941)555 0142", "Call 555/0142", "Call 941 / 555 / 0142"]) {
+      expect(draftProblems(bad).length, bad).toBeGreaterThan(0);
+      expect(cleanDraftField(bad), bad).toMatchObject({ dirty: true });
+      expect(draft({ fields: { serviceCategory: null, problemDescription: bad } })!.body, bad).toBe("Hi Maria, this is Bright Coast Heating & Air. When's a good time to call you back?");
+    }
+    // Short numbers are not phones: a street number, a zip, a time.
+    expect(draftProblems("Confirming Dec 12 2:30pm at 1200 Main St. Zip 34236.")).toEqual([]);
+    expect(cleanDraftField("41 Palm Ave")).toEqual({ text: "41 Palm Ave", dirty: false });
+  });
+
   it("checks the whole text last, and nothing hostile ever gets through", () => {
     expect(draftProblems("Hi, call 941-555-0142 for $50 at coolco.com — thanks")).toEqual(["link", "phone number", "price", "dash"]);
     expect(draftProblems("Hi Maria, this is Bright Coast Heating & Air. Confirming Dec 12 2:30pm at 1200 Main St. Reply here if anything changes.")).toEqual([]);
-    const hostile = ["+1 (941) 555-0142", "USD500", "500USD", "$", "dollars", "bucks", "http://a.b", "www.x.y", "x.com", "—", "–", "9415550142", "555-0142", "Maria $5 — call 555 0142"];
+    const hostile = ["+1 (941) 555-0142", "USD500", "500USD", "usd 75", "75usd", "$", "dollars", "bucks", "http://a.b", "www.x.y", "x.com", "\u2014", "\u2013", "9415550142", "555-0142",
+      "941/555/0142", "941 / 555 / 0142", "(941)555 0142", "941.555.0142", "1-941-555-0142", "555/0142", "Maria $5 \u2014 call 555 0142"];
     for (const a of hostile) for (const b of hostile) {
       const body = ownerTextDraft({ shop: `Shop ${a}`, timeZone: "America/New_York", now, phone: "+19415550142",
         call: { outcome: "handoff_queued", durationSeconds: 90, emergency: null, fields: fields({ callerName: `${b} Lee`, serviceCategory: a, problemDescription: `${b} leak`, address: `${a} Main St` }) } })!.body;

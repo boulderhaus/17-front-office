@@ -119,9 +119,16 @@ export async function readNativeBinding(store: Store, deviceId: string): Promise
 export async function registerNativeDevice(store: Store, input: {
   tenantId: string; accountId: string; sessionVersion: number; now: string; keepEnvironment: boolean;
   device: { platform: NativePlatform; token: string; environment: ApnsEnvironment };
-}): Promise<{ known: boolean }> {
+  /**
+   * The request's session, when there is one: a registration still in flight when that session signed out (GET
+   * /logout) must not switch the phone's pushes back on. Checked under the phone's lock, the same lock the sign-out's
+   * revoke takes, so the two can't interleave.
+   */
+  session?: { accountId: string; csrf: string };
+}): Promise<{ known: boolean; signedOut?: true }> {
   const id = nativeDeviceId(input.device.token);
   return store.withLock(`push-device:${id}`, async () => {
+    if (input.session && await sessionSignedOut(store, input.session)) return { known: false, signedOut: true as const };
     const previous = await readNativeBinding(store, id);
     await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device", id, JSON.stringify({ tenantId: input.tenantId, accountId: input.accountId } satisfies NativeDeviceBinding));
     // Signed in again on this phone: an earlier sign-out's marker no longer applies.
@@ -132,6 +139,22 @@ export async function registerNativeDevice(store: Store, input: {
     await saveNativeDevice(store, input.tenantId, { ...input.device, environment, accountId: input.accountId, sv: input.sessionVersion }, input.now);
     return { known: Boolean(existing && existing.accountId === input.accountId && previous?.accountId === input.accountId) };
   });
+}
+
+/**
+ * One sign-in, across renewals (the app's renewed session keeps its account and CSRF token): what GET /logout marks
+ * as signed out, so nothing still in flight under it can register a phone afterwards.
+ */
+export function ownerSessionKey(session: { accountId: string; csrf: string }): string {
+  return createHash("sha256").update(`owner-session:${session.accountId}:${session.csrf}`).digest("hex").slice(0, 32);
+}
+
+export async function markSessionSignedOut(store: Store, session: { accountId: string; csrf: string }, now: string): Promise<void> {
+  await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "owner-session-out", ownerSessionKey(session), now);
+}
+
+export async function sessionSignedOut(store: Store, session: { accountId: string; csrf: string }): Promise<boolean> {
+  return Boolean(await store.getIntegrationSecret(PLATFORM_TENANT_ID, "owner-session-out", ownerSessionKey(session)));
 }
 
 /** When a phone was signed out but its revoke couldn't finish: no push reaches it until it registers again. */
@@ -156,11 +179,17 @@ export async function signOutPhone(store: Store, deviceId: string, now: string):
       // try again, then fall back to the marker
     }
   }
+  // The mark goes on under the phone's lock (in order with any send to it), or without it if the lock can't be had.
   try {
-    await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device-revoked", deviceId, now);
+    await store.withLock(`push-device:${deviceId}`, () => store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device-revoked", deviceId, now));
     return true;
   } catch {
-    return false;
+    try {
+      await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device-revoked", deviceId, now);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -424,9 +453,15 @@ export class NativePushSender implements NotificationPort {
     try {
       for (const target of targets) {
         try {
-          const result = target.platform === "ios"
-            ? await this.sendApns(target, message, notification.id, this.options.apnsTransport ?? ownTransport!)
-            : await this.sendFcm(target, message);
+          // Checked again right before this phone's send, under its lock (the one a sign-out's revoke takes), with
+          // fresh reads: a phone signed out while this batch was going out gets nothing.
+          const result = await this.options.store.withLock(`push-device:${nativeDeviceId(target.token)}`, async () => {
+            if ((await eligibleNativeDevices(this.options.store, notification.tenantId, [target], this.options.clock.now())).length === 0) return "skipped" as const;
+            return target.platform === "ios"
+              ? this.sendApns(target, message, notification.id, this.options.apnsTransport ?? ownTransport!)
+              : this.sendFcm(target, message);
+          });
+          if (result === "skipped") continue;
           if (result === "gone") gone.push(target.token);
           else if (result === "ok") delivered += 1;
           else if (result === "ok-sandbox") { delivered += 1; sandboxed.push(target); }

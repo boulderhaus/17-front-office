@@ -4,7 +4,7 @@ import { createServer as createHttp2Server, type IncomingHttpHeaders, type Serve
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import {
-  apnsJwt, apnsPayload, eligibleNativeDevices, fcmMessage, googleAssertion, http2Transport, listNativeDevices, lockScreenMessage, nativeDeviceId,
+  apnsJwt, apnsPayload, eligibleNativeDevices, markSessionSignedOut, revokeNativeDevice, fcmMessage, googleAssertion, http2Transport, listNativeDevices, lockScreenMessage, nativeDeviceId,
   nativePushPlatforms, nativePushStatus, NativePushSender, parseNativeDevice, PushFanout, readNativeBinding, registerNativeDevice, removeAccountPushDevices,
   saveNativeDevice, type ApnsRequest, type ApnsResponse, type NativePlatform,
 } from "../src/adapters/native-push.js";
@@ -530,5 +530,56 @@ describe("native push (the Call Otto phone app)", () => {
     expect(third.headers.getSetCookie()).toEqual([]);
     store.failing = new Set();
     expect(await sendable()).toContain(phones[2]!.token);
+  });
+
+  it("never lets a registration still in flight switch a signed-out phone back on (review round 3)", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig());
+    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUSH_ENABLED: "true", APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: apns.pem });
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined }));
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const email = `owner-${randomUUID().slice(0, 6)}@push.example`;
+    const signup = await fetch(`${base}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Gulf Air", email, password: "synthetic-password-42", consent: "yes", phone: "9415550199" }) });
+    const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
+    const { csrf } = await (await fetch(`${base}/api/app/dashboard`, { headers: { cookie } })).json() as { csrf: string };
+    const account = (await store.getOwnerAccountByEmail(email))!;
+    const registerPhone = () => fetch(`${base}/api/app/push/native/register`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ platform: "ios", token: ios.token }) });
+    const first = await registerPhone();
+    expect(first.status).toBe(200);
+    const deviceCookie = first.headers.getSetCookie().find((item) => item.startsWith("afo_app_device="))!.split(";")[0]!;
+    // Sign out on the phone; then the registration that was still on its way lands with the old session.
+    const out = await fetch(`${base}/logout`, { redirect: "manual", headers: { cookie: `${cookie}; ${deviceCookie}`, "user-agent": "Mozilla/5.0 (iPhone) CallOttoApp/1.0" } });
+    expect(out.status).toBe(303);
+    const late = await registerPhone();
+    expect(late.status).toBe(401);
+    expect(await listNativeDevices(store, account.tenantId)).toEqual([]);
+    expect(await readNativeBinding(store, nativeDeviceId(ios.token))).toBeNull();
+    // The same check holds inside the phone's lock, for a registration that was already past the route's door.
+    const ownerId = await makeShop(store, "shop_late");
+    await markSessionSignedOut(store, { accountId: ownerId, csrf: "csrf-of-the-ended-session" }, now.toISOString());
+    const result = await registerNativeDevice(store, { tenantId: "shop_late", accountId: ownerId, sessionVersion: 0, now: now.toISOString(), keepEnvironment: false, device: { platform: "ios", token: ios.token, environment: "production" }, session: { accountId: ownerId, csrf: "csrf-of-the-ended-session" } });
+    expect(result).toEqual({ known: false, signedOut: true });
+    expect(await listNativeDevices(store, "shop_late")).toEqual([]);
+  });
+
+  it("checks each phone again right before its own send: one signed out mid-batch gets nothing (review round 3)", async () => {
+    const store = new InMemoryStore();
+    const owner = await makeShop(store);
+    const phoneA = { ...ios, token: randomBytes(32).toString("hex") };
+    const phoneB = { ...ios, token: randomBytes(32).toString("hex") };
+    await register(store, "shop", owner, phoneA);
+    await register(store, "shop", owner, phoneB);
+    const sentTo: string[] = [];
+    const transport = async (request: ApnsRequest): Promise<ApnsResponse> => {
+      sentTo.push(request.path.split("/").pop()!);
+      // While A's alert is going out, B signs out (its revoke completes before B's turn).
+      if (sentTo.length === 1) await revokeNativeDevice(store, nativeDeviceId(phoneB.token));
+      return { status: 200, body: "" };
+    };
+    const result = await new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: transport })
+      .send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "batch", now: now.toISOString() }));
+    expect(sentTo).toEqual([phoneA.token]);
+    expect(result.providerReceipt).toMatch(/:1$/);
   });
 });

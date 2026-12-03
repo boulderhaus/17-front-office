@@ -9,7 +9,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
-import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
+import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
 import { readFile } from "node:fs/promises";
@@ -1611,6 +1611,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // The revoke is committed first (retried, else a durable "revoked at" every send checks); only then do the
       // cookies go. If neither can be written, the sign-out doesn't happen and the owner is asked to try again.
       const appDevice = readCookie(request, APP_DEVICE_COOKIE);
+      // This sign-in is marked signed out first, so a phone registration still in flight under it can't switch the
+      // phone back on after the revoke below (registerNativeDevice checks it under the phone's lock).
+      const ending = verifyOwnerSession(readCookie(request, "afo_owner"), dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
+      if (ending) {
+        try {
+          await markSessionSignedOut(dependencies.store, ending, dependencies.clock.now().toISOString());
+        } catch (error) {
+          log({ level: "error", event: "push_native_signout_failed", error: safeError(error) });
+          // The phone app can't sign out without it; a browser (no app pushes to stop) signs out all the same.
+          if (appDevice || isOwnerAppRequest(request.headers["user-agent"])) throw new HttpError(503, "We couldn’t sign this phone out. Check your connection and try again.");
+        }
+      }
       if (appDevice && !await signOutPhone(dependencies.store, appDevice, dependencies.clock.now().toISOString())) {
         log({ level: "error", event: "push_native_signout_failed" });
         throw new HttpError(503, "We couldn’t sign this phone out. Check your connection and try again.");
@@ -2219,10 +2231,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const now = dependencies.clock.now().toISOString();
       // The phone now belongs to this account and shop only: whoever was signed in on it before stops getting pushes.
       // The app reopening re-sends its token and keeps what sending already learned (a development build's sandbox).
-      const { known } = await registerNativeDevice(dependencies.store, {
+      const { known, signedOut } = await registerNativeDevice(dependencies.store, {
         tenantId: account.tenantId, accountId: account.id, sessionVersion: account.sessionVersion ?? 0, now,
-        keepEnvironment: body.environment === undefined, device,
+        keepEnvironment: body.environment === undefined, device, session,
       });
+      // This session signed out while the registration was on its way: the phone stays off.
+      if (signedOut) return sendJson(response, 401, { error: "Sign in again", login: "/login" });
       const id = nativeDeviceId(device.token);
       // Signing out on this phone (GET /logout) revokes it in the same request that clears the session.
       response.setHeader("set-cookie", appDeviceCookie(id, dependencies.env.NODE_ENV === "production"));
