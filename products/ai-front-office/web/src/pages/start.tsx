@@ -11,7 +11,7 @@ import { cents, PlanChoice, PriceSummary, shortDay } from "@/components/app/plan
 import { api } from "@/lib/api"
 import { formatPhone, LEAD_GUARANTEE, money } from "@/lib/format"
 import { useMode } from "@/lib/mode"
-import { forwardingOn, provenTestLine, setupProven } from "@/lib/line-status"
+import { LINE_ON_ITS_WAY, provenTestLine, setupFinished, setupProven } from "@/lib/line-status"
 import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
@@ -123,8 +123,9 @@ export function StartPage() {
   // A standard back arrow, top-left, on every step after paying: All set goes back to forwarding, and
   // forwarding (the card is already paid) goes back to Calls, where "Continue setup" brings the owner back.
   const back: Step | "calls" | null = step === "done" ? "forward" : step === "forward" ? "calls" : null
-  // "All set" only once calls really reach Call Otto (or the line is still waiting on approval).
-  const done = step === "done" && (forwardingOn(dashboard.line) || !dashboard.line.number)
+  // "All set" only once calls really reach Call Otto, or the line waits on approval with nothing left to do; never
+  // after "Skip for now" (lib/line-status setupFinished).
+  const done = step === "done" && setupFinished(dashboard.line)
   // Back on the forwarding step after a passed test for today's choice: the counter shows complete ("All set", full
   // bar), never "Step 3 of 3" with an empty last bar next to the card's "Forwarding works" (walk 11-30).
   const proven = step === "forward" && setupProven(dashboard.line)
@@ -370,8 +371,8 @@ function DoneStep({ dashboard, activation, toForward }: { dashboard: ApiDashboar
     navigate("/app")
   }
   const waiting = !dashboard.line.number
-  // Skipped forwarding (or the last test failed): the line answers, but no missed call reaches it yet. Say so.
-  const notForwarding = !waiting && !forwardingOn(dashboard.line)
+  // Skipped forwarding (or the last test failed): no missed call reaches Otto yet. Say so, never "You're set".
+  const notForwarding = !setupFinished(dashboard.line)
   const proven = waiting ? null : provenTestLine(dashboard.line)
   const trialEnds = dashboard.billing.trialEndsAt
     ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: dashboard.shop.timezone }).format(new Date(dashboard.billing.trialEndsAt))
@@ -389,7 +390,7 @@ function DoneStep({ dashboard, activation, toForward }: { dashboard: ApiDashboar
       {notForwarding ? (
         <div className="grid justify-items-start gap-4">
           <span className="grid size-14 place-items-center rounded-full bg-amber-500 text-white shadow-[0_0_0_6px_rgba(245,158,11,.15)]"><PhoneCall className="size-7" strokeWidth={2.5} /></span>
-          <Heading title="One step left">{dashboard.line.confirmedAt ? "Your last test didn’t reach Otto. Test again to finish." : "Your line is on, but calls aren’t reaching it yet. Turn on forwarding and test it."}</Heading>
+          <Heading title="One step left">{waiting ? `${LINE_ON_ITS_WAY} Calls reach it once forwarding is on, so finish that step.` : dashboard.line.confirmedAt ? "Your last test didn’t reach Otto. Test again to finish." : "Your line is on, but calls aren’t reaching it yet. Turn on forwarding and test it."}</Heading>
           <Button size="tap" variant="brand" className="h-14 w-full text-base lg:h-12" onClick={toForward}>Turn on forwarding<ArrowRight /></Button>
         </div>
       ) : (

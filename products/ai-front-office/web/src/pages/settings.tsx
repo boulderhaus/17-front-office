@@ -10,6 +10,8 @@ import { settingsPage, settingsPageHref } from "@/components/app/settings-pages"
 import { api, setCsrf, useApi } from "@/lib/api"
 import { useMediaQuery, useMode } from "@/lib/mode"
 import { leavesSettings } from "@/lib/nav"
+import { alertsRowSummary, type PhoneAlerts } from "@/lib/alert-reach"
+import { isNativeApp, nativeAlertsState } from "@/lib/native"
 import { afterSave, applyDraft, draftOf, readDraft, rebase, sameValue, settingsChanges, writeDraft } from "@/lib/settings-draft"
 import type { ApiDashboard, ApiSettings, SettingsValues } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -45,7 +47,7 @@ export const SECTIONS: SectionDef[] = [
   { ...settingsPage("business"), form: true, description: "Name, greeting, where you work and what you fix.", summary: ({ text }) => text("businessName"), render: () => <BusinessSection /> },
   { ...settingsPage("answering"), form: true, description: "Which calls Otto answers, and what counts as an emergency.", summary: ({ text }, dashboard) => answeringSummary(text, dashboard), render: () => <AnsweringSection /> },
   { ...settingsPage("answers"), form: false, description: "What you offer, the price Otto quotes for each, and any notes Otto adds, like “plus parts” or “first visit only”.", summary: ({ text }) => { const count = [text("priceSnippets"), text("approvedKnowledge")].join("\n").split("\n").filter((line) => line.trim()).length; return count ? `${count} saved` : "None yet" }, render: () => <AnswersSection /> },
-  { ...settingsPage("alerts"), form: true, description: "How we let you know about new calls.", summary: ({ settings }) => (settings.integrations.ownerPhoneConfigured ? "Mobile saved" : "No mobile yet"), render: () => <AlertsSection /> },
+  { ...settingsPage("alerts"), form: true, description: "How we let you know about new calls.", summary: ({ settings }) => alertsRowSummary(settings.integrations.ownerPhoneConfigured, null), render: () => <AlertsSection /> },
   { ...settingsPage("calendar"), form: true, description: "Google Calendar, appointment hours and booking.", summary: ({ settings }) => (settings.integrations.googleConnected ? "Connected" : settings.integrations.googleAvailable ? "Not connected" : "Not available yet"), render: () => <CalendarSection /> },
   { ...settingsPage("plan"), form: false, description: "Your plan, your card, invoices, cancel.", summary: ({ settings }) => settings.plan.label, render: () => <PlanSection /> },
   { ...settingsPage("team"), form: false, description: "People who work your calls with you.", summary: () => "Invite people", render: () => <TeamSection /> },
@@ -337,10 +339,26 @@ function LeaveGuard({ dirty }: { dirty: boolean }) {
   )
 }
 
+/** In the phone app: this phone's notifications, read again whenever the app comes back to the front. Else null. */
+function usePhoneAlerts(): PhoneAlerts | null {
+  const [state, setState] = useState<PhoneAlerts | null>(null)
+  useEffect(() => {
+    if (!isNativeApp()) return
+    let live = true
+    const check = () => void nativeAlertsState().then((next) => { if (live) setState(next) }).catch(() => { if (live) setState("off") })
+    check()
+    const visible = () => { if (document.visibilityState === "visible") check() }
+    document.addEventListener("visibilitychange", visible)
+    return () => { live = false; document.removeEventListener("visibilitychange", visible) }
+  }, [])
+  return state
+}
+
 /** Phone: one short list, each row with its current value, each opening its own page. */
 function SettingsIndex() {
   const context = useSettings()
   const { dashboard } = useMode()
+  const phoneAlerts = usePhoneAlerts()
   return (
     <div className="grid gap-5 lg:hidden">
       {context.dirty && <UnsavedBar />}
@@ -352,7 +370,7 @@ function SettingsIndex() {
               <span className="text-base font-medium">{item.title}</span>
               {/* The saved value, never an unsaved draft. Two lines at most: "Ring my phone first (dial the new code)"
                   never loses its point to an ellipsis on a phone (walk 12). */}
-              <span className="line-clamp-2 text-sm text-muted-foreground">{item.summary({ ...context, text: (name) => String(context.settings.values[name] ?? "") }, dashboard)}</span>
+              <span className="line-clamp-2 text-sm text-muted-foreground">{item.id === "alerts" && phoneAlerts ? alertsRowSummary(context.settings.integrations.ownerPhoneConfigured, phoneAlerts) : item.summary({ ...context, text: (name) => String(context.settings.values[name] ?? "") }, dashboard)}</span>
             </span>
             <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
           </Link>

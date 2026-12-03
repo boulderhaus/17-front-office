@@ -23,3 +23,15 @@ export function stillReaches(reach: AlertReach): string | null {
 export function offerTexts(reach: AlertReach): boolean {
   return !reach.texts && reach.textsAvailable
 }
+
+/** Alerts on this phone, as the phone app reads them (lib/native nativeAlertsState). */
+export type PhoneAlerts = "on" | "off" | "ready" | "blocked"
+
+/**
+ * The Settings list's Alerts row. In the phone app, whether this phone's notifications are on (walk 12-03: "Mobile
+ * saved" while they were off); in a browser, whether the mobile for texts is saved, as before.
+ */
+export function alertsRowSummary(mobileSaved: boolean, phone: PhoneAlerts | null): string {
+  if (phone) return phone === "on" ? "Notifications on" : "Notifications off"
+  return mobileSaved ? "Mobile saved" : "No mobile yet"
+}

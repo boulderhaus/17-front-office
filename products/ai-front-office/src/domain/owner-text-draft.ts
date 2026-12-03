@@ -110,8 +110,9 @@ function writeDraft(input: OwnerTextDraftInput, to: string, shop: string | null,
   if (!shop) return fallback();
   const first = firstName(input.call.fields.callerName);
   const hi = first ? `Hi ${first}` : "Hi";
-  // A safety call never gets "when's a good time" (walk 12): the owner is calling now.
-  if (input.call.emergency?.emergency) return { to, kind: "emergency", body: `${hi}, this is ${shop}. Got your urgent call. Are you safe? I'm calling you now.` };
+  // A safety call never gets "when’s a good time" (walk 12): the owner is calling now. Curly apostrophes, as
+  // everywhere in the app (walk 12-03).
+  if (input.call.emergency?.emergency) return { to, kind: "emergency", body: `${hi}, this is ${shop}. Got your urgent call. Are you safe? I’m calling you now.` };
   const visit = visitStart(input);
   if (visit) {
     const street = streetOf(input.call.fields.address);
@@ -121,7 +122,7 @@ function writeDraft(input: OwnerTextDraftInput, to: string, shop: string | null,
   }
   const about = aboutWhat(input.call.fields.serviceCategory, input.call.fields.problemDescription, first);
   if ((!about && !first) || (input.call.durationSeconds !== null && input.call.durationSeconds < HUNG_UP_SECONDS && !about)) return fallback();
-  return { to, kind: "callback", body: `${hi}, this is ${shop}${about ? ` about your ${about}` : ""}. When's a good time to call you back?` };
+  return { to, kind: "callback", body: `${hi}, this is ${shop}${about ? ` about your ${about}` : ""}. When’s a good time to call you back?` };
 }
 
 /** The caller's first name, only when it is a plain name (letters, apostrophe, hyphen); never "unknown caller". */

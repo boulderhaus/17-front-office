@@ -221,6 +221,8 @@ export interface LoginPageOptions extends SignInProviders {
   /** Show the password form open. */
   passwordOpen?: boolean;
   email?: string;
+  /** One plain line above the form ("Your account was deleted."). */
+  notice?: string;
 }
 
 /** Google's multicolor "G" (Sign in with Google branding). */
@@ -248,6 +250,7 @@ const SIGN_IN_STYLE = `<style>
 .pwd summary{display:flex;align-items:center;justify-content:center;min-height:44px;cursor:pointer;color:var(--blue);font:800 15px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;text-decoration:underline;text-underline-offset:4px}
 .pwd[open] summary{margin-bottom:14px}
 .publicform .small{margin:10px 0 0;text-align:center;font:700 15px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}
+.authnotice{margin:0 0 18px;padding:12px 14px;border:2px solid var(--blue);background:var(--white);font:700 16px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}
 </style>`;
 
 /** The top-right link: Get started, Sign in, or (already signed in, walk 11-30) the way back into the app. */
@@ -367,7 +370,8 @@ export function renderOwnerLogin(error = "", options: LoginPageOptions = {}): st
   const card = providers
     ? `${providers}<p class="ordivider">or</p><details class="emailpath"${typed ? " open" : ""}><summary class="emailbtn">${MAIL_ICON}<span>Continue with email</span></summary>${form}</details>`
     : `<div class="emailpath">${form}</div>`;
-  return authPage("Owner sign in", { header: "signup", style: SIGN_IN_STYLE, eyebrow: "Your calls. Your rules.", heading: "Sign in", body: `${errorBox}<div class="publicform signinform">${card}</div><p class="authnote">New to Call Otto? <a class="textlink" href="/signup">Get started</a></p>` });
+  const notice = options.notice && !error ? `<p class="authnotice" role="status">${escapeHtml(options.notice)}</p>` : "";
+  return authPage("Owner sign in", { header: "signup", style: SIGN_IN_STYLE, eyebrow: "Your calls. Your rules.", heading: "Sign in", body: `${notice}${errorBox}<div class="publicform signinform">${card}</div><p class="authnote">New to Call Otto? <a class="textlink" href="/signup">Get started</a></p>` });
 }
 
 /** After "Email me a sign-in link": the same answer whether or not the email has an account. */

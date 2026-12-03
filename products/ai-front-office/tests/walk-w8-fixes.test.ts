@@ -238,7 +238,7 @@ describe("6, 7. a booked call, and one name per state", () => {
     expect(draft).toBe("Hi Dana, this is Walt's Plumbing. Confirming Tue 2pm at 12 Elm St. Reply here if anything changes.");
     expect(draft).not.toContain("good time");
     // Not booked: the draft still asks.
-    expect(draftFor({ callerName: "Dana", problem: "Kitchen sink is leaking", shop: "Walt's Plumbing" })).toContain("When's a good time to call you back?");
+    expect(draftFor({ callerName: "Dana", problem: "Kitchen sink is leaking", shop: "Walt's Plumbing" })).toContain("When’s a good time to call you back?");
   });
 
   it("a booked call shows no Call back line, and gets Change time next to Reopen", () => {

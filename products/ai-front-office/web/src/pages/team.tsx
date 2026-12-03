@@ -15,6 +15,7 @@ import { JUMP } from "@/lib/nav"
 import { initials, personLabel } from "@/lib/team"
 import { cn } from "@/lib/utils"
 import { isNativeApp } from "@/lib/native"
+import { CALENDAR_IN_BROWSER, CALENDAR_RECONNECT_IN_BROWSER } from "@/lib/calendar-connect"
 
 interface TeamData {
   csrf: string
@@ -122,8 +123,10 @@ function You({ data, onSaved, alone }: { data: TeamData; onSaved: () => void; al
               <span className={cn("text-sm", data.calendarConnected ? "font-medium text-emerald-800" : "text-muted-foreground")}>{data.calendarConnected ? "Connected" : "Not connected"}</span>
             </span>
           </span>
-          {member && isNativeApp()
-            ? <p className="w-full rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">{data.calendarConnected ? "To reconnect your calendar, sign in at callotto.co in a browser." : "Connect your calendar at callotto.co in a browser. It shows here once it’s connected."}</p>
+          {/* The app can't finish Google's sign-in (lib/calendar-connect.ts), the owner's or a teammate's: it says where
+              to connect instead, never a button that jumps elsewhere (walk 12-03: the owner's went to Hours). */}
+          {isNativeApp() && (member || !data.calendarConnected)
+            ? <p className="w-full rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">{data.calendarConnected ? CALENDAR_RECONNECT_IN_BROWSER : CALENDAR_IN_BROWSER}</p>
             : member
             ? <Button size="tap" variant={data.calendarConnected ? "outline" : "brand"} className={ACTION} asChild><a href="/app/integrations/google/start">{data.calendarConnected ? "Reconnect" : "Connect Google Calendar"}</a></Button>
             : !data.calendarConnected && <Button size="tap" variant="outline" className={ACTION} asChild><Link to={`${base}/settings/calendar`} state={JUMP}>Connect Google Calendar</Link></Button>}

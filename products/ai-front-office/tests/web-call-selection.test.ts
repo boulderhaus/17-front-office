@@ -155,8 +155,8 @@ describe("Done, Later and Undo: save first, then move", () => {
   it("moves the panel on after Done saves and before the list reloads, then offers Undo for 8 seconds", async () => {
     const h = harness();
     expect(await runTaskAction(h.deps, "call-a", "complete", undefined, h.moves)).toBe(true);
-    expect(h.log).toEqual(["post complete call-a", "leave", "reload", "settle", "toast Marked done."]);
-    expect(h.toasts[0]).toEqual({ kind: "success", message: "Marked done.", duration: UNDO_MS });
+    expect(h.log).toEqual(["post complete call-a", "leave", "reload", "settle", "toast Marked done. Moved to Done in Jobs."]);
+    expect(h.toasts[0]).toEqual({ kind: "success", message: "Marked done. Moved to Done in Jobs.", duration: UNDO_MS });
   });
 
   it("moves nothing and reports failure when the save is rejected", async () => {

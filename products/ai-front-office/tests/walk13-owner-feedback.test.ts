@@ -40,7 +40,7 @@ describe("2. a time the caller asked for can be confirmed by text", () => {
     expect(draft).not.toContain("—");
     // A booked visit confirms too; no asked-for time still asks for one.
     expect(draftFor({ callerName: "Morgan", outcome: "booked", requestedStart: "2026-12-02T15:00:00.000Z" })).toContain("Confirming Wed 10am");
-    expect(draftFor({ callerName: "Morgan", problem: "Wants a quote" })).toContain("When's a good time");
+    expect(draftFor({ callerName: "Morgan", problem: "Wants a quote" })).toContain("When’s a good time");
   });
   it("puts Text beside Call on every card with a draft (the confirm-time card included), and the note says call or text", () => {
     const today = web("pages/today.tsx");
