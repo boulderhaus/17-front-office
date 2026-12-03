@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { withCatalogPrices } from "./support/stripe-prices.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { StripeBillingClient } from "../src/adapters/stripe.js";
@@ -8,7 +9,7 @@ import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
 
 type Recorded = { method: string; url: string; body: URLSearchParams };
-const PRICES: Record<string, number> = { price_solo_synthetic: 4_999, price_team_synthetic: 14_999, price_fleet_synthetic: 34_999, price_unl_solo: 5_000, price_unl_team: 7_500, price_unl_fleet: 12_500 };
+const PRICES: Record<string, number> = { price_solo_synthetic: 4_900, price_team_synthetic: 14_900, price_fleet_synthetic: 29_900, price_unl_solo: 5_000, price_unl_team: 7_500, price_unl_fleet: 12_500 };
 const PERIOD_START = Math.floor(Date.parse("2026-11-26T14:00:00.000Z") / 1_000);
 const PERIOD_END = Math.floor(Date.parse("2026-12-26T14:00:00.000Z") / 1_000);
 
@@ -43,9 +44,9 @@ function fakeStripe() {
     if (request.method === "GET" && request.url.endsWith("/v1/subscriptions/sub_synthetic")) return json({ id: "sub_synthetic", status: "active", customer: "cus_synthetic", cancel_at_period_end: cancelling, current_period_end: PERIOD_END, items: { data: items } });
     if (request.method === "POST" && request.url.endsWith("/v1/invoices/create_preview")) {
       if (previewRefused) return json({ error: { message: "synthetic refusal" } }, 400);
-      if (!request.body.has("subscription_details[proration_date]")) return json({ amount_due: 4_999 + creditBalance, next_payment_attempt: PERIOD_END, lines: { data: [] } });
+      if (!request.body.has("subscription_details[proration_date]")) return json({ amount_due: 4_900 + creditBalance, next_payment_attempt: PERIOD_END, lines: { data: [] } });
       const { cents } = prorate(request.body, "subscription_details[items]", Number(request.body.get("subscription_details[proration_date]")));
-      return json({ amount_due: Math.max(0, cents + creditBalance), starting_balance: creditBalance, lines: { data: [{ amount: cents, parent: { subscription_item_details: { proration: true } } }, { amount: 4_999, parent: { subscription_item_details: { proration: false } } }] } });
+      return json({ amount_due: Math.max(0, cents + creditBalance), starting_balance: creditBalance, lines: { data: [{ amount: cents, parent: { subscription_item_details: { proration: true } } }, { amount: 4_900, parent: { subscription_item_details: { proration: false } } }] } });
     }
     if (request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic")) {
       const at = Number(request.body.get("proration_date") ?? Math.floor(Date.now() / 1_000));
@@ -56,7 +57,7 @@ function fakeStripe() {
       else { creditBalance += cents; invoiced.push(0); }
       return json({ id: "sub_synthetic", items: { data: items } });
     }
-    if (request.method === "GET" && request.url.includes("/v1/invoices?")) return json({ data: [{ id: "in_first", amount_paid: 2_499, created: PERIOD_START, status_transitions: { paid_at: PERIOD_START } }] });
+    if (request.method === "GET" && request.url.includes("/v1/invoices?")) return json({ data: [{ id: "in_first", amount_paid: 2_450, created: PERIOD_START, status_transitions: { paid_at: PERIOD_START } }] });
     throw new Error(`Unexpected Stripe request in test: ${request.method} ${request.url}`);
   }) as typeof fetch;
   return {
@@ -91,7 +92,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
     now = new Date("2026-12-01T14:00:00.000Z"); // 5 days into a 30-day period
     stripe = fakeStripe();
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", ...STRIPE_ENV });
-    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: stripe.fetcher }));
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(stripe.fetcher) }));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no address");
@@ -123,7 +124,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
     const shop = await paidOwner();
     const quote = await shop.preview("team", false);
     // 25 of 30 days left on a $100.00 difference.
-    expect(quote).toMatchObject({ plan: "team", unlimited: false, monthlyCents: 14_999, todayCents: 8_333, creditCents: 0, estimated: false, live: true, noChange: false, renewsAt: "2026-12-26T14:00:00.000Z" });
+    expect(quote).toMatchObject({ plan: "team", unlimited: false, monthlyCents: 14_900, todayCents: 8_333, creditCents: 0, estimated: false, live: true, noChange: false, renewsAt: "2026-12-26T14:00:00.000Z" });
     const preview = stripe.requests.find((request) => request.url.endsWith("/v1/invoices/create_preview"))!;
     expect(Object.fromEntries(preview.body)).toMatchObject({ subscription: "sub_synthetic", "subscription_details[items][0][price]": "price_team_synthetic", "subscription_details[proration_behavior]": "always_invoice", "subscription_details[proration_date]": String(quote.prorationDate) });
     expect(stripe.writes()).toHaveLength(0);
@@ -179,7 +180,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
   it("a shop with the add-on turns it off with the credit shown, and then can't turn it back on", async () => {
     const shop = await paidOwner({ addOn: true });
     const off = await shop.preview("solo", false);
-    expect(off).toMatchObject({ unlimited: false, monthlyCents: 4_999, todayCents: 0, creditCents: 4_167 });
+    expect(off).toMatchObject({ unlimited: false, monthlyCents: 4_900, todayCents: 0, creditCents: 4_167 });
     expect((await shop.confirm(off)).status).toBe(200);
     expect(stripe.writes()).toHaveLength(1);
     expect(Object.fromEntries(stripe.writes()[0]!.body)).toMatchObject({ "items[0][id]": "si_price_unl_solo", "items[0][deleted]": "true", "metadata[unlimited]": "no" });
@@ -199,8 +200,8 @@ describe("plan and Unlimited changes: a tap never charges", () => {
   it("changes plan only on confirm, keeping the add-on a shop already has at the new plan's add-on price", async () => {
     const shop = await paidOwner({ addOn: true });
     const quote = await shop.preview("team", true);
-    expect(quote).toMatchObject({ plan: "team", unlimited: true, monthlyCents: 22_499, estimated: false });
-    expect(quote.todayCents).toBe(Math.round((14_999 - 4_999 + 7_500 - 5_000) * 25 / 30));
+    expect(quote).toMatchObject({ plan: "team", unlimited: true, monthlyCents: 22_400, estimated: false });
+    expect(quote.todayCents).toBe(Math.round((14_900 - 4_900 + 7_500 - 5_000) * 25 / 30));
     expect(stripe.writes()).toHaveLength(0);
     expect((await shop.confirm(quote)).status).toBe(200);
     expect(stripe.writes()).toHaveLength(1);
@@ -225,7 +226,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
   it("says what was paid and what comes next, from Stripe", async () => {
     const shop = await paidOwner();
     const summary = await (await fetch(`${baseUrl}/api/app/billing/summary`, { headers: { cookie: shop.cookie } })).json();
-    expect(summary).toEqual({ lastPaid: { amountCents: 2_499, paidAt: "2026-11-26T14:00:00.000Z" }, next: { amountCents: 4_999, at: "2026-12-26T14:00:00.000Z" }, endsAt: null, monthlyCents: 4_999 });
+    expect(summary).toEqual({ lastPaid: { amountCents: 2_450, paidAt: "2026-11-26T14:00:00.000Z" }, next: { amountCents: 4_900, at: "2026-12-26T14:00:00.000Z" }, endsAt: null, monthlyCents: 4_900 });
     expect(stripe.writes()).toHaveLength(0);
   });
 
@@ -244,7 +245,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
   it("gives every plan on the card step one quote: today's price, the struck-through full price and the renewal", async () => {
     const shop = await paidOwner();
     const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as { billing: { plans: Array<{ id: string; quote: unknown; unlimited: { quote: unknown } | null }> } };
-    expect(dashboard.billing.plans[0]).toMatchObject({ id: "solo", quote: { todayCents: 2_499, monthlyCents: 4_999, strikeCents: 4_999, renewsAt: "2027-01-01T14:00:00.000Z" }, unlimited: null });
+    expect(dashboard.billing.plans[0]).toMatchObject({ id: "solo", quote: { todayCents: 2_450, monthlyCents: 4_900, strikeCents: 4_900, renewsAt: "2027-01-01T14:00:00.000Z" }, unlimited: null });
   });
 });
 
@@ -253,7 +254,7 @@ describe("StripeBillingClient.previewChange", () => {
     const fetcher = (async (input: string | URL) => {
       const url = String(input);
       if (url.endsWith("/v1/subscriptions/sub_x")) return new Response(JSON.stringify({ id: "sub_x", items: { data: [{ id: "si_plan", price: { id: "price_solo" } }] } }));
-      return new Response(JSON.stringify({ starting_balance: -1_000, lines: { data: [{ amount: 4_000, proration: true }, { amount: 4_999, parent: { subscription_item_details: { proration: false } } }] } }));
+      return new Response(JSON.stringify({ starting_balance: -1_000, lines: { data: [{ amount: 4_000, proration: true }, { amount: 4_900, parent: { subscription_item_details: { proration: false } } }] } }));
     }) as typeof fetch;
     const client = new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo", unlimited: { solo: "price_unl_solo" } }, fetcher);
     expect(await client.previewChange("sub_x", "solo", { unlimited: true, prorationDate: 1_800_000_000 })).toEqual({ changeCents: 4_000, chargeCents: 3_000, creditCents: 0, noChange: false });
@@ -267,7 +268,7 @@ describe("StripeBillingClient.previewChange", () => {
       return new Response(JSON.stringify({ starting_balance: 100, lines: { data: [
         { amount: 1_000, proration: true },
         { amount: 250, parent: { type: "invoice_item_details", invoice_item_details: { invoice_item: "ii_synthetic" } } },
-        { amount: 4_999, parent: { subscription_item_details: { proration: false } } },
+        { amount: 4_900, parent: { subscription_item_details: { proration: false } } },
       ] } }));
     }) as typeof fetch;
     const client = new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo", unlimited: { solo: "price_unl_solo" } }, fetcher);

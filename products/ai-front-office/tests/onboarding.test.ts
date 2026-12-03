@@ -1,4 +1,5 @@
 import { createHmac, generateKeyPairSync } from "node:crypto";
+import { withCatalogPrices } from "./support/stripe-prices.js";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
@@ -93,7 +94,7 @@ describe("three taps to a live line", () => {
       SUPPORT_EMAIL: "help@example.test",
       ...options.env,
     });
-    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined, fetcher: providers.fetcher }));
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(providers.fetcher) }));
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no address");
@@ -144,7 +145,7 @@ describe("three taps to a live line", () => {
     expect(checkout.get("discounts[0][coupon]")).toBe("first_month_half_off");
     expect(checkout.get("success_url")).toBe("https://front-office.example/app/start?checkout=success&session_id={CHECKOUT_SESSION_ID}");
     expect(checkout.get("cancel_url")).toBe("https://front-office.example/app/start?checkout=cancelled");
-    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $24.99 (limited-time half off). Then $49.99/month. Cancel anytime.");
+    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $24.50 (limited-time half off). Then $49/month. Cancel anytime.");
 
     // Defaults come from the mobile number: the 941 area (Sarasota and its neighbors), Eastern time, the automatic greeting, owner confirms jobs.
     const account = (await store.getOwnerAccountByEmail("owner@example.test"))!;
@@ -154,7 +155,7 @@ describe("three taps to a live line", () => {
     expect(config.ownerNotificationRefs).toEqual([]);
     expect(await store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")).toBe("+19415550199");
     expect(await store.getIntegrationSecret(account.tenantId, "notifications", "owner_sms_consent")).toBeNull();
-    expect(config).toMatchObject({ planId: "solo", flatMonthlyPriceCents: 4_999, includedCalls: 60, overageCentsPerCall: 75 });
+    expect(config).toMatchObject({ planId: "solo", flatMonthlyPriceCents: 4_900, includedCalls: 60, overageCentsPerCall: 75 });
     // No hours step: every new shop starts Mon–Fri 9 AM–5 PM; evenings and weekends are after hours.
     expect(config.bookableHours).toMatchObject({ weekdayStart: "09:00", weekdayEnd: "17:00", weekends: false });
     expect(config.afterHours).toMatchObject({ weekdayStart: "17:00", weekdayEnd: "09:00", weekends: true });
@@ -171,10 +172,10 @@ describe("three taps to a live line", () => {
     // Walk 11-26 (SIGNUP-04): all three plans in plain view, no "Bigger shop?" link.
     expect(page).not.toContain("Bigger shop");
     expect(page).toContain('<div class="plancards">');
-    for (const text of ["Solo", "$49.99", "60 answered calls a month", "One person", "Team", "$149.99", "About 5 people", "Fleet", "$349.99", "About 10 people", "Lead guarantee"]) expect(page).toContain(text);
+    for (const text of ["Solo", "$49", "60 answered calls a month", "One person", "Team", "$149", "About 5 people", "Fleet", "$299", "About 10 people", "Lead guarantee"]) expect(page).toContain(text);
     // One summary per choice, from priceQuote: today's price big, the full price struck, then the monthly price and date.
-    expect(page).toContain('<div class="quote" data-plan="solo"><span class="qlabel">Today · First month half off</span><span class="qbig"><b>$24.99</b><s>$49.99</s></span><span class="qline">then $49.99 a month from Dec\u00a023</span></div>');
-    expect(page).toContain('<div class="quote" data-plan="team"><span class="qlabel">Today · First month half off</span><span class="qbig"><b>$74.99</b><s>$149.99</s></span>');
+    expect(page).toContain('<div class="quote" data-plan="solo"><span class="qlabel">Today · First month half off</span><span class="qbig"><b>$24.50</b><s>$49</s></span><span class="qline">then $49 a month from Dec\u00a023</span></div>');
+    expect(page).toContain('<div class="quote" data-plan="team"><span class="qlabel">Today · First month half off</span><span class="qbig"><b>$74.50</b><s>$149</s></span>');
     expect(page).not.toContain('class="charge');
     expect(page).not.toMatch(/unlimited/i);
     // Terms are one line under the button, never a box to tick.
@@ -186,9 +187,9 @@ describe("three taps to a live line", () => {
     const checkout = new URLSearchParams(providers.calls.find((call) => call.url.endsWith("/v1/checkout/sessions"))!.body!);
     expect(checkout.get("line_items[0][price]")).toBe("price_team_synthetic");
     expect(checkout.get("discounts[0][coupon]")).toBe("first_month_half_off");
-    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $74.99 (limited-time half off). Then $149.99/month. Cancel anytime.");
+    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $74.50 (limited-time half off). Then $149/month. Cancel anytime.");
     const account = (await store.getOwnerAccountByEmail("owner@example.test"))!;
-    expect(await store.getConfig(account.tenantId)).toMatchObject({ planId: "team", flatMonthlyPriceCents: 14_999, includedCalls: 250 });
+    expect(await store.getConfig(account.tenantId)).toMatchObject({ planId: "team", flatMonthlyPriceCents: 14_900, includedCalls: 250 });
   });
 
   it("never sells Pro: a form still sending pro (or the old plus) buys Solo", async () => {
@@ -205,8 +206,8 @@ describe("three taps to a live line", () => {
     const { cookie } = await signUp(baseUrl, { plan: "team" });
     const before = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { billing: { planId: string; chargeNote: string; plans: Array<{ id: string; label: string; priceCents: number; firstMonthCents: number; includedCalls: number }> } };
     expect(before.billing.planId).toBe("team");
-    expect(before.billing.chargeNote).toBe("Today: $74.99 (limited-time half off). Then $149.99/month. Cancel anytime.");
-    expect(before.billing.plans.map((plan) => [plan.id, plan.priceCents, plan.firstMonthCents, plan.includedCalls])).toEqual([["solo", 4_999, 2_499, 60], ["team", 14_999, 7_499, 250], ["fleet", 34_999, 17_499, 500]]);
+    expect(before.billing.chargeNote).toBe("Today: $74.50 (limited-time half off). Then $149/month. Cancel anytime.");
+    expect(before.billing.plans.map((plan) => [plan.id, plan.priceCents, plan.firstMonthCents, plan.includedCalls])).toEqual([["solo", 4_900, 2_450, 60], ["team", 14_900, 7_450, 250], ["fleet", 29_900, 14_950, 500]]);
     const model = await (await api(baseUrl, cookie, "/api/app/onboarding/activate", { sessionId: "cs_test_synthetic1" })).json() as { activation: { status: string }; paid: boolean };
     expect(model.paid).toBe(true);
     expect(model.activation.status).toBe("live");
@@ -227,11 +228,11 @@ describe("three taps to a live line", () => {
     const { baseUrl, providers } = await start({ env: { ...PLANS, FIRST_MONTH_OFFER_ENABLED: "false" } });
     const [signup, home] = await Promise.all([shopStepPage(baseUrl), fetch(`${baseUrl}/`).then((r) => r.text())]);
     for (const page of [signup, home]) expect(page).not.toMatch(/half off|limited time|First month \$/i);
-    expect(signup).toContain('<span class="qlabel">Today</span><span class="qbig"><b>$49.99</b></span><span class="qline">then $49.99 a month from');
+    expect(signup).toContain('<span class="qlabel">Today</span><span class="qbig"><b>$49</b></span><span class="qline">then $49 a month from');
     await signUp(baseUrl);
     const checkout = new URLSearchParams(providers.calls.find((call) => call.url.endsWith("/v1/checkout/sessions"))!.body!);
     expect(checkout.has("discounts[0][coupon]")).toBe(false);
-    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $49.99. Then $49.99/month. Cancel anytime.");
+    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $49. Then $49/month. Cancel anytime.");
   });
 
   it("only sells plans that have a Stripe price, and never Pro", async () => {
@@ -249,7 +250,7 @@ describe("three taps to a live line", () => {
     const checkout = new URLSearchParams(providers.calls.find((call) => call.url.endsWith("/v1/checkout/sessions"))!.body!);
     expect(checkout.get("subscription_data[trial_period_days]")).toBe("7");
     expect(checkout.has("discounts[0][coupon]")).toBe(false);
-    expect(checkout.get("custom_text[submit][message]")).toBe("Free for 7 days. Your card is first charged $49.99 on Nov 30, then every month. Cancel before then and you pay nothing.");
+    expect(checkout.get("custom_text[submit][message]")).toBe("Free for 7 days. Your card is first charged $49 on Nov 30, then every month. Cancel before then and you pay nothing.");
   });
 
   it("records text consent only when the owner checks the separate box", async () => {
@@ -270,9 +271,9 @@ describe("three taps to a live line", () => {
     expect(checkout.has("subscription_data[trial_period_days]")).toBe(false);
     expect(checkout.has("discounts[0][coupon]")).toBe(false);
     expect(checkout.get("payment_method_collection")).toBe("always");
-    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $49.99. Then $49.99/month. Cancel anytime.");
+    expect(checkout.get("custom_text[submit][message]")).toBe("Today: $49. Then $49/month. Cancel anytime.");
     const page = await shopStepPage(baseUrl);
-    expect(page).toContain('<span class="qbig"><b>$49.99</b></span>');
+    expect(page).toContain('<span class="qbig"><b>$49</b></span>');
     expect(page).not.toContain('id="plan-plus"');
   });
 
@@ -387,7 +388,7 @@ describe("hours and charge wording", () => {
     const env = demoEnvironment({ PLAN_SOLO_PRICE_CENTS: "5999", PLAN_TEAM_CALLS: "300" });
     // Without Stripe the three plans for sale show for display, Solo first, and no intro price is promised. Prices and calls come from env.
     expect(planCatalog(env).map((plan) => [plan.id, plan.label, plan.priceCents, plan.firstMonthCents, plan.includedCalls, plan.overageCentsPerCall])).toEqual([
-      ["solo", "Solo", 5_999, 5_999, 60, 75], ["team", "Team", 14_999, 14_999, 300, 75], ["fleet", "Fleet", 34_999, 34_999, 500, 75],
+      ["solo", "Solo", 5_999, 5_999, 60, 75], ["team", "Team", 14_900, 14_900, 300, 75], ["fleet", "Fleet", 29_900, 29_900, 500, 75],
     ]);
     expect(money(4_999)).toBe("$49.99");
     expect(money(5_000)).toBe("$50");
