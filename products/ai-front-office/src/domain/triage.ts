@@ -92,23 +92,34 @@ function hazardSmell(text: string): { gas: boolean; smoke: boolean } | null {
 /** The one safety tip that fits active water (Dec 2 review: a tip must match the hazard). */
 export const WATER_SHUTOFF_INSTRUCTION = "If it's safe, shut off the main water valve.";
 
-const ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|bursting|split)|bust(?:ed)? pipes?|broken pipes?|active flooding|flood(?:ed|ing)|(?:water|it)(?:'s| is| was)? (?:pouring|rushing|gushing|spraying|flooding|coming in|everywhere)|(?:pouring|rushing|gushing|spraying) water|water (?:all over|everywhere|on the floor)|sewage (?:backup|back[ -]?up|is backing up|backing up|coming up)|sewer (?:backup|back[ -]?up|is backing up|backing up)|(?:toilet|drain)s? (?:is |are )?(?:overflowing|backing up))\b/i;
+const ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|bursting|split)|bust(?:ed)? pipes?|broken pipes?|active flooding|flood(?:ed|ing)|(?:water|it)(?:'s| is| was)? (?:pouring|rushing|gushing|spraying|flooding|coming in|everywhere)|(?:pouring|rushing|gushing|spraying) water|water (?:all over|everywhere|on the floor)|sewage (?:backup|back[ -]?up|is backing up|backing up|coming up)|sewer (?:backup|back[ -]?up|is backing up|backing up)|(?:toilet|drain)s? (?:is |are )?(?:overflowing|backing up)|won['’]?t (?:stop (?:running|leaking|overflowing|flowing|filling|spraying)|shut off))\b/i;
 /** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
 export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
 
-/** Negation in the same clause before a match ("slow drip, no flooding", "do not mark it urgent", "not urgent"). */
-const CLAUSE_NEGATION = /(?:^|[^a-z'])(?:no|not|never|don'?t|doesn'?t|isn'?t|aren'?t|wasn'?t|weren'?t|won'?t|nothing)(?![a-z'])/i;
-const CLAUSE_END = /[.,;:!?\n]/;
+/**
+ * A negator that directly governs the hazard: within NEGATION_REACH words before it, with no comma, stop or
+ * conjunction in between ("slow drip, no flooding", "without flooding", "do not mark it urgent"). Anything looser counts
+ * as said: a false urgent is cheap, a false routine is dangerous ("not draining and water is pouring out").
+ */
+const NEGATOR = /^(?:no|not|never|without|nothing|dont|doesnt|didnt|isnt|arent|wasnt|werent|wont|cant|cannot|aint)$/;
+const NEGATION_REACH = 3;
+const BREAKS = /[.,;:!?\n]|\b(?:and|but|so|plus|or|then|because)\b/gi;
 
-/** The clauses (text between commas, stops and line breaks) where `pattern` is said and not negated before it. */
+function governedByNegation(before: string): boolean {
+  const parts = before.split(BREAKS);
+  const words = (parts.at(-1) ?? "").toLowerCase().replace(/['’]/g, "").match(/[a-z]+/g) ?? [];
+  return words.slice(-NEGATION_REACH).some((word) => NEGATOR.test(word));
+}
+
+/** The clauses where `pattern` is said and not directly negated (governedByNegation). */
 function saidClauses(text: string, pattern: RegExp): string[] {
   const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
   const found: string[] = [];
   for (const match of text.matchAll(global)) {
     const start = match.index ?? 0;
-    const before = text.slice(0, start).split(CLAUSE_END).at(-1) ?? "";
-    if (CLAUSE_NEGATION.test(before)) continue;
-    const after = text.slice(start).split(CLAUSE_END)[0] ?? "";
+    if (governedByNegation(text.slice(0, start))) continue;
+    const before = text.slice(0, start).split(/[.,;:!?\n]/).at(-1) ?? "";
+    const after = text.slice(start).split(/[.,;:!?\n]/)[0] ?? "";
     found.push(before + after);
   }
   return found;
@@ -121,9 +132,9 @@ const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
   { pattern: /\b(baby|infant|elderly|medical condition|oxygen)\b/i, evidence: "vulnerable occupant" },
 ];
 
-/** Active clean water said in some clause with no sewage, sewer, toilet or septic in it. */
+/** Active water said, and no sewage anywhere in the description (sewage in any clause means no shutoff tip). */
 function waterClause(text: string): boolean {
-  return saidClauses(text, ACTIVE_WATER).some((clause) => !/\b(?:sewage|sewer|toilet|septic|waste ?water)\b/i.test(clause));
+  return saidClauses(text, ACTIVE_WATER).length > 0 && !/\b(?:sewage|sewer|toilet|septic|waste ?water)\b/i.test(text);
 }
 
 export function triageEmergency(

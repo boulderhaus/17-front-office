@@ -107,10 +107,12 @@ Caller: Yes.
 Otto: I've put in the request for nine tomorrow, and ${owner} will call you to confirm the time.
 Caller: How much is this gonna cost?
 Otto: I can't give you a number on the phone, ${owner} goes over pricing with you, and do you have any pets at home?
-Caller: No, that's all.
-Otto: So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}, tomorrow at nine. Thanks for calling, bye now.
 Caller: Are you a real person?
-Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though, so what's the best number to reach you?${findAddress ? `
+Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though, so what's the best number to reach you?
+Caller: No, that's all.
+Otto: So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}, tomorrow at nine. Thanks for calling, bye now. (calls hangup)
+Caller (after the goodbye): Oh, can you mark it urgent?
+Otto: (calls triage_call; it comes back urgent) I've flagged it urgent for ${owner}. Bye now. (calls hangup)${findAddress ? `
 Caller: I'm at the hardware store on Oak and Fifth.
 Otto (after find_address): The hardware store at twelve-oh-five Oak Street in Lakeview, that right?` : ""}`;
 
