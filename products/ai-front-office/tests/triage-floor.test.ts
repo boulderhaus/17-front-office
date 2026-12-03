@@ -16,6 +16,18 @@ const LIFE_SAFETY = [
   "The propane tank leaks whenever I open it.", "There is hissing from the gas meter.", "I cannot stop the gas leaking.",
   "No one can breathe in here.", "The gas line won’t stop leaking.", "The gas line won't stop leaking.", "The basement smells of gas.",
   "There's a gas odor by the stove.", "The natural gas line is hissing.",
+  // Codex on #176: gas releases, which win over water and never get the water tip.
+  "The gas pipe ruptured.", "Natural gas is venting into the kitchen.", "The gas meter is spewing fuel.", "The propane connection blew apart.",
+  "The gas line has split open.", "I hear a whistle from the gas meter and feel gas blowing out.", "The propane hose snapped and fuel is coming out.",
+];
+// Codex on #176: false life-safety results from #176's first gas rule. A gas appliance leaking water, a denied leak, or
+// gas next to an unrelated leak is not a gas leak; evacuating someone over a water leak is harmful.
+const NOT_GAS = [
+  "My gas water heater is leaking water.", "The water leak is under my gas boiler.", "The gas furnace has a condensate leak.",
+  "I need a gas line for the grill and a leaky faucet fixed.", "Gas appliance service and a leaking kitchen sink, please.",
+  "The gas line is fine but the roof is leaking.", "The gas meter isn't leaking.", "The gas pipe has no leak.", "The propane tank is not leaking.",
+  "The gas heater is not heating and there are no leaks.", "My gas boiler is hissing normally; I need the thermostat replaced.",
+  "The gas dryer is leaking water.", "The gas stove is leaking water underneath.", "The propane tank doesn't smell.",
 ];
 const URGENT = [
   "Water is pouring out and I need it repaired.", "The basement is flooding and the sump pump has stopped.", "No longer draining, water is pouring out.",
@@ -36,6 +48,14 @@ const URGENT = [
   "Water is pouring out of the clean supply pipe.", "The supply pipe burst.", "The faucet will not stop running.", "The shower valve will not shut off.",
   "Water is everywhere.", "The basement is flooding.", "My radiator burst and hot steam is spraying out.",
   "The burst pipe was repaired; I still need a receipt.", "The pipe burst yesterday and everything is dry now.",
+  // Codex on #176: contractions and active-discharge verbs.
+  "The toilet’s overflowing.", "The toilet's overflowing.", "The sink's backing up.", "Sewage's coming up in the shower.",
+  "Sewage is rising through the floor drain.", "Sewage is gurgling up from the drain.", "The sewer is spilling into our kitchen.",
+  "Sewage is pouring out of the cleanout.", "Human waste is flowing out of the toilet.", "The septic tank has burst and sewage is spilling out.",
+  "Water is shooting out of the pipe.", "Water is spewing from the supply line.", "Water is coming through the ceiling in a steady stream.",
+  "The water main has blown apart.", "My pipe snapped and water is running down the walls.", "We have water ankle deep in the basement.",
+  "The water has very suddenly started gushing.", "There is a leak in the main and water is spreading across the floor.",
+  "The basement is filling with water.",
 ];
 const ROUTINE = [
   "No hot water.", "The kitchen faucet has a slow drip, no flooding.", "The toilet is clogged.", "The sewer smells bad.", "Do not mark it urgent.",
@@ -56,6 +76,8 @@ const NO_TIP = [
   "The water heater fan will not stop running.", "The water pump will not stop running.", "The fan will not stop running.",
   "The drains are backing up, and water is pouring out.", "Sewage is backing up and the pipe burst.", "The toilet is overflowing.", "The sink is overflowing onto the floor.",
   "My radiator burst and hot steam is spraying out.", "Water is everywhere.", "The basement is flooding.",
+  "The gas pipe ruptured.", "The gas line has split open.", "The propane hose snapped and fuel is coming out.",
+  "The toilet's overflowing.", "Sewage is rising through the floor drain.",
 ];
 
 describe("triage floor (Codex's second #174 review)", () => {
@@ -64,6 +86,13 @@ describe("triage floor (Codex's second #174 review)", () => {
   });
   it.each(LIFE_SAFETY.filter((said) => /gas|propane|rotten/i.test(said)))("the leave-now line: %s", (said) => {
     expect(triageEmergency(said, config).immediateInstruction).toBe(GAS_LINE);
+  });
+  it.each(NOT_GAS)("never the leave-now line: %s", (said) => {
+    for (const shop of [config, { ...config, emergencyKeywords: [] }]) {
+      const decision = triageEmergency(said, shop);
+      expect(decision.severity).not.toBe("life_safety");
+      expect(decision.immediateInstruction).toBeNull();
+    }
   });
   it.each(URGENT)("urgent: %s", (said) => {
     expect(triageEmergency(said, config).severity).toBe("urgent");

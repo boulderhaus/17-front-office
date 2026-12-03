@@ -5765,7 +5765,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     await requireOperational(tenantId);
     const severity = voiceSeverity(input.severity);
     if (severity !== undefined && !(typeof input.severity === "string" && input.severity.trim().toLowerCase() === severity)) {
-      log({ level: "warn", event: "triage_unknown_severity", tenantId, providerCallId: input.provider_call_id, received: String(input.severity).slice(0, 40), treatedAs: severity });
+      log({ level: "warn", event: "triage_unknown_severity", tenantId, providerCallId: input.provider_call_id, received: typeof input.severity === "string" ? input.severity.slice(0, 40) : typeof input.severity, treatedAs: severity });
     }
     const result = await service.triageCall({
       tenantId,

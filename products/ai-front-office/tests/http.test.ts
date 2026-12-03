@@ -189,6 +189,15 @@ describe("HTTP boundary", () => {
     expect((await kept.json() as { severity: string }).severity).toBe("urgent");
   });
 
+  it("an unknown or odd severity fails toward urgent and logging it never throws (Codex on #176)", async () => {
+    const headers = { authorization: `Bearer ${toolToken}`, "content-type": "application/json" };
+    for (const [id, severity] of [["triage-odd-object", { toString: null }], ["triage-odd-word", "critical"]] as const) {
+      const response = await fetch(`${baseUrl}/tools/triage`, { method: "POST", headers, body: JSON.stringify({ provider_call_id: id, from_number: "+15555550113", problem_description: "The heater is making a strange noise", severity }) });
+      expect(response.status).toBe(200);
+      expect((await response.json() as { severity: string }).severity).toBe("urgent");
+    }
+  });
+
   it("still triages when the provider's caller number is missing, not text or an unfilled placeholder", async () => {
     const headers = { authorization: `Bearer ${toolToken}`, "content-type": "application/json" };
     const unusable: Array<[string, unknown]> = [["from-missing", undefined], ["from-number", 15555550110], ["from-placeholder", "{{telnyx_end_user_target}}"], ["from-empty", ""], ["from-long", "5".repeat(41)], ["from-null-text", "null"]];

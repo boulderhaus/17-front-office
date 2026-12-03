@@ -53,11 +53,9 @@ describe("a loosely described gas or smoke smell", () => {
     // Ten words to "gas", twelve to "smoke": the pair counts together.
     expect(triageEmergency("what this smell is in the den. I'm not certain if it's, like, gas or smoke", config).evidence).toEqual(["possible gas or smoke smell"]);
     expect(triageEmergency("there is an odor, maybe something burning", config).evidence).toEqual(["possible smoke smell"]);
-    // Ten words apart is the edge of the loose smell check; since #174's follow-up any gas word and a smell in one
-    // sentence is life safety too (a false alarm is cheap; a missed gas leak is not).
+    // Ten words apart is the edge; further apart is no longer one thought.
     expect(triageEmergency("a smell one two three four five six seven eight nine ten gas", config).severity).toBe("life_safety");
-    expect(triageEmergency("a smell one two three four five six seven eight nine ten eleven gas", config).severity).toBe("life_safety");
-    expect(triageEmergency("a smell one two three four five six seven eight nine ten eleven smoke", config).severity).not.toBe("life_safety");
+    expect(triageEmergency("a smell one two three four five six seven eight nine ten eleven gas", config).severity).not.toBe("life_safety");
     expect(triageEmergency("There's a smell in the closet.\nI also need a gas line for the grill.", config).severity).not.toBe("life_safety");
   });
 });

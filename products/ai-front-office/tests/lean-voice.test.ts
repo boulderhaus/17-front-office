@@ -103,7 +103,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain('close only once you have two things: where they are (one ask, plus one clarification) and a number that reaches them ("Is this number the best one to reach you?"; if not, "What\'s the best number?" once)');
     // Codex's second #174 review: a town alone isn't a location, and a hazard said after the goodbye is triaged.
     expect(prompt).toContain('If it isn\'t, ask once: "What\'s the best number?"');
-    expect(prompt).toContain('A new hazard then (water, sewage, gas, smoke, fire, no heat): call triage_call with their words, say one line');
+    expect(prompt).toContain('The one exception is a new hazard then (water, sewage, gas, smoke, fire, no heat): call triage_call with their words and say its spoken_tip if it has one; if it comes back urgent or emergency and you don\'t yet have where they are or a number that reaches them, ask for those first');
     expect(prompt).not.toContain("a town alone isn't enough");
     const noAddressShop = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(noAddressShop).toContain("a town alone isn't enough, so ask once for the street or a landmark near it");

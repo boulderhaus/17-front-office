@@ -30,18 +30,25 @@ const LIFE_SAFETY_RULES: Array<{ pattern: RegExp; evidence: string; instruction:
   },
 ];
 
-/** Gas, propane or natural gas, and a leak, smell, hiss, odor or escape, in one sentence (Codex on #174). */
-const GAS_NOUN = /\b(?:gas|propane|lpg|natural gas)\b(?! (?:stations?|bills?|mileage|prices?|money|pedals?|tanks? (?:is|are) (?:empty|full)|cans?))/i;
-const GAS_SIGN = /\b(?:leak\w*|smell\w*|smelt|hiss\w*|odou?r\w*|escap\w*|whiff|stink\w*|fumes?|rotten eggs?)\b/i;
-/** A direct denial: "no gas smell", "no smell of gas", "I don't smell gas", "not a gas leak", "no propane leak". */
-const GAS_DENIAL = /\b(?:no|not|never|without|don't|doesn't|didn't|do not|does not|did not|can't|cannot|isn't|wasn't|haven't|hasn't|have not|has not)\s+(?:(?:any|a|the|smell|smelling|smells|smelled|of|natural|like|noticed|notice|detect|detected|seen|been|really)\s+)*(?:gas|propane|lpg)(?:\s+(?:leaks?|smells?|odou?rs?))?\b/gi;
+/**
+ * Gas released, said about the gas itself (Codex on #176): in one clause, gas, propane or natural gas (or its line,
+ * pipe, meter, tank, hose...) as the subject of a leak, hiss, vent, escape, rupture or smell ("the gas line won't stop
+ * leaking", "natural gas is venting", "the gas pipe ruptured"), or the object of one ("a leak in the propane line",
+ * "hissing from the gas meter"). An appliance that only has gas in its name ("gas water heater is leaking water") is not
+ * gas, and a denied predicate ("the propane tank is not leaking", "the gas pipe has no leak") is not a report.
+ */
+const GAS_SUBJECT = String.raw`(?:natural gas|propane|lpg|gas)(?: (?:supply |service )?(?:lines?|pipes?|piping|meters?|tanks?|cylinders?|bottles?|hoses?|connections?|valves?|regulators?|mains?|fittings?))?`;
+const GAS_FILLER = String.raw`(?:is|are|was|were|has|have|had|been|keeps?|kept|still|just|now|already|started|starting|a|an|the|got|really|very|suddenly|definitely|(?:won't|will not|can't|cannot|doesn't|does not) stop|keeps on)`;
+const GAS_RELEASE = String.raw`(?:leak\w*|hiss\w*|venting|vents?|vented|escap\w*|blowing|blew|blown|spew\w*|ruptur\w*|burst\w*|broke|broken|split|snapped|smell\w*|stinks?|stinking|reeks?|coming out|pouring out|gushing)`;
+const GAS_APPLIANCE = String.raw`(?:water heaters?|heaters?|boilers?|furnaces?|dryers?|stoves?|ovens?|ranges?|fireplaces?|grills?|appliances?|logs?|detectors?|bills?|stations?|leak detectors?|inspections?)`;
+const GAS_AS_SUBJECT = new RegExp(String.raw`\b${GAS_SUBJECT}\b(?:\s+${GAS_FILLER}){0,4}\s+${GAS_RELEASE}\b`, "gi");
+const GAS_AS_OBJECT = new RegExp(String.raw`\b(?:leak\w*|hiss\w*|venting|escap\w*|blowing|smell\w*|odou?rs?|whiff|stink\w*)\s+(?:in|from|at|on|of|out of|around|near|by)\s+(?:(?:the|my|our|a|this|that)\s+)?${GAS_SUBJECT}\b(?!\s+${GAS_APPLIANCE})`, "gi");
+const CLAUSE_BREAKS = /[.,;:!?\n]|\b(?:and|but|while|although|though|whereas|yet|however)\b/i;
 const GAS_INSTRUCTION = "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside.";
 
 function gasReported(text: string): boolean {
-  return text.split(/[.;!?\n]/).some((sentence) => {
-    const said = sentence.replace(GAS_DENIAL, " ");
-    return GAS_NOUN.test(said) && GAS_SIGN.test(said);
-  });
+  return text.split(CLAUSE_BREAKS).some((clause) =>
+    [GAS_AS_SUBJECT, GAS_AS_OBJECT].some((pattern) => [...clause.matchAll(pattern)].some((match) => !negated(clause, match.index ?? 0))));
 }
 
 /**
@@ -114,13 +121,14 @@ const NOT_DENIED = String.raw`(?:\s+(?!(?:not|never|no|isn't|aren't|wasn't|weren
  */
 const ACTIVE_WATER = new RegExp(String.raw`\b(?:` + [
   String.raw`(?:burst(?:ed)?|bust(?:ed)?|broken|ruptured|split) (?:water |supply )?(?:pipes?|lines?|mains?)`,
-  String.raw`(?:pipes?|(?:water|supply) (?:lines?|mains?)|mains?)${NOT_DENIED}{0,3}? (?:burst|busted|broke|broken|bursting|split|ruptured?)`,
-  String.raw`(?:(?:rain|flood|storm|ground)?water|it)(?:'s)?${NOT_DENIED}{0,3}? (?:pouring|rushing|gushing|spraying|streaming|flooding|coming in|everywhere|leaking (?:fast|badly|heavily|a lot|everywhere))`,
+  String.raw`(?:pipes?|(?:water|supply) (?:lines?|mains?)|mains?)${NOT_DENIED}{0,3}? (?:burst|busted|broke|broken|bursting|split|snapped|blown|blew|ruptured?)`,
+  String.raw`(?:(?:rain|flood|storm|ground)?water|it)(?:'s)?${NOT_DENIED}{0,4}? (?:pouring|rushing|gushing|spraying|streaming|shooting|spewing|flooding|coming in|coming through|running down|spreading|everywhere|leaking (?:fast|badly|heavily|a lot|everywhere))`,
+  String.raw`filling (?:up )?with water|(?:ankle|knee|waist)[ -]deep`,
   String.raw`(?:pouring|rushing|gushing|spraying|streaming) water`,
   String.raw`water (?:all over|everywhere|on the floor)`,
   String.raw`raw sewage`,
-  String.raw`sewage${NOT_DENIED}{0,2}? (?:everywhere|all over|on the floor)`,
-  String.raw`(?:sewage|sewer(?: lines?| mains?)?|septic(?: tanks?| systems?)?|waste ?water|drains?|toilets?|sinks?|tubs?|bathtubs?|showers?)${NOT_DENIED}{0,3}? (?:backup|back(?:ed|ing|s)?[ -]?up|coming up|coming in|overflow(?:ing|ed|s)?)`,
+  String.raw`(?:sewage|human waste)${NOT_DENIED}{0,2}? (?:everywhere|all over|on the floor)`,
+  String.raw`(?:sewage|human waste|sewer(?: lines?| mains?)?|septic(?: tanks?| systems?)?|waste ?water|drains?|toilets?|sinks?|tubs?|bathtubs?|showers?)${NOT_DENIED}{0,3}? (?:backup|back(?:ed|ing|s)?[ -]?up|coming up|coming in|overflow(?:ing|ed|s)?|rising|gurgling up|bubbling up|spilling|pouring out|flowing out|burst)`,
   String.raw`steam${NOT_DENIED}{0,2}? (?:spraying|pouring|gushing|everywhere)`,
 ].join("|") + String.raw`)\b`, "i");
 /** Flooding: the one water word a direct denial cancels ("no flooding", "not flooding", "isn't flooding", "without flooding"). */
@@ -136,7 +144,7 @@ const PERSISTENT_WATER = /\b(?:water(?! (?:heaters?|softeners?|pumps?|filters?|b
 /** Clean supply-water flow: the only hazard that gets the shutoff tip. */
 const SUPPLY_FLOW = /\b(?:pouring|rushing|spraying|gushing|streaming|burst(?:ed|ing)?|busted|ruptured|broken pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|split))\b/i;
 /** Water the main valve doesn't stop (sewage, drains, rain, flood water, a sump, steam), or a past or fixed problem: no shutoff tip. */
-const NO_SHUTOFF = /\b(?:sewage|sewer|septic|toilets?|drains?|waste ?water|roofs?|rain\w*|storms?|flood ?water|street|sump|steam|radiators?|(?:was|were|been|got|is|it's|already|now)\s+(?:\w+\s+)?(?:repaired|fixed)|dry now|(?:is|was|it's|everything's) dry|yesterday|last (?:night|week|month|year)|ago)\b/i;
+const NO_SHUTOFF = /\b(?:gas|propane|fuel|sewage|sewer|septic|toilets?|drains?|waste ?water|roofs?|rain\w*|storms?|flood ?water|street|sump|steam|radiators?|(?:was|were|been|got|is|it's|already|now)\s+(?:\w+\s+)?(?:repaired|fixed)|dry now|(?:is|was|it's|everything's) dry|yesterday|last (?:night|week|month|year)|ago)\b/i;
 /** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
 export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
 
@@ -177,14 +185,21 @@ const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
 ];
 
 /** Active water or sewage, or water that won't stop. Only "flooding" can be cancelled, by a direct denial right before it. */
-function activeWater(text: string): boolean {
+/** "The toilet's overflowing", "they're backing up": contractions opened for the water patterns. */
+function opened(text: string): string {
+  return text.replace(/(\w)'s\b/g, "$1 is").replace(/(\w)'re\b/g, "$1 are");
+}
+
+function activeWater(raw: string): boolean {
+  const text = opened(raw);
   if (ACTIVE_WATER.test(text) || PERSISTENT_WATER.test(text)) return true;
   for (const match of text.matchAll(FLOODING)) if (!FLOOD_DENIAL.test(text.slice(0, match.index ?? 0))) return true;
   return false;
 }
 
 /** Clean supply water flowing (pouring, rushing, spraying, gushing, a burst pipe, or won't stop), and no drain, toilet, sewage or septic anywhere. */
-function supplyWater(text: string): boolean {
+function supplyWater(raw: string): boolean {
+  const text = opened(raw);
   return (SUPPLY_FLOW.test(text) || PERSISTENT_WATER.test(text)) && !NO_SHUTOFF.test(text);
 }
 
