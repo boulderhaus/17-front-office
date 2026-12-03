@@ -3339,10 +3339,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         // A plan started inside the sheet comes back from Stripe Checkout to an app page the sheet never shows. Confirm
         // the payment here (the setup screen does it for a browser), so a late webhook can't leave the sheet saying
         // "Start your plan" to someone who just paid. The session Stripe names, else the shop's own open checkout.
+        // Whatever fails here (the lookup, Stripe), the sheet still gets its page.
         if (!member && url.searchParams.get("checkout") === "success") {
-          const sessionId = url.searchParams.get("session_id") ?? await openCheckoutId(account.tenantId);
-          if (sessionId && /^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) {
-            await confirmCheckout(account, sessionId).catch((error) => log({ level: "warn", event: "sheet_checkout_confirm_failed", tenantId: account.tenantId, error: safeError(error) }));
+          try {
+            const sessionId = url.searchParams.get("session_id") ?? await openCheckoutId(account.tenantId);
+            if (sessionId && /^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) await confirmCheckout(account, sessionId);
+          } catch (error) {
+            log({ level: "warn", event: "sheet_checkout_confirm_failed", tenantId: account.tenantId, error: safeError(error) });
           }
         }
         return redirect(response, `${HANDOFF_PAGES[session.sheet.page]}${url.search}`);
