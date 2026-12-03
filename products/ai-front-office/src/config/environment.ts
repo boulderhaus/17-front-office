@@ -239,7 +239,7 @@ const schema = z.object({
    * settings when none are saved), nothing else; every Chase rule still applies, and the shop must be on the lean voice.
    * No Settings card, price or switch anywhere. Each chase decision is logged as one "chase_lab" line. Unset: nothing.
    */
-  CHASE_LAB_TENANT_IDS: z.preprocess((value) => value === undefined ? "" : value, z.string().max(2_000)).transform((value) => value.split(",").map((id) => id.trim()).filter(Boolean)),
+  CHASE_LAB_TENANT_IDS: z.preprocess((value) => value === undefined ? "" : value, z.string().max(2_000)).transform(parseChaseLabTenants),
   /**
    * Free creator access (src/application/creator-access.ts): emails added on the founder admin page get a plan with no
    * card until an end date. "false" (the default): no admin section, nothing is claimed, sign-up and sign-in are
@@ -296,6 +296,15 @@ const schema = z.object({
 });
 
 export type Environment = z.infer<typeof schema>;
+
+/**
+ * CHASE_LAB_TENANT_IDS: shop ids separated by commas. Fails closed: if any entry isn't a plain shop id (letters, digits,
+ * "_" or "-"; never "*" or a space), the whole list is empty and Chase runs for no shop.
+ */
+export function parseChaseLabTenants(value: string): string[] {
+  const entries = value.split(",").map((id) => id.trim()).filter(Boolean);
+  return entries.every((id) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) ? [...new Set(entries)] : [];
+}
 
 export function loadEnvironment(values: NodeJS.ProcessEnv): Environment {
   const parsed = schema.parse(values);

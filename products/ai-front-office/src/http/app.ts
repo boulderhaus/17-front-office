@@ -933,7 +933,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dial: chaseCaller ? (input) => chaseCaller.dial(input) : undefined,
         hangUp: chaseCaller ? (callControlId, commandId) => chaseCaller.hangUp(callControlId, commandId) : undefined,
         lab: (tenantId) => chaseLab.has(tenantId),
-        ...(dependencies.env.CHASE_ENABLED ? {} : { scope: (tenantId: string) => chaseLab.has(tenantId) }),
+        ...(dependencies.env.CHASE_ENABLED ? {} : { onlyTenants: [...chaseLab] }),
       })
     : null;
   const chaseCents: Partial<Record<PlanId, number>> = { solo: dependencies.env.PLAN_SOLO_CHASE_CENTS, team: dependencies.env.PLAN_TEAM_CHASE_CENTS, fleet: dependencies.env.PLAN_FLEET_CHASE_CENTS };
@@ -956,7 +956,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
   // Chase (only while CHASE_ENABLED): deleting a call from any route first stops (and hangs up) its call back.
   const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock, {
-    ...(chaseEngine ? { beforeCallDeleted: async (_tenantId: string, callId: string) => { await chase?.cancel({ callId }, "the call was deleted"); } } : {}),
+    ...(chaseEngine ? { beforeCallDeleted: async (tenantId: string, callId: string) => { if (chaseFor(tenantId)) await chase?.cancel({ callId }, "the call was deleted"); } } : {}),
   });
   const dummyOwnerPasswordHash = hashOwnerPassword(`unregistered:${randomUUID()}`);
   const limiter = new RateLimiter();
@@ -3707,7 +3707,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // delete because that removes the record of which number to give back.
       await releaseProvisionedLine(account.tenantId);
       // Chase: any call back in flight for the shop is stopped and hung up first.
-      if (chase) await chase.cancel({ tenantId: account.tenantId }, "the shop was deleted").catch((error) => log({ level: "error", event: "chase_cancel_failed", tenantId: account.tenantId, error: safeError(error) }));
+      if (chase && chaseFor(account.tenantId)) await chase.cancel({ tenantId: account.tenantId }, "the shop was deleted").catch((error) => log({ level: "error", event: "chase_cancel_failed", tenantId: account.tenantId, error: safeError(error) }));
       await dependencies.store.deleteWorkspace(account.tenantId);
       log({ level: "warn", event: "owner_workspace_deleted", tenantId: account.tenantId });
       // The phone app lands on its own sign-in screen, saying so once (walk 12-03: the website opened in a browser
@@ -5977,7 +5977,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const tenantId = await tenantForAssistant(initialization.data.payload.assistant_id);
       // Chase (only while CHASE_ENABLED): Otto's own call back (its record was made when it was picked up) gets its
       // chase variables, never an incoming call's admission (daily limit, forwarding check, a new record).
-      if (chase) {
+      if (chase && tenantId && chaseFor(tenantId)) {
         const chaseRecord = await dependencies.store.getCallByProviderId(initialization.data.payload.call_control_id);
         if (chaseRecord?.qualityFlags.includes(CHASE_CALL_FLAG) && chaseRecord.tenantId === tenantId) {
           const variables = await chaseVariables(chaseRecord.tenantId, chaseRecord);
@@ -7018,6 +7018,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function continueChaseCall(state: ChaseCallState, envelope: ReturnType<typeof parseTelnyxEnvelope>): Promise<void> {
     const callControlId = envelope.data.payload.call_control_id;
     if (typeof callControlId !== "string" || !chase) return;
+    // Only for a shop Chase runs for (every shop while it's sold, else a lab shop): any other shop's webhook changes
+    // nothing and asks the provider for nothing.
+    if (!chaseFor(state.tenantId)) {
+      log({ level: "warn", event: "chase_call_webhook_ignored", tenantId: state.tenantId, step: envelope.data.event_type });
+      return;
+    }
     const { tenantId, callId, attempt } = state;
     // Every step is checked against this dial's generation (in client_state): an earlier dial's webhook moves nothing.
     const ref = { tenantId, callId, attempt, generation: state.generation };

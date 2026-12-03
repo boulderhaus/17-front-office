@@ -409,9 +409,9 @@ export class InMemoryStore implements Store {
     return found ? structuredClone(found) : null;
   }
 
-  async listDueChases(now: string, limit: number): Promise<ChaseItem[]> {
+  async listDueChases(now: string, limit: number, tenantIds?: readonly string[]): Promise<ChaseItem[]> {
     return [...this.chases.values()]
-      .filter((item) => item.dueAt !== null && Date.parse(item.dueAt) <= Date.parse(now))
+      .filter((item) => item.dueAt !== null && Date.parse(item.dueAt) <= Date.parse(now) && (!tenantIds || tenantIds.includes(item.tenantId)))
       .sort((left, right) => Date.parse(left.dueAt!) - Date.parse(right.dueAt!))
       .slice(0, limit).map((item) => structuredClone(item));
   }

@@ -64,10 +64,11 @@ export interface ChaseOptions {
    */
   lab?: ((tenantId: string) => boolean) | undefined;
   /**
-   * The shops whose due chases the sweep may step (CHASE_ENABLED off with a lab list: the lab shops only, so nothing
-   * acts for any other shop). Absent: every shop.
+   * The only shops Chase may act for (CHASE_ENABLED off with a lab list: the lab shops). The sweep reads only their due
+   * chases (in the query, so other shops' rows can't crowd them out), and a cancel (STOP, do-not-call, a deletion)
+   * never touches another shop's chase. Absent: every shop.
    */
-  scope?: ((tenantId: string) => boolean) | undefined;
+  onlyTenants?: readonly string[] | undefined;
 }
 
 /** What a dial needs from its claim: the claimed try, the number it goes out from, and the shop's settings then. */
@@ -134,6 +135,7 @@ export class Chase {
       : await this.store.listActiveChases({ ...(filter.tenantId ? { tenantId: filter.tenantId } : {}), ...(filter.phone ? { phone: filter.phone } : {}) });
     let hungUp = 0;
     for (const candidate of live) {
+      if (!this.actsFor(candidate.tenantId)) continue;
       const stopped = await this.store.withLock(chaseCallLock(candidate.callId), async () => {
         const item = await this.store.getChase(candidate.callId);
         if (!item || (item.status !== "calling" && item.status !== "waiting")) return null;
@@ -222,8 +224,7 @@ export class Chase {
   /** Every shop's chases whose next step is due. Locked per call (briefly), so every replica may run it. */
   async runOnce(limit = 25): Promise<{ dialed: number; stopped: number }> {
     const result = { dialed: 0, stopped: 0 };
-    for (const candidate of await this.store.listDueChases(this.clock.now().toISOString(), limit)) {
-      if (this.options.scope && !this.options.scope(candidate.tenantId)) continue;
+    for (const candidate of await this.store.listDueChases(this.clock.now().toISOString(), limit, this.options.onlyTenants)) {
       try {
         const step = await this.step(candidate.callId);
         if (step === "dialed") result.dialed += 1;
@@ -578,7 +579,7 @@ export class Chase {
    * the dial) is the Do Not Disturb sign (one redial of this try); anything else is a failed try.
    */
   async hungUp(ref: ChaseDialRef, cause?: string | null): Promise<void> {
-    this.trace(ref.tenantId, "hung_up", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation, cause: cause ?? null });
+    this.trace(ref.tenantId, "hung_up", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation, cause: knownHangupCause(cause) });
     await this.update(ref, async (item, now) => {
       if (item.answered) return { ...item, status: "done", outcome: "talked", dial: null, dueAt: null, timeline: [...item.timeline, { at: now.toISOString(), kind: "talked" }] };
       const declined = Boolean(cause && CHASE_DND_REJECT_CAUSES.includes(cause)) && !item.dial?.pickedUpAt
@@ -654,6 +655,11 @@ export class Chase {
     return parseChaseSettings(raw);
   }
 
+  /** Chase may act for this shop (every shop, unless it runs for the lab shops only). */
+  actsFor(tenantId: string): boolean {
+    return !this.options.onlyTenants || this.options.onlyTenants.includes(tenantId);
+  }
+
   /** One "chase_lab" line for a lab shop's chase decision: ids and rules only, never a number or what was said. */
   private trace(tenantId: string, step: string, fields: Record<string, unknown>): void {
     if (this.options.lab?.(tenantId)) this.options.log?.({ level: "info", event: "chase_lab", step, tenantId, ...fields });
@@ -682,4 +688,12 @@ function blockedForOwner(call: CallRecord): string | null {
   if (call.outcome === "ignored_spam" || call.billingDisposition === "spam_excluded") return "This looks like spam.";
   if (!isChaseableNumber(chaseNumber(call))) return "There’s no number to call back.";
   return null;
+}
+
+/** Telnyx hangup causes the log may name; anything else from the provider is logged as "other" (never free text). */
+const KNOWN_HANGUP_CAUSES = new Set(["normal_clearing", "user_busy", "call_rejected", "no_answer", "timeout", "time_limit", "originator_cancel", "unspecified", "destination_out_of_order", "normal_temporary_failure", "not_found"]);
+
+function knownHangupCause(cause: string | null | undefined): string | null {
+  if (!cause) return null;
+  return KNOWN_HANGUP_CAUSES.has(cause) ? cause : "other";
 }

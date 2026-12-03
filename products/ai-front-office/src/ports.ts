@@ -294,7 +294,8 @@ export interface Store {
   /** The chase whose answered call is this call record, or null. */
   getChaseByChaseCall(chaseCallId: string): Promise<ChaseItem | null>;
   /** Every shop's chases whose next step is due (due_at at or before `now`), soonest first, at most `limit`. */
-  listDueChases(now: string, limit: number): Promise<ChaseItem[]>;
+  /** Due chases, oldest first; with `tenantIds`, only those shops' (the Chase lab list), filtered in the query. */
+  listDueChases(now: string, limit: number, tenantIds?: readonly string[]): Promise<ChaseItem[]>;
   /** How many chases of this number this shop started at or after `since` (any status). */
   countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number>;
   /**
