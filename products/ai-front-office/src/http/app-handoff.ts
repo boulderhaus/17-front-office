@@ -22,12 +22,26 @@ const PROVIDER = "app-handoff";
 export type HandoffNext = "checkout" | "billing" | "chase" | "recordings";
 export const HANDOFF_NEXTS: ReadonlySet<HandoffNext> = new Set(["checkout", "billing", "chase", "recordings"]);
 
-/** Where each signed-in handoff opens on the web (the full web pages, where the plan and add-ons are changed). */
+/**
+ * Where each signed-in handoff opens: that one page in sheet mode (walk 12-03: the sheet showed the whole owner app,
+ * menu and all). Only a session made by GET /handoff carries the sheet (owner-auth.ts), so a browser that types one
+ * of these addresses lands on the normal page (SHEET_FALLBACK_PAGES) with its navigation.
+ */
 export const HANDOFF_PAGES: Record<Exclude<HandoffNext, "checkout">, string> = {
+  billing: "/app/sheet/billing",
+  chase: "/app/sheet/chase",
+  recordings: "/app/sheet/recordings",
+};
+export const SHEET_FALLBACK_PAGES: Record<Exclude<HandoffNext, "checkout">, string> = {
   billing: "/app/settings/plan",
   chase: "/app/settings/answering#chase",
   recordings: "/app/settings/business#call-recordings",
 };
+/** /app/sheet/billing and the like: the page it names, else null. */
+export function sheetPageOf(pathname: string): Exclude<HandoffNext, "checkout"> | null {
+  const page = /^\/app\/sheet\/(billing|chase|recordings)\/?$/.exec(pathname)?.[1];
+  return page ? page as Exclude<HandoffNext, "checkout"> : null;
+}
 
 export interface HandoffRecord {
   accountId: string;
@@ -92,9 +106,25 @@ export function handoffDoneUrl(base: string, kind: HandoffKind, status: HandoffS
   return `${base.replace(/\/$/, "")}/handoff/done?${query}${kind === "checkout" && status === "success" ? "&session_id={CHECKOUT_SESSION_ID}" : ""}`;
 }
 
-/** What the sheet shows for a spent, expired or foreign handoff: close it and try again from the app. */
-export function renderHandoffExpired(): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Call Otto</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#faf8f1;color:#0b2545;font:500 17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px}main{max-width:340px;text-align:center}h1{font-size:22px;margin:0 0 8px}</style>
-</head><body><main><h1>This link has expired</h1><p>Close this window and tap the button in the Call Otto app again.</p></main></body></html>`;
+/**
+ * Every page the sheet can show from /handoff and /handoff/done when something goes wrong: what happened and to close
+ * it, with no link anywhere (walk 12-03: an error page's "Go to the home page" opened the website inside the sheet).
+ */
+export function renderHandoffPage(title: string, message: string): string {
+  const escape = (text: string) => text.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Call Otto</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#faf8f1;color:#0b2545;font:500 17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px;box-sizing:border-box}main{max-width:340px;text-align:center}h1{font-size:22px;margin:0 0 8px;text-wrap:balance}p{margin:0;text-wrap:pretty}</style>
+</head><body><main><h1>${escape(title)}</h1><p>${escape(message)}</p></main></body></html>`;
 }
+
+/** A spent, expired or foreign handoff, or a return link that isn't one. */
+export function renderHandoffExpired(): string {
+  return renderHandoffPage("This link has expired", "Close this window and tap the button in the Call Otto app again.");
+}
+
+/** Checkout couldn't start (Stripe refused, our server failed): nothing was charged, since no checkout was opened. */
+export const HANDOFF_CHECKOUT_FAILED = { title: "Checkout couldn’t open", message: "No charge was made. Close this window and try again from the app." } as const;
+/** Billing or an add-on page couldn't open. */
+export const HANDOFF_BILLING_FAILED = { title: "This couldn’t open", message: "Nothing was changed. Close this window and try again from the app." } as const;
+/** Too many openings from one place in an hour. */
+export const HANDOFF_TOO_MANY = { title: "Too many tries", message: "Close this window, wait a few minutes, then try again from the app." } as const;

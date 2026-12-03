@@ -58,6 +58,8 @@ describe("public page system", () => {
     expect(page).toContain('<label for="signup-phone">Your mobile number</label><input name="phone" id="signup-phone"');
     expect(page).toContain('placeholder="e.g. (941) 555-0123"');
     expect(page).toMatch(/id="signup-phone" [^>]*aria-describedby="signup-phone-hint">/);
+    // Walk 12-03: Return in Shop name goes on to the mobile box (public/assets/signup-wizard.js), never sends the form.
+    expect(page).toMatch(/<input name="businessName" id="signup-shop" [^>]*enterkeyhint="next" data-enter-next="signup-phone"/);
     // Walk 11-26 (SIGNUP-08): 8 characters, not 12.
     expect(account).toContain('<span class="hint" id="signup-password-hint">At least 8 characters.</span>');
     expect(account).toMatch(/<input name="password" id="signup-password" type="password" autocomplete="new-password" minlength="8"/);

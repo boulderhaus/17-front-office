@@ -20,6 +20,23 @@ export interface OwnerSession {
   sv?: number;
   /** When the owner actually signed in (ms); kept through app renewals. Older sessions derive it from expiresAt. */
   signedInAt?: number;
+  /**
+   * Only a session made by GET /handoff for the iPhone app's billing sheet: the one page it opened (billing, Chase or
+   * call recordings) and that opening's state. The web shows that page alone, with Done, and no app around it.
+   */
+  sheet?: OwnerSheet;
+}
+
+export type SheetPage = "billing" | "chase" | "recordings";
+export interface OwnerSheet { page: SheetPage; state: string }
+const SHEET_PAGES: ReadonlySet<string> = new Set(["billing", "chase", "recordings"]);
+/** The sheet's sign-in lasts two hours: the sheet keeps nothing once it closes anyway. */
+export const SHEET_SESSION_TTL_SECONDS = 2 * 60 * 60;
+
+export function isOwnerSheet(value: unknown): value is OwnerSheet {
+  if (!value || typeof value !== "object") return false;
+  const { page, state } = value as Record<string, unknown>;
+  return typeof page === "string" && SHEET_PAGES.has(page) && typeof state === "string" && /^[0-9a-f]{32}$/.test(state);
 }
 
 export async function hashOwnerPassword(password: string): Promise<string> {
@@ -55,14 +72,15 @@ export async function verifyOwnerPassword(password: string, encoded: string): Pr
   }
 }
 
-export function mintOwnerSession(account: Pick<OwnerAccount, "id" | "tenantId" | "sessionVersion">, secret: string, now = Date.now(), renew?: { ttlSeconds: number; signedInAt: number; csrf: string }): string {
+export function mintOwnerSession(account: Pick<OwnerAccount, "id" | "tenantId" | "sessionVersion">, secret: string, now = Date.now(), renew?: { ttlSeconds: number; signedInAt: number; csrf: string }, sheet?: OwnerSheet): string {
   const payload = Buffer.from(JSON.stringify({
     accountId: account.id,
     tenantId: account.tenantId,
     sv: account.sessionVersion ?? 0,
     csrf: renew?.csrf ?? randomBytes(18).toString("base64url"),
-    expiresAt: now + (renew?.ttlSeconds ?? SESSION_TTL_SECONDS) * 1_000,
+    expiresAt: now + (renew?.ttlSeconds ?? (sheet ? SHEET_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS)) * 1_000,
     ...(renew ? { signedInAt: renew.signedInAt } : {}),
+    ...(sheet ? { sheet: { page: sheet.page, state: sheet.state } } : {}),
   })).toString("base64url");
   return `v1.${payload}.${sign(secret, payload)}`;
 }
@@ -75,6 +93,7 @@ export function verifyOwnerSession(value: string | undefined, secret: string, no
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<OwnerSession>;
     if (typeof parsed.accountId !== "string" || typeof parsed.tenantId !== "string" || typeof parsed.csrf !== "string") return null;
     if (typeof parsed.expiresAt !== "number" || parsed.expiresAt <= now) return null;
+    if (parsed.sheet !== undefined && !isOwnerSheet(parsed.sheet)) return null;
     return parsed as OwnerSession;
   } catch {
     return null;
@@ -95,6 +114,8 @@ export function ownerSessionCookie(session: string, secure: boolean, maxAgeSecon
  * checks still need a real sign-in), 30 more days. Null when it was renewed within the last day.
  */
 export function renewedAppSession(session: OwnerSession, account: Pick<OwnerAccount, "id" | "tenantId" | "sessionVersion">, secret: string, now: number): string | null {
+  // The billing sheet's sign-in is never turned into the app's 30-day one.
+  if (session.sheet) return null;
   if (session.expiresAt - now > (OWNER_APP_SESSION_TTL_SECONDS - 24 * 60 * 60) * 1_000) return null;
   return mintOwnerSession(account, secret, now, { ttlSeconds: OWNER_APP_SESSION_TTL_SECONDS, signedInAt: ownerSessionIssuedAt(session), csrf: session.csrf });
 }

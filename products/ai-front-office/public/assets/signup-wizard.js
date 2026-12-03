@@ -1,4 +1,33 @@
 (() => {
+  // The Call Otto iPhone app passes the keyboard's height in (window.__ottoKb) and asks the page to keep the box being
+  // typed in above the keyboard (window.__ottoReveal), once for every keyboard change. Those asks came in while the
+  // page was still scrolling from the last one, each measured mid-scroll, and the scrolls added up: the Email box ended
+  // half under the top edge (walk 12-03). Here they wait for the keyboard to settle, then scroll once, only if needed.
+  let keyboard = 0;
+  let timer = 0;
+  const reveal = () => {
+    const box = document.activeElement;
+    if (!keyboard || !box || box === document.body || !box.getBoundingClientRect) return;
+    const rect = box.getBoundingClientRect();
+    const room = window.innerHeight - keyboard;
+    if (rect.top >= 16 && rect.bottom <= room - 16) return;
+    window.scrollBy({ top: rect.top - Math.max(16, (room - rect.height) / 2), behavior: "smooth" });
+  };
+  const settle = () => {
+    clearTimeout(timer);
+    timer = setTimeout(reveal, 350);
+  };
+  try {
+    // The app's own check reads no keyboard and stands down; its asks come here instead.
+    Object.defineProperty(window, "__ottoKb", { configurable: true, get: () => 0, set: (value) => { keyboard = Number(value) || 0; if (keyboard) settle(); } });
+    Object.defineProperty(window, "__ottoReveal", { configurable: true, get: () => settle, set: () => undefined });
+  } catch {
+    return;
+  }
+  document.addEventListener("focusin", () => { if (keyboard) settle(); }, true);
+})();
+
+(() => {
   // Show/Hide on every password field (here, not inline, to keep the strict CSP). Hidden again on submit.
   document.querySelectorAll(".publicform .pwfield input").forEach((input) => {
     if (!input.id) return;
@@ -69,6 +98,18 @@
       if (input.selectionStart !== raw.length || /^\s*\+(?!1)/.test(raw)) return;
       const digits = raw.replace(/\D/g, "").replace(/^1(?=\d)/, "").slice(0, 10);
       input.value = digits.length > 6 ? `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}` : digits.length > 3 ? `(${digits.slice(0, 3)}) ${digits.slice(3)}` : digits;
+    });
+  });
+
+  // Return in a box that isn't the last one (Shop name) goes on to the next box; only the last one sends the form
+  // (walk 12-03: Return in Shop name sent it and showed "Add your mobile number" before a digit was typed).
+  document.querySelectorAll("input[data-enter-next]").forEach((input) => {
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      const next = document.getElementById(input.getAttribute("data-enter-next") ?? "");
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
     });
   });
 

@@ -12,6 +12,7 @@ import { CalendarHeaderActions, CalendarPage } from "@/pages/calendar"
 import { CallPage } from "@/pages/call"
 import { JobsPage } from "@/pages/jobs"
 import { SettingsArea } from "@/pages/settings"
+import { SheetArea } from "@/pages/sheet"
 import { StartPage } from "@/pages/start"
 import { TeamPage } from "@/pages/team"
 import { TodayPage } from "@/pages/today"
@@ -20,6 +21,7 @@ import { identifyOwner } from "@/lib/analytics"
 import { ModeContext, useMediaQuery, type AppMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
 import { isNativeApp, nativePlatform, refreshNativeAlerts, startNativeApp } from "@/lib/native"
+import { readSheetMode, sheetPageOfPath, sheetRedirect } from "@/lib/sheet-mode"
 import type { ApiDashboard } from "@/lib/types"
 
 /**
@@ -68,6 +70,17 @@ function Workspace({ base }: { base: "/app" | "/demo" }) {
   // The server decides who that is: a lapsed shop (past due, canceled) or one set up by hand is not sent there,
   // so it sees its calls and "Paused for billing".
   const location = useLocation()
+  // The iPhone app's billing sheet (lib/sheet-mode.ts): its one page, alone, whatever link inside it was followed.
+  // Decided by the server's answer only; until it comes, a sheet address shows nothing of the app.
+  if (!preview) {
+    const sheet = readSheetMode(dashboard.data?.sheet)
+    if (!dashboard.data && sheetPageOfPath(location.pathname)) {
+      return <div className="grid min-h-dvh place-items-center p-6 text-center text-[15px] text-muted-foreground">{dashboard.error ?? "Loading…"}</div>
+    }
+    const away = dashboard.data ? sheetRedirect(location.pathname, location.search, sheet) : null
+    if (away) return <Navigate to={away} replace />
+    if (sheet) return <ModeContext.Provider value={mode}><SheetArea sheet={sheet} /></ModeContext.Provider>
+  }
   const needsCard = !preview && !member && dashboard.data?.needsCard === true
   if (needsCard && !/^\/app\/(?:start|settings)(?:\/|$)/.test(location.pathname)) return <Navigate to="/app/start" replace />
   return (

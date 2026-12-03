@@ -20,6 +20,7 @@ import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeS
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
 import { isNativeApp } from "@/lib/native"
 import { openSheet, usesSheet, type SheetPage } from "@/lib/handoff"
+import { readSheetMode } from "@/lib/sheet-mode"
 import { ringChoicesWith, VERIZON_RING_LINE } from "@/lib/dial"
 import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
@@ -1151,6 +1152,22 @@ function AddOnInSheet({ page, label, on, hint, onDone }: { page: SheetPage; labe
   )
 }
 
+/**
+ * The iPhone app's billing sheet for one add-on (pages/sheet.tsx): that add-on's card alone, with its real switch (the
+ * sheet is the web, where add-ons are changed), saved at once like everywhere else.
+ */
+export function AddOnSheetSection({ page }: { page: "chase" | "recordings" }) {
+  const { settings, patchSettings } = useSettings()
+  if (page === "chase") {
+    return settings.chase
+      ? <ChaseCard chase={settings.chase} onChange={(chase) => patchSettings((current) => ({ ...current, chase }))} />
+      : <p className="py-4 text-[15px] text-muted-foreground">Chase isn’t available on your plan yet.</p>
+  }
+  return recordingsCardShown(settings.recordings)
+    ? <CallRecordingsCard recordings={settings.recordings} onChange={(recordings) => patchSettings((current) => ({ ...current, recordings }))} />
+    : <p className="py-4 text-[15px] text-muted-foreground">Call recordings aren’t available on your plan yet.</p>
+}
+
 function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecordings; onChange: (recordings: ApiRecordings) => void }) {
   const { reload } = useSettings()
   // Free creator access: paid add-ons aren't included (no switch, no Stripe call).
@@ -1821,6 +1838,8 @@ const BILL_STATUS: Record<BillingDetails["invoices"][number]["status"], { label:
 /** Past bills: date, amount, paid or failed, and Stripe's own PDF in a new tab. */
 function BillsCard({ details, tz }: { details: BillingDetails | null; tz: string }) {
   const bills = details?.invoices ?? []
+  // The app's billing sheet has one window: Stripe's bill opens in it, and the sheet's Back comes here again.
+  const inSheet = readSheetMode(useMode().dashboard?.sheet) !== null
   return (
     <SettingsCard title="Bills">
       {details === null
@@ -1838,7 +1857,7 @@ function BillsCard({ details, tz }: { details: BillingDetails | null; tz: string
                       the PDF link in a new tab left an iPhone on a blank page with a download bar. Only a bill without
                       that page links the PDF, in this tab, so the phone's download sheet shows over the app. */}
                   {bill.viewUrl
-                    ? <Button variant="ghost" size="tap" className="shrink-0 px-3" asChild><a href={bill.viewUrl} target="_blank" rel="noopener noreferrer" aria-label={`View the ${cents(bill.amountCents)} bill`}>View<ExternalLink /></a></Button>
+                    ? <Button variant="ghost" size="tap" className="shrink-0 px-3" asChild><a href={bill.viewUrl} {...(inSheet ? {} : { target: "_blank" })} rel="noopener noreferrer" aria-label={`View the ${cents(bill.amountCents)} bill`}>View<ExternalLink /></a></Button>
                     : bill.pdfUrl
                       ? <Button variant="ghost" size="tap" className="shrink-0 px-3" asChild><a href={bill.pdfUrl} aria-label={`PDF of the ${cents(bill.amountCents)} bill`}>PDF<Download /></a></Button>
                       : <span className="w-[4.5rem] shrink-0" aria-hidden />}

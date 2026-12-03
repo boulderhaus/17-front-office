@@ -83,7 +83,7 @@ export interface SettingsContextValue {
   saveField: (name: string, value: string | boolean) => Promise<string | null>
 }
 
-const SettingsContext = createContext<SettingsContextValue | null>(null)
+export const SettingsContext = createContext<SettingsContextValue | null>(null)
 export function useSettings(): SettingsContextValue {
   const value = useContext(SettingsContext)
   if (!value) throw new Error("useSettings outside the settings area")
@@ -94,11 +94,12 @@ function sessionStore(): Storage | null {
   try { return window.sessionStorage } catch { return null }
 }
 
-/** /app/settings and /app/settings/:section. The form state lives here, so moving between pages never loses an edit. */
-export function SettingsArea() {
-  const { reload: reloadDashboard, dashboard } = useMode()
-  const sectionId = useParams()["*"]?.replace(/\/$/, "") || undefined
-  const wide = useMediaQuery("(min-width: 1024px)")
+/**
+ * The settings form's state: the saved settings, the edits on top, and what saves them. Settings keeps it across its
+ * pages; the iPhone app's billing sheet (pages/sheet.tsx) uses it for its one page.
+ */
+export function useSettingsState() {
+  const { reload: reloadDashboard } = useMode()
   const settings = useApi<ApiSettings>("/api/app/settings")
   const [values, setValues] = useState<SettingsValues | null>(null)
   const [saving, setSaving] = useState(false)
@@ -179,7 +180,6 @@ export function SettingsArea() {
     window.addEventListener("pageshow", restored)
     return () => { document.removeEventListener("visibilitychange", refresh); window.removeEventListener("pageshow", restored) }
   }, [reloadSettings])
-  const section = SECTIONS.find((item) => item.id === sectionId) ?? null
 
   const context = useMemo<SettingsContextValue | null>(() => {
     if (!settings.data || !values) return null
@@ -257,7 +257,16 @@ export function SettingsArea() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, values, saving, reloadDashboard, reloadSettings, urgentBusy])
+  return { settings, context }
+}
 
+/** /app/settings and /app/settings/:section. The form state lives here, so moving between pages never loses an edit. */
+export function SettingsArea() {
+  const { dashboard } = useMode()
+  const sectionId = useParams()["*"]?.replace(/\/$/, "") || undefined
+  const wide = useMediaQuery("(min-width: 1024px)")
+  const { settings, context } = useSettingsState()
+  const section = SECTIONS.find((item) => item.id === sectionId) ?? null
   const dirty = context?.dirty ?? false
 
   // Team lives on its own page; an old /app/settings/team link lands there too (walk 11-26, leftover e).

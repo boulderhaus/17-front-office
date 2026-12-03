@@ -181,6 +181,18 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
   const [unlimited, setUnlimited] = useState(dashboard.billing.unlimited)
   // The app's checkout sheet was closed without paying: the same note as coming back from Stripe's own back link.
   const [closed, setClosed] = useState(false)
+  const { reload } = useMode()
+  // Closed: the shop is read again first, so a payment that went through just before the sheet closed shows as paid
+  // (this step goes away) and "No charge was made" only shows when it's true.
+  const sheetClosed = async () => {
+    await reload().catch(() => undefined)
+    setClosed(true)
+  }
+  // Walk 12-03: the note came in above where the owner was looking (the Pay button, low on the page). Bring it into view.
+  const noChargeNote = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (closed) noChargeNote.current?.scrollIntoView({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })
+  }, [closed])
   if (confirming) {
     return <Card><CardContent className="flex items-center gap-3 text-[15px] font-medium"><Loader2 className="size-5 animate-spin" />Confirming your card…</CardContent></Card>
   }
@@ -195,7 +207,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
     <>
       <Heading title={<span className="marker">Add a card to turn on your line</span>}>Your Call Otto line turns on the moment you’re back here. No extra button.</Heading>
       {note && !cancelled && !closed && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{note}</p>}
-      {(cancelled || closed) && <p role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">No charge was made. Add a card whenever you’re ready.</p>}
+      {(cancelled || closed) && <p ref={noChargeNote} role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">No charge was made. Add a card whenever you’re ready.</p>}
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
         <CardContent className="grid gap-4 pt-2">
@@ -216,12 +228,12 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
           struck={quote.strikeCents ? cents(quote.strikeCents) : null}
           line={<>then {cents(quote.monthlyCents)} a month from {shortDay(quote.renewsAt, dashboard.shop.timezone)}</>}
         >
-          <CheckoutButton csrf={dashboard.csrf} plan={plan?.id} unlimited={withUnlimited} onClosed={() => setClosed(true)} className="h-14 w-full text-base md:w-52 lg:h-12">
+          <CheckoutButton csrf={dashboard.csrf} plan={plan?.id} unlimited={withUnlimited} onClosed={() => void sheetClosed()} className="h-14 w-full text-base md:w-52 lg:h-12">
             {quote.todayCents > 0 ? `Pay ${cents(quote.todayCents)}` : "Add card"}
           </CheckoutButton>
         </PriceSummary>
       ) : dashboard.checkoutConfigured ? (
-        <CheckoutButton csrf={dashboard.csrf} onClosed={() => setClosed(true)} className={cn(tapWidth, "h-14 text-base lg:h-12")}>Add card</CheckoutButton>
+        <CheckoutButton csrf={dashboard.csrf} onClosed={() => void sheetClosed()} className={cn(tapWidth, "h-14 text-base lg:h-12")}>Add card</CheckoutButton>
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}

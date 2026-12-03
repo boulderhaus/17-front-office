@@ -305,7 +305,8 @@ describe("walk 12, W5: the bell lists the alerts we sent, from the call page's o
 describe("walk 12, W6 to W8", () => {
   it("W6: a bill opens Stripe's invoice page in a new tab; a bare PDF downloads in this tab", () => {
     const bills = web("pages/settings-sections.tsx");
-    expect(bills).toContain('<a href={bill.viewUrl} target="_blank" rel="noopener noreferrer"');
+    // A new tab, except in the iPhone app's billing sheet (one window: the bill opens in it and Back returns, walk 12-03).
+    expect(bills).toContain('<a href={bill.viewUrl} {...(inSheet ? {} : { target: "_blank" })} rel="noopener noreferrer"');
     expect(bills).toContain("<a href={bill.pdfUrl} aria-label=");
     expect(bills).not.toContain('<a href={bill.pdfUrl} target="_blank"');
     expect(bills).not.toContain("window.open(");
