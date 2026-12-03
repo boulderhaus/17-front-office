@@ -12,6 +12,7 @@ import type {
   PilotSignup,
   ProviderRoute,
   SubscriptionRecord,
+  CreatorGrant,
   ToolEvent,
   UsageSummary,
 } from "./domain/models.js";
@@ -259,6 +260,33 @@ export interface Store {
   listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]>;
   /** This shop's follow-ups nobody has said they've got yet, newest first. */
   listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]>;
+  /**
+   * Free creator access (migration 031). Add or renew a grant by email (normalized): a new row, or the existing one
+   * with this plan, end date and note, and no longer removed. A claimed grant keeps its shop.
+   */
+  upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant>;
+  listCreatorGrants(limit: number): Promise<CreatorGrant[]>;
+  getCreatorGrant(id: string): Promise<CreatorGrant | null>;
+  getCreatorGrantByEmail(email: string): Promise<CreatorGrant | null>;
+  /**
+   * Claim the email's grant for this shop, atomically: only while it is not removed, not past its end, and unclaimed
+   * or already this shop's. Returns the claimed grant, or null.
+   */
+  claimCreatorGrant(email: string, tenantId: string, at: string): Promise<CreatorGrant | null>;
+  /** Remove a grant now (idempotent: the first removal time stays). Returns it, or null when there is none. */
+  revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null>;
+  /**
+   * The hourly pass's work: claimed grants not yet ended whose end date has passed (or that were removed), by id after
+   * `after` (null: from the start), at most `limit`. Paged until it returns fewer.
+   */
+  listDueCreatorGrants(now: string, after: string | null, limit: number): Promise<CreatorGrant[]>;
+  /**
+   * Done with this grant's shop, and why (idempotent). "ended" and "removed" stamp it only while it is still due (past
+   * its date, or removed), so a grant renewed meanwhile is never marked; "converted_to_paid" stamps it whatever its date.
+   */
+  markCreatorGrantEnded(id: string, at: string, reason: "ended" | "removed" | "converted_to_paid"): Promise<void>;
+  /** Any grant ever claimed by a shop: with the flag off and none, the hourly pass does nothing else. */
+  hasClaimedCreatorGrants(): Promise<boolean>;
   /** Chase (migration 028): start one missed call's chase. False when the call already has one. Deleted with its call. */
   insertChase(item: ChaseItem): Promise<boolean>;
   saveChase(item: ChaseItem): Promise<void>;

@@ -242,7 +242,7 @@ export class CallService {
      * the provider ("repaired") (Chase, off unless CHASE_ENABLED: it may queue a call back, or keep a "don't call me").
      * Never in the way of the call itself: a failure is swallowed. Absent: nothing runs.
      */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; nativePush?: { ios: boolean; android: boolean }; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number; afterCall?: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | undefined } = {},
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; nativePush?: { ios: boolean; android: boolean }; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number; afterCall?: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | undefined; log?: ((entry: Record<string, unknown>) => void) | undefined } = {},
   ) {
     this.#afterCall = options.afterCall ?? null;
     this.#speechToSpeech = options.speechToSpeech ?? (() => false);
@@ -252,7 +252,7 @@ export class CallService {
     this.#push = { web: options.pushAvailable === true, ios: options.nativePush?.ios === true, android: options.nativePush?.android === true };
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
     this.#booking = new BookingCoordinator(store, calendar, clock);
-    this.#usageAlerts = new UsageAlertService(store, clock, publicBaseUrl, options.ownerEmailAvailable === true);
+    this.#usageAlerts = new UsageAlertService(store, clock, publicBaseUrl, options.ownerEmailAvailable === true, options.log);
   }
 
   /**

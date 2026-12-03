@@ -14,7 +14,7 @@ import { MapsAppSetting } from "@/components/app/maps-chooser"
 import { cents, monthlyOf, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/components/app/plan-picker"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { api, ApiError } from "@/lib/api"
-import { ADDON_NAME, money, perCall } from "@/lib/format"
+import { ADDON_NAME, CREATOR_ADDON_NOTE, money, perCall } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeStart, PlanId } from "@/lib/types"
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
@@ -410,6 +410,8 @@ const CHASE_MODES: Array<[ChaseMode, string]> = [["intake", "Get their details f
  */
 function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: ApiChase) => void }) {
   const { reload } = useSettings()
+  // Free creator access: paid add-ons aren't included (no switch, no Stripe call).
+  const creator = useMode().dashboard?.billing.status === "creator"
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, flashSaved] = useSavedMark()
@@ -429,8 +431,8 @@ function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: Api
     }
   }
   return (
-    <SettingsCard id="chase" title="Chase" description={chase.available && chase.priceLine ? chase.priceLine : "Otto calls back callers who hang up before they’re helped."} action={saved}>
-      {!chase.available ? <p className="text-[15px] text-muted-foreground">Not available on your plan yet.</p> : (
+    <SettingsCard id="chase" title="Chase" description={!creator && chase.available && chase.priceLine ? chase.priceLine : "Otto calls back callers who hang up before they’re helped."} action={saved}>
+      {creator && !chase.on ? <p className="text-[15px] text-muted-foreground">{CREATOR_ADDON_NOTE}</p> : !chase.available ? <p className="text-[15px] text-muted-foreground">Not available on your plan yet.</p> : (
         <>
           {usesSheet()
             ? <AddOnInSheet page="chase" label="Call back callers Otto didn’t help" on={chase.on} onDone={() => void reload()}
@@ -1151,6 +1153,8 @@ function AddOnInSheet({ page, label, on, hint, onDone }: { page: SheetPage; labe
 
 function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecordings; onChange: (recordings: ApiRecordings) => void }) {
   const { reload } = useSettings()
+  // Free creator access: paid add-ons aren't included (no switch, no Stripe call).
+  const creator = useMode().dashboard?.billing.status === "creator"
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, flashSaved] = useSavedMark()
@@ -1170,8 +1174,8 @@ function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecording
     }
   }
   return (
-    <SettingsCard id="call-recordings" title="Call recordings" description={`${price} a month, added to your plan. Turn it off anytime.`}>
-      {usesSheet()
+    <SettingsCard id="call-recordings" title="Call recordings" description={creator && !recordings.on ? CREATOR_ADDON_NOTE : `${price} a month, added to your plan. Turn it off anytime.`}>
+      {creator && !recordings.on ? null : usesSheet()
         ? <AddOnInSheet page="recordings" label="Record calls" on={recordings.on} onDone={() => void reload()}
             hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."} />
         : <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={recordingsSwitchDisabled(recordings, busy)} saved={saved}
@@ -1912,6 +1916,11 @@ function ManageBillingCard({ onDone }: { onDone: () => void }) {
   )
 }
 
+/** "Jan 27, 2027": free creator access runs through this day (it ends at the midnight after it). */
+function creatorDay(endsAt: string, tz: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric", year: "numeric" }).format(new Date(Date.parse(endsAt) - 1))
+}
+
 export function PlanSection() {
   const native = isNativeApp()
   const { settings, reload } = useSettings()
@@ -1932,10 +1941,17 @@ export function PlanSection() {
   const [params, setParams] = useSearchParams()
   const billing = params.get("billing")
   const usage = dashboard?.usage
-  const comp = dashboard?.billing.status === "comp"
-  // A complimentary shop has no card, bills or cancel: say so up front, not only after a trip to billing (walk 11-26).
-  const billingNote = comp ? "Complimentary account: no card, no bills, nothing to cancel." : billing === "none" ? "There’s no paid plan to manage yet." : billing === "unavailable" ? "Billing couldn’t open just now. Nothing changed. Try again in a minute." : null
   const tz = dashboard?.shop.timezone ?? "America/New_York"
+  // Free creator access: on the plan with no card, until its end date. No billing, no card prompt, no plan change.
+  const creatorUntil = dashboard?.billing.status === "creator" ? dashboard.billing.creatorUntil : null
+  const creator = dashboard?.billing.status === "creator"
+  // Complimentary (the review account) or creator access: no card, bills or cancel, and the same free plan card.
+  const comp = dashboard?.billing.status === "comp" || creator
+  // A complimentary shop has no card, bills or cancel: say so up front, not only after a trip to billing (walk 11-26).
+  const billingNote = creator ? (creatorUntil ? `Free creator access until ${creatorDay(creatorUntil, tz)}. No card needed.` : "Free creator access. No card needed.")
+    : comp ? "Complimentary account: no card, no bills, nothing to cancel."
+    : dashboard?.billing.status === "creator_ended" ? "Your free creator access has ended. Start a plan to keep Otto answering."
+    : billing === "none" ? "There’s no paid plan to manage yet." : billing === "unavailable" ? "Billing couldn’t open just now. Nothing changed. Try again in a minute." : null
   const leads = dashboard?.guarantee.state === "watching" ? dashboard.guarantee.leads : null
   const monthly = plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.priceCents : plan.flatMonthlyPriceCents
   const target = plan.plans.find((item) => item.id === proposal.plan) ?? null
@@ -2034,7 +2050,8 @@ export function PlanSection() {
   const renewLine = summary?.endsAt ? `Ends ${shortDay(summary.endsAt, tz)}` : summary?.next ? `Renews ${shortDay(summary.next.at, tz)}` : periodEnd ? `Period ends ${periodEnd}` : null
   const facts: Array<[string, string]> = [
     ...(used === null ? [[plan.unlimited ? "Calls with no extra charge" : "Answered calls included", allowance.toLocaleString("en-US")] as [string, string]] : []),
-    ["Each extra call", perCall(plan.overageCentsPerCall)],
+    // Free creator access never bills an extra call.
+    ...(creator ? [] : [["Each extra call", perCall(plan.overageCentsPerCall)] as [string, string]]),
     ...(leads !== null ? [["Real leads so far", String(leads)] as [string, string]] : []),
   ]
   const topLine = plan.paid && !comp ? paidLine(summary, tz) : null
@@ -2093,7 +2110,7 @@ export function PlanSection() {
             <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/settings/plan" target="_blank" rel="noreferrer"><ExternalLink />Open in browser</a></Button>
           </SettingsCard>
         ))}
-      {!native && plan.plans.length > 0 && (
+      {!native && !creator && plan.plans.length > 0 && (
         <SettingsCard title="Change plan" description={plan.paid ? "Your team shares the plan’s calls. You see the price before anything is charged." : "Your team shares the plan’s calls. We’ll use this plan when you add your card."}>
           <PlanCards compact plans={plan.plans} picked={proposal.plan} currentId={plan.id} disabled={busy} onPick={(id) => setProposal((current) => ({ ...current, plan: id }))} />
           {shownUnlimitedPlan?.unlimited && <UnlimitedAddOn id="settings-unlimited" plan={shownUnlimitedPlan} checked={proposalUnlimited} disabled={busy} onCheckedChange={flipUnlimited} />}

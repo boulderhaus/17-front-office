@@ -83,6 +83,7 @@ const recovery = new CallService(runtime.store, runtime.calendar, systemClock, e
     : null,
   // Chase (off unless CHASE_ENABLED): a recovered or dropped call may be called back, as on the webhook path.
   ...(handler.chaseAfterCall ? { afterCall: handler.chaseAfterCall } : {}),
+  log: logger,
 });
 // A call whose end-of-call callback never arrives is finished from Telnyx's own conversation history, so its
 // transcript, summary, usage count and callback task are kept. Claimed per call in the shared ledger and
@@ -140,6 +141,7 @@ let nextFounderAt = 0;
 let nextLineHealthAt = 0;
 let nextBackupAt = 0;
 let nextChaseAt = 0;
+let nextCreatorAt = 0;
 const runWorker = async (): Promise<void> => {
   if (workerActive) return;
   workerActive = true;
@@ -235,6 +237,17 @@ const runWorker = async (): Promise<void> => {
       nextOverageAt = Date.now() + 60 * 60_000;
       const billed = await overage.runOnce();
       if (billed.billed + billed.failed > 0) logger({ level: billed.failed > 0 ? "error" : "info", event: "overage_cycle", ...billed });
+    }
+    if (Date.now() >= nextCreatorAt) {
+      // Hourly: free creator access that ended or was removed goes to the normal paywall (a removal also does it at once).
+      nextCreatorAt = Date.now() + 60 * 60_000;
+      try {
+        const creators = await handler.runCreatorAccess();
+        if (creators.ended + creators.failed > 0) logger({ level: creators.failed > 0 ? "error" : "info", event: "creator_access_cycle", ...creators });
+      } catch (error) {
+        logger({ level: "error", event: "creator_access_cycle_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
+        telemetry.captureException(error, { route: "job:creator_access" });
+      }
     }
   } catch (error) {
     logger({ level: "error", event: "outbox_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
