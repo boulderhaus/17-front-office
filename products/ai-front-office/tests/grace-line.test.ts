@@ -177,7 +177,9 @@ describe("billing grace line", () => {
       expect(sent[0]!.channel).toBe("sms");
       // Review 11-30: no phone number in the text (the campaign is registered without them), plain quotes, and a
       // link to the call-back page, where the Call button and what they said are.
-      expect(sent[0]!.body).toMatch(/^Otto: New voicemail\n"Hi, this is Pat\. Our furnace stopped overnight and the house is cold\. Please call\.\.\."\n/);
+      // Cut at the last whole sentence that fits, and the quote closed: never "..." (Brock, Dec 2: no cliffhangers).
+      expect(sent[0]!.body).toMatch(/^Otto: New voicemail\n"Hi, this is Pat\. Our furnace stopped overnight and the house is cold\. Please call back\."\n/);
+      expect(sent[0]!.body).not.toContain("...");
       expect(sent[0]!.body).not.toMatch(/\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/);
       expect(sent[0]!.body).not.toMatch(/[“”‘’…]/);
       expect(sent[0]!.body).toContain("\nPlan paused: update billing, or turn off call forwarding\n\n");

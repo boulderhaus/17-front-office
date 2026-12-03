@@ -12,7 +12,7 @@ import { createDemoConfig } from "../src/domain/config.js";
 import { forwardingStopCode } from "../src/domain/forwarding.js";
 import type { CollectedCallFields, EmergencyDecision } from "../src/domain/models.js";
 import {
-  callbackLinkToken, callerFirstName, customerTextFailedSms, dailyRecapSms, gsm7, LINE_LIVE_NAME_MAX, lineLiveSms, ownerCallNews, ownerCallSms, ownerCallUpdateSms,
+  callbackLinkToken, callerFirstName, DETAILS_IN_THE_CALL, customerTextFailedSms, dailyRecapSms, gsm7, LINE_LIVE_NAME_MAX, lineLiveSms, ownerCallNews, ownerCallSms, ownerCallUpdateSms,
   OWNER_SMS_STOP_LINE, pausedVoicemailNote, shortWhen, streetAndCity, voicemailSms, withoutPhoneNumbers, withOwnerSmsCompliance,
 } from "../src/domain/owner-sms.js";
 import { createRequestHandler } from "../src/http/app.js";
@@ -153,7 +153,7 @@ describe("owner texts, exactly as they read", () => {
     // The caller's own words are still quoted when nothing else is known.
     expect(line2("I want to talk to Brock")).toBe('"I want to talk to Brock"');
     // Not wanting the owner is not an ask (second Codex review).
-    expect(line2("Caller does not want to talk to the owner about the billing dispute")).toBe("Caller does not want to talk to the owner...");
+    expect(line2("Caller does not want to talk to the owner about the billing dispute")).toBe("Caller does not want to talk to the owner about the billing dispute");
     expect(line2("She doesn't want to speak with Brock, just a quote")).toBe("She doesn't want to speak with Brock, just a quote");
     const told = ownerCallSms({ call: { fields: { ...asked, problemDescription: "" }, emergency: null }, callerQuote: "Can I talk to the owner?", link: LINK });
     const news = ownerCallNews({ call: { fields: { ...asked, problemDescription: "Caller wants to talk to the owner and has no hot water" }, emergency: null }, told })!;
@@ -250,7 +250,8 @@ describe("owner texts, exactly as they read", () => {
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "AC is out, please call me back.", transcribed: true, note: pausedVoicemailNote(forwardingStopCode("verizon")), link: LINK }))
       .toBe(["Otto: New voicemail - Maria", '"AC is out, please call me back"', "Plan paused: update billing, or dial *73 to stop forwarding", "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK }))
-      .toBe(["Otto: New voicemail", `"'AC is out', call me at (number)"`, "", `Call back: ${LINK}`].join("\n"));
+      // It trailed off in its only sentence, so nothing is quoted (Codex on #183: never a cut inside a sentence).
+      .toBe(["Otto: New voicemail", DETAILS_IN_THE_CALL, "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK })).toBe(["Otto: New voicemail", "No words we could make out", "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: "941 555 0123", transcript: null, transcribed: false, note: pausedVoicemailNote(forwardingStopCode(null)), link: LINK }))
       .toBe(["Otto: New voicemail", "We couldn't transcribe it", "Plan paused: update billing, or turn off call forwarding", "", `Call back: ${LINK}`].join("\n"));

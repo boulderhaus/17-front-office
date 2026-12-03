@@ -4,7 +4,7 @@ import { ownerCallPushMessage } from "../src/application/owner-alerts.js";
 import type { CollectedCallFields } from "../src/domain/models.js";
 import { ownerCallEmailContent, type OwnerEmailCall } from "../src/domain/owner-email.js";
 import {
-  OUTSIDE_AREA_LINE, OWNER_SMS_STOP_LINE, ownerCallSms, snoozeReminderSms, withoutPhoneNumbers, withOwnerSmsCompliance,
+  DETAILS_IN_THE_CALL, OUTSIDE_AREA_LINE, OWNER_SMS_STOP_LINE, ownerCallSms, snoozeReminderSms, withoutPhoneNumbers, withOwnerSmsCompliance,
 } from "../src/domain/owner-sms.js";
 
 // Walk 12, round 2: owner texts, pushes and emails, and the calendar. Made-up callers, 555 numbers.
@@ -90,7 +90,8 @@ describe("D19. the emergency email says the problem once", () => {
   it("drops the saved problem's row when the summary leads, in the HTML and the plain text", () => {
     const sms = ownerCallSms({ call: { fields: gas, emergency }, link: LINK });
     const content = email({ fields: gas, emergency, outcome: "handoff_queued" }, sms);
-    expect(content.subject).toBe("Otto: EMERGENCY - smells gas at Jordan's");
+    // The hazard in the owner's words (Codex on #183, round 2).
+    expect(content.subject).toBe("Otto: EMERGENCY - gas smell at Jordan's");
     expect(content.html).toContain("Smells gas near the furnace and the pilot is out. Wants someone fast.");
     expect(content.html).not.toContain(">Problem</td>");
     expect(content.html).not.toContain("pilot light is out");
@@ -111,13 +112,19 @@ describe("D19. the emergency email says the problem once", () => {
 
 describe("P19. a cut never leaves a joining word hanging", () => {
   it("cuts a long problem at a word that ends the thought", () => {
+    // Dec 2 (Brock, no cliffhangers): a problem gets the room two segments leave, so these fit whole...
     const grace = { ...fields, callerName: "Grace Kim", address: "71 Lake Rd, Springfield", problemDescription: "Low water pressure in the shower and the kitchen sink too" };
     const reminder = snoozeReminderSms({ fields: grace }, LINK);
-    expect(reminder.split("\n")[2]).toBe("Low water pressure in the shower...");
+    expect(reminder.split("\n")[2]).toBe("Low water pressure in the shower and the kitchen sink too");
     expectSendable(reminder);
     const heater = ownerCallSms({ call: { fields: { ...grace, problemDescription: "Water heater is leaking from the bottom of the tank onto the garage floor" }, emergency: null }, link: LINK });
-    expect(heater.split("\n")[2]).toBe("Water heater is leaking from the bottom...");
-    for (const text of [reminder, heater]) expect(text).not.toMatch(/\b(?:and|or|the|of|a|to|in|for|from|with|is)\.\.\./i);
+    expect(heater.split("\n")[2]).toBe("Water heater is leaking from the bottom of the tank onto the garage floor");
+    // ...and a longer one is never cut into a claim: a sentence with an "after" or a "so" anywhere in it is whole or not
+    // used (Codex on #183, round 2), so this one reads "Details in the call.".
+    const long = snoozeReminderSms({ fields: { ...grace, problemDescription: "Low water pressure in the shower and the kitchen sink too, and it started after the city did work on the main line out front last Tuesday, so the neighbors have it as well and the toilet takes forever to fill back up after every flush" } }, LINK);
+    expect(long.split("\n")[2]).toBe(DETAILS_IN_THE_CALL);
+    expectSendable(long);
+    for (const text of [reminder, heater, long]) expect(text).not.toMatch(/\.\.\.|\b(?:and|or|the|of|a|to|in|for|from|with|is|after)\.$/im);
   });
 });
 

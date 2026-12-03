@@ -12,7 +12,7 @@ import { isUnpaidSignup, maySendAsShop } from "../src/domain/billing.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { forwardingOffInstruction } from "../src/domain/forwarding.js";
 import type { CallRecord, OutboxNotification, SubscriptionRecord } from "../src/domain/models.js";
-import { callerFirstName, customerTextFailedSms, dailyRecapSms, lineLiveSms, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms, pausedVoicemailNote, voicemailSms, withoutPhoneNumbers } from "../src/domain/owner-sms.js";
+import { callerFirstName, customerTextFailedSms, DETAILS_IN_THE_CALL, dailyRecapSms, lineLiveSms, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms, pausedVoicemailNote, voicemailSms, withoutPhoneNumbers } from "../src/domain/owner-sms.js";
 import { taskChoice, withOwnerBookings } from "../src/domain/task-outcome.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { billingPausedText, billingRestoredText, graceReminderText } from "../src/domain/notices.js";
@@ -75,7 +75,8 @@ describe("finding 2: no text we send carries a phone number", () => {
 
   it("voicemail texts name the caller when known, never their number, with plain quotes and the call-back link", () => {
     const heard = voicemailSms({ callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK });
-    expect(heard).toBe(`Otto: New voicemail\n"'AC is out', call me at (number)"\n\nCall back: ${LINK}`);
+    // The sentence it trailed off in goes with the dots (never a cut inside a sentence); the number never shows.
+    expect(heard).toBe(`Otto: New voicemail\n${DETAILS_IN_THE_CALL}\n\nCall back: ${LINK}`);
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "Please call me back.", transcribed: true, link: LINK }))
       .toBe(`Otto: New voicemail - Maria\n"Please call me back"\n\nCall back: ${LINK}`);
     expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK }))
