@@ -153,7 +153,7 @@ describe("owner texts, exactly as they read", () => {
     // The caller's own words are still quoted when nothing else is known.
     expect(line2("I want to talk to Brock")).toBe('"I want to talk to Brock"');
     // Not wanting the owner is not an ask (second Codex review).
-    expect(line2("Caller does not want to talk to the owner about the billing dispute")).toBe("Caller does not want to talk to the owner...");
+    expect(line2("Caller does not want to talk to the owner about the billing dispute")).toBe("Caller does not want to talk to the owner about the billing dispute");
     expect(line2("She doesn't want to speak with Brock, just a quote")).toBe("She doesn't want to speak with Brock, just a quote");
     const told = ownerCallSms({ call: { fields: { ...asked, problemDescription: "" }, emergency: null }, callerQuote: "Can I talk to the owner?", link: LINK });
     const news = ownerCallNews({ call: { fields: { ...asked, problemDescription: "Caller wants to talk to the owner and has no hot water" }, emergency: null }, told })!;

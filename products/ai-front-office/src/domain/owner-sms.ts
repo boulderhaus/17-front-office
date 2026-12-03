@@ -229,14 +229,14 @@ export function ownerCallSms(input: OwnerCallTextInput): string {
     const what = alertPhrase(input.call.emergency.evidence, kind);
     const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}${name ? ` at ${name}'s` : ""}`;
     const lead = summary ?? (problem && sameWords(problem) === sameWords(what) ? null : problem);
-    return ownerCallText(head, lead, Boolean(summary), [place, outside, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
+    return ownerCallText(head, lead, [place, outside, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
   }
   if (kind === "owner") {
-    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), Boolean(summary), [place, outside, wants], "Call back", input.link);
+    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), [place, outside, wants], "Call back", input.link);
   }
-  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, Boolean(summary), [place, outside], "Details", input.link);
-  if (!summary && !problem && !place && !wants) return ownerCallText(name ? `Call ended - ${name} left no details` : "Call ended - no details left", null, false, [], "See the call", input.link);
-  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, Boolean(summary), [place, outside, wants], "Call back", input.link);
+  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, [place, outside], "Details", input.link);
+  if (!summary && !problem && !place && !wants) return ownerCallText(name ? `Call ended - ${name} left no details` : "Call ended - no details left", null, [], "See the call", input.link);
+  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, [place, outside, wants], "Call back", input.link);
 }
 
 /** What the end of a call learned that the owner's urgent alert during it didn't say. */
@@ -286,9 +286,9 @@ export function ownerCallUpdateSms(input: { call: Pick<CallRecord, "fields">; ne
   const name = callerFirstName(input.call.fields.callerName);
   const who = name ? `${name}'s call` : `${input.toldKind === "emergency" ? "Emergency" : "Urgent"} call`;
   const summary = summaryLine(input.call.fields.summary);
-  if (summary) return ownerCallText(`${who} ended`, summary, true, [input.news.place, input.news.when], "See the call", input.link);
+  if (summary) return ownerCallText(`${who} ended`, summary, [input.news.place, input.news.when], "See the call", input.link);
   const head = input.news.problem ? `${who} ended - ${lowerFirst(input.news.problem)}` : `${who} ended`;
-  return ownerCallText(head, null, false, [input.news.place, input.news.when], "See the call", input.link);
+  return ownerCallText(head, null, [input.news.place, input.news.when], "See the call", input.link);
 }
 
 /** The longest shop name the line-live text names: longer ones are left out, never cut mid-name (walk 12). */
@@ -346,7 +346,7 @@ export function snoozeReminderSms(call: Pick<CallRecord, "fields"> & Partial<Pic
   const name = callerFirstName(call.fields.callerName);
   const summary = summaryLine(call.fields.summary);
   const { problem, place } = callDetails(call);
-  return ownerCallText(`Reminder - call ${name ?? "your caller"} back`, summary ?? problem, Boolean(summary), [place, outsideAreaLine(call, summary)], "Call back", link);
+  return ownerCallText(`Reminder - call ${name ?? "your caller"} back`, summary ?? problem, [place, outsideAreaLine(call, summary)], "Call back", link);
 }
 
 /**
@@ -377,7 +377,7 @@ export function customerTextFailedSms(call: Pick<CallRecord, "fields">, link: st
  */
 export function voicemailSms(input: { callerName: string | null; transcript: string | null; transcribed: boolean; note?: string; link: string }): string {
   const name = callerFirstName(input.callerName);
-  const said = clip(withoutPhoneNumbers(gsm7(input.transcript ?? "")).replace(/"/g, "'").replace(/[.\s]+$/, ""), 88);
+  const said = quoteWords(noTrailOff(input.transcript ?? "", withoutPhoneNumbers(gsm7(input.transcript ?? ""))).replace(/[.\s]+$/, ""), 88);
   const what = !input.transcribed ? "We couldn't transcribe it" : said ? `"${said}"` : "No words we could make out";
   const note = input.note?.trim() ? clean(input.note, 64) || null : null;
   return ownerText(name ? `New voicemail - ${name}` : "New voicemail", [what, note], "Call back", input.link);
@@ -388,6 +388,15 @@ export function pausedVoicemailNote(stopForwardingCode: string | null): string {
   return `Plan paused: update billing, or ${stopForwardingCode ? `dial ${stopForwardingCode} to stop forwarding` : "turn off call forwarding"}`;
 }
 
+/**
+ * A caller's words for a quote: plain quotes inside turned to apostrophes, at most `max` characters, whole when they fit
+ * and otherwise cut at the last sentence or clause break that fits (else a word), ending with a full stop, so the quote
+ * closes cleanly: "Hi, it's Maria. My AC stopped working this morning." rather than only "Hi, it's Maria."
+ */
+function quoteWords(words: string, max: number): string {
+  return fitPhrase(words.replace(/"/g, "'"), max, CLAUSE_OR_SENTENCE_BREAK);
+}
+
 /** "Otto: " and the headline, the detail lines that are known, a blank line, and the one labelled link. */
 function ownerText(headline: string, details: ReadonlyArray<string | null>, label: string, link: string): string {
   return `${OWNER_SMS_PREFIX}${[headline, ...details.filter((line): line is string => Boolean(line)), "", `${label}: ${link}`].join("\n")}`;
@@ -395,25 +404,31 @@ function ownerText(headline: string, details: ReadonlyArray<string | null>, labe
 
 /**
  * A call text: "Otto: " and the headline, a blank line, the lead (the summary or the problem) and the other detail
- * lines that are known, a blank line, and the one labelled link. A summary is cut to what the text has room for.
+ * lines that are known, a blank line, and the one labelled link. The lead, a summary or the problem alike, gets all the
+ * room two GSM-7 segments leave (with the STOP line the first text to a number carries), so most fit whole; one that
+ * doesn't is cut to a complete phrase, never "..." (Brock, Dec 2: no cliffhangers).
  */
-function ownerCallText(headline: string, lead: string | null, summary: boolean, details: ReadonlyArray<string | null>, label: string, link: string): string {
+function ownerCallText(headline: string, lead: string | null, details: ReadonlyArray<string | null>, label: string, link: string): string {
   const known = details.filter((line): line is string => Boolean(line));
   const text = (lines: readonly string[]) => `${OWNER_SMS_PREFIX}${[headline, ...(lines.length ? ["", ...lines] : []), "", `${label}: ${link}`].join("\n")}`;
   if (!lead) return text(known);
-  if (!summary) return text([lead, ...known]);
-  // Two GSM-7 segments, with room for the STOP line the first text to a number carries.
   const room = 2 * 153 - `\n${OWNER_SMS_STOP_LINE}`.length - text(known).length - (known.length ? 1 : 2);
   return text([fitSentences(lead, Math.max(40, room)), ...known]);
 }
 
 /** The call's summary as a text shows it: GSM-7, one line, no phone number; null when there is none. */
 function summaryLine(summary: string | null | undefined): string | null {
-  const line = withoutPhoneNumbers(gsm7(summary ?? "")).replace(/\s*\(number\)/g, "").replace(/\s+([.,!?])/g, "$1").trim();
+  const line = noTrailOff(summary ?? "", withoutPhoneNumbers(gsm7(summary ?? "")).replace(/\s*\(number\)/g, "").replace(/\s+([.,!?])/g, "$1").trim());
   return line.replace(/[^A-Za-z]/g, "").length >= 6 ? line : null;
 }
 
-/** At most `max` characters: whole sentences where one fits, else cut at a word with "...". */
+/**
+ * At most `max` characters that read as a complete phrase, never "..." (Brock, Dec 2: no cliffhangers). Whole sentences
+ * where they fit. When not even the first one does, it is cut at the last clause break that fits (a comma, a semicolon,
+ * or before "and", "but", "because", "after", "when", "so", "while"), else at a word; joining words left at the end
+ * go, and the cut ends with a full stop: "Furnace keeps shutting off after a few minutes and the house is getting cold"
+ * at 50 is "Furnace keeps shutting off after a few minutes."
+ */
 export function fitSentences(text: string, max: number): string {
   if (text.length <= max) return text;
   let kept = "";
@@ -422,7 +437,58 @@ export function fitSentences(text: string, max: number): string {
     if (next.length > max) break;
     kept = next;
   }
-  return kept || clip(text, max);
+  return kept || fitPhrase(text, max);
+}
+
+/**
+ * Text that trailed off where it came from (a transcript or a model that stopped mid-thought: "I'm having some trouble.
+ * I I need..."): back to its last whole sentence, else its last whole word with a full stop, so a text never repeats a
+ * cliffhanger. `raw` is the text as written; `cleaned` the same after gsm7 (which drops the "..." itself).
+ */
+function noTrailOff(raw: string, cleaned: string): string {
+  if (!/(?:\.{2,}|\u2026)\s*$/.test(raw.trim()) || !cleaned) return cleaned;
+  const end = Math.max(cleaned.lastIndexOf(". "), cleaned.lastIndexOf("! "), cleaned.lastIndexOf("? "));
+  if (end > 0) return cleaned.slice(0, end + 1);
+  const kept = withoutDangling(cleaned, cleaned.length);
+  return kept ? `${kept}.` : "";
+}
+
+/** Before a clause: a comma, a semicolon or a colon, or the space before a word that starts one. */
+const CLAUSE_BREAK = /[,;:](?=\s)|\s(?=(?:and|but|because|after|when|so|while)\s)/gi;
+/** The same, and the end of a sentence too: for a caller's own words, which run on past a short first sentence. */
+const CLAUSE_OR_SENTENCE_BREAK = /[.!?,;:](?=\s)|\s(?=(?:and|but|because|after|when|so|while)\s)/gi;
+
+/** Text cut to `max` characters at the last clause break that fits, else at a word, ending with a full stop. */
+function fitPhrase(value: string, max: number, breaks: RegExp = CLAUSE_BREAK): string {
+  const text = value.trim();
+  if (text.length <= max) return text;
+  const room = max - 1;
+  let best = "";
+  for (const match of text.matchAll(breaks)) {
+    if (match.index > room) break;
+    const piece = withoutDangling(text.slice(0, match.index), max);
+    if (piece.length >= max / 3 && piece.length <= room) best = piece;
+  }
+  return `${best || withoutDangling(atWord(text, room), max)}.`;
+}
+
+/** The start of `value` up to a word boundary at or before `max` (mid-word only for one very long word). */
+function atWord(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max);
+  const space = value.charAt(max) === " " ? max : cut.lastIndexOf(" ");
+  return space > max / 3 ? cut.slice(0, space) : cut;
+}
+
+/** Without trailing punctuation or joining words ("the", "after", "and" go with what was cut off). */
+function withoutDangling(value: string, max: number): string {
+  let kept = value.replace(/[ ,.;:-]+$/, "");
+  for (let words = 0; words < 4 && DANGLING.test(kept); words += 1) {
+    const shorter = kept.replace(DANGLING, "").replace(/[ ,.;:-]+$/, "");
+    if (shorter.length < max / 3) break;
+    kept = shorter;
+  }
+  return kept;
 }
 
 /**
@@ -438,10 +504,14 @@ export function ownerTextParts(body: string): { headline: string; details: strin
   return { headline: lines[0] ?? "", details, tail: blank === -1 ? [] : rest.slice(blank + 1) };
 }
 
-/** The problem and the place as a text shows them: GSM-7, no phone number, short. */
+/**
+ * The problem and the place as a text shows them: GSM-7, no phone number. The problem whole (a call text fits it to the
+ * room it has, see ownerCallText); the place short.
+ */
 function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null; place: string | null } {
   const where = streetAndCity(call.fields.address);
-  return { problem: clean(call.fields.problemDescription, 50) || null, place: where ? clean(where, 44) || null : null };
+  const problem = noTrailOff(call.fields.problemDescription, withoutPhoneNumbers(gsm7(call.fields.problemDescription)).replace(/\s+([.,!?])/g, "$1").trim());
+  return { problem: problem ? fitSentences(problem, 300) : null, place: where ? clean(where, 44) || null : null };
 }
 
 /**
@@ -451,11 +521,11 @@ function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null
 function askLine(problem: string, callerQuote: string | null | undefined): string | null {
   const quote = callerQuote?.trim() ?? "";
   const rest = beyondTheAsk(problem, quote ? [quote] : []);
-  if (rest) return clean(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`, 50) || null;
+  if (rest) return fitSentences(noTrailOff(rest, withoutPhoneNumbers(gsm7(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`))), 300) || null;
   // Only the caller's own words go in quotes: an ask told about them ("Caller wants to talk to someone") just repeats
   // the headline.
   const words = quote || (clauses(problem).some((part) => askForSomeone(part)?.firstPerson === false) ? "" : problem);
-  const said = clip(withoutPhoneNumbers(gsm7(words)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
+  const said = quoteWords(noTrailOff(words, withoutPhoneNumbers(gsm7(words))).replace(/^'+|'+$/g, "").trim(), 48);
   return said ? `"${said}"` : null;
 }
 
@@ -625,17 +695,24 @@ const NO_NAME = /^(?:(?:the|a|an) )?(?:(?:unknown|anonymous|unnamed|unidentified
 export function streetAndCity(address: string | null): string | null {
   const parts = gsm7(address ?? "").split(",").map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) return null;
-  return clip(parts.slice(0, 2).join(", "), 44);
+  const both = parts.slice(0, 2).join(", ");
+  // Too long with the city: the street alone; only a street too long by itself is cut (at a word).
+  return both.length <= 44 ? both : clip(parts[0]!, 44);
 }
 
 const GSM7_SAFE = /[^A-Za-z0-9 !"#%&'()*+,\-./:;<=>?@$_\n]/g;
-/** Plain GSM-7: accents dropped, smart quotes and dashes straightened, anything else removed. */
+/**
+ * Plain GSM-7: accents dropped, smart quotes and dashes straightened, anything else removed. No ellipsis either (Brock,
+ * Dec 2: no cliffhangers): a trailing "..." or "…" in what a caller or a model wrote goes, and one mid-sentence is a
+ * comma ("Water heater is leaking... call me" is "Water heater is leaking, call me").
+ */
 export function gsm7(value: string): string {
   return value
     .normalize("NFKD").replace(/[̀-ͯ]/g, "")
     .replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"').replace(/[–—·•]/g, "-").replace(/…/g, "...")
     .replace(/[\r\t]+/g, " ").replace(/\n+/g, " ")
     .replace(GSM7_SAFE, "")
+    .replace(/\s*\.{2,}[\s.]*$/, "").replace(/\s*\.{2,}\s*(?=\S)/g, ", ").replace(/^, /, "")
     .replace(/ {2,}/g, " ")
     .trim();
 }
@@ -644,20 +721,13 @@ export function gsm7(value: string): string {
 const DANGLING = /\s+(?:and|or|but|nor|so|then|plus|the|a|an|of|to|in|on|at|by|for|from|with|into|onto|near|about|over|under|after|before|than|that|which|who|is|are|was|were|has|have|had|my|your|his|her|their|our|its|this|these|those)$/i;
 
 /**
- * At most `max` characters, cut at a word where possible, with "..." when cut. A cut never ends on a joining word
- * (walk 12: "low water pressure in the shower and..."): "and", "the", "of" and the like go with it.
+ * At most `max` characters, cut at a word, never with "..." (Brock, Dec 2: no cliffhangers). A cut never ends on a
+ * joining word (walk 12: "low water pressure in the shower and"): "and", "the", "of" and the like go with it. For the
+ * short parts: a name, a place, a time, the few words of a headline.
  */
 function clip(value: string, max: number): string {
   if (value.length <= max) return value;
-  const cut = value.slice(0, max - 3);
-  const space = cut.lastIndexOf(" ");
-  let kept = (space > max / 2 ? cut.slice(0, space) : cut).replace(/[ ,.;:-]+$/, "");
-  for (let words = 0; words < 4 && DANGLING.test(kept); words += 1) {
-    const shorter = kept.replace(DANGLING, "").replace(/[ ,.;:-]+$/, "");
-    if (shorter.length < max / 3) break;
-    kept = shorter;
-  }
-  return `${kept}...`;
+  return withoutDangling(atWord(value, max), max);
 }
 
 const LINK_DAYS = 7;

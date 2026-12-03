@@ -89,12 +89,13 @@ describe("the summary prompt", () => {
     expect(cleanCallSummary("Sink backing up. Wants a call back at 555-555-0142.")).toBe("Sink backing up. Wants a call back.");
     expect(cleanCallSummary("<think>sink</think>**Sink backing up.**")).toBe("Sink backing up.");
     for (const nothing of ["NONE", "none.", "", "  ", null, undefined, 42, "OK."]) expect(cleanCallSummary(nothing), String(nothing)).toBeNull();
-    // At most 140 characters: whole sentences where they fit, else cut at a word.
+    // At most 140 characters: whole sentences where they fit, else cut at a clause or a word, ending with a full stop
+    // (Brock, Dec 2: no "...").
     const long = `Kitchen sink is backing up into the dishwasher and the garbage disposal hums. ${"Wants someone tomorrow morning before work, if anyone at all is free then. ".repeat(2)}`;
     expect(cleanCallSummary(long)).toBe("Kitchen sink is backing up into the dishwasher and the garbage disposal hums.");
     const run = cleanCallSummary("Water ".repeat(40))!;
     expect(run.length).toBeLessThanOrEqual(CALL_SUMMARY_MAX);
-    expect(run).toMatch(/^Water( Water)*\.\.\.$/);
+    expect(run).toMatch(/^Water( Water)*\.$/);
   });
 });
 
@@ -144,9 +145,10 @@ describe("owner texts with the summary", () => {
       expect(text, text).not.toMatch(/555|\(number\)/);
       expect(text.split("\n")[1], text).toBe("");
     }
-    // Cut to the room the text has: whole sentences first, else at a word.
-    expect(texts[0]!.split("\n")[2]).toBe("Water is pouring through the upstairs ceiling onto the electrical panel and the breaker keeps...");
-    expect(texts[2]!.split("\n")[2]).toMatch(/^Water is pouring through the upstairs ceiling .*\.\.\.$/);
+    // Cut to the room the text has: whole sentences first, else at a clause (here, before "and"), never "...".
+    expect(texts[0]!.split("\n")[2]).toBe("Water is pouring through the upstairs ceiling onto the electrical panel.");
+    expect(texts[2]!.split("\n")[2]).toMatch(/^Water is pouring through the upstairs ceiling [^.]*\.$/);
+    for (const text of texts) expect(text).not.toMatch(/\.\.\.|\u2026/);
     // With room (a short name, place and link), all of it, the number taken out.
     expect(ownerCallSms({ call: { fields: { ...longest, callerName: "Maria", address: "41 Palm Ave, Springfield", humanRequested: false }, emergency: null }, link: LINK }).split("\n")[2])
       .toBe("Water is pouring through the upstairs ceiling onto the electrical panel and the breaker keeps tripping. Wants someone tonight, call.");
@@ -180,7 +182,9 @@ describe("owner texts with the summary", () => {
     expect(plain.html).not.toContain(summary);
     // Without one, the saved problem is the email's Problem row.
     expect(plain.html).toMatch(/>Problem<\/td><td [^>]*>Yeah\. Hey\./);
-    expect(plain.text).toContain(`Problem: ${fields.problemDescription}`);
+    // The text's lead is now the whole problem (no "..." cut at 50), so the email says it once, in the lead.
+    expect(plain.text).toContain(fields.problemDescription);
+    expect(plain.text.split(fields.problemDescription)).toHaveLength(2);
     expect(ownerCallPushMessage(sms, "call-1", false)).toMatchObject({ title: "New call - Maria", body: `${summary} · 41 Palm Ave, Springfield` });
     // A text queued before the blank line existed still reads the same way.
     expect(ownerTextParts(`Otto: New call - Maria\nAC out\n41 Palm Ave, Springfield\n\nCall back: ${LINK}`)).toEqual({ headline: "New call - Maria", details: ["AC out", "41 Palm Ave, Springfield"], tail: [`Call back: ${LINK}`] });
@@ -225,7 +229,7 @@ describe("the end of a call writes the summary, or falls back to the saved probl
   it("a failure, a late answer or no answer: no summary, and the text reads exactly as it would without one", async () => {
     const baseline = await shop(null);
     const expected = baseline.texts((await baseline.finish("base-1")).id)[0]!.replace(/c\/[0-9A-Za-z]{10}$/, "");
-    expect(expected).toMatch(/^Otto: New call - Maria\n\nYeah\. Hey\. I'm having some trouble\. I I need\.\.\.\n41 Palm Ave, Springfield\n\nCall back: /);
+    expect(expected).toMatch(/^Otto: New call - Maria\n\nYeah\. Hey\. I'm having some trouble\. I I need my sink looked at\n41 Palm Ave, Springfield\n\nCall back: /);
     const summarizers: Record<string, CallSummarizer> = {
       throws: async () => { throw new Error("HTTP 500"); },
       none: async () => null,

@@ -111,13 +111,18 @@ describe("D19. the emergency email says the problem once", () => {
 
 describe("P19. a cut never leaves a joining word hanging", () => {
   it("cuts a long problem at a word that ends the thought", () => {
+    // Dec 2 (Brock, no cliffhangers): a problem gets the room two segments leave, so these fit whole...
     const grace = { ...fields, callerName: "Grace Kim", address: "71 Lake Rd, Springfield", problemDescription: "Low water pressure in the shower and the kitchen sink too" };
     const reminder = snoozeReminderSms({ fields: grace }, LINK);
-    expect(reminder.split("\n")[2]).toBe("Low water pressure in the shower...");
+    expect(reminder.split("\n")[2]).toBe("Low water pressure in the shower and the kitchen sink too");
     expectSendable(reminder);
     const heater = ownerCallSms({ call: { fields: { ...grace, problemDescription: "Water heater is leaking from the bottom of the tank onto the garage floor" }, emergency: null }, link: LINK });
-    expect(heater.split("\n")[2]).toBe("Water heater is leaking from the bottom...");
-    for (const text of [reminder, heater]) expect(text).not.toMatch(/\b(?:and|or|the|of|a|to|in|for|from|with|is)\.\.\./i);
+    expect(heater.split("\n")[2]).toBe("Water heater is leaking from the bottom of the tank onto the garage floor");
+    // ...and a longer one is cut at a clause, with a full stop, never on a joining word and never with "...".
+    const long = snoozeReminderSms({ fields: { ...grace, problemDescription: "Low water pressure in the shower and the kitchen sink too, and it started after the city did work on the main line out front last Tuesday, so the neighbors have it as well and the toilet takes forever to fill back up after every flush" } }, LINK);
+    expect(long.split("\n")[2]).toBe("Low water pressure in the shower and the kitchen sink too, and it started after the city did work on the main line out front last Tuesday, so the neighbors have it as well.");
+    expectSendable(long);
+    for (const text of [reminder, heater, long]) expect(text).not.toMatch(/\.\.\.|\b(?:and|or|the|of|a|to|in|for|from|with|is|after)\.$/im);
   });
 });
 
