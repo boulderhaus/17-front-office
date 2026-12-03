@@ -90,6 +90,10 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain('adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once');
     const triage = leanToolsFor(config).find((tool: any) => tool.webhook?.name === "triage_call") as any;
     expect(triage.webhook.body_parameters.properties.urgent_requested).toMatchObject({ type: "boolean" });
+    // Codex on #174: the voice model judges severity; the server takes the higher of that and the keywords.
+    expect(triage.webhook.body_parameters.properties.severity).toMatchObject({ type: "string", enum: ["routine", "urgent", "emergency"] });
+    expect(triage.webhook.body_parameters.properties.reason).toMatchObject({ type: "string" });
+    expect(prompt).toContain("Set its severity from what the caller says is happening now (routine, urgent or emergency) and a few words of reason: a past or fixed problem is routine unless it is happening again.");
     expect(prompt).toContain("If all they say first is your own greeting back");
     expect(prompt).toContain('Only if you didn\'t catch the town clearly, ask once: "Sorry, which town was that?"');
     expect(prompt).toContain("Each thing you ask for gets at most one clarification");
@@ -353,4 +357,19 @@ describe("examples never ask a question after the goodbye (follow-up to #172)", 
       expect(afterGoodbye.split("\n").filter((line) => line.startsWith("Otto") && line.includes("?"))).toEqual([]);
     }
   });
+
+  it("shows the booking examples only when the shop books on the call and has open times (Codex on #174)", () => {
+    const config = createDemoConfig("shop");
+    const context = { callAccess: "allowed" as const, callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" };
+    const withTimes = buildLabS2sPrompt(config, context, { openTimes: { spoken: "tomorrow at 9", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
+    const noTimes = buildLabS2sPrompt(config, context, { openTimes: null, towns: [] });
+    const noOffer = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, offerTimes: false } }, context, { openTimes: { spoken: "tomorrow at 9", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
+    expect(withTimes).toContain("(Otto calls book_slot and says nothing until it answers. It answers: pending.)");
+    for (const prompt of [noTimes, noOffer]) {
+      expect(prompt).not.toContain("calls book_slot and says nothing");
+      expect(prompt).not.toContain("tomorrow at nine. Thanks");
+      expect(prompt).toContain("I can't set the time on this call");
+    }
+  });
 });
+

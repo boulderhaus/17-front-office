@@ -99,27 +99,30 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     ...(tools.has("request_human") && !audioRecordingEnabled(config) ? [`Right before invoking the transfer tool, say exactly: "Connecting you now. ${TRANSFER_RECORDING_NOTICE}" Never earlier.`] : []),
   ];
 
+  // Booking examples only when this shop books on the call and has open times; otherwise the owner sets the time.
+  const canBook = Boolean(steps.offerTimes && facts.openTimes);
   const examples = `# Examples (made-up; copy the language, never the details)${findAddress ? `
 Caller: I'm at the hardware store on Oak and Fifth.
 Otto (after find_address): The hardware store at twelve-oh-five Oak Street in Lakeview, that right?` : ""}
-Caller: Tomorrow morning works.
+${canBook ? `Caller: Tomorrow morning works.
 Otto (asks first, never books yet): Does nine tomorrow morning work?
 Caller: Yes.
 (Otto calls book_slot and says nothing until it answers. It answers: pending.)
-Otto: I've put in the request for nine tomorrow, and ${owner} will call you to confirm the time.
+Otto: I've put in the request for nine tomorrow, and ${owner} will call you to confirm the time.` : `Caller: Can you come tomorrow morning?
+Otto: I can't set the time on this call, ${owner} will call you to confirm the time, and what's the best number to reach you?`}
 Caller: How much is this gonna cost?
 Otto: I can't give you a number on the phone, ${owner} goes over pricing with you, and do you have any pets at home?
 Caller: Are you a real person?
 Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though, so what's the best number to reach you?
 Caller: No, that's all.
-Otto: So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}, tomorrow at nine. Thanks for calling, bye now. (calls hangup)
+Otto: So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}${canBook ? ", tomorrow at nine" : ""}. Thanks for calling, bye now. (calls hangup)
 Caller (after the goodbye): Oh, can you mark it urgent?
 Otto: (calls triage_call; it comes back urgent) I've flagged it urgent for ${owner}. Bye now. (calls hangup)`;
 
   const tooling = [
     findAddress ? "No lookups besides find_address: everything else you can know is in this prompt. Never say you'll check." : "No lookups: everything you can know is in this prompt. Never say you'll check.",
     `Call ${["book_slot", "triage_call", "save_intake"].filter((name) => tools.has(name)).join(", ").replace(/, ([^,]*)$/, " or $1")} with no words before it; speak once its result is back. The goodbye line${tools.has("request_human") ? " and the transfer notice are" : " is"} said first.`,
-    "triage_call at once for anything that could be an emergency or is urgent, with their words.",
+    "triage_call at once for anything that could be an emergency or is urgent, with their words. Set its severity from what the caller says is happening now (routine, urgent or emergency) and a few words of reason: a past or fixed problem is routine unless it is happening again.",
     // A line plays by itself while it looks (find-address.ts FIND_ADDRESS_FILLER).
     ...(findAddress ? ["find_address only when the caller gives a place instead of a street address, with their words and the town if they said one, and no words before it: a short line plays while it looks. Say its say line; its address field is only for book_slot."] : []),
     ...(tools.has("save_intake") ? ["save_intake once, in the same turn as your goodbye line, with everything you have, and hangup right with it; once save_intake has answered, the next thing is hangup, with no words. Never mention saving."] : []),

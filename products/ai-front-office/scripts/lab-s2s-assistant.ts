@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import { FIND_ADDRESS_TOOL, findAddressTool } from "../src/voice/find-address.js";
 import { LAB_S2S_FALLBACK_PROMPT, LAB_S2S_INSTRUCTIONS, LAB_S2S_TOOLS } from "../src/voice/lab-s2s.js";
+import { LEAN_TRIAGE_PROPERTIES } from "../src/voice/lean-voice.js";
 
 const args = process.argv.slice(2);
 const option = (name: string): string | undefined => {
@@ -53,7 +54,14 @@ const source = await telnyx("GET", `/ai/assistants/${encodeURIComponent(sourceId
 // The source's book_slot, triage_call and hang-up, as configured for this shop (Telnyx's own ids left out).
 const webhookName = (tool: Record<string, unknown>): string => String((tool.webhook as { name?: string } | undefined)?.name);
 const sourceTools = (source.tools as Array<Record<string, unknown>> ?? []).map(({ tool_id: _id, shared: _shared, ...rest }) => rest);
-const tools = sourceTools.filter((tool) => tool.type === "hangup" || (tool.type === "webhook" && (LAB_S2S_TOOLS as readonly string[]).includes(webhookName(tool))));
+const tools = sourceTools.filter((tool) => tool.type === "hangup" || (tool.type === "webhook" && (LAB_S2S_TOOLS as readonly string[]).includes(webhookName(tool))))
+  // The lab's triage_call takes the model's own severity and reason, and the caller's urgent request (as the lean voice's does).
+  .map((tool) => {
+    if (webhookName(tool) !== "triage_call") return tool;
+    const webhook = tool.webhook as { body_parameters?: { properties?: Record<string, unknown> } };
+    const body = webhook.body_parameters ?? {};
+    return { ...tool, webhook: { ...webhook, body_parameters: { ...body, properties: { ...body.properties, ...LEAN_TRIAGE_PROPERTIES } } } };
+  });
 for (const want of [...LAB_S2S_TOOLS, "hangup"]) if (!tools.some((tool) => (tool.type === "hangup" ? "hangup" : webhookName(tool)) === want)) throw new Error(`the source assistant has no ${want} tool`);
 if (withFindAddress) {
   // The source's own find_address (a lean shop's assistant has one), else one on the server its book_slot calls.

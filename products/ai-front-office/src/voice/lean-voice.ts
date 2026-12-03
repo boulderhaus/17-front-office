@@ -49,11 +49,18 @@ export const LEAN_WEBHOOK_TOOLS = ["book_slot", "triage_call", "request_human", 
  * The lean voice's triage_call also takes urgent_requested (the caller asked for urgent; src/domain/triage.ts). Only
  * here: every other shop's tool list stays byte for byte as it is.
  */
+/** What the lean voice's and the lab's triage_call add: the caller's urgent request, and the model's own severity and reason. */
+export const LEAN_TRIAGE_PROPERTIES = {
+  urgent_requested: { type: "boolean", description: "True only when the caller asks for it to be treated as urgent." },
+  severity: { type: "string", enum: ["routine", "urgent", "emergency"], description: "Your judgment from what the caller says is happening now. A past or fixed problem is routine unless it is happening again." },
+  reason: { type: "string", description: "A few words on why, in the caller's words." },
+} as const;
+
 function withUrgentRequest(tool: Record<string, unknown>): Record<string, unknown> {
   const webhook = tool.webhook as { name?: string; body_parameters?: { properties?: Record<string, unknown> } } | undefined;
   if (tool.type !== "webhook" || webhook?.name !== "triage_call") return tool;
   const body = webhook.body_parameters ?? {};
-  return { ...tool, webhook: { ...webhook, body_parameters: { ...body, properties: { ...body.properties, urgent_requested: { type: "boolean", description: "True only when the caller asks for it to be treated as urgent." } } } } };
+  return { ...tool, webhook: { ...webhook, body_parameters: { ...body, properties: { ...body.properties, ...LEAN_TRIAGE_PROPERTIES } } } };
 }
 
 export function leanTools(config: BusinessConfig, publicBaseUrl: string): Array<Record<string, unknown>> {

@@ -181,6 +181,14 @@ describe("HTTP boundary", () => {
     expect((await store.getCallByProviderId("triage-call"))?.emergency?.severity).toBe("life_safety");
   });
 
+  it("takes the voice model's severity and reason, and keywords still win over a lower one (Codex on #174)", async () => {
+    const headers = { authorization: `Bearer ${toolToken}`, "content-type": "application/json" };
+    const raised = await fetch(`${baseUrl}/tools/triage`, { method: "POST", headers, body: JSON.stringify({ provider_call_id: "triage-model", from_number: "+15555550111", problem_description: "The heater is making a strange noise", severity: "urgent", reason: "no heat with a newborn" }) });
+    expect((await raised.json() as { severity: string }).severity).toBe("urgent");
+    const kept = await fetch(`${baseUrl}/tools/triage`, { method: "POST", headers, body: JSON.stringify({ provider_call_id: "triage-model-low", from_number: "+15555550112", problem_description: "Water is pouring through the ceiling", severity: "routine" }) });
+    expect((await kept.json() as { severity: string }).severity).toBe("urgent");
+  });
+
   it("still triages when the provider's caller number is missing, not text or an unfilled placeholder", async () => {
     const headers = { authorization: `Bearer ${toolToken}`, "content-type": "application/json" };
     const unusable: Array<[string, unknown]> = [["from-missing", undefined], ["from-number", 15555550110], ["from-placeholder", "{{telnyx_end_user_target}}"], ["from-empty", ""], ["from-long", "5".repeat(41)], ["from-null-text", "null"]];
