@@ -159,11 +159,12 @@ const runWorker = async (): Promise<void> => {
     if (Date.now() >= nextRetentionAt) {
       nextRetentionAt = Date.now() + 60 * 60_000;
       // A live shop's calls are kept for good (deleted when the owner asks); demo and long-cancelled shops still expire.
-      const { purgedWebhooks, purgedToolLedger, purgedCalls } = await runRetentionCycle(runtime.store, new Date(), deletion, (tenantId, error) => {
+      const { purgedWebhooks, purgedToolLedger, purgedCalls, purgedRecordings } = await runRetentionCycle(runtime.store, new Date(), deletion, (tenantId, error) => {
         logger({ level: "error", event: "retention_cycle_failed", tenantId, error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
         telemetry.captureException(error, { route: "job:retention", tenantId });
       });
       if (purgedCalls > 0) logger({ level: "info", event: "retention_cycle", purged: purgedCalls });
+      if (purgedRecordings > 0) logger({ level: "info", event: "recording_retention_cycle", purged: purgedRecordings });
       if (purgedWebhooks > 0) logger({ level: "info", event: "webhook_retention_cycle", purged: purgedWebhooks });
       if (purgedToolLedger > 0) logger({ level: "info", event: "tool_ledger_retention_cycle", purged: purgedToolLedger });
     }

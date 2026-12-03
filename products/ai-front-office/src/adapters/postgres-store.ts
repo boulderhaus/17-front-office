@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
-import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type CallRecordingTrack, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
@@ -201,8 +201,8 @@ export class PostgresStore implements Store {
       `INSERT INTO calls(
          id, tenant_id, provider_call_id, from_number_hash, from_number_ciphertext, from_number_verified, started_at, ended_at,
          duration_seconds, fields_ciphertext, emergency, outcome, transcript_ciphertext,
-         recording_url_ciphertext, consent_state, billing_disposition, quality_flags, created_at, updated_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         recording_url_ciphertext, consent_state, billing_disposition, quality_flags, created_at, updated_at, recording_expected, recording_retention
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
        ON CONFLICT (id) DO UPDATE SET
          from_number_hash = EXCLUDED.from_number_hash,
          from_number_ciphertext = EXCLUDED.from_number_ciphertext,
@@ -218,7 +218,9 @@ export class PostgresStore implements Store {
          consent_state = EXCLUDED.consent_state,
          billing_disposition = EXCLUDED.billing_disposition,
          quality_flags = EXCLUDED.quality_flags,
-         updated_at = EXCLUDED.updated_at`,
+         updated_at = EXCLUDED.updated_at,
+         recording_expected = calls.recording_expected OR EXCLUDED.recording_expected,
+         recording_retention = COALESCE(calls.recording_retention, EXCLUDED.recording_retention)`,
       [
         call.id,
         call.tenantId,
@@ -239,6 +241,8 @@ export class PostgresStore implements Store {
         JSON.stringify(call.qualityFlags),
         call.createdAt,
         call.updatedAt,
+        call.recordingExpected === true,
+        call.recordingRetention ?? null,
       ],
     );
   }
@@ -295,6 +299,64 @@ export class PostgresStore implements Store {
          AND (retention_failed_at IS NULL OR retention_failed_at < $4::timestamptz - interval '24 hours')
        ORDER BY ended_at LIMIT $3`,
       [tenantId, endedBefore, limit, now],
+    );
+    return result.rows.map((row) => this.mapCall(row as Row));
+  }
+
+  async trackCallRecording(record: CallRecordingTrack): Promise<void> {
+    // Only ever sooner: a shorter keep (or none) and an earlier check; a done row reopens. FK: only for a real call.
+    await this.#pool.query(
+      `INSERT INTO call_recordings(call_id,tenant_id,provider_call_id,ended_at,keep_until,state,next_check_at,attempts,last_error,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,'open',$6,0,NULL,$7,$7)
+       ON CONFLICT (call_id) DO UPDATE SET
+         keep_until = CASE WHEN call_recordings.keep_until IS NULL OR EXCLUDED.keep_until IS NULL THEN NULL ELSE LEAST(call_recordings.keep_until, EXCLUDED.keep_until) END,
+         next_check_at = CASE WHEN call_recordings.state = 'done' THEN EXCLUDED.next_check_at ELSE LEAST(call_recordings.next_check_at, EXCLUDED.next_check_at) END,
+         state = 'open', updated_at = EXCLUDED.updated_at`,
+      [record.callId, record.tenantId, record.providerCallId, record.endedAt, record.keepUntil, record.nextCheckAt, record.updatedAt],
+    );
+  }
+
+  async listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]> {
+    const result = await this.#pool.query("SELECT * FROM call_recordings WHERE state = 'open' AND next_check_at <= $1 ORDER BY next_check_at LIMIT $2", [now, limit]);
+    return result.rows.map((row) => this.#trackRow(row));
+  }
+
+  async saveCallRecordingTrack(record: CallRecordingTrack): Promise<void> {
+    await this.#pool.query(
+      `UPDATE call_recordings SET keep_until=$2, state=$3, next_check_at=$4, attempts=$5, last_error=$6, updated_at=$7 WHERE call_id=$1`,
+      [record.callId, record.keepUntil, record.state, record.nextCheckAt, record.attempts, record.lastError, record.updatedAt],
+    );
+  }
+
+  async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {
+    const result = await this.#pool.query(
+      `SELECT c.* FROM calls c LEFT JOIN call_recordings r ON r.call_id = c.id
+        WHERE c.recording_expected AND c.started_at >= $1 AND r.call_id IS NULL ORDER BY c.started_at LIMIT $2`,
+      [startedAfter, limit],
+    );
+    return result.rows.map((row) => this.mapCall(row as Row));
+  }
+
+  async getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null> {
+    const result = await this.#pool.query("SELECT * FROM call_recordings WHERE call_id=$1", [callId]);
+    return result.rows[0] ? this.#trackRow(result.rows[0]) : null;
+  }
+
+  #trackRow(row: Record<string, unknown>): CallRecordingTrack {
+    const iso = (value: unknown): string => new Date(value as string).toISOString();
+    return {
+      callId: String(row.call_id), tenantId: String(row.tenant_id), providerCallId: String(row.provider_call_id), endedAt: iso(row.ended_at),
+      keepUntil: row.keep_until === null ? null : iso(row.keep_until), state: row.state === "done" ? "done" : "open", nextCheckAt: iso(row.next_check_at),
+      attempts: Number(row.attempts), lastError: row.last_error === null ? null : String(row.last_error), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
+    };
+  }
+
+  async listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]> {
+    const result = await this.#pool.query(
+      `SELECT * FROM calls WHERE recording_url_ciphertext IS NOT NULL AND started_at < $1
+         AND (retention_failed_at IS NULL OR retention_failed_at < $3::timestamptz - interval '24 hours')
+       ORDER BY started_at LIMIT $2`,
+      [startedBefore, limit, now],
     );
     return result.rows.map((row) => this.mapCall(row as Row));
   }
@@ -1032,6 +1094,8 @@ export class PostgresStore implements Store {
       outcome: row.outcome as CallRecord["outcome"],
       transcript: this.cryptoBox.decrypt(row.transcript_ciphertext === null ? null : String(row.transcript_ciphertext)),
       recordingUrl: this.cryptoBox.decrypt(row.recording_url_ciphertext === null ? null : String(row.recording_url_ciphertext)),
+      ...(row.recording_expected === true ? { recordingExpected: true } : {}),
+      ...(row.recording_retention === "keep_90d" || row.recording_retention === "delete_now" ? { recordingRetention: row.recording_retention } : {}),
       consentState: row.consent_state as CallRecord["consentState"],
       billingDisposition: row.billing_disposition as CallRecord["billingDisposition"],
       qualityFlags: Array.isArray(row.quality_flags) ? row.quality_flags.map(String) : [],

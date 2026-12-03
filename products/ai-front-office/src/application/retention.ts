@@ -1,10 +1,17 @@
 import type { Store } from "../ports.js";
 import { TOOL_LEDGER_RETENTION_MS } from "../voice/tool-results.js";
+import { RECORDING_KEEP_DAYS } from "../domain/recordings.js";
 
 const DAY_MS = 24 * 60 * 60_000;
 
 export interface ExpiredCallDeleter {
   deleteExpired(tenantId: string, endedBefore: string): Promise<{ deleted: number; failed: number }>;
+  /** Call recordings past their keep (RECORDING_KEEP_DAYS), every shop. */
+  deleteOldRecordings?(startedBefore: string, limit?: number, now?: string): Promise<{ deleted: number; failed: number }>;
+  /** Calls that may have audio at the provider (call_recordings): delete and confirm, when due. */
+  processRecordingTracks?(now?: Date, limit?: number): Promise<{ done: number; pending: number; failed: number }>;
+  /** Calls whose registration failed at their start: registered from their own record. */
+  recoverRecordingRegistrations?(now?: Date, limit?: number): Promise<number>;
 }
 
 type RetentionStore = Pick<Store, "purgeWebhookEvents" | "purgeToolLedger" | "listTenantIds" | "getConfig" | "getOwnerAccountByTenant" | "getSubscription">;
@@ -20,8 +27,19 @@ export async function runRetentionCycle(
   now: Date,
   deletion: ExpiredCallDeleter | null = null,
   onTenantError: (tenantId: string, error: unknown) => void = () => undefined,
-): Promise<{ purgedWebhooks: number; purgedToolLedger: number; purgedCalls: number }> {
+): Promise<{ purgedWebhooks: number; purgedToolLedger: number; purgedCalls: number; purgedRecordings: number }> {
   let purgedCalls = 0;
+  let purgedRecordings = 0;
+  // Recordings are kept RECORDING_KEEP_DAYS days in every shop, live or not; the call and its transcript stay.
+  if (deletion?.deleteOldRecordings) {
+    try {
+      purgedRecordings = (await deletion.deleteOldRecordings(new Date(now.getTime() - RECORDING_KEEP_DAYS * DAY_MS).toISOString(), 100, now.toISOString())).deleted;
+      if (deletion.recoverRecordingRegistrations) await deletion.recoverRecordingRegistrations(now);
+      if (deletion.processRecordingTracks) purgedRecordings += (await deletion.processRecordingTracks(now, 200)).done;
+    } catch (error) {
+      onTenantError("recordings", error);
+    }
+  }
   if (deletion) {
     for (const tenantId of await store.listTenantIds()) {
       try {
@@ -42,5 +60,5 @@ export async function runRetentionCycle(
   }
   const purgedWebhooks = await store.purgeWebhookEvents(new Date(now.getTime() - 30 * DAY_MS).toISOString());
   const purgedToolLedger = await store.purgeToolLedger(new Date(now.getTime() - TOOL_LEDGER_RETENTION_MS).toISOString());
-  return { purgedWebhooks, purgedToolLedger, purgedCalls };
+  return { purgedWebhooks, purgedToolLedger, purgedCalls, purgedRecordings };
 }

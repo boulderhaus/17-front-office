@@ -4,6 +4,7 @@ import { toolFailure, toolLimitReached, toolSwitchedOff, withNextQuestion, TOOL_
 import { buildCallPlan } from "../src/domain/call-plan.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import * as callService from "../src/application/call-service.js";
+import { buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt } from "../src/voice/system-prompt.js";
 
 /**
  * Review V3: the Telnyx-assistant (and speech-to-speech) stack gets exactly what origin/main gave it, except that no
@@ -40,6 +41,20 @@ describe("old voice stack unchanged (review V3)", () => {
     const config = { ...createDemoConfig("shop"), customQuestions: ["Do you have pets?"] };
     for (const mode of ["normal", "emergency", "human"] as const) expect(buildCallPlan(config, mode, undefined, { lifeSafety: true }), mode).toEqual(fixture[`plan:${mode}`]);
     for (const k of ["CALENDAR_UNAVAILABLE_MESSAGE", "NO_SLOTS_MESSAGE", "TIMES_OFF_MESSAGE", "OUTSIDE_AREA_TIMES_MESSAGE"]) expect((callService as Record<string, unknown>)[k], k).toEqual(fixture[`message:${k}`]);
+  });
+
+  it("call recordings off (every shop until the owner turns them on): the greeting and prompts are origin/main's", () => {
+    const config = createDemoConfig("shop");
+    // origin/main's opening line was the shop's greeting, trimmed, with nothing before it.
+    expect(buildTelnyxGreeting(config)).toBe(config.greeting.trim());
+    expect(buildTelnyxGreeting({ ...config, callRecordings: false })).toBe(config.greeting.trim());
+    // The add-on changes only the opening line and whether audio is kept: never the prompts the voice works from.
+    expect(buildVoiceSystemPrompt({ ...config, callRecordings: true })).toBe(buildVoiceSystemPrompt(config));
+    const offUpdate = buildTelnyxAssistantUpdate(config, "https://example.test");
+    const onUpdate = buildTelnyxAssistantUpdate({ ...config, callRecordings: true }, "https://example.test");
+    const strip = (update: Record<string, unknown>) => JSON.stringify({ ...update, telephony_settings: { ...(update.telephony_settings as object), recording_settings: null }, dynamic_variables: { ...(update.dynamic_variables as object), opening_greeting: null } });
+    expect(strip(onUpdate)).toBe(strip(offUpdate));
+    expect((offUpdate.telephony_settings as { recording_settings: { enabled: boolean } }).recording_settings.enabled).toBe(false);
   });
 
   it("no stack says a price depends on the job (nobody configured that claim)", () => {

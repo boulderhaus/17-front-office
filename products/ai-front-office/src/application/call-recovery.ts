@@ -5,6 +5,8 @@ import { CALL_TIME_LIMIT_SECONDS } from "../voice/system-prompt.js";
 import { BLIND_CLOSURE_FLAG, type CallService } from "./call-service.js";
 import { isPipelineCall } from "../domain/pipeline-call.js";
 import { redactError } from "./retry.js";
+import type { BusinessConfig } from "../domain/models.js";
+import { callRecordingOn, RECORDING_CALL_SPAN_MS, RECORDING_KEEP_DAYS, RECORDING_RECHECK_MS } from "../domain/recordings.js";
 
 /** What the voice provider can still tell us about a call whose end-of-call payload never arrived. */
 export interface ProviderCallHistory {
@@ -154,9 +156,63 @@ export class CallRecovery {
   }
 }
 
-/** The owner's recording link (the one the callback path stores), only when the provider really has a recording. */
-export async function recordingLink(store: Store, recordings: CallRecordings | null, publicBaseUrl: string, call: Pick<CallRecord, "tenantId" | "providerCallId">): Promise<string | null> {
+/**
+ * Register a call that may be recorded, durably, before the recording can start (the call's admission): recordings
+ * on, kept 90 days; a recordings change not yet confirmed by the assistant (it may still record), deleted as soon as
+ * possible. A failed write is tried again (three tries in all). False when it couldn't be registered: the caller
+ * then doesn't start a recording it controls (the pipeline), and the end-of-call link registers it again.
+ */
+export async function registerPotentialRecording(store: Store, call: Pick<CallRecord, "id" | "tenantId" | "providerCallId" | "startedAt">, config: Pick<BusinessConfig, "callRecordings" | "callRecordingsSyncPending">, now: Date): Promise<boolean> {
+  const on = callRecordingOn(config);
+  if (!on && config.callRecordingsSyncPending !== true) return true;
+  const keepUntil = on ? new Date(Date.parse(call.startedAt) + RECORDING_KEEP_DAYS * 86_400_000).toISOString() : null;
+  // Calls are cut at minutes, not hours: "ended" is set generously; the deletion counts from the real end once known.
+  const endedAt = new Date(Date.parse(call.startedAt) + RECORDING_CALL_SPAN_MS).toISOString();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await store.trackCallRecording({
+        callId: call.id, tenantId: call.tenantId, providerCallId: call.providerCallId, endedAt, keepUntil, state: "open",
+        nextCheckAt: keepUntil ?? new Date(Date.parse(endedAt) + RECORDING_RECHECK_MS).toISOString(),
+        attempts: 0, lastError: null, createdAt: now.toISOString(), updatedAt: now.toISOString(),
+      });
+      return true;
+    } catch {
+      // Try again at once: the call is starting.
+    }
+  }
+  return false;
+}
+
+/**
+ * The owner's recording link (the one the callback path stores), only when the provider really has a recording and
+ * the shop has the call recordings add-on on. A shop with it off keeps no audio: anything the provider recorded
+ * anyway (an assistant not yet re-synced after the switch went off) is deleted, and no link is stored.
+ *
+ * Either way the call is tracked (call_recordings) apart from its link: a recording can land after the call, a
+ * lookup or a delete can fail. On: kept RECORDING_KEEP_DAYS days, then deleted. Off: deleted now and checked again
+ * until Telnyx confirms none is left (application/data-deletion.ts processRecordingTracks). `deleteWhenOff: false`
+ * (the pipeline, whose lab recordings are deliberate): nothing deleted now, kept no longer than the same 90 days.
+ */
+export async function recordingLink(store: Store, recordings: CallRecordings | null, publicBaseUrl: string, call: Pick<CallRecord, "tenantId" | "providerCallId">, options: { deleteWhenOff?: boolean; now?: Date } = {}): Promise<string | null> {
   if (!recordings) return null;
+  const config = await store.getConfig(call.tenantId).catch(() => null);
+  const on = Boolean(config && callRecordingOn(config));
+  const now = options.now ?? new Date();
+  const record = await store.getCallByProviderId(call.providerCallId).catch(() => null);
+  const deleteNow = !on && options.deleteWhenOff !== false;
+  if (record && record.tenantId === call.tenantId) {
+    const keepUntil = deleteNow ? null : new Date(Date.parse(record.startedAt) + RECORDING_KEEP_DAYS * 86_400_000).toISOString();
+    await store.trackCallRecording({
+      callId: record.id, tenantId: record.tenantId, providerCallId: record.providerCallId, endedAt: record.endedAt ?? now.toISOString(),
+      keepUntil, state: "open", nextCheckAt: keepUntil ?? new Date(now.getTime() + RECORDING_RECHECK_MS).toISOString(),
+      attempts: 0, lastError: null, createdAt: now.toISOString(), updatedAt: now.toISOString(),
+    }).catch(() => undefined);
+  }
+  if (!on) {
+    // A failure here is retried by the hourly pass (the row above), never lost.
+    if (deleteNow) await recordings.deleteForCall(call.providerCallId).catch(() => undefined);
+    return null;
+  }
   const available = await recordings.getDownloadUrl(call.providerCallId).then(Boolean).catch(() => false);
   if (!available) return null;
   const ownerPortal = await store.getOwnerAccountByTenant(call.tenantId) ? "/app" : "/admin";

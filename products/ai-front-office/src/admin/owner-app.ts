@@ -365,7 +365,7 @@ export function renderOwnerSettings(input: {
 <section class="fo-card fo-group"><h2>Your shop</h2>
 <div class="fo-grid2"><label>Business name<input name="businessName" value="${e(c.businessName)}" required></label><label>Time zone<select name="timezone">${zones.map(([zone, label]) => `<option value="${e(zone!)}"${selected(zone === c.timezone)}>${e(label!)}</option>`).join("")}</select></label></div>
 <label>Greeting<textarea name="greeting" rows="2" required>${e(c.greeting)}</textarea></label>
-<label class="fo-check"><input type="checkbox" name="recordingNotice"${checked(c.recordingDisclosure.trim().length > 0)}> Recording notice on transfers</label><p class="fo-hint">Off: just your greeting, calls saved with audio. On: nothing extra up front, transcript only (no audio), and callers hear “Calls may be recorded.” only if they’re put through to you. Your state’s rules, your call.</p></section>
+<label class="fo-check"><input type="checkbox" name="recordingNotice"${checked(c.recordingDisclosure.trim().length > 0)}> Recording notice on transfers</label><p class="fo-hint">On: callers hear “Calls may be recorded.” only if they’re put through to you. Your state’s rules, your call.</p></section>
 <section class="fo-card fo-group"><h2>Where and what you work on</h2>
 <label>Cities and ZIP codes<textarea name="serviceAreaTerms" rows="2" placeholder="Sarasota FL, 34236">${e(c.serviceAreaTerms.join(", "))}</textarea></label><p class="fo-hint">A city with its state (“Sarasota FL”) or a 5-digit ZIP. No guessed radius.</p>
 <label>Services you offer<textarea name="serviceCategories" rows="2">${e(c.serviceCategories.join(", "))}</textarea></label></section>

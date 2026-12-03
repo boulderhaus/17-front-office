@@ -45,7 +45,10 @@ function Recording({ url }: { url: string | null }) {
       {state === "none" ? <p className="text-[15px] text-muted-foreground">No recording for this call</p>
         : state === "checking" ? <Skeleton className="h-[54px] w-full rounded-full" />
         // preload=metadata fetches the recording header as the page opens, so Play starts at once.
-        : <audio controls preload="metadata" src={url!} className="w-full" onError={() => setState("none")} />}
+        : <>
+          <audio controls preload="metadata" src={url!} className="w-full" onError={() => setState("none")} />
+          <p className="text-sm text-muted-foreground">Kept for 90 days.</p>
+        </>}
     </section>
   )
 }

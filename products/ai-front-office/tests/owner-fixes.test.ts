@@ -45,7 +45,7 @@ describe("owner app fixes (walk 70039f169)", () => {
     // The app's hint names the state, from the same list.
     expect(Object.keys(WEB_ALL_PARTY).sort()).toEqual([...ALL_PARTY_CONSENT_STATES].sort());
     expect(recordingHint(false, "Sarasota FL, 34236")).toContain("Florida may need everyone’s OK");
-    expect(recordingHint(true, "Austin TX")).toContain("transcript only");
+    expect(recordingHint(true, "Austin TX")).toBe("On: callers put through to you hear the notice first.");
     // Oregon is one-party for phone calls: no notice by default, no all-party hint.
     const oregon = await signUp("or@synthetic.example", "(503) 555-0142");
     expect((await store.getConfig(oregon.account.tenantId)).recordingDisclosure).toBe("");
@@ -57,7 +57,7 @@ describe("owner app fixes (walk 70039f169)", () => {
       expect(serviceAreaStateCode(typed), typed).toBe(serviceAreaState(normalizeServiceAreaInput(typed).terms));
     }
     expect(allPartyState("De Pere WI")).toBeNull();
-    expect(recordingHint(false, "Dover DE")).toBe("Delaware may need everyone’s OK to record a call. To be safe, turn this on: transcript only, no audio.");
+    expect(recordingHint(false, "Dover DE")).toBe("Delaware may need everyone’s OK to record a call. To be safe, turn this on.");
   });
 
   it("answers a browser with a page (and a way back), never raw JSON; JSON clients keep JSON", async () => {

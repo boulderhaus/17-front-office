@@ -264,7 +264,7 @@ describe("a shop call whose end-of-call callback never arrives", () => {
   });
 
   it("links the recording only when Telnyx has one, and deletes it when the caller declined recording", async () => {
-    shop = await liveShop();
+    shop = await liveShop({ config: { callRecordings: true } });
     await unansweredEnd();
     shop.telnyx.recordings.add(CALL);
     shop.clock.advance(120);
@@ -272,13 +272,23 @@ describe("a shop call whose end-of-call callback never arrives", () => {
     expect((await shop.store.getCallByProviderId(CALL))!.recordingUrl).toBe(`${BASE}/app/provider/telnyx/recordings/${encodeURIComponent(CALL)}`);
     await shop.close();
 
-    shop = await liveShop();
+    shop = await liveShop({ config: { callRecordings: true } });
     await unansweredEnd();
     shop.telnyx.recordings.add(CALL);
     await shop.tool("save-intake", CALL, { from_number: CALLER, problem_description: "AC stopped cooling", recording_disclosure_declined: true });
     shop.clock.advance(120);
     await shop.recovery.runOnce();
     expect((await shop.store.getCallByProviderId(CALL))!).toMatchObject({ recordingUrl: null, consentState: "declined" });
+    expect(shop.telnyx.recordings.has(CALL)).toBe(false);
+    await shop.close();
+
+    // Call recordings off (the add-on, the default): nothing is kept, whatever the provider recorded.
+    shop = await liveShop();
+    await unansweredEnd();
+    shop.telnyx.recordings.add(CALL);
+    shop.clock.advance(120);
+    await shop.recovery.runOnce();
+    expect((await shop.store.getCallByProviderId(CALL))!.recordingUrl).toBeNull();
     expect(shop.telnyx.recordings.has(CALL)).toBe(false);
   });
 

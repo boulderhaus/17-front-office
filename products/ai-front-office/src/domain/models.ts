@@ -78,6 +78,16 @@ export interface CallRecord {
   outcome: CallOutcome;
   transcript: string | null;
   recordingUrl: string | null;
+  /**
+   * Call recordings: the shop was recording (or a change to it wasn't confirmed yet) when this call started, so the
+   * provider may hold audio for it. Set with the call's first write and never cleared (migration 026).
+   */
+  recordingExpected?: boolean;
+  /**
+   * What happens to that audio, decided when the call started: "keep_90d" (recordings were on) or "delete_now" (an
+   * Off change not yet confirmed by the assistant, so it may still record). Set once, never changed (migration 026).
+   */
+  recordingRetention?: "keep_90d" | "delete_now";
   consentState: "unknown" | "disclosed" | "declined";
   billingDisposition: "not_billable" | "billable" | "spam_excluded";
   qualityFlags: string[];
@@ -230,6 +240,17 @@ export interface BusinessConfig {
   serviceCategories: string[];
   requireDiagnosticFeeAcceptance: boolean;
   recordingDisclosure: string;
+  /**
+   * Call recordings add-on ($20 a month, see domain/recordings.ts): on only after the owner turned it on and the
+   * add-on was added to their subscription. Absent or false: no call is recorded.
+   */
+  callRecordings?: boolean;
+  /**
+   * The recordings switch changed and the voice assistant hasn't confirmed it yet (its sync failed or is under way).
+   * While true the greeting still says "calls are recorded": it fails toward telling the caller, never toward silent
+   * recording. Cleared once the assistant took the change; retried on the next save and by a periodic pass.
+   */
+  callRecordingsSyncPending?: boolean;
   dataRetentionDays: number;
   supportEmail: string | null;
   flatMonthlyPriceCents: number;

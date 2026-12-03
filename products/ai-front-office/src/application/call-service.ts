@@ -19,7 +19,8 @@ import { isPipelineCall, PIPELINE_CALL_FLAG, PIPELINE_FALLBACK_FLAG } from "../d
 import { claimOnce } from "./claim-once.js";
 import { askedQuestions, callSteps, feeGate, mergeExtraAnswers, normalizeCustomQuestions, pairExtraAnswers } from "../domain/call-steps.js";
 import { buildCallPlan, EMERGENCY_GOODBYE_LINE, expectsForLine, nextStepFromFacts, type PlanExpects, type PlanStep } from "../domain/call-plan.js";
-import { audioRecordingEnabled, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
+import { WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
+import { callRecordingOn } from "../domain/recordings.js";
 import { pipelineGoals, type PipelineGoals } from "../voice/pipeline-goal.js";
 import type { CalendarPort, Clock, Store } from "../ports.js";
 import { BookingCoordinator } from "./booking-coordinator.js";
@@ -1390,7 +1391,7 @@ export class CallService {
   private bookingQualityFlags(call: CallRecord, booking: BookingRecord | null, config: BusinessConfig, confirmationQueued: boolean): string[] {
     const flags: string[] = [];
     if (!call.transcript?.trim()) flags.push("transcript_missing");
-    if (!call.recordingUrl && audioRecordingEnabled(config)) flags.push("recording_missing");
+    if (!call.recordingUrl && callRecordingOn(config)) flags.push("recording_missing");
     if (!call.fields.callerName?.trim()) flags.push("caller_name_missing");
     if (!isAllowedCustomerNumber(call.fields.callbackNumber ?? call.fromNumber)) flags.push("callback_number_invalid");
     // "What Otto does on a call": a step the shop switched off is never a gap in the call.
@@ -1412,7 +1413,7 @@ export class CallService {
   private handoffQualityFlags(call: CallRecord, config: BusinessConfig): string[] {
     const flags: string[] = [];
     if (!call.transcript?.trim()) flags.push("transcript_missing");
-    if (!call.recordingUrl && audioRecordingEnabled(config)) flags.push("recording_missing");
+    if (!call.recordingUrl && callRecordingOn(config)) flags.push("recording_missing");
     if (!isAllowedCustomerNumber(call.fields.callbackNumber ?? call.fromNumber)) flags.push("callback_number_invalid");
     if (!call.fields.problemDescription.trim()) flags.push("problem_description_missing");
     // Walk 12 round 2: urgent and emergency alerts carry the out-of-area line too, so the owner knows before calling.
@@ -1613,7 +1614,8 @@ export class CallService {
     // "Ask every caller": the questions as they are now stay with the call, so its answers (sent by position) are
     // paired with the questions that were asked even if the owner edits the list before the call is finished. A
     // config that can't be read keeps no list, and the call falls back to the shop's list when an answer arrives.
-    const asked = normalizeCustomQuestions((await this.store.getConfig(tenantId).catch(() => null))?.customQuestions);
+    const config = await this.store.getConfig(tenantId).catch(() => null);
+    const asked = normalizeCustomQuestions(config?.customQuestions);
     const call: CallRecord = {
       id: randomUUID(),
       tenantId,
@@ -1628,6 +1630,10 @@ export class CallService {
       outcome: "in_progress",
       transcript: null,
       recordingUrl: null,
+      // Call recordings: whether this call may be recorded, in the same write that creates it (recovery reads it).
+      ...(config && (config.callRecordings === true || config.callRecordingsSyncPending === true)
+        ? { recordingExpected: true, recordingRetention: config.callRecordings === true ? "keep_90d" as const : "delete_now" as const }
+        : {}),
       consentState,
       billingDisposition: "not_billable",
       qualityFlags: pipeline ? [PIPELINE_CALL_FLAG] : [],

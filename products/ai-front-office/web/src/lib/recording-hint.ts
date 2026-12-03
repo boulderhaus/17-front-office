@@ -35,7 +35,7 @@ export function recordingHint(on: boolean, serviceArea: string): string {
   const state = allPartyState(serviceArea)
   if (state) {
     const name = ALL_PARTY_CONSENT_STATES[state]
-    return on ? `On: transcript only, no audio. Safest in ${name}, where recording may need everyone’s OK.` : `${name} may need everyone’s OK to record a call. To be safe, turn this on: transcript only, no audio.`
+    return on ? `On: callers put through to you hear the notice first. Safest in ${name}, where recording may need everyone’s OK.` : `${name} may need everyone’s OK to record a call. To be safe, turn this on.`
   }
-  return on ? "On: transcript only, no audio. Callers put through to you hear the notice first." : "Off: calls are saved with audio and no notice is played."
+  return on ? "On: callers put through to you hear the notice first." : "Off: no notice is played when a call is put through to you."
 }
