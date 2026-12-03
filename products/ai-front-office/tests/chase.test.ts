@@ -7,7 +7,7 @@ import { addDoNotCall, Chase, chaseCallLock, readChaseSettings, saveChaseSetting
 import { DataDeletionService } from "../src/application/data-deletion.js";
 import { boundedRequest } from "../src/adapters/telnyx-chase-call.js";
 import { CallService } from "../src/application/call-service.js";
-import { loadEnvironment } from "../src/config/environment.js";
+import { loadEnvironment, parseChaseLabTenants } from "../src/config/environment.js";
 import {
   CHASE_CALL_FLAG, askedNotToBeCalled, chaseOpening, chaseReason, chaseScheduleLine, chaseSettingsFromInput, chaseStateLine, chaseTryTime, mayCallAt, morningAfter, nextCallTime, parseChaseSettings,
   type ChaseSettings,
@@ -665,7 +665,7 @@ afterEach(async () => {
   server = null;
 });
 
-async function app(flag: boolean, extraEnv: Record<string, string> = {}) {
+async function app(flag: boolean, extraEnv: Record<string, string> = {}, options: { lab?: boolean } = {}) {
   nowMs = WED_10AM;
   const keys = generateKeyPairSync("ed25519");
   const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
@@ -723,18 +723,21 @@ async function app(flag: boolean, extraEnv: Record<string, string> = {}) {
     telnyx.push({ url, body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {} });
     return new Response(JSON.stringify({ data: { call_control_id: `v3:chase-${telnyx.length}`, result: "ok" } }), { status: 200 });
   }) as typeof fetch;
-  const env = loadEnvironment({
+  const envInput: Record<string, string> = {
     NODE_ENV: "production", DEMO_MODE: "false", PUBLIC_BASE_URL: "https://front-office.example",
     ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", SESSION_SIGNING_KEY: "session-signing-key-abcdefghijklmnopqrstuvwxyz",
     DATABASE_URL: "postgresql://synthetic", DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
     TELNYX_API_KEY: "KEY_synthetic", TELNYX_PUBLIC_KEY: rawPublicKey, TELNYX_FROM_NUMBER: "+15555550199", TELNYX_CHECK_CONNECTION_ID: "check-connection",
     RESEND_API_KEY: "re_synthetic_abcdefghijklmnopqrstuvwxyz", RESEND_FROM_EMAIL: "hello@front-office.example",
     LEAN_VOICE_TENANT_IDS: "*", ...STRIPE_ENV, ...CHASE_PRICES, ...(flag ? { CHASE_ENABLED: "true" } : {}), ...extraEnv,
-  });
+  };
+  let env = loadEnvironment(envInput);
   const store = new InMemoryStore();
   await store.saveConfig(createDemoConfig());
-  const handler = createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined, fetcher, callSummarizer: null });
-  server = createServer(handler);
+  const logs: Array<Record<string, unknown>> = [];
+  const build = () => createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: (entry) => { logs.push(entry); }, fetcher, callSummarizer: null });
+  let handler = build();
+  server = createServer((request, response) => handler(request, response));
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no address");
@@ -746,6 +749,11 @@ async function app(flag: boolean, extraEnv: Record<string, string> = {}) {
   await store.saveConfig({ ...await store.getConfig(tenantId), businessName: "Suncoast Plumbing", timezone: "America/New_York", bookableHours: { weekdayStart: "08:00", weekdayEnd: "17:00", weekends: false }, planId: "solo" });
   await store.saveIntegrationSecret(tenantId, "telnyx", "inbound_number", LINE);
   await store.saveProviderRoute({ provider: "telnyx", externalId: "assistant-shop", tenantId, createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString() });
+  if (options.lab) {
+    // The lab list names this shop (CHASE_LAB_TENANT_IDS), as the env would on a deploy.
+    env = loadEnvironment({ ...envInput, CHASE_LAB_TENANT_IDS: `shop_unrelated, ${tenantId}` });
+    handler = build();
+  }
   const settings = async () => (await fetch(`${base}/api/app/settings`, { headers: { cookie } })).json() as Promise<Record<string, unknown> & { csrf: string }>;
   const csrf = (await settings()).csrf;
   const api = (path: string, body: unknown = {}) => fetch(`${base}${path}`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify(body) });
@@ -778,7 +786,7 @@ async function app(flag: boolean, extraEnv: Record<string, string> = {}) {
       held = null;
     },
   };
-  return { base, cookie, store, tenantId, handler, telnyx, stripe, settings, api, webhook, hangUp, paid, env, billing };
+  return { base, cookie, store, tenantId, handler, telnyx, stripe, settings, api, webhook, hangUp, paid, env, billing, logs };
 }
 
 describe("Chase over HTTP (CHASE_ENABLED)", () => {
@@ -1789,5 +1797,246 @@ describe("Chase review round 7: the last check and the start of the request shar
       await chase.runOnce();
       expect(tries, failure).toBe(1);
     }
+  });
+});
+
+describe("Chase lab shops (CHASE_LAB_TENANT_IDS, CHASE_ENABLED off): one shop, a real call back, no Stripe", () => {
+  const labLines = (logs: Array<Record<string, unknown>>) => logs.filter((entry) => entry.event === "chase_lab");
+  const dials = <T extends { url: string }>(telnyx: T[]): T[] => telnyx.filter((request) => request.url === "https://api.telnyx.com/v2/calls");
+
+  it("an empty list is exactly today's Chase off: no hook, no sweep, nothing queued", async () => {
+    const shop = await app(false, { CHASE_LAB_TENANT_IDS: " , " });
+    expect(shop.env.CHASE_LAB_TENANT_IDS).toEqual([]);
+    await shop.hangUp("v3:incoming-empty");
+    expect(shop.store.chases.size).toBe(0);
+    expect(shop.handler.chaseAfterCall).toBeNull();
+    expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 0 });
+    expect(labLines(shop.logs)).toEqual([]);
+  });
+
+  it("a listed shop that isn't paying, with no Chase saved, is called back end to end: no Stripe call, no card, no switch, no price", async () => {
+    const shop = await app(false, {}, { lab: true });
+    // Whatever sign-up asked Stripe for (its card page), nothing from here on.
+    const stripeBefore = shop.stripe.length;
+    // Nothing buyable anywhere.
+    expect(await shop.settings()).not.toHaveProperty("chase");
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(404);
+    expect(createStripeClient(shop.env, fetch)!.chasePrices()).toEqual([]);
+    // A hang-up after 8 seconds: queued two minutes on, with the default settings (2 tries, take details).
+    const missed = await shop.hangUp("v3:incoming-lab");
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "waiting", reason: "short", maxAttempts: 2, mode: "intake", dueAt: new Date(nowMs + 2 * 60_000).toISOString() });
+    expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 0 });
+    minutes(2);
+    expect(await shop.handler.runChase()).toEqual({ dialed: 1, stopped: 0 });
+    const dial = dials(shop.telnyx).at(-1)!;
+    expect(dial.body).toMatchObject({ connection_id: "check-connection", to: CALLER, from: LINE, answering_machine_detection: "premium" });
+    const callControlId = `v3:chase-${shop.telnyx.length}`;
+    const state = String(dial.body.client_state);
+    await shop.webhook("call.initiated", "evt-lab-init", { call_control_id: callControlId, client_state: state });
+    await shop.webhook("call.answered", "evt-lab-answered", { call_control_id: callControlId, client_state: state });
+    await shop.webhook("call.machine.premium.detection.ended", "evt-lab-human", { call_control_id: callControlId, client_state: state, result: "human_residence" });
+    const start = shop.telnyx.at(-1)!;
+    expect(start.url).toContain("/actions/ai_assistant_start");
+    expect(start.body.greeting).toBe("Hi, this is Otto from Suncoast Plumbing, returning your call from a few minutes ago, what can we help with?");
+    minutes(1);
+    await shop.webhook("call.hangup", "evt-lab-hangup", { call_control_id: callControlId, client_state: state, hangup_cause: "normal_clearing" });
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "done", outcome: "talked" });
+    // Never a Stripe request, and the shop isn't paying.
+    expect(shop.stripe.slice(stripeBefore)).toEqual([]);
+    expect(await shop.store.getSubscription(shop.tenantId)).toBeNull();
+    // Every decision is one chase_lab line with the shop and call ids; never a number or what was said.
+    const steps = labLines(shop.logs).map((entry) => entry.step);
+    expect(steps).toEqual(expect.arrayContaining(["queued", "state", "ringing", "picked_up", "answered", "hung_up"]));
+    for (const entry of labLines(shop.logs)) expect(entry).toMatchObject({ tenantId: shop.tenantId });
+    expect(labLines(shop.logs).find((entry) => entry.step === "queued")).toMatchObject({ callId: missed.id, reason: "short", dueAt: new Date(WED_10AM + 2 * 60_000).toISOString() });
+    const text = JSON.stringify(labLines(shop.logs));
+    for (const secret of [CALLER, LINE, "5555550142", "Hi, um"]) expect(text).not.toContain(secret);
+  });
+
+  it("a shop not on the list is never chased: no queue, its due rows aren't stepped, no card", async () => {
+    const shop = await app(false, { CHASE_LAB_TENANT_IDS: "shop_somebody_else" });
+    await shop.paid();
+    await saveChaseSettings(shop.store, shop.tenantId, ON);
+    const missed = await shop.hangUp("v3:incoming-unlisted");
+    expect(shop.store.chases.size).toBe(0);
+    expect(await shop.settings()).not.toHaveProperty("chase");
+    // A row left from before (say, CHASE_ENABLED was on once): the lab sweep never touches it.
+    await shop.store.insertChase({ callId: missed.id, tenantId: shop.tenantId, phone: CALLER, status: "waiting", reason: "short", mode: "intake", maxAttempts: 1, attempts: 0, dueAt: new Date(nowMs).toISOString(), chaseCallId: null, outcome: null, dial: null, dials: 0, answered: false, redial: null, timeline: [], createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString() });
+    minutes(5);
+    expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 0 });
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "waiting" });
+    expect(dials(shop.telnyx)).toEqual([]);
+    expect(labLines(shop.logs)).toEqual([]);
+  });
+
+  it("every rule still stops a lab chase: after hours waits for opening, do-not-call, STOP, a call again, the owner's own off, no lean voice", async () => {
+    // After hours (9:30 PM in New York): queued for 8 AM, and nothing is dialed before then.
+    {
+      const shop = await app(false, {}, { lab: true });
+      nowMs = Date.parse("2026-12-03T02:30:00.000Z");
+      const missed = await shop.hangUp("v3:incoming-late");
+      expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "waiting", dueAt: "2026-12-03T13:00:00.000Z" });
+      expect(labLines(shop.logs).find((entry) => entry.step === "queued")).toMatchObject({ deferred: true, dueAt: "2026-12-03T13:00:00.000Z" });
+      minutes(30);
+      expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 0 });
+      expect(dials(shop.telnyx)).toEqual([]);
+      server?.close();
+    }
+    // Do-not-call: never queued, and the line says which rule.
+    {
+      const shop = await app(false, {}, { lab: true });
+      await shop.store.addChaseDoNotCall(shop.tenantId, CALLER, new Date(nowMs).toISOString());
+      await shop.hangUp("v3:incoming-dnc");
+      expect(shop.store.chases.size).toBe(0);
+      expect(labLines(shop.logs).find((entry) => entry.step === "skipped")).toMatchObject({ rule: "They asked not to be called again." });
+      server?.close();
+    }
+    // STOP after it was queued: stopped at the sweep, never dialed.
+    {
+      const shop = await app(false, {}, { lab: true });
+      const missed = await shop.hangUp("v3:incoming-stop");
+      await shop.store.setSmsOptOut(shop.tenantId, CALLER, true);
+      minutes(2);
+      expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 1 });
+      expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "stopped" });
+      expect(dials(shop.telnyx)).toEqual([]);
+      server?.close();
+    }
+    // They called again before the try: stopped.
+    {
+      const shop = await app(false, {}, { lab: true });
+      const missed = await shop.hangUp("v3:incoming-first");
+      minutes(1);
+      await shop.hangUp("v3:incoming-again");
+      minutes(1);
+      expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 1 });
+      expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "stopped" });
+      server?.close();
+    }
+    // The owner saved Chase off: the lab default never overrides a saved choice.
+    {
+      const shop = await app(false, {}, { lab: true });
+      await saveChaseSettings(shop.store, shop.tenantId, { ...ON, on: false });
+      await shop.hangUp("v3:incoming-off");
+      expect(shop.store.chases.size).toBe(0);
+      server?.close();
+    }
+    // Not on the lean voice: not available, never queued.
+    {
+      const shop = await app(false, { LEAN_VOICE_TENANT_IDS: "" }, { lab: true });
+      await shop.hangUp("v3:incoming-not-lean");
+      expect(shop.store.chases.size).toBe(0);
+      expect(labLines(shop.logs).find((entry) => entry.step === "skipped")).toMatchObject({ rule: "Chase is off." });
+    }
+  });
+
+  it("the checks at pick-up still stop a lab call back: a STOP while it rings hangs up before Otto speaks; an old dial's webhook changes nothing", async () => {
+    const shop = await app(false, {}, { lab: true });
+    const missed = await shop.hangUp("v3:incoming-ring");
+    minutes(2);
+    expect(await shop.handler.runChase()).toEqual({ dialed: 1, stopped: 0 });
+    const dial = dials(shop.telnyx).at(-1)!;
+    const callControlId = `v3:chase-${shop.telnyx.length}`;
+    const state = String(dial.body.client_state);
+    // A webhook from another generation of this chase: ignored.
+    const stale = chaseCallClientState({ ...chaseCallState(state)!, generation: 2 });
+    await shop.webhook("call.answered", "evt-ring-stale", { call_control_id: "v3:other", client_state: stale });
+    expect((await shop.store.getChase(missed.id))!.dial?.pickedUpAt).toBeNull();
+    await shop.store.setSmsOptOut(shop.tenantId, CALLER, true);
+    const before = shop.telnyx.length;
+    await shop.webhook("call.answered", "evt-ring-answered", { call_control_id: callControlId, client_state: state });
+    expect(shop.telnyx.slice(before).map((request) => request.url)).toEqual([`https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/hangup`]);
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "stopped" });
+    expect(labLines(shop.logs).find((entry) => entry.step === "suppressed")).toMatchObject({ callId: missed.id, rule: expect.any(String) });
+  });
+});
+
+describe("Chase lab shops, review round 1: only listed shops, fail closed, no starving, no free text", () => {
+  /** A chase row on Otto's first dial for this shop's missed call (as if Chase had dialed it earlier). */
+  const callingRow = (tenantId: string, callId: string) => ({
+    callId, tenantId, phone: CALLER, status: "calling" as const, reason: "short" as const, mode: "intake" as const, maxAttempts: 1 as const, attempts: 1,
+    dueAt: new Date(nowMs + 60_000).toISOString(), chaseCallId: null, outcome: null,
+    dial: { attempt: 1, generation: 1, claimedAt: new Date(nowMs).toISOString(), callControlId: "v3:old-dial", claims: 1, pickedUpAt: null },
+    dials: 1, answered: false, redial: null, timeline: [], createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString(),
+  });
+
+  it("with only the lab list set, a signed webhook for an unlisted shop asks the provider for nothing and writes nothing, with or without a chase row", async () => {
+    const shop = await app(false, { CHASE_LAB_TENANT_IDS: "shop_somebody_else" });
+    const missed = await shop.hangUp("v3:incoming-unlisted-webhook");
+    const events = (state: string, callControlId: string) => [
+      ["call.initiated", { call_control_id: callControlId, client_state: state }],
+      ["call.answered", { call_control_id: callControlId, client_state: state }],
+      ["call.machine.premium.detection.ended", { call_control_id: callControlId, client_state: state, result: "human_residence" }],
+      ["call.machine.premium.detection.ended", { call_control_id: callControlId, client_state: state, result: "machine" }],
+      ["call.hangup", { call_control_id: callControlId, client_state: state, hangup_cause: "normal_clearing" }],
+    ] as const;
+    for (const withRow of [false, true]) {
+      if (withRow) await shop.store.insertChase(callingRow(shop.tenantId, missed.id));
+      const state = chaseCallClientState({ tenantId: shop.tenantId, callId: missed.id, attempt: 1, generation: 1 });
+      const before = { telnyx: shop.telnyx.length, chases: JSON.stringify([...shop.store.chases.values()]), calls: shop.store.calls.size };
+      let index = 0;
+      for (const [type, payload] of events(state, "v3:old-dial")) {
+        expect((await shop.webhook(type, `evt-unlisted-${withRow}-${index++}`, payload)).status, type).toBe(200);
+      }
+      expect(shop.telnyx.length, `row ${withRow}`).toBe(before.telnyx);
+      expect(JSON.stringify([...shop.store.chases.values()]), `row ${withRow}`).toBe(before.chases);
+      expect(shop.store.calls.size, `row ${withRow}`).toBe(before.calls);
+    }
+    expect(shop.logs.filter((entry) => entry.event === "chase_call_webhook_ignored").length).toBeGreaterThan(0);
+  });
+
+  it("a cancel (STOP, do-not-call, a deletion) never touches a shop Chase doesn't run for", async () => {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    const hangups: string[] = [];
+    const chase = new Chase(store, clock, { available: async () => true, hangUp: async (id) => { hangups.push(id); }, onlyTenants: ["shop_lab"] });
+    const other = missedCall("shop_other");
+    await store.saveCall(other);
+    await store.insertChase(callingRow("shop_other", other.id));
+    expect(await chase.cancel({ phone: CALLER }, "they texted STOP")).toBe(0);
+    expect([...store.chases.values()][0]).toMatchObject({ status: "calling" });
+    expect(hangups).toEqual([]);
+  });
+
+  it("a malformed list enables nothing: any bad entry empties it, and \"*\" alone starts no engine", async () => {
+    expect(parseChaseLabTenants("*,shop_valid")).toEqual([]);
+    expect(parseChaseLabTenants("shop_valid,broken value")).toEqual([]);
+    expect(parseChaseLabTenants("*")).toEqual([]);
+    expect(parseChaseLabTenants("")).toEqual([]);
+    expect(parseChaseLabTenants(" shop_a , shop_b,shop_a ")).toEqual(["shop_a", "shop_b"]);
+    for (const value of ["*", "*,shop_valid", "shop_valid,broken value"]) {
+      const shop = await app(false, { CHASE_LAB_TENANT_IDS: value });
+      expect(shop.env.CHASE_LAB_TENANT_IDS, value).toEqual([]);
+      expect(shop.handler.chaseAfterCall, value).toBeNull();
+      await shop.hangUp(`v3:incoming-${value.length}`);
+      expect(shop.store.chases.size, value).toBe(0);
+      expect(await shop.handler.runChase(), value).toEqual({ dialed: 0, stopped: 0 });
+      server?.close();
+      server = null;
+    }
+  });
+
+  it("25 older due rows of an unlisted shop never starve a listed shop's row: the sweep reaches it at once", async () => {
+    const { store, tenantId, missed } = await rig();
+    const call = await missed();
+    for (let index = 0; index < 25; index += 1) {
+      const older = missedCall("shop_unlisted");
+      await store.saveCall(older);
+      await store.insertChase({ ...callingRow("shop_unlisted", older.id), status: "waiting", attempts: 0, dial: null, dials: 0, dueAt: new Date(nowMs - 60 * 60_000 + index).toISOString() });
+    }
+    const dialed: string[] = [];
+    const logs: Array<Record<string, unknown>> = [];
+    const chase = new Chase(store, clock, {
+      available: async () => true, onlyTenants: [tenantId], lab: (id) => id === tenantId, log: (entry) => { logs.push(entry); },
+      dial: async (input) => { dialed.push(input.tenantId); return { kind: "placed", callControlId: "v3:lab-dial" }; },
+    });
+    minutes(2);
+    expect(await chase.runOnce()).toEqual({ dialed: 1, stopped: 0 });
+    expect(dialed).toEqual([tenantId]);
+    // The provider's hangup cause reaches the log only from a fixed set: anything else is "other".
+    const ref = await dialRef(store, call.id);
+    await chase.hungUp(ref, "user said: call me at 555-0142");
+    expect(logs.find((entry) => entry.event === "chase_lab" && entry.step === "hung_up")).toMatchObject({ cause: "other" });
+    expect(JSON.stringify(logs)).not.toContain("555-0142");
   });
 });

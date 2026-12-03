@@ -566,8 +566,10 @@ export class PostgresStore implements Store {
     return result.rows[0] ? this.#chaseRow(result.rows[0]) : null;
   }
 
-  async listDueChases(now: string, limit: number): Promise<ChaseItem[]> {
-    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE due_at IS NOT NULL AND due_at <= $1 ORDER BY due_at LIMIT $2`, [now, limit]);
+  async listDueChases(now: string, limit: number, tenantIds?: readonly string[]): Promise<ChaseItem[]> {
+    const result = tenantIds
+      ? await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE due_at IS NOT NULL AND due_at <= $1 AND tenant_id = ANY($3::text[]) ORDER BY due_at LIMIT $2`, [now, limit, [...tenantIds]])
+      : await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE due_at IS NOT NULL AND due_at <= $1 ORDER BY due_at LIMIT $2`, [now, limit]);
     return result.rows.map((row) => this.#chaseRow(row));
   }
 
