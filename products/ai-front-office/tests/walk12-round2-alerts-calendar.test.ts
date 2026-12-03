@@ -118,9 +118,10 @@ describe("P19. a cut never leaves a joining word hanging", () => {
     expectSendable(reminder);
     const heater = ownerCallSms({ call: { fields: { ...grace, problemDescription: "Water heater is leaking from the bottom of the tank onto the garage floor" }, emergency: null }, link: LINK });
     expect(heater.split("\n")[2]).toBe("Water heater is leaking from the bottom of the tank onto the garage floor");
-    // ...and a longer one is cut at a clause, with a full stop, never on a joining word and never with "...".
+    // ...and a longer one is cut at a clause, with a full stop, never on a joining word and never with "...". The cut
+    // never keeps a clause that has an "after" or a "so" in it (Codex on #183), so it stops before "and it started".
     const long = snoozeReminderSms({ fields: { ...grace, problemDescription: "Low water pressure in the shower and the kitchen sink too, and it started after the city did work on the main line out front last Tuesday, so the neighbors have it as well and the toilet takes forever to fill back up after every flush" } }, LINK);
-    expect(long.split("\n")[2]).toBe("Low water pressure in the shower and the kitchen sink too, and it started after the city did work on the main line out front last Tuesday, so the neighbors have it as well.");
+    expect(long.split("\n")[2]).toBe("Low water pressure in the shower and the kitchen sink too.");
     expectSendable(long);
     for (const text of [reminder, heater, long]) expect(text).not.toMatch(/\.\.\.|\b(?:and|or|the|of|a|to|in|for|from|with|is|after)\.$/im);
   });

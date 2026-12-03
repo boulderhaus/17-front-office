@@ -6,13 +6,14 @@ import { ownerCallEmail } from "../src/application/owner-alerts.js";
 import { SMS_CONSENT_VERSION } from "../src/admin/footer.js";
 import type { CollectedCallFields, EmergencyDecision } from "../src/domain/models.js";
 import {
-  callerFirstName, fitSentences, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms, ownerCallUpdateSms, snoozeReminderSms, streetAndCity, voicemailSms,
-  withoutPhoneNumbers, withOwnerSmsCompliance,
+  callerFirstName, customerTextFailedSms, dailyRecapSms, DETAILS_IN_THE_CALL, fitSentences, lineLiveSms, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms,
+  ownerCallUpdateSms, pausedVoicemailNote, snoozeReminderSms, streetAndCity, voicemailSms, wholeWords, withoutPhoneNumbers, withOwnerSmsCompliance,
 } from "../src/domain/owner-sms.js";
 
 /**
- * Brock, Dec 2 (ad review of the owner texts): "no cliffhangers". No text Otto writes ends a line with "..." or "…": a
- * long line is cut at a clause or a word and ends with a full stop. Synthetic data only.
+ * Brock, Dec 2 (ad review of the owner texts): "no cliffhangers". No text Otto writes ends a line with "..." or "…".
+ * A line too long keeps its whole sentences, or is cut only where nothing it depends on is dropped (Codex on #183),
+ * else says "Details in the call.". Two segments is a hard limit. Synthetic data only.
  */
 const fields: CollectedCallFields = {
   callerName: "Maria Gonzalez", companyName: null, callbackNumber: "+19295550123", address: "41 Palm Ave, Sarasota, FL 34236",
@@ -39,10 +40,18 @@ function expectSendable(text: string, name = text): void {
   expect(text, name).not.toMatch(/configured keyword|model judgment/i);
 }
 
-/** The line as written, or a cut of it that reads as a complete phrase: whole words from the start, ending with a full stop. */
+/** Any word that carries a condition, a reason, a limit or a negation: a shortened line never keeps one. */
+const CONDITIONAL = /\b(?:after|when|once|until|unless|if|because|since|so|while|except|but|only|before|not|no|never|don't|won't|can't)\b/i;
+
+/**
+ * The line as written, the neutral line, or a cut of it that keeps only whole words from the start, drops only a
+ * detail (no condition or negation kept that the dropped part might belong to) and ends with a full stop.
+ */
 function expectCompleteLine(line: string, problem: string): void {
-  if (line === problem) return;
+  if (line === problem || line === DETAILS_IN_THE_CALL) return;
+  if (problem.startsWith(line)) return;
   expect(line, problem).toMatch(/[a-z0-9')]\.$/i);
+  expect(line.slice(0, -1), problem).not.toMatch(CONDITIONAL);
   expect(line, problem).not.toMatch(DANGLING_END);
   const kept = line.slice(0, -1);
   expect(problem.startsWith(kept), `${problem}\n=> ${line}`).toBe(true);
@@ -95,15 +104,41 @@ const crowded = (problem: string): CollectedCallFields => ({
 });
 
 describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
-  it("cuts a phrase at a clause, else at a word, and ends it with a full stop", () => {
-    const furnace = "Furnace keeps shutting off after a few minutes and the house is getting cold";
-    expect(fitSentences(furnace, 30)).toBe("Furnace keeps shutting off.");
-    expect(fitSentences(furnace, 50)).toBe("Furnace keeps shutting off after a few minutes.");
-    expect(fitSentences(furnace, 200)).toBe(furnace);
-    // Whole sentences first.
+  it("keeps whole sentences, cuts only where a detail is dropped, and otherwise says \"Details in the call.\"", () => {
     expect(fitSentences("Thermostat screen is blank. Replaced the batteries already. Still nothing.", 60)).toBe("Thermostat screen is blank. Replaced the batteries already.");
-    // No clause break that fits: a word, without the joining word it would end on.
-    expect(fitSentences("Water heater is leaking from the bottom of the tank onto the garage floor", 40)).toBe("Water heater is leaking from the bottom.");
+    // A comma that only drops more detail is a safe cut.
+    expect(fitSentences("Kitchen sink is backing up, the disposal hums and the dishwasher won't drain", 40, DETAILS_IN_THE_CALL)).toBe("Kitchen sink is backing up.");
+    // Never a cut that turns a condition into a claim (Codex on #183): the neutral line instead.
+    const conditional = [
+      "It is safe to enter the basement after the utility company has disconnected the gas line to the water heater",
+      "Do not come before 9, the dog bites",
+      "No water unless the pump is reset",
+      "Fine to wait until Monday if the leak stays slow",
+      "Furnace keeps shutting off after a few minutes and the house is getting cold",
+      "The upstairs AC works, but not the one in the garage office",
+      "Gas smell only when the dryer runs, otherwise nothing",
+      "Leave the water on, except at night when the pipes knock",
+    ];
+    for (const text of conditional) {
+      for (const max of [16, 20, 25, 30, 40, 60, text.length - 1].filter((n) => n < text.length)) {
+        const fitted = fitSentences(text, max, DETAILS_IN_THE_CALL);
+        expect([DETAILS_IN_THE_CALL], `${text} @${max} => ${fitted}`).toContain(fitted);
+      }
+      expect(fitSentences(text, text.length, DETAILS_IN_THE_CALL)).toBe(text);
+    }
+    expect(fitSentences("It is safe to enter the basement after the utility company has disconnected the gas line", 60, DETAILS_IN_THE_CALL)).not.toBe("It is safe to enter the basement.");
+    // A summary has no neutral line: nothing rather than a false one.
+    expect(fitSentences("No water unless the pump is reset", 20)).toBe("");
+  });
+
+  it("in a text: the conditional problem that doesn't fit reads \"Details in the call.\", never a claim; the email agrees", () => {
+    const basement = "It is safe to enter the basement after the utility company has disconnected the gas line to the water heater, the meter and the dryer in the laundry room, and the dog has been put in the back yard so the tech can work, and the side gate code is the same as before";
+    const text = ownerCallSms({ call: { fields: crowded(basement), emergency: null }, wants: "Wants Dec 14 10:30am", link: LONGEST_LINK });
+    expectSendable(text);
+    expect(text).not.toMatch(/It is safe to enter the basement\./);
+    expect(text.split("\n")[2]).toBe(DETAILS_IN_THE_CALL);
+    const email = ownerCallEmail(text, "https://callotto.co/app/settings");
+    expect(email).not.toMatch(/It is safe to enter the basement\./);
   });
 
   it.each(PROBLEMS.map((problem) => [problem]))("%s", (problem) => {
@@ -124,13 +159,19 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     expect(whole.length).toBeGreaterThanOrEqual(PROBLEMS.length - 2);
   });
 
-  it("a place too long drops the city before it cuts the street; a long name is cut at a word, never with dots", () => {
+  it("a place too long drops the city before it cuts the street; a name is never cut mid-word", () => {
     expect(streetAndCity("12345 North Tamiami Trail Extension Unit 4B, North Port Charlotte Village, FL 34287")).toBe("12345 North Tamiami Trail Extension Unit 4B");
     const street = streetAndCity("4500 South Washington Boulevard Building C Suite 1200 Rear Entrance, Venice, FL")!;
     expect(street.length).toBeLessThanOrEqual(44);
     expect(street).not.toMatch(/\.\.\.|,/);
     expect("4500 South Washington Boulevard Building C Suite 1200 Rear Entrance".startsWith(street)).toBe(true);
-    expect(callerFirstName("Bartholomewalexanderson Smith")).toBe("Bartholomewalexander");
+    // A first name too long is left out (the headline reads without it), never cut mid-word.
+    expect(callerFirstName("Bartholomewalexanderson Smith")).toBeNull();
+    expect(callerFirstName("Maria Gonzalez")).toBe("Maria");
+    // An email has the room: the whole name, cut only between words.
+    expect(wholeWords("Mary Ann Elizabeth Gonzalez", 20)).toBe("Mary Ann Elizabeth");
+    expect(wholeWords("Bartholomewalexanderson", 20)).toBe("");
+    expect(ownerCallSms({ call: { fields: { ...fields, callerName: "Bartholomewalexanderson Smith", problemDescription: "AC out" }, emergency: null }, link: LINK }).split("\n")[0]).toBe("Otto: New call");
   });
 
   it("a voicemail quote is cut at a sentence or clause and closes cleanly; one that trailed off goes back to its last sentence", () => {
@@ -145,12 +186,20 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     const problem = ownerCallSms({ call: { fields: { ...fields, problemDescription: "Yeah. Hey. I'm having some trouble. I I need..." }, emergency: null }, link: LINK });
     expect(problem.split("\n")[2]).toBe("Yeah. Hey. I'm having some trouble.");
     const summary = ownerCallSms({ call: { fields: { ...fields, summary: "Kitchen sink is backing up and the disposal hums…" }, emergency: null }, link: LINK });
-    expect(summary.split("\n")[2]).toBe("Kitchen sink is backing up and the disposal hums.");
+    // The clause it trailed off in may have had more to say (a "when" or an "unless"), so it goes too.
+    expect(summary.split("\n")[2]).toBe("Kitchen sink is backing up.");
     for (const text of [trailed, short, problem, summary]) expectSendable(text);
   });
 
   it("the update after an urgent alert, and its headline, never trail off either", () => {
     const text = ownerCallUpdateSms({ call: { fields: crowded("") }, news: { problem: "wants a quote for a new water heater and a second one for the softener", place: "12345 North Tamiami Trail Extension Unit 4B", when: null }, toldKind: "owner", link: LONGEST_LINK });
+    expectSendable(text);
+  });
+
+  it("a long emergency phrase never becomes a cut headline: whole, a safe cut, or the plain category", () => {
+    const long: EmergencyDecision = { emergency: true, severity: "life_safety", score: 1, evidence: ["configured keyword: gas smell in the basement near the water heater unless the window is open"], immediateInstruction: null };
+    const text = ownerCallSms({ call: { fields: { ...fields, callerName: "Dana Lee", problemDescription: "Smells gas" }, emergency: long }, link: LINK });
+    expect(text.split("\n")[0]).toBe("Otto: EMERGENCY - safety risk at Dana's");
     expectSendable(text);
   });
 
@@ -162,6 +211,39 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     expect(urgent.split("\n")[0]).toBe("Otto: URGENT - burst pipe");
     expect(emergency.split("\n")[0]).toBe("Otto: EMERGENCY - gas leak at Dana's");
     for (const text of [urgent, emergency]) expectSendable(text);
+  });
+
+  it("two segments is a hard limit: the worst case of every text type, with the STOP line", () => {
+    const worstProblem = `${"Water is pouring through the upstairs ceiling onto the electrical panel and the breaker keeps tripping ".repeat(3)}`.trim();
+    const worst = crowded(worstProblem);
+    const withSummary = { ...worst, summary: `${"Water is pouring through the upstairs ceiling onto the panel, breakers tripping. ".repeat(3)}`.trim() };
+    const lifeSafety: EmergencyDecision = { emergency: true, severity: "life_safety", score: 1, evidence: ["model judgment: water coming through the ceiling onto the electrical panel"], immediateInstruction: null };
+    const urgent: EmergencyDecision = { emergency: true, severity: "urgent", score: 0.9, evidence: ["configured keyword: no heat with a newborn in the house"], immediateInstruction: null };
+    const outside = ["outside_service_area"];
+    const texts: Record<string, string> = {
+      newCall: ownerCallSms({ call: { fields: worst, emergency: null, qualityFlags: outside }, wants: "Wants Dec 14 10:30am", link: LONGEST_LINK }),
+      newCallSummary: ownerCallSms({ call: { fields: withSummary, emergency: null, qualityFlags: outside }, wants: "Wants Dec 14 10:30am", link: LONGEST_LINK }),
+      emergency: ownerCallSms({ call: { fields: worst, emergency: lifeSafety, qualityFlags: outside }, wants: "Wants Dec 14 10:30am", link: LONGEST_LINK }),
+      emergencySummary: ownerCallSms({ call: { fields: withSummary, emergency: lifeSafety, qualityFlags: outside }, wants: "Wants Dec 14 10:30am", link: LONGEST_LINK }),
+      urgent: ownerCallSms({ call: { fields: worst, emergency: urgent, qualityFlags: outside }, wants: "Wants Dec 14 10:30am", link: LONGEST_LINK }),
+      ownerAsk: ownerCallSms({ call: { fields: { ...worst, humanRequested: true }, emergency: null, qualityFlags: outside }, callerQuote: "May I please speak to the owner about the water pouring through the ceiling?", wants: "Wants Dec 14 10:30am", link: LONGEST_LINK }),
+      booked: ownerCallSms({ call: { fields: worst, emergency: null, qualityFlags: outside }, booked: "Dec 14 10:30am", link: LONGEST_LINK }),
+      noDetails: ownerCallSms({ call: { fields: { ...worst, problemDescription: "", address: null }, emergency: null }, link: LONGEST_LINK }),
+      update: ownerCallUpdateSms({ call: { fields: worst }, news: { problem: worstProblem, place: "12345 North Tamiami Trail Extension Unit 4B, North Port", when: "Booked Dec 14 10:30am" }, toldKind: "emergency", link: LONGEST_LINK }),
+      updateSummary: ownerCallUpdateSms({ call: { fields: withSummary }, news: { problem: null, place: "12345 North Tamiami Trail Extension Unit 4B, North Port", when: "Booked Dec 14 10:30am" }, toldKind: "owner", link: LONGEST_LINK }),
+      reminder: snoozeReminderSms({ fields: worst, qualityFlags: outside }, LONGEST_LINK),
+      voicemail: voicemailSms({ callerName: "Bartholomewalexander Smith", transcript: worstProblem, transcribed: true, note: pausedVoicemailNote("*73"), link: LONGEST_LINK }),
+      textFailed: customerTextFailedSms({ fields: worst }, LONGEST_LINK),
+      lineLive: lineLiveSms("Suncoast Heating and Air Conditioning", "https://callotto.co/app/start?step=forward"),
+      recap: dailyRecapSms({ callsToReturn: 120, urgent: 40, visitsBooked: 35, link: "https://callotto.co/app", now: new Date("2026-12-02T14:00:00.000Z"), timeZone: "America/New_York" }),
+    };
+    for (const [name, text] of Object.entries(texts)) {
+      expectSendable(text, name);
+      expect(segments(withOwnerSmsCompliance(text, true)), name).toBeLessThanOrEqual(2);
+    }
+    // The order it shrinks in: the city goes first, the name only when nothing else is left to give.
+    expect(texts.newCall).toContain("12345 North Tamiami Trail Extension Unit 4B\n");
+    expect(texts.emergency!.split("\n")[0]).toMatch(/^Otto: EMERGENCY - /);
   });
 
   it("every call text links to the short call page, never /app/calls/<id>", async () => {

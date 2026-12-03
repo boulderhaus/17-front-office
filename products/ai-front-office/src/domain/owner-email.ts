@@ -1,6 +1,6 @@
 import type { CallRecord } from "./models.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "./call-transcript.js";
-import { callerFirstName, OUTSIDE_AREA_FLAG, OUTSIDE_AREA_LINE, OWNER_ALERT_RANK, ownerAlertKind, OWNER_SMS_PREFIX, ownerTextParts } from "./owner-sms.js";
+import { callerFirstWord, OUTSIDE_AREA_FLAG, OUTSIDE_AREA_LINE, OWNER_ALERT_RANK, ownerAlertKind, OWNER_SMS_PREFIX, ownerTextParts, wholeWords } from "./owner-sms.js";
 import {
   EMAIL_AI_NOTE, EMAIL_COMPANY_LINE, EMAIL_HELP_ADDRESS, escapeHtml, renderEmailHtml, safeHref, trimBase,
   type EmailBadge, type EmailBlock, type EmailDetailRow, type EmailFooter,
@@ -84,8 +84,9 @@ export function ownerCallEmailContent(input: OwnerCallEmailInput): OwnerCallEmai
   const alertText = `${alertLines.join("\n")}\n\n${settingsLine}`;
 
   const kind = callEmailKind(input, headline);
-  const first = callerFirstName(call.fields.callerName);
-  const fullName = first ? oneLine(call.fields.callerName ?? "").slice(0, 80) : null;
+  // An email has the room for the whole name; a long one is cut at a word, never mid-word (Codex on #183).
+  const first = callerFirstWord(call.fields.callerName);
+  const fullName = first ? wholeWords(oneLine(call.fields.callerName ?? ""), 80) || first : null;
   const phone = callPhone(call);
   const shop = oneLine(input.shop) || "your shop";
   const came = whenParts(call.startedAt, input.timeZone);
@@ -314,8 +315,9 @@ export const VOICEMAIL_TRANSCRIPT_NOTE = "Voicemails are transcribed automatical
  */
 export function voicemailEmailContent(input: VoicemailEmailInput): { subject: string; text: string; html: string } {
   const { call } = input;
-  const first = callerFirstName(call.fields.callerName);
-  const fullName = first ? oneLine(call.fields.callerName ?? "").slice(0, 80) : null;
+  // An email has the room for the whole name; a long one is cut at a word, never mid-word (Codex on #183).
+  const first = callerFirstWord(call.fields.callerName);
+  const fullName = first ? wholeWords(oneLine(call.fields.callerName ?? ""), 80) || first : null;
   const phone = callPhone(call);
   const shop = oneLine(input.shop) || "your shop";
   const came = whenParts(call.startedAt, input.timeZone);

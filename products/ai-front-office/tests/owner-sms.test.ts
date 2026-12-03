@@ -250,7 +250,8 @@ describe("owner texts, exactly as they read", () => {
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "AC is out, please call me back.", transcribed: true, note: pausedVoicemailNote(forwardingStopCode("verizon")), link: LINK }))
       .toBe(["Otto: New voicemail - Maria", '"AC is out, please call me back"', "Plan paused: update billing, or dial *73 to stop forwarding", "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK }))
-      .toBe(["Otto: New voicemail", `"'AC is out', call me at (number)"`, "", `Call back: ${LINK}`].join("\n"));
+      // It trailed off in "call me at...", so that clause goes (Codex on #183: a cut keeps only what stands alone).
+      .toBe(["Otto: New voicemail", `"'AC is out'"`, "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK })).toBe(["Otto: New voicemail", "No words we could make out", "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: "941 555 0123", transcript: null, transcribed: false, note: pausedVoicemailNote(forwardingStopCode(null)), link: LINK }))
       .toBe(["Otto: New voicemail", "We couldn't transcribe it", "Plan paused: update billing, or turn off call forwarding", "", `Call back: ${LINK}`].join("\n"));

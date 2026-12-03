@@ -75,7 +75,8 @@ describe("finding 2: no text we send carries a phone number", () => {
 
   it("voicemail texts name the caller when known, never their number, with plain quotes and the call-back link", () => {
     const heard = voicemailSms({ callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK });
-    expect(heard).toBe(`Otto: New voicemail\n"'AC is out', call me at (number)"\n\nCall back: ${LINK}`);
+    // The clause it trailed off in goes with the dots; the number never shows either way.
+    expect(heard).toBe(`Otto: New voicemail\n"'AC is out'"\n\nCall back: ${LINK}`);
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "Please call me back.", transcribed: true, link: LINK }))
       .toBe(`Otto: New voicemail - Maria\n"Please call me back"\n\nCall back: ${LINK}`);
     expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK }))

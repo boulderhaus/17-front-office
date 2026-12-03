@@ -93,9 +93,9 @@ describe("the summary prompt", () => {
     // (Brock, Dec 2: no "...").
     const long = `Kitchen sink is backing up into the dishwasher and the garbage disposal hums. ${"Wants someone tomorrow morning before work, if anyone at all is free then. ".repeat(2)}`;
     expect(cleanCallSummary(long)).toBe("Kitchen sink is backing up into the dishwasher and the garbage disposal hums.");
-    const run = cleanCallSummary("Water ".repeat(40))!;
-    expect(run.length).toBeLessThanOrEqual(CALL_SUMMARY_MAX);
-    expect(run).toMatch(/^Water( Water)*\.$/);
+    // No whole sentence and no clause that can stand alone: no summary (the text says the problem instead), never a
+    // line cut mid-thought (Codex on #183).
+    expect(cleanCallSummary("Water ".repeat(40))).toBeNull();
   });
 });
 
@@ -145,8 +145,10 @@ describe("owner texts with the summary", () => {
       expect(text, text).not.toMatch(/555|\(number\)/);
       expect(text.split("\n")[1], text).toBe("");
     }
-    // Cut to the room the text has: whole sentences first, else at a clause (here, before "and"), never "...".
-    expect(texts[0]!.split("\n")[2]).toBe("Water is pouring through the upstairs ceiling onto the electrical panel.");
+    // Cut to the room the text has: whole sentences first, never "...". A 23-letter first name is left out rather than
+    // cut mid-word (Codex on #183), which leaves the room for the whole first sentence.
+    expect(texts[0]!.split("\n")[0]).toBe("Otto: New call");
+    expect(texts[0]!.split("\n")[2]).toBe("Water is pouring through the upstairs ceiling onto the electrical panel and the breaker keeps tripping.");
     expect(texts[2]!.split("\n")[2]).toMatch(/^Water is pouring through the upstairs ceiling [^.]*\.$/);
     for (const text of texts) expect(text).not.toMatch(/\.\.\.|\u2026/);
     // With room (a short name, place and link), all of it, the number taken out.
