@@ -38,7 +38,7 @@ PUBLIC_BASE_URL='http://127.0.0.1:8787' \
 npm run dev
 ```
 
-Open `http://127.0.0.1:8787/admin` and sign in with `ADMIN_TOKEN`.
+Open `http://127.0.0.1:8787/admin` and sign in with `ADMIN_TOKEN`. With `ADMIN_SIGN_IN_EMAIL` and `RESEND_*` set, the sign-in page also offers "Email me a sign-in link": a one-time link, good for 15 minutes, sent only to that address (the token is never emailed).
 
 ## Production setup
 

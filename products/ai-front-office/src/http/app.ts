@@ -20,7 +20,7 @@ import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderCreatorConfirmSent, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type CreatorAccessSection, type SignupFieldErrors } from "../admin/render.js";
+import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderCreatorConfirmSent, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type AdminChrome, type CreatorAccessSection, type SignupFieldErrors } from "../admin/render.js";
 import { buildActivationReport, shopActivationBlockers, type ActivationReport } from "../application/readiness.js";
 import { runAllSimulations, runSimulation, SIMULATION_SCENARIOS, type SimulationScenarioId } from "../application/simulator.js";
 import { CallService, ToolWriteInProgressError } from "../application/call-service.js";
@@ -68,6 +68,7 @@ import { TRADES, tradeForShopName, tradeShortLabel } from "../domain/trades.js";
 import type { BusinessConfig, CallbackTask, CallRecord, OwnerAccount, PilotSignup, SubscriptionRecord, UsageSummary } from "../domain/models.js";
 import type { OwnerSession } from "../security/owner-auth.js";
 import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, OWNER_APP_SESSION_TTL_SECONDS, PASSWORDLESS_HASH, renewedAppSession, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession, BILLING_SESSION_COOKIE, billingSessionCookie, billingSessionKey, clearBillingSessionCookie, mintBillingSession, verifyBillingSession, type BillingSession } from "../security/owner-auth.js";
+import { createAdminSignIn } from "./admin-sign-in.js";
 import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, verifiedSignupEmail, type PendingSignup } from "./owner-sign-in.js";
 import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, CALL_TIME_LIMIT_SECONDS, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
@@ -980,6 +981,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const log = dependencies.logger ?? ((entry) => console.log(JSON.stringify(entry)));
   const signIn = createOwnerSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, fetcher: (input, init) => (dependencies.fetcher ?? globalThis.fetch)(input, init), limiter, log,
     afterSignIn: async (account, method) => { await applyCreatorAccess(account, { method: proofMethod(method), at: "sign_in" }); } });
+  /** The founder admin's "Email me a sign-in link" (off unless ADMIN_SIGN_IN_EMAIL and RESEND_* are set). */
+  const adminSignIn = createAdminSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, limiter, log });
+  /** What every admin page's header needs: whether the Creator access section exists on this server. */
+  const adminChrome = (): AdminChrome => ({ creatorAccess: creatorAccess.enabled });
   /** A passwordless account re-confirms risky changes by having signed in within this long. */
   const RECENT_SIGN_IN_MS = 10 * 60_000;
   const signedInRecently = (session: OwnerSession): boolean => {
@@ -5129,7 +5134,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     response.setHeader("referrer-policy", "no-referrer");
     if (!reviewAccountTokenValid(signingKey, k, dependencies.clock.now())) {
       if (k && !limiter.allow(`${requestIp(request)}:review-link`, 20, 15 * 60_000)) throw new HttpError(429, "Too many requests");
-      return sendHtml(response, 401, renderLogin());
+      return sendHtml(response, 401, renderLogin("", { emailLink: adminSignIn.enabled }));
     }
     // A chat app's link preview must not reset the password Brock just copied: it gets a page that changes nothing.
     if (isLinkPreview(request.headers["user-agent"])) {
@@ -5163,7 +5168,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const linked = founderConnectTokenValid(signingKey, k, now);
     if (!bearer && !adminSession && !linked) {
       if (k && !limiter.allow(`${requestIp(request)}:founder-link`, 20, 15 * 60_000)) throw new HttpError(429, "Too many requests");
-      return sendHtml(response, 401, renderLogin());
+      return sendHtml(response, 401, renderLogin("", { emailLink: adminSignIn.enabled }));
     }
     const viaLink = linked && !bearer && !adminSession;
     const back = (query: string): string => `/admin/founder-calendars?${viaLink ? `k=${encodeURIComponent(k!)}&` : ""}${query}`;
@@ -5231,6 +5236,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       preview,
       readError,
       perAccount,
+      chrome: adminChrome(),
       notice: notices[url.searchParams.get("done") ?? ""],
       error: errors[url.searchParams.get("error") ?? ""],
     }));
@@ -6592,10 +6598,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   async function handleAdmin(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
     const method = request.method ?? "GET";
+    // "Email me a sign-in link": the request, the confirm page and the tap. Nothing matches while it is off.
+    if (await adminSignIn.route(request, response, url, method, requestIp(request))) return;
     if (method === "POST" && url.pathname === "/admin/login") {
       const form = parseForm(await readBody(request, 16_000));
       if (!limiter.allow(`${requestIp(request)}:login`, 10, 15 * 60_000)) throw new HttpError(429, "Too many sign-in attempts");
-      if (!safeTokenMatch(form.get("token"), dependencies.env.ADMIN_TOKEN)) return sendHtml(response, 401, renderLogin("Invalid admin token."));
+      if (!safeTokenMatch(form.get("token"), dependencies.env.ADMIN_TOKEN)) return sendHtml(response, 401, renderLogin("Invalid admin token.", { emailLink: adminSignIn.enabled }));
       const session = mintAdminSession(dependencies.env.SESSION_SIGNING_KEY!);
       response.setHeader("set-cookie", adminCookie(session, dependencies.env.NODE_ENV === "production"));
       return redirect(response, "/admin");
@@ -6626,7 +6634,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const session = readCookie(request, "afo_admin");
     const bearer = bearerMatches(request, dependencies.env.ADMIN_TOKEN);
     const sessionAuthorized = verifyAdminSession(session, dependencies.env.SESSION_SIGNING_KEY!);
-    if (!bearer && !sessionAuthorized) return sendHtml(response, 401, renderLogin());
+    if (!bearer && !sessionAuthorized) return sendHtml(response, 401, renderLogin("", { emailLink: adminSignIn.enabled }));
     const csrf = session ? csrfForSession(session, dependencies.env.SESSION_SIGNING_KEY!) : "bearer-auth";
 
     if (method === "GET" && url.pathname === "/admin/readiness") {
@@ -6634,10 +6642,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         getActivationReport(),
         dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID),
       ]);
-      return sendHtml(response, 200, renderReadiness(report, config));
+      return sendHtml(response, 200, renderReadiness(report, config, adminChrome()));
     }
     if (method === "GET" && url.pathname === "/admin/simulator") {
-      return sendHtml(response, 200, renderSimulator(null, csrf));
+      return sendHtml(response, 200, renderSimulator(null, csrf, adminChrome()));
     }
     if (method === "POST" && url.pathname === "/admin/simulator") {
       const form = parseForm(await readBody(request, 16_000));
@@ -6646,7 +6654,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const valid = SIMULATION_SCENARIOS.some(([id]) => id === selected);
       if (selected !== "all" && !valid) throw new HttpError(400, "Unknown simulator scenario");
       const results = selected === "all" ? await runAllSimulations() : [await runSimulation(selected as SimulationScenarioId)];
-      return sendHtml(response, 200, renderSimulator(results, csrf));
+      return sendHtml(response, 200, renderSimulator(results, csrf, adminChrome()));
     }
 
     if (method === "GET" && url.pathname === "/admin/integrations/google/start") {
@@ -6677,13 +6685,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         isGoogleConnected(dependencies.env, dependencies.store),
         getActivationReport(),
       ]);
-      return sendHtml(response, 200, renderDashboard({ config, calls, csrf, activation, integrations: { ...dependencies.integrations, "Google Calendar": googleConnected } }));
+      return sendHtml(response, 200, renderDashboard({ config, calls, csrf, activation, integrations: { ...dependencies.integrations, "Google Calendar": googleConnected }, chrome: adminChrome() }));
     }
     if (method === "GET" && url.pathname === "/admin/signups") {
-      return sendHtml(response, 200, renderPilotSignups(await dependencies.store.listPilotSignups(200)));
+      return sendHtml(response, 200, renderPilotSignups(await dependencies.store.listPilotSignups(200), adminChrome()));
     }
     if (method === "GET" && url.pathname === "/admin/owners") {
-      return sendHtml(response, 200, renderOwnerAccounts(await dependencies.store.listOwnerAccounts(200), csrf, creatorAccess.enabled ? await creatorSection(url.searchParams.get("creators")) : null));
+      return sendHtml(response, 200, renderOwnerAccounts(await dependencies.store.listOwnerAccounts(200), csrf, creatorAccess.enabled ? await creatorSection(url.searchParams.get("creators")) : null, adminChrome()));
     }
     // Free creator access (only while CREATOR_ACCESS_ENABLED): add emails, or remove one, on /admin/owners. Same admin
     // session and CSRF as the rest; emails never go into logs.
@@ -6717,7 +6725,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const { token, tokenHash } = createPasswordResetToken();
       await dependencies.store.createPasswordReset(owner.id, tokenHash, new Date(dependencies.clock.now().getTime() + 30 * 60_000).toISOString());
       log({ level: "info", event: "admin_reset_link_created", accountId: owner.id });
-      return sendHtml(response, 200, renderAdminResetLink(owner.email, `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/reset?token=${encodeURIComponent(token)}`));
+      return sendHtml(response, 200, renderAdminResetLink(owner.email, `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/reset?token=${encodeURIComponent(token)}`, adminChrome()));
     }
     const ownerStatusMatch = /^\/admin\/owners\/([0-9a-f-]+)\/status$/i.exec(url.pathname);
     if (method === "POST" && ownerStatusMatch?.[1]) {
@@ -6772,7 +6780,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         googleConnected,
         ownerPhoneConfigured: Boolean(ownerPhone),
         weeklyEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
-      }));
+      }, "platform", adminChrome()));
     }
     if (method === "POST" && url.pathname === "/admin/config") {
       const form = parseForm(await readBody(request, 64_000));
@@ -6800,7 +6808,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (method === "GET" && url.pathname === "/admin/prompt") {
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
-      return sendHtml(response, 200, renderPrompt(config, dependencies.env.PUBLIC_BASE_URL, dependencies.env.TELNYX_VOICE));
+      return sendHtml(response, 200, renderPrompt(config, dependencies.env.PUBLIC_BASE_URL, dependencies.env.TELNYX_VOICE, adminChrome()));
     }
     const recordingMatch = /^\/admin\/provider\/telnyx\/recordings\/(.+)$/.exec(url.pathname);
     if (method === "GET" && recordingMatch?.[1]) {
@@ -6840,7 +6848,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dependencies.store.listToolEvents(call.id),
         dependencies.store.listNotifications(call.id),
       ]);
-      return sendHtml(response, 200, renderCallDetail({ config, call, booking, callbackTask, events, notifications, csrf }));
+      return sendHtml(response, 200, renderCallDetail({ config, call, booking, callbackTask, events, notifications, csrf, chrome: adminChrome() }));
     }
     throw new HttpError(404, "Not found");
   }

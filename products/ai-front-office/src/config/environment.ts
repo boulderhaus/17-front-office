@@ -30,6 +30,12 @@ const schema = z.object({
     z.string().refine((value) => Buffer.from(value, "base64").length === 32, "DATA_ENCRYPTION_KEY must decode to exactly 32 bytes").optional(),
   ),
   ADMIN_TOKEN: z.string().min(20),
+  /**
+   * The one address the founder admin's "Email me a sign-in link" goes to (src/http/admin-sign-in.ts). The link is
+   * one-time and lasts 15 minutes; the token itself is never emailed. Unset or empty (or no RESEND_*): no button and
+   * no route, and /admin signs in with ADMIN_TOKEN only, as before.
+   */
+  ADMIN_SIGN_IN_EMAIL: z.preprocess((value) => value === "" ? undefined : value, z.string().trim().toLowerCase().email().max(254).optional()),
   TOOL_TOKEN: z.string().min(20),
   SESSION_SIGNING_KEY: z.string().min(32).optional(),
   /**
