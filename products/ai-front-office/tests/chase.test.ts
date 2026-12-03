@@ -584,10 +584,10 @@ describe("Chase: the call's prompt, opening and tools", () => {
     expect(prompt).toContain("Don't offer or book a time: say Sam will call them to set it up.");
     expect(prompt).toContain("You called them on this number, so it's the best one unless they say otherwise.");
     expect(prompt).not.toContain("Whether the number they're calling from is the best one");
-    expect(prompt).toContain("# What to find out");
+    expect(prompt).toContain("# Find out");
     expect(prompt).toContain("If they ask not to be called again");
     expect(prompt).toContain("hang up without leaving a message");
-    expect(prompt.indexOf("# This call")).toBeLessThan(prompt.indexOf("# Every reply"));
+    expect(prompt.indexOf("# This call")).toBeLessThan(prompt.indexOf("# Rules"));
     expect(prompt.indexOf("# You are Otto")).toBe(0);
     expect(chaseToolNames(config, "https://front-office.example", "intake")).toEqual(expect.not.arrayContaining(["book_slot", "request_human", "mark_spam_call"]));
     // The same address help as an incoming call, for a shop that asks for an address.
@@ -606,7 +606,7 @@ describe("Chase: the call's prompt, opening and tools", () => {
   it("notify: only that the owner will call back, with no goals list or booking", () => {
     const prompt = buildChasePrompt(base("notify", false), { shop: "Suncoast Plumbing", owner: "Sam", opening, mode: "notify", openTimes: false });
     expect(prompt).toContain("Only let them know Sam got their call and will call them back soon.");
-    expect(prompt).not.toContain("# What to find out");
+    expect(prompt).not.toContain("# Find out");
     expect(prompt).not.toContain("# Booking");
     expect(prompt).toContain("Gas, smoke, carbon monoxide or fire");
     expect(chaseToolNames(config, "https://front-office.example", "notify").sort()).toEqual(["save_intake", "triage_call"]);

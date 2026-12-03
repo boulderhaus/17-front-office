@@ -75,7 +75,7 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
     expect(prompt).toContain("# Rules (hardest first)");
     expect(prompt).not.toMatch(/STATE note|check_service_area|check_availability|The office checks|get_approved_answer/);
     // The lab shop asks for an address: the lab assistant's find_address is in its rules.
-    expect(prompt).toContain("find_address with their words and town, then confirm its say line");
+    expect(prompt).toContain("find_address with their words and town, then read its say line back as a question");
   });
 
   it("the prompt states the prefetched times and their exact starts for book_slot", () => {
@@ -148,7 +148,7 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
     const shop = await on.init("shop-assistant");
     expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("# Rules (hardest first)");
     expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("book_slot");
-    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("find_address with their words and town, then confirm its say line");
+    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("find_address with their words and town, then read its say line back as a question");
     const off = await start(undefined, { lean: "someone-else" });
     expect((await off.init("shop-assistant")).json.dynamic_variables).not.toHaveProperty("otto_prompt");
   });
