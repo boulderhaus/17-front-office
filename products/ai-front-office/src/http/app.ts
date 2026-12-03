@@ -5924,6 +5924,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ...(input.recording_disclosure_declined === undefined ? {} : { recordingDisclosureDeclined: input.recording_disclosure_declined }),
       signal: tool.signal,
     });
+    // The lean voice calls save_intake with its goodbye: the call is closing, so a late book_slot books nothing. Other
+    // voices save during the call, so only the lean voice marks it (an ended call is closing for every voice).
+    if (isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId)) await service.markClosing(tenantId, input.provider_call_id);
     return result;
   }
 

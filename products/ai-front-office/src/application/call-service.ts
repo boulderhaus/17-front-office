@@ -57,6 +57,11 @@ export const CALENDAR_UNAVAILABLE_MESSAGE = "No calendar time can be offered. Ne
 export const NO_SLOTS_MESSAGE = "Nothing open then. If you have not yet, call check_availability once more with a window from the next day to a week out, and offer those. If still none, never suggest a time: ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say the owner will confirm it.";
 
 /** check_availability or book_slot for a shop that switched "Offer open times" off ("What Otto does on a call"). */
+/** book_slot once the call is closing (its goodbye seen, or the call over): nothing is booked. */
+export const CALL_CLOSING_MESSAGE = "Not booked, call is closing. Book nothing now: a corrected detail goes in save_intake. Say goodbye and hang up.";
+/** Where the closing mark for a call lives (CallService.markClosing). */
+const closingKey = (providerCallId: string): string => `closing:${providerCallId}`;
+
 export const TIMES_OFF_MESSAGE = "This shop does not book over the phone. Never offer, suggest or confirm a time. Put when they'd like it in save_intake access_notes (\"Prefers: ...\") and say the owner will call back to set it up.";
 /** Why a picked time waits for the owner when the fee question is on and "Give your prices" is off. */
 const FEE_NOT_READ_REASON = "The service-call fee was not read on the call (prices are off); confirm the time and the fee with the caller";
@@ -835,10 +840,19 @@ export class CallService {
     // The shop switched booking off: nothing is saved as a requested time and nothing reaches the calendar.
     if (!steps.offerTimes) return { status: "pending", message: TIMES_OFF_MESSAGE };
     const address = input.address?.trim() ? input.address : null;
+    // The call is closing (its goodbye was seen, or it is over): a late book_slot books nothing, whatever the model does.
+    if (call.endedAt || await this.store.getIntegrationSecret(input.tenantId, "voice", closingKey(input.providerCallId))) {
+      return { status: "pending", message: CALL_CLOSING_MESSAGE };
+    }
     // Already booked on this call (the model asking again, maybe for another time): one short, final line.
     const booked = await this.store.getBookingForCall(call.id);
     if (booked?.status === "confirmed" && booked.requestedStart) {
       return { status: "confirmed", message: `Already booked for ${formatLocalDateTime(booked.requestedStart, config.timezone)}. Do not book again.` };
+    }
+    // Once per call: a time already put in (waiting for the owner, or being checked) keeps its place; a different
+    // time books nothing new. There is no on-call change: the owner sorts out any change on the callback.
+    if (booked && booked.status !== "conflict" && booked.requestedStart && Date.parse(booked.requestedStart) !== Date.parse(input.slotStart)) {
+      return { status: "pending", message: `That time is already in: ${formatLocalDateTime(booked.requestedStart, config.timezone)}. Do not book again; the owner will sort out any change when they call.` };
     }
     input.signal?.throwIfAborted();
     call = {
@@ -973,6 +987,14 @@ export class CallService {
       await this.completeCallbackTask(call.id, "verified_booking");
     }
     return result;
+  }
+
+  /**
+   * The call's goodbye was seen (the lean voice's save_intake goes with its goodbye): from now on book_slot books
+   * nothing. A corrected detail after it still goes in through save_intake.
+   */
+  async markClosing(tenantId: string, providerCallId: string): Promise<void> {
+    await this.store.saveIntegrationSecret(tenantId, "voice", closingKey(providerCallId), this.clock.now().toISOString());
   }
 
   async queueHumanHandoff(input: {
