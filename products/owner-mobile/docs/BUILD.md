@@ -16,10 +16,17 @@ npm run assets          # icons and splash from the mascot (Python 3 + Pillow); 
 The native shell (ios/App/App/OttoShell.swift, OttoBridgeViewController.swift): the owner app, sign-in and sign-up stay
 in the web view; every other page opens in the in-app browser sheet with its own Done; files go to the share sheet;
 a loading screen covers the first load; pull to refresh on Calls, Jobs and Calendar; the back swipe between app screens.
-From the web app, `OttoShell.openSecure({ url, callbackScheme: "callotto" })` opens Checkout or billing in a private
-sheet and resolves with the `callotto://` URL the page ends on, or `{ cancelled: true }`.
+From the web app, `OttoShell.openSecure({ url })` opens Checkout or billing in a private sheet. Locked down: only
+callotto.co, checkout.stripe.com and billing.stripe.com, https on the default port; only from the app's own /app or
+/signup page at exactly https://callotto.co (and never a
+frame: every plugin call from a frame is dropped); the app adds `?state=<random>` to the address and accepts only a
+return to `callotto://checkout/...` or `callotto://billing/...` carrying that same `state` (the server must echo it).
+It resolves `{ url, cancelled: false }` for that return and `{ cancelled: true }` for anything else.
+The keyboard's form bar is hidden by @capacitor/keyboard (its default on load).
 
 - Simulator against a local server: `npm run sync:local` (http://localhost:8799/app), then `npm run ios:sim`.
+  Use the Debug build for that: a Release build trusts only https://callotto.co (exact origin), so it opens any other
+  server in the browser sheet and its pages get no plugins.
 - Release (iOS), unattended: `node scripts/ios-profile.mjs` once (installs the "Call Otto App Store" profile for the
   team's distribution certificate in the build keychain), then `scripts/testflight.sh <build number>`: sync, archive,
   export, check the IPA (production push, app links, bundle id, build number, loads https://callotto.co/app) and upload
@@ -27,8 +34,8 @@ sheet and resolves with the `callotto://` URL the page ends on, or `{ cancelled:
 - Store listing: `node store/asc-apply.mjs` (dry run) or `--apply` writes metadata.json to App Store Connect;
   `--review` also writes App Review notes, contact and demo login from the environment.
   `node store/asc-screenshots.mjs --apply` uploads the six 6.9-inch screenshots (`--replace` swaps existing ones).
-  Screenshots: `node store/gen.mjs && node store/cards.mjs && sh store/render.sh` (cards 07 and 08 are not app
-  screens; 08 leaves Chase out while it's off, 08-chase has the Chase line). Header: `node store/header.mjs` (art only, no words).
+  Screenshots: `node store/gen.mjs && node store/cards.mjs && sh store/render.sh` (07 owner texts, 08 missed-call
+  stats, 09 Chase: not app screens; the contact sheet shows 01 to 09). Header: `node store/header.mjs` (art only, no words).
 - Android debug APK: `npm run sync && npm run android:debug` (needs JDK 21 and the Android SDK, see below).
 - Android release: `cd android && ./gradlew bundleRelease` with the upload key in `android/keystore.properties`
   (never committed), then upload the .aab in Play Console.
