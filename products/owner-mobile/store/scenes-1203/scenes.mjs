@@ -1,13 +1,16 @@
-// Scene versions of App Store cards 07, 08 and 09 (6.9-inch, 1320x2868), for Brock's review (12-03). Same words,
-// numbers and source line as cards.mjs; the plain yellow background becomes a real scene from our own ad stills,
-// the way the approved Nitelite and Lovebug tests do it: the still scaled to the card width and pinned to the bottom,
-// its top rows carried upward (stretched and blurred, never mirrored) behind the headline, a dark scrim, white type,
-// and the card's own pieces floated over the photo as white cards with the app's card corner.
+// Photo-scene versions of three App Store cards (6.9-inch, 1320x2868), for Brock's review (12-03). Same words,
+// numbers, app crops and source line as gen.mjs and cards.mjs; the plain yellow background becomes a real scene from
+// our own ad stills, the way the approved Nitelite and Lovebug tests do it: the still scaled to the card width and
+// pinned to the bottom, its top rows carried upward (stretched and blurred, never mirrored) behind the headline, a dark
+// scrim, white type, and the card's own pieces floated over the photo with the app's card corner.
+// Brock 12-03: spread the scenes through the set, so the order of the review set is
+//   01 scene: every call answered (Ray on the ladder)   02-04 gen.mjs 02-04   05 scene: Chase (homeowner at night)
+//   06-07 gen.mjs 05-06   08 scene: missed calls (Ray in the crawlspace)   09 cards.mjs's texts card (yellow)
 // Stills (synthetic adults generated for our ads, no real person; copies in photos/):
-//   07 ladder-co18-S09.jpg      15-ad-pipeline/projects/co-18/kit/07-keyframes/S09-keyframe.png (Ray on a ladder at dawn reading his phone)
-//   08 crawlspace-coPS-S05.jpg  15-ad-pipeline/projects/co-ps/kit/07-keyframes/S05-keyframe.png (Ray in a crawlspace, phone in the dirt)
-//   09 caller-coPS-S04.jpg      15-ad-pipeline/projects/co-ps/kit/07-keyframes/S04-keyframe.png (a homeowner on the phone at night)
-// Run through build.sh (writes into scenes-1203/src after gen.mjs and cards.mjs).
+//   ladder-co18-S09.jpg      15-ad-pipeline/projects/co-18/kit/07-keyframes/S09-keyframe.png (Ray on a ladder at dawn reading his phone)
+//   crawlspace-coPS-S05.jpg  15-ad-pipeline/projects/co-ps/kit/07-keyframes/S05-keyframe.png (Ray in a crawlspace, phone in the dirt)
+//   caller-coPS-S04.jpg      15-ad-pipeline/projects/co-ps/kit/07-keyframes/S04-keyframe.png (a homeowner on the phone at night)
+// Run through build.sh (it renders gen.mjs and cards.mjs into scenes-1203/src first; this reorders them).
 import fs from "node:fs";
 const HERE = new URL(".", import.meta.url).pathname;
 const STORE = HERE + "../";
@@ -16,6 +19,7 @@ const FONT = STORE + "../../ai-front-office/web/node_modules/@fontsource-variabl
 const ICON = STORE + "../assets/icon-1024.png";
 const OTTO = STORE + "src/otto-mascot.png";
 const PHOTOS = HERE + "photos/";
+const RAW = STORE + "raw/";
 const W = 1320, H = 2868;
 const CARD_RADIUS = 36; // the app card corner, as gen.mjs's callouts
 
@@ -44,29 +48,24 @@ ${css}
 ${body}</div>`;
 };
 
-// 07: the three texts from cards.mjs, each as its own Messages card (Otto's avatar and name, the time, the bubble).
-const text = (x, y, w, time, head, lines) => `<div class="card msg" style="left:${x}px;top:${y}px;width:${w}px">
-<div class=who><img src="file://${OTTO}"><b>Otto</b><span>${time}</span></div>
-<div class=bub><b>${head}</b>${lines.map((line) => `<span>${line}</span>`).join("")}</div></div>`;
-const texts = scene({
+// 01: every call answered. The Calls screen as one floated app card beside Ray (the status bar left off), and the
+// emergency call lifted off it at full size, as on gen.mjs's card 01, so it reads at thumbnail size.
+// crop: [screen, x, y, w, h] on the 1206x2622 raw screen, drawn at `scale`.
+const crop = ([img, cx, cy, cw, ch], x, y, scale, rot, cls) => `<div class="card crop ${cls}" style="left:${x}px;top:${y}px;width:${Math.round(cw * scale)}px;height:${Math.round(ch * scale)}px;transform:rotate(${rot}deg)"><img src="file://${RAW}${img}" style="width:${Math.round(1206 * scale)}px;height:${Math.round(2622 * scale)}px;left:${Math.round(-cx * scale)}px;top:${Math.round(-cy * scale)}px"></div>`;
+const CALLS_SCREEN = ["calls.png", 0, 183, 1206, 2439];
+const CALLS_X = Number(process.env.CALLS_X || 712), CALLS_Y = Number(process.env.CALLS_Y || 690), CALLS_SCALE = Number(process.env.CALLS_SCALE || 0.48);
+const POP_X = 108, POP_Y = Number(process.env.POP_Y || 2180), POP_SCALE = 1;
+const answered = scene({
   photo: ["ladder-co18-S09.jpg", 1536, 2720],
-  h: "Texts that tell you<br>the <em>whole job</em>",
-  sub: "Who called, what they need and where. Right in the text.",
-  css: `.msg{padding:30px 30px 32px}
-.who{display:flex;align-items:center;gap:18px;margin:0 6px 22px}
-.who img{width:68px;height:68px;border-radius:50%;background:#E9F447;object-fit:contain;padding:5px}
-.who b{font-size:38px;font-weight:700}
-.who span{margin-left:auto;font-size:30px;font-weight:600;color:#8A94A3}
-.bub{background:#E9E9EB;border-radius:34px;padding:26px 32px;font-size:40px;line-height:53px;font-weight:500;display:grid}
-.bub b{font-weight:800}`,
-  body: [
-    text(700, 1020, 580, "Today 9:12 AM", "Otto: New call - Maria", ["Kitchen sink is backing up. Wants someone tomorrow morning.", "41 Palm Ave, Sarasota"]),
-    text(40, 1800, 760, "Today 11:48 AM", "Otto: EMERGENCY - gas leak at Dana’s", ["Smells gas at home and wants help fast.", "8 Bay St, Venice"]),
-    text(480, 2300, 800, "Today 2:05 PM", "Otto: Booked - Maria, Tue 10am", ["Water heater leaking in the garage.", "41 Palm Ave, Sarasota"]),
-  ].join("\n"),
+  h: "Every call answered,<br>even when you <em>can’t</em>",
+  sub: "Otto picks up, takes the job details and tells you who needs you.",
+  css: `.crop{overflow:hidden;outline:3px solid rgba(11,37,69,.08)}
+.crop img{position:absolute;max-width:none}`,
+  body: `${crop(CALLS_SCREEN, CALLS_X, CALLS_Y, CALLS_SCALE, 0, "screen")}
+${crop(["calls.png", 51, 799, 1104, 514], POP_X, POP_Y, POP_SCALE, -2, "pop")}`,
 });
 
-// 08: the two CallRail numbers as cards, the promise, the set's one big mascot and the source line.
+// 08 (was 08): the two CallRail numbers as cards, the promise, the set's one big mascot and the source line.
 const stat = (x, y, w, number, line) => `<div class="card stat" style="left:${x}px;top:${y}px;width:${w}px"><div class=num>${number}</div><div class=line>${line}</div></div>`;
 const missed = scene({
   photo: ["crawlspace-coPS-S05.jpg", 1536, 2752],
@@ -88,7 +87,7 @@ ${stat(640, 1160, 640, "78%", "have abandoned a business after an unanswered cal
 <div class=src>Source: CallRail survey of 1,000 U.S. consumers, 2025.</div>`,
 });
 
-// 09: Chase. The three moments of the timeline as cards around the caller, then what the owner controls.
+// 05 (was 09): Chase. The three moments of the timeline as cards around the caller, then what the owner controls.
 const step = (x, y, w, time, what, chip) => `<div class="card step" style="left:${x}px;top:${y}px;width:${w}px"><div class=time><i></i>${time}</div><div class=what>${what}</div>${chip}</div>`;
 const chase = scene({
   photo: ["caller-coPS-S04.jpg", 1536, 2720],
@@ -112,8 +111,13 @@ ${step(560, 2030, 720, "2:19 PM", "Job details land in your texts", `<div class=
 <div class=you>You pick how many tries, <b>1 to 3</b>. Otto only calls within your business hours.</div>`,
 });
 
-fs.mkdirSync(SRC, { recursive: true });
-fs.writeFileSync(SRC + "07.html", texts);
+// Reorder what gen.mjs and cards.mjs wrote (see the order at the top), then write the scenes.
+const move = (from, to) => fs.renameSync(SRC + from + ".html", SRC + to + ".html");
+for (const n of ["08", "09"]) fs.rmSync(SRC + n + ".html", { force: true }); // cards.mjs's stats and Chase: scenes now
+move("07", "09"); // the texts card, yellow
+move("06", "07");
+move("05", "06");
+fs.writeFileSync(SRC + "01.html", answered);
+fs.writeFileSync(SRC + "05.html", chase);
 fs.writeFileSync(SRC + "08.html", missed);
-fs.writeFileSync(SRC + "09.html", chase);
-console.log(`scene 07, 08, 09 in ${SRC}`);
+console.log(`review set 01-09 in ${SRC}`);
