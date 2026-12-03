@@ -80,9 +80,11 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     // Live call + Codex review of #172: "Anything else?" once, handled turns after goodbye, urgent triage that stops booking,
     // urgent only when triage confirms, echo only when that's all they said, town re-asked only when unclear.
     expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call. If their answer needs a reply');
-    expect(prompt).toContain("anything new (a safety worry, a correction, a request to mark it urgent, a question, asking for a person) you handle");
+    expect(prompt).toContain("After your goodbye the call is over: every reply calls hangup in that same reply.");
+    expect(prompt).toContain('Just "no", "okay", "thanks" or "bye": call hangup with no words, or say only "Bye now." and call hangup.');
+    expect(prompt).toContain('will call you as soon as possible. Thanks for calling, bye now." and call hangup. That is your goodbye.');
     expect(prompt).toContain('Already asked "Anything else"? Then answer what they said, or close; never ask it again, in any words.');
-    expect(prompt).toContain('Saying "bye"? Then call hangup in this same reply.');
+    expect(prompt).toContain('Said goodbye already, or saying "bye" now? Then call hangup in this same reply, every time.');
     expect(prompt).toContain("Once triage says urgent or emergency, offer and book no times");
     expect(prompt).toContain('adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once');
     const triage = leanToolsFor(config).find((tool: any) => tool.webhook?.name === "triage_call") as any;

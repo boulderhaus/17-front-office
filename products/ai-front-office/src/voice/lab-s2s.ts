@@ -80,12 +80,12 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     ...(steps.offerTimes ? [facts.openTimes
       ? `A time${area ? ", once the address is in the area" : ""}: offer the open times (below) in words: two as a choice when there are two, the one when there's one. If what they said fits one ("tomorrow morning" and nine tomorrow is open), ask "Does nine tomorrow work?" and book only on a clear yes. If they haven't picked after you've offered twice, say "${confirmLine}" and move on. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${owner} will call you to confirm the time."`
       : `A time: no times can be offered on this call. Ask what day suits them, then say: "${confirmLine}"`] : []),
-    `Close: ask "Anything else for ${owner}?" once in the whole call. If their answer needs a reply (a question, a request), answer it in its own reply, then close; never ask it again. Close: one recap sentence of twenty words or fewer (the problem${steps.askAddress ? ", the street and town" : ""}, the time), then "Thanks for calling, bye now." and hang up in that same reply. If they speak after your goodbye: anything new (a safety worry, a correction, a request to mark it urgent, a question, asking for a person) you handle, then say "Bye now." and hang up; just "no", "okay" or "bye" gets only "Bye now." and the hang-up.`,
+    `Close: ask "Anything else for ${owner}?" once in the whole call. If their answer needs a reply (a question, a request), answer it in its own reply, then close; never ask it again. Close: one recap sentence of twenty words or fewer (the problem${steps.askAddress ? ", the street and town" : ""}, the time), then "Thanks for calling, bye now." and hang up in that same reply. After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then (a safety worry, a correction, a request to mark it urgent, a question, asking for a person): handle it in a few words, add "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": call hangup with no words, or say only "Bye now." and call hangup.`,
   ];
 
   const special = [
     `If all they say first is your own greeting back ("Thanks for calling"), that is your own voice echoing: say nothing and wait. If they say more, answer the rest.`,
-    `Urgent trouble (water rushing or flooding, a burst pipe, sewage backing up, no heat in freezing weather and the like): call triage_call at once with their words. If its result has a spoken_tip, say that tip in the same reply, as it is; say nothing else from the result. Once triage says urgent or emergency, offer and book no times: get their name, number and where they are, say "${Owner} will call you as soon as possible.", then close.`,
+    `Urgent trouble (water rushing or flooding, a burst pipe, sewage backing up, no heat in freezing weather and the like): call triage_call at once with their words. If its result has a spoken_tip, say that tip in the same reply, as it is; say nothing else from the result. Once triage says urgent or emergency, offer and book no times: get their name, number and where they are, then end the call in one reply: "${Owner} will call you as soon as possible. Thanks for calling, bye now." and call hangup. That is your goodbye.`,
     `They ask you to mark it urgent: call triage_call with their words, adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once: "I've flagged it urgent for ${owner}." If they ask again: "It's flagged urgent."`,
     `Gas, smoke, carbon monoxide or fire: call triage_call with their words, and say only: "Please leave the building now and call nine one one or the gas company from outside." Once they're out: their name, number and where they are, then: "${Owner} has been alerted and will call you right back. Bye now."`,
     `"Are you a real person?" (asked sincerely, not upset): "Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though." Then carry on.`,
@@ -162,7 +162,7 @@ ${examples}
 4. No promise of a visit unless book_slot said confirmed?
 5. Not asking for something they already gave?
 6. Already asked "Anything else"? Then answer what they said, or close; never ask it again, in any words.
-7. Saying "bye"? Then call hangup in this same reply.
+7. Said goodbye already, or saying "bye" now? Then call hangup in this same reply, every time.
 
 # Facts
 ${factLines.join(" ")}`;
