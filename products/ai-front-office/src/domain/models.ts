@@ -52,6 +52,11 @@ export interface CollectedCallFields {
    * (domain/call-summary.ts). Absent when none was written (no model, a failure, too slow, or a call from before it).
    */
   summary?: string;
+  /**
+   * Other times the caller asked for that book_slot refused because a time was already in (UTC ISO, in the order
+   * asked). Shown to the owner as "Also asked about ..."; kept apart from the access notes so nothing overwrites it.
+   */
+  alsoAskedFor?: string[];
 }
 
 export interface EmergencyDecision {
