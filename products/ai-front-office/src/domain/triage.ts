@@ -8,7 +8,7 @@ const LIFE_SAFETY_RULES: Array<{ pattern: RegExp; evidence: string; instruction:
   },
   {
     // Smoke needs context: "smoke detector chirping" and "I don't smoke" are not emergencies.
-    pattern: /\b(smoke (?:is |was )?(?:coming|pouring|filling|in the|from|everywhere)|(?:full of|filled with) smoke|(?:see|seeing|saw|smell|smelling|smelled) smoke|smoky|burning (?:smell|odor)|smells? like (?:something )?burning|(?:house|home|room) is burning)\b/gi,
+    pattern: /\b(smoke (?:is |was )?(?:coming|pouring|filling|in the|from|everywhere)|(?:full of|filled with) smoke|(?:see|seeing|saw|smell|smelling|smelled) smoke|smoky|burning (?:smell|odor)|smells? like (?:something )?burning|(?:house|home|room|kitchen|garage|attic|basement|bedroom|building) is burning)\b/gi,
     evidence: "reported smoke",
     instruction: "Leave the danger area and call 911. Do not attempt a repair.",
   },
@@ -39,14 +39,18 @@ const LIFE_SAFETY_RULES: Array<{ pattern: RegExp; evidence: string; instruction:
  */
 const GAS_SUBJECT = String.raw`(?:natural gas|propane|lpg|gas)(?: (?:supply |service )?(?:lines?|pipes?|piping|meters?|tanks?|cylinders?|bottles?|hoses?|connections?|valves?|regulators?|mains?|fittings?))?`;
 const GAS_FILLER = String.raw`(?:is|are|was|were|has|have|had|been|keeps?|kept|still|just|now|already|started|starting|a|an|the|got|really|very|suddenly|definitely|(?:won't|will not|can't|cannot|doesn't|does not) stop|keeps on)`;
-const GAS_RELEASE = String.raw`(?:leak\w*|hiss\w*|venting|vents?|vented|escap\w*|blowing|blew|blown|spew\w*|ruptur\w*|burst\w*|broke|broken|split|snapped|smell\w*|stinks?|stinking|reeks?|coming out|pouring out|gushing)`;
-const GAS_APPLIANCE = String.raw`(?:water heaters?|heaters?|boilers?|furnaces?|dryers?|stoves?|ovens?|ranges?|fireplaces?|grills?|appliances?|logs?|detectors?|bills?|stations?|leak detectors?|inspections?)`;
+const GAS_RELEASE = String.raw`(?:releas\w*|leak\w*|hiss\w*|venting|vents?|vented|escap\w*|blowing|blew|blown|spew\w*|ruptur\w*|burst\w*|broke|broken|split|snapped|smell\w*|stinks?|stinking|reeks?|coming out|pouring out|gushing)`;
+const GAS_APPLIANCE = String.raw`(?:[\w-]+\s+){0,2}(?:heaters?|boilers?|furnaces?|dryers?|stoves?|ovens?|ranges?|cooktops?|fireplaces?|grills?|appliances?|logs?|detectors?|bills?|stations?|inspections?|flues?|chimneys?|vents?|exhausts?)\b`;
 const GAS_AS_SUBJECT = new RegExp(String.raw`\b${GAS_SUBJECT}\b(?:\s+${GAS_FILLER}){0,4}\s+${GAS_RELEASE}\b`, "gi");
-const GAS_AS_OBJECT = new RegExp(String.raw`\b(?:leak\w*|hiss\w*|venting|escap\w*|blowing|smell\w*|odou?rs?|whiff|stink\w*)\s+(?:in|from|at|on|of|out of|around|near|by)\s+(?:(?:the|my|our|a|this|that)\s+)?${GAS_SUBJECT}\b(?!\s+${GAS_APPLIANCE})`, "gi");
+const GAS_AS_OBJECT = new RegExp(String.raw`\b(?:leak\w*|hiss\w*|venting|escap\w*|blowing|spray\w*|spew\w*|pouring|coming out|smell\w*|odou?rs?|whiff|stink\w*)\s+(?:in|from|at|on|of|out of|around|near|by)\s+(?:(?:the|my|our|a|this|that)\s+)?${GAS_SUBJECT}\b(?!\s+${GAS_APPLIANCE})`, "gi");
 const CLAUSE_BREAKS = /[.,;:!?\n]|\b(?:and|but|while|although|though|whereas|yet|however)\b/i;
 const GAS_INSTRUCTION = "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside.";
 
+/** Said as done ("it was repaired and is safe now", "replaced and passed inspection"): the new gas rule steps aside; main's rules still run. */
+const GAS_DONE = /\b(?:(?:was|were|been|got|is|it's|has been|have been)\s+(?:\w+\s+)?(?:repaired|replaced|fixed|sealed)|passed inspection|(?:is|it's|we're|we are) safe now|no (?:gas )?smell now)\b/i;
+
 function gasReported(text: string): boolean {
+  if (GAS_DONE.test(text)) return false;
   return text.split(CLAUSE_BREAKS).some((clause) =>
     [GAS_AS_SUBJECT, GAS_AS_OBJECT].some((pattern) => [...clause.matchAll(pattern)].some((match) => !negated(clause, match.index ?? 0))));
 }
@@ -57,7 +61,8 @@ function gasReported(text: string): boolean {
  * so "not a joke, I smell gas" still escalates.
  */
 function negated(text: string, index: number): boolean {
-  const clause = text.slice(0, index).split(/[.,;:!?\n]/).at(-1) ?? "";
+  // "Can't stop" is never a denial ("I can't stop the gas leaking").
+  const clause = (text.slice(0, index).split(/[.,;:!?\n]/).at(-1) ?? "").replace(/\b(?:can'?t|cannot|can not|couldn'?t|won'?t|will not)\s+stop\b/gi, " stop");
   return /(?:\b(?:no|not|never|without)|n't)\s+(?:[\w']+\s+){0,2}$/i.test(clause);
 }
 
@@ -140,11 +145,11 @@ const FLOOD_DENIAL = /\b(?:no|not|never|without|isn't|aren't|wasn't|weren't)\s+(
  * noun) and "the water heater won't stop beeping" (not flow) are not water emergencies. "Water" naming an appliance
  * (heater, softener, pump, filter) is not water.
  */
-const PERSISTENT_WATER = /\b(?:water(?! (?:heaters?|softeners?|pumps?|filters?|bills?))|valves?|faucets?|taps?|toilets?|pipes?|hoses?|sprinklers?|showers?|tubs?|sinks?)\b(?:\s+[\w']+){0,3}?\s+(?:won'?t|will not|can'?t|cannot|can not|does(?:n'?t| not))\s+(?:stop(?:\s+(?:running|leaking|flowing|pouring|flooding|spraying|gushing|overflowing|filling|dripping))?(?!\s+\w+ing)|shut (?:it |itself )?off|be shut off|turn (?:it )?off)\b/i;
+const PERSISTENT_WATER = /\b(?:water|valves?|faucets?|taps?|toilets?|pipes?|hoses?|sprinklers?|showers?|tubs?|sinks?)\b(?:\s+[\w']+){0,3}?\s+(?:won'?t|will not|can'?t|cannot|can not|does(?:n'?t| not))\s+(?:stop(?:\s+(?:running|leaking|flowing|pouring|flooding|spraying|gushing|overflowing|filling|dripping))?(?!\s+\w+ing)|shut (?:it |itself )?off|be shut off|turn (?:it )?off)\b/i;
 /** Clean supply-water flow: the only hazard that gets the shutoff tip. */
 const SUPPLY_FLOW = /\b(?:pouring|rushing|spraying|gushing|streaming|burst(?:ed|ing)?|busted|ruptured|broken pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|split))\b/i;
 /** Water the main valve doesn't stop (sewage, drains, rain, flood water, a sump, steam), or a past or fixed problem: no shutoff tip. */
-const NO_SHUTOFF = /\b(?:gas|propane|fuel|sewage|sewer|septic|toilets?|drains?|waste ?water|roofs?|rain\w*|storms?|flood ?water|street|sump|steam|radiators?|(?:was|were|been|got|is|it's|already|now)\s+(?:\w+\s+)?(?:repaired|fixed)|dry now|(?:is|was|it's|everything's) dry|yesterday|last (?:night|week|month|year)|ago)\b/i;
+const NO_SHUTOFF = /\b(?:gas|propane|fuel|heaters?|softeners?|pumps?|filters?|fans?|sewage|sewer|septic|toilets?|drains?|waste ?water|roofs?|rain\w*|storms?|flood ?water|street|sump|steam|radiators?|(?:was|were|been|got|is|it's|already|now)\s+(?:\w+\s+)?(?:repaired|fixed)|dry now|(?:is|was|it's|everything's) dry|yesterday|last (?:night|week|month|year)|ago)\b/i;
 /** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
 export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
 
