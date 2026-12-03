@@ -576,9 +576,9 @@ export class PostgresStore implements Store {
     return Number(result.rows[0]?.n ?? 0);
   }
 
-  async listCallingChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
+  async listActiveChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
     const result = await this.#pool.query(
-      `SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE status='calling' AND ($1::text IS NULL OR tenant_id=$1) AND ($2::text IS NULL OR phone_hash=$2) LIMIT 500`,
+      `SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE status IN ('waiting','calling') AND ($1::text IS NULL OR tenant_id=$1) AND ($2::text IS NULL OR phone_hash=$2) LIMIT 2000`,
       [filter.tenantId ?? null, filter.phone ? this.cryptoBox.hashLookup(filter.phone) : null],
     );
     return result.rows.map((row) => this.#chaseRow(row));

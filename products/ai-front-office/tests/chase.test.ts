@@ -1525,3 +1525,97 @@ describe("Chase review round 4", () => {
     expect(await store.getChase(call.id)).toBeNull();
   });
 });
+
+describe("Chase review round 5: dispatch and cancellation take turns on the same row", () => {
+  async function racing() {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    await store.saveConfig(shopConfig("shop"));
+    await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", LINE);
+    await saveChaseSettings(store, "shop", ON);
+    const dials: ChaseDialInput[] = [];
+    const hangups: string[] = [];
+    const chase = new Chase(store, clock, {
+      available: async () => true, hangUp: async (id) => { hangups.push(id); },
+      dial: async (input) => { dials.push(input); return { kind: "placed", callControlId: "v3:race" }; },
+    });
+    const call = missedCall("shop");
+    await store.saveCall(call);
+    await chase.afterCall(call);
+    minutes(2);
+    // The claim's save is slow: held until the test lets it finish.
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+    let saving!: () => void;
+    const inSave = new Promise<void>((resolve) => { saving = resolve; });
+    const save = store.saveChase.bind(store);
+    store.saveChase = async (item) => {
+      if (item.status === "calling" && !item.dial?.callControlId) { saving(); await saveGate; }
+      return save(item);
+    };
+    return { store, chase, call, dials, hangups, inSave, releaseSave };
+  }
+
+  it("a STOP that commits while the claim is still being saved: its cancel waits for the claim, stops it, and nothing is dialed (r5 P1)", async () => {
+    const { store, chase, call, dials, hangups, inSave, releaseSave } = await racing();
+    const sweep = chase.runOnce();
+    await inSave;
+    // The claim passed its checks and is saving "calling"; the row still reads "waiting". STOP commits now and its
+    // cancel starts: it finds the waiting row and takes its turn on it after the claim.
+    expect((await store.getChase(call.id))!.status).toBe("waiting");
+    await store.setSmsOptOut("shop", CALLER, true);
+    const cancelling = chase.cancel({ phone: CALLER }, "they texted STOP");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseSave();
+    await Promise.all([sweep, cancelling]);
+    expect(dials).toHaveLength(0);
+    expect(hangups).toHaveLength(0);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "stopped" });
+  });
+
+  it("an opt-out that lands while the claim is being saved, with no cancel at all, is caught by the last check before the request (r5 P1)", async () => {
+    for (const change of ["stop", "dnc", "off"] as const) {
+      const { store, chase, call, dials, inSave, releaseSave } = await racing();
+      const sweep = chase.runOnce();
+      await inSave;
+      if (change === "stop") await store.setSmsOptOut("shop", CALLER, true);
+      if (change === "dnc") await store.addChaseDoNotCall("shop", CALLER, new Date(nowMs).toISOString());
+      if (change === "off") await store.saveIntegrationSecret("shop", "chase", "settings", JSON.stringify({ ...ON, on: false }));
+      releaseSave();
+      await sweep;
+      expect(dials, change).toHaveLength(0);
+      expect(await store.getChase(call.id), change).toMatchObject({ status: "stopped" });
+    }
+  });
+
+  it("a cancel that comes after the last check finds it dialing, stops it, and the call is hung up the moment it exists (r5 P1)", async () => {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    await store.saveConfig(shopConfig("shop"));
+    await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", LINE);
+    await saveChaseSettings(store, "shop", ON);
+    const hangups: string[] = [];
+    let release!: () => void;
+    const dialing = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const inFlight = new Promise<void>((resolve) => { started = resolve; });
+    const chase = new Chase(store, clock, {
+      available: async () => true, hangUp: async (id) => { hangups.push(id); },
+      dial: async () => { started(); await dialing; return { kind: "placed", callControlId: "v3:late" }; },
+    });
+    const call = missedCall("shop");
+    await store.saveCall(call);
+    await chase.afterCall(call);
+    minutes(2);
+    const sweep = chase.runOnce();
+    await inFlight;
+    await store.setSmsOptOut("shop", CALLER, true);
+    // Not blocked by the request in flight: no lock is held across it.
+    await chase.cancel({ phone: CALLER }, "they texted STOP");
+    expect(await store.getChase(call.id)).toMatchObject({ status: "stopped" });
+    expect(hangups).toEqual([]);
+    release();
+    await sweep;
+    expect(hangups).toEqual(["v3:late"]);
+  });
+});
