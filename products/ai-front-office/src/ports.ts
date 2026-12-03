@@ -114,7 +114,8 @@ export interface Store {
   listCallsStartedBetween(tenantId: string, from: string, to: string, limit: number): Promise<CallRecord[]>;
   /** The callback tasks of exactly these calls. */
   listCallbackTasksForCalls(tenantId: string, callIds: string[]): Promise<CallbackTask[]>;
-  countCallsFromNumberSince(tenantId: string, phone: string, since: string): Promise<number>;
+  /** Calls from this number since `since`; with `withoutFlag`, not counting calls that carry it (Otto's own call backs). */
+  countCallsFromNumberSince(tenantId: string, phone: string, since: string, withoutFlag?: string): Promise<number>;
   /** Expired calls, skipping any whose deletion failed within the last 24 hours before `now`. */
   listExpiredCalls(tenantId: string, endedBefore: string, limit: number, now: string): Promise<CallRecord[]>;
   markRetentionFailed(callId: string, at: string): Promise<void>;

@@ -177,7 +177,7 @@ import { chaseCallClientState, chaseCallState, TelnyxChaseCaller, type ChaseCall
 import { Chase } from "../application/chase.js";
 import { CreatorAccess, type CreatorProof } from "../application/creator-access.js";
 import { creatorEndsAt, creatorGrantState, defaultCreatorEndDate, parseCreatorPlan } from "../domain/creator-access.js";
-import { CHASE_CALL_FLAG, chaseOpening } from "../domain/chase.js";
+import { CHASE_CALL_FLAG, CHASE_VOICEMAIL_FLAG, chaseOpening, type ChaseItem, type ChaseMode } from "../domain/chase.js";
 import { buildChasePrompt, chaseToolNames, chaseTools } from "../voice/chase-prompt.js";
 import { chaseActive, chaseApi, chaseCard, chaseOnCall, syncChaseFromStripe, type ChaseContext } from "./chase-routes.js";
 
@@ -738,9 +738,14 @@ function defaultWebsiteModel(dependencies: AppDependencies): SuggestionModel | n
   });
 }
 
+/** What Otto's call-back start needs: made while the phone rings, so the pickup only has its checks to run. */
+interface ChaseStart { instructions: string; greeting: string; tools: Array<Record<string, unknown>>; variables: Record<string, string>; mode: ChaseMode }
+
 export function createRequestHandler(dependencies: AppDependencies): FrontOfficeHandler {
   /** Chase lab shops (CHASE_LAB_TENANT_IDS): Chase runs for these with CHASE_ENABLED off. Empty: exactly as before. */
   const chaseLab = new Set(dependencies.env.CHASE_LAB_TENANT_IDS);
+  /** Otto's call-back starts made ready while the phone rings (see prepareChaseStart), by provider call id. */
+  const chaseStarts = new Map<string, Promise<ChaseStart | null>>();
   /** Chase's engine (worker, webhooks, hooks) runs: sold to everyone, or for the lab shops only. */
   const chaseEngine = dependencies.env.CHASE_ENABLED || chaseLab.size > 0;
   /** Chase may act for this shop at all: every shop while it's sold, else only a lab shop. */
@@ -930,7 +935,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           ? isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId)
           : dependencies.env.CHASE_ENABLED && chaseContext !== null && chaseActive(chaseContext, tenantId),
         log: (entry) => log(entry),
-        dial: chaseCaller ? (input) => chaseCaller.dial(input) : undefined,
+        // Placed: Otto's start is made ready while it rings (prompt, opening, tools), so the pickup has little to do.
+        dial: chaseCaller ? async (input) => {
+          const outcome = await chaseCaller.dial(input);
+          if (outcome.kind === "placed") void prepareChaseStart({ tenantId: input.tenantId, callId: input.callId, attempt: input.attempt, generation: input.generation }, outcome.callControlId);
+          return outcome;
+        } : undefined,
         hangUp: chaseCaller ? (callControlId, commandId) => chaseCaller.hangUp(callControlId, commandId) : undefined,
         lab: (tenantId) => chaseLab.has(tenantId),
         ...(dependencies.env.CHASE_ENABLED ? {} : { onlyTenants: [...chaseLab] }),
@@ -7011,9 +7021,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * stragglers are not awaited.
    */
   /**
-   * Chase: one step of Otto's call back. Seen, picked up and hang-up move the chase on. Otto starts talking only once
-   * the provider's machine detection says it isn't voicemail: voicemail (or a fax) is hung up on, never left a
-   * message, and never becomes a call record or an owner alert. A chase that moved on meanwhile hangs up.
+   * Chase: one step of Otto's call back. Seen, picked up and hang-up move the chase on. Otto starts the moment the
+   * phone is picked up (after every check), so a person never hears silence; the provider's machine detection keeps
+   * running and voicemail (or a fax) is hung up on within a few seconds, long before a beep: never a message, and its
+   * record ends quietly (no task, no owner alert). A chase that moved on meanwhile hangs up.
    */
   async function continueChaseCall(state: ChaseCallState, envelope: ReturnType<typeof parseTelnyxEnvelope>): Promise<void> {
     const callControlId = envelope.data.payload.call_control_id;
@@ -7031,12 +7042,27 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // Each step re-checks that this call may go on (STOP, off, do-not-call, deleted); one that may not is hung up
     // before Otto says anything.
     if (type === "call.initiated") {
-      if (!await chase.seen(ref, callControlId)) await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      if (!await chase.seen(ref, callControlId)) {
+        await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+        return;
+      }
+      // While it rings: Otto's start (prompt, opening, tools) is made ready, if the dial didn't already start that.
+      void prepareChaseStart(state, callControlId);
       return;
     }
-    // Picked up (a person or voicemail): when, for the Do Not Disturb sign. Otto waits for machine detection.
+    // Picked up: every check runs first (a call that must not go on is hung up before Otto says anything), then Otto
+    // starts at once, so a person who says "Hello?" hears the opening, not silence. Machine detection keeps running
+    // and hangs up the moment it hears voicemail or a fax (below), long before any beep: no message is ever left.
     if (type === "call.answered") {
-      if (!await chase.pickedUp(ref, callControlId)) await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      if (!await chase.pickedUp(ref, callControlId)) {
+        await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+        return;
+      }
+      await startChaseAssistant(state, callControlId, envelope.data.id, envelope.data.occurred_at ?? null).catch(async (error: unknown) => {
+        // Never a silent line: hang up (the chase records the try; the owner still has the missed call).
+        log({ level: "error", event: "chase_start_failed", tenantId, callId, error: safeError(error) });
+        await chaseCaller?.hangUp(callControlId, `chase-failed:${envelope.data.id}`).catch(() => undefined);
+      });
       return;
     }
     if (type === "call.hangup") {
@@ -7045,30 +7071,70 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     const result = typeof envelope.data.payload.result === "string" ? envelope.data.payload.result : null;
     if (result === "machine" || result === "fax_detected") {
-      await chase.voicemail(ref);
+      // Its record (made when Otto started at pickup) is marked first, so its end is quiet: no task, no owner alert.
+      const started = (await dependencies.store.getChase(callId))?.chaseCallId ?? null;
+      const record = started ? await dependencies.store.getCall(started) : null;
+      if (record && !record.qualityFlags.includes(CHASE_VOICEMAIL_FLAG)) {
+        await dependencies.store.saveCall({ ...record, qualityFlags: [...record.qualityFlags, CHASE_VOICEMAIL_FLAG], updatedAt: dependencies.clock.now().toISOString() });
+      }
+      await Promise.all([chase.voicemail(ref), chaseCaller?.hangUp(callControlId, `chase-voicemail:${envelope.data.id}`)]);
       log({ level: "info", event: "chase_voicemail", tenantId, callId, attempt });
-      await chaseCaller?.hangUp(callControlId, `chase-voicemail:${envelope.data.id}`);
       return;
     }
     if (!await chase.answered(ref, callControlId)) {
       await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
       return;
     }
+    // Otto started at pickup; only if that didn't happen (an out-of-order webhook) does it start now.
+    if ((await dependencies.store.getChase(callId))?.chaseCallId) return;
     await startChaseAssistant(state, callControlId, envelope.data.id, envelope.data.occurred_at ?? null).catch(async (error: unknown) => {
-      // Never a silent line: hang up (the chase records it as reached; the owner still has the missed call).
       log({ level: "error", event: "chase_start_failed", tenantId, callId, error: safeError(error) });
       await chaseCaller?.hangUp(callControlId, `chase-failed:${envelope.data.id}`).catch(() => undefined);
     });
   }
 
   /**
-   * Picked up: the chase call gets its own record (so its tools, its end and the owner's summary work like any
-   * call's, linked to the missed call), then the shop's own assistant starts with the chase prompt, opening and tools.
+   * Make Otto's start ready while the call back rings (the prompt, opening, tools and variables), so the pickup only
+   * has its checks, the record and the provider's start to do. Kept a few minutes in this process; a pickup that
+   * lands where it isn't builds it then. Never for a booking call back: its open times need the call's own record.
+   */
+  function prepareChaseStart(state: ChaseCallState, callControlId: string): Promise<ChaseStart | null> {
+    const ready = chaseStarts.get(callControlId);
+    if (ready) return ready;
+    const building = buildChaseStart(state, callControlId, true).catch((error: unknown) => {
+      log({ level: "warn", event: "chase_start_prepare_failed", tenantId: state.tenantId, callId: state.callId, error: safeError(error) });
+      return null;
+    });
+    chaseStarts.set(callControlId, building);
+    setTimeout(() => chaseStarts.delete(callControlId), 5 * 60_000).unref();
+    return building;
+  }
+
+  async function buildChaseStart(state: ChaseCallState, callControlId: string, early: boolean): Promise<ChaseStart | null> {
+    const item = await dependencies.store.getChase(state.callId);
+    if (!item || item.tenantId !== state.tenantId) return null;
+    if (early && item.mode === "book") return null;
+    const [config, missed] = await Promise.all([dependencies.store.getConfig(state.tenantId), dependencies.store.getCall(item.callId)]);
+    if (!missed) return null;
+    const variables = chaseVariablesFor(state.tenantId, item, missed, config);
+    const tools = chaseTools(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
+    const toolNames = chaseToolNames(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
+    const times = item.mode === "book" && toolNames.includes("book_slot");
+    const local = formatLocalCallContext(dependencies.clock.now(), config.timezone);
+    const base = await labS2sPrompt(config, "allowed", item.phone, local, callControlId, LAB_S2S_BUDGET_MS, toolNames, { times });
+    const instructions = buildChasePrompt(base, { shop: config.businessName, owner: await ownerNameFor(state.tenantId).catch(() => null), opening: variables.opening_greeting!, mode: item.mode, openTimes: times && /\n# Open times \(already checked/.test(base) });
+    return { instructions, greeting: variables.opening_greeting!, tools, variables, mode: item.mode };
+  }
+
+  /**
+   * Picked up (after its checks): the chase call gets its own record (so its tools, its end and the owner's summary
+   * work like any call's, linked to the missed call), then the shop's own assistant starts with the chase prompt,
+   * opening and tools: made ready while it rang, so the opening follows the pickup within about a second.
    */
   async function startChaseAssistant(state: ChaseCallState, callControlId: string, eventId: string, occurredAt: string | null): Promise<void> {
-    const [item, route] = await Promise.all([dependencies.store.getChase(state.callId), dependencies.store.getProviderRouteForTenant("telnyx", state.tenantId)]);
+    const began = Date.now();
+    const [item, route, config] = await Promise.all([dependencies.store.getChase(state.callId), dependencies.store.getProviderRouteForTenant("telnyx", state.tenantId), dependencies.store.getConfig(state.tenantId)]);
     if (!item || item.tenantId !== state.tenantId || !route || !chaseCaller || !chase) throw new Error("Chase call has no chase or assistant");
-    const config = await dependencies.store.getConfig(state.tenantId);
     const record = await service.recordStarted({
       eventId: `chase-call:${callControlId}`, tenantId: state.tenantId, providerCallId: callControlId, fromNumber: item.phone, fromNumberVerified: true,
       startedAt: occurredAt ?? dependencies.clock.now().toISOString(), consentState: config.recordingDisclosure.trim() ? "disclosed" : "unknown", chase: true,
@@ -7076,16 +7142,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     await chase.linkChaseCall({ tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, generation: state.generation }, record.id);
     // Call recordings: the call back may be recorded like any call, so it is registered (kept 90 days, or deleted) first.
     if (!await registerPotentialRecording(dependencies.store, record, config, dependencies.clock.now())) log({ level: "error", event: "recording_registration_failed", tenantId: state.tenantId });
-    const variables = await chaseVariables(state.tenantId, record);
-    if (!variables) throw new Error("Chase call has no chase");
-    const tools = chaseTools(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
-    const toolNames = chaseToolNames(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
-    const times = item.mode === "book" && toolNames.includes("book_slot");
-    const local = formatLocalCallContext(dependencies.clock.now(), config.timezone);
-    const base = await labS2sPrompt(config, "allowed", item.phone, local, callControlId, LAB_S2S_BUDGET_MS, toolNames, { times });
-    const prompt = buildChasePrompt(base, { shop: config.businessName, owner: await ownerNameFor(state.tenantId).catch(() => null), opening: variables.opening_greeting!, mode: item.mode, openTimes: times && /\n# Open times \(already checked/.test(base) });
-    await chaseCaller.start({ callControlId, commandId: `chase-start:${eventId}`, clientState: chaseCallClientState(state), assistantId: route.externalId, instructions: prompt, greeting: variables.opening_greeting!, tools, dynamicVariables: variables });
-    log({ level: "info", event: "chase_call_started", tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, mode: item.mode });
+    // Made ready while it rang; else (another server, or a booking call back, whose open times need this record) now.
+    const prepared = chaseStarts.get(callControlId);
+    const ready = (prepared ? await prepared : null) ?? await buildChaseStart(state, callControlId, false);
+    chaseStarts.delete(callControlId);
+    if (!ready) throw new Error("Chase call has no chase");
+    const sending = Date.now();
+    await chaseCaller.start({ callControlId, commandId: `chase-start:${eventId}`, clientState: chaseCallClientState(state), assistantId: route.externalId, instructions: ready.instructions, greeting: ready.greeting, tools: ready.tools, dynamicVariables: ready.variables });
+    const done = Date.now();
+    log({
+      level: "info", event: "chase_call_started", tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, mode: ready.mode, prepared: Boolean(prepared),
+      // How long the pickup took on our side, and the provider's start request itself (for the time to Otto's first word).
+      oursMs: sending - began, startRequestMs: done - sending, ...(occurredAt && !Number.isNaN(Date.parse(occurredAt)) ? { sincePickupMs: dependencies.clock.now().getTime() - Date.parse(occurredAt) } : {}),
+    });
   }
 
   /** A chase call's variables (its opening among them), from its record and its chase; null when it has none. */
@@ -7093,7 +7162,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const item = await dependencies.store.getChaseByChaseCall(record.id);
     const missed = item ? await dependencies.store.getCall(item.callId) : null;
     if (!item || !missed || item.tenantId !== tenantId) return null;
-    const config = await dependencies.store.getConfig(tenantId);
+    return chaseVariablesFor(tenantId, item, missed, await dependencies.store.getConfig(tenantId));
+  }
+
+  function chaseVariablesFor(tenantId: string, item: ChaseItem, missed: CallRecord, config: BusinessConfig): Record<string, string> {
     const now = dependencies.clock.now();
     const local = formatLocalCallContext(now, config.timezone);
     // Call recordings on (or a change not yet confirmed by the assistant): the opening says so, like every greeting.

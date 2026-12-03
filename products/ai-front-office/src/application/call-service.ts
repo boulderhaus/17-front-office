@@ -32,7 +32,7 @@ import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { anyPush, pushDeviceCount, type PushReach } from "../adapters/native-push.js";
 import { EmergencyBackup } from "./emergency-backup.js";
-import { CHASE_CALL_FLAG } from "../domain/chase.js";
+import { CHASE_CALL_FLAG, CHASE_VOICEMAIL_FLAG } from "../domain/chase.js";
 import { emailAlertWords } from "../adapters/resend.js";
 import { callSummaryFacts, callSummaryMessages, cleanCallSummary, hasSomethingToSummarize, type CallSummarizer } from "../domain/call-summary.js";
 
@@ -482,7 +482,9 @@ export class CallService {
     // The next tool, said outright. A speech-to-speech line told a caller "let me check our times" and then never
     // checked (the backend's turn had ended); the answer to this save now names the step that comes next.
     const addressChanged = Boolean(existing.fields.address?.trim()) && (fields.address ?? "").trim().toLowerCase() !== (existing.fields.address ?? "").trim().toLowerCase();
-    const nextStep = this.nextStepAfterIntake({ steps, missing, emergency: emergency.emergency, humanRequested: fields.humanRequested === true, toolEvents, booked: Boolean(await this.store.getBookingForCall(call.id)), addressChanged });
+    // Otto's call back (Chase) has no service-area or availability tool: its intake answer never sends it to one.
+    const nextStep = call.qualityFlags.includes(CHASE_CALL_FLAG) ? null
+      : this.nextStepAfterIntake({ steps, missing, emergency: emergency.emergency, humanRequested: fields.humanRequested === true, toolEvents, booked: Boolean(await this.store.getBookingForCall(call.id)), addressChanged });
     // Something the caller must still give: the question for it, in the owner's own words (on the speech-to-speech
     // voice, the plan's next question, the one the conductor names too).
     const nextQuestion = nextStep ? undefined : speechToSpeech
@@ -1230,6 +1232,8 @@ export class CallService {
       ...(isPipelineCall(existing) ? [PIPELINE_CALL_FLAG] : []),
       // So does Otto's call back (Chase): never chased itself, never a plan call.
       ...(existing?.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : []),
+      // A call back that reached voicemail (machine detection, after Otto started): no task, no owner alert.
+      ...(existing?.qualityFlags.includes(CHASE_VOICEMAIL_FLAG) ? [CHASE_VOICEMAIL_FLAG] : []),
       ...(takenOver ? [PIPELINE_FALLBACK_FLAG] : []),
     ])];
     let call = existing ?? await this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, false);
@@ -1384,8 +1388,9 @@ export class CallService {
     // Where the record came from is kept on the call only: it is not a gap the owner has to resolve.
     call = { ...call, outcome, qualityFlags: [...qualityFlags, ...provenanceFlags], updatedAt: this.clock.now().toISOString() };
     await saveUnfinished(call);
-    if (takenOver) {
-      // No follow-up here: the fallback's record has it.
+    const chaseVoicemail = provenanceFlags.includes(CHASE_VOICEMAIL_FLAG);
+    if (takenOver || chaseVoicemail) {
+      // No follow-up here: the fallback's record has it (or it was Otto's call back reaching voicemail).
     } else if (outcome !== "booked") {
       await this.ensureCallbackTask(
         call,
@@ -1396,7 +1401,7 @@ export class CallService {
     } else {
       await this.completeCallbackTask(call.id, "verified_booking");
     }
-    if (!repair) await this.enqueueOwnerNotifications(call, booking?.requestedStart ?? call.fields.requestedStart, config);
+    if (!repair && !chaseVoicemail) await this.enqueueOwnerNotifications(call, booking?.requestedStart ?? call.fields.requestedStart, config);
     // The blind closure only sent "call dropped". An emergency the transcript now shows still reaches the owner once.
     else if (alertNewEmergency && emergency.emergency && existing?.emergency?.emergency !== true) {
       await this.enqueueOwnerNotifications(call, booking?.requestedStart ?? call.fields.requestedStart, config, "repair-emergency");
@@ -1430,10 +1435,15 @@ export class CallService {
           emergency,
           outcome: "handoff_queued",
           billingDisposition: "not_billable",
-          qualityFlags: [BLIND_CLOSURE_FLAG, ...(isPipelineCall(current) ? [PIPELINE_CALL_FLAG] : []), ...(current.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : [])],
+          qualityFlags: [BLIND_CLOSURE_FLAG, ...(isPipelineCall(current) ? [PIPELINE_CALL_FLAG] : []), ...(current.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : []), ...(current.qualityFlags.includes(CHASE_VOICEMAIL_FLAG) ? [CHASE_VOICEMAIL_FLAG] : [])],
           updatedAt: now,
         };
         await this.store.saveCall(call);
+        // Otto's call back that reached voicemail: closed quietly (no task, no alert).
+        if (current.qualityFlags.includes(CHASE_VOICEMAIL_FLAG)) {
+          recovered += 1;
+          return call;
+        }
         await this.ensureCallbackTask(call, config, "Provider call ended without a final payload", emergency.emergency);
         const callerNumber = call.fields.callbackNumber ?? call.fromNumber;
         // Otto's call back (Chase) never texts the caller.

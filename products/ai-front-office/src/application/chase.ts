@@ -1,5 +1,5 @@
 import {
-  CHASE_CALL_FLAG, CHASE_CALL_WINDOW_MS, CHASE_DIAL_STALE_MS, CHASE_DND_FAST_MS, CHASE_DND_REDIAL_MS, CHASE_DND_REJECT_CAUSES, CHASE_DND_WINDOW_MS,
+  CHASE_CALL_FLAG, CHASE_CALL_WINDOW_MS, CHASE_VOICEMAIL_FLAG, CHASE_DIAL_STALE_MS, CHASE_DND_FAST_MS, CHASE_DND_REDIAL_MS, CHASE_DND_REJECT_CAUSES, CHASE_DND_WINDOW_MS,
   CHASE_FIRST_TRY_MS, CHASE_MAX_AGE_MS, CHASE_NUMBER_WINDOW_MS, CHASE_SETTINGS_KEY, DEFAULT_CHASE_SETTINGS,
   askedNotToBeCalled, chaseNumber, chaseReason, chaseSkipRule, chaseTryTime, isChaseableNumber, mayCallAt, nextCallTime, parseChaseSettings,
   type ChaseDndReason, type ChaseEvent, type ChaseItem, type ChaseReason, type ChaseSettings,
@@ -420,7 +420,8 @@ export class Chase {
     const call = (await this.store.getCall(item.callId))!;
     const task = await this.store.getCallbackTaskForCall(item.callId);
     if (task && (task.status === "completed" || task.status === "cancelled")) return "you already handled it";
-    if (await this.store.countCallsFromNumberSince(item.tenantId, item.phone, new Date(Date.parse(call.startedAt) + 1).toISOString()) > 0) return "they called again";
+    // They called the shop again (Otto's own call back to them, a voicemail try among them, isn't them calling).
+    if (await this.store.countCallsFromNumberSince(item.tenantId, item.phone, new Date(Date.parse(call.startedAt) + 1).toISOString(), CHASE_CALL_FLAG) > 0) return "they called again";
     if (this.lastCallTime(item, call).getTime() < this.clock.now().getTime()) return "too long after their call";
     return null;
   }
@@ -608,7 +609,8 @@ export class Chase {
   private async chaseCallEnded(call: CallRecord): Promise<void> {
     const item = await this.store.getChaseByChaseCall(call.id);
     if (!item || item.tenantId !== call.tenantId) return;
-    const dnc = askedNotToBeCalled(callerSpeech(call.transcript));
+    // A call back that reached voicemail: the greeting isn't their words.
+    const dnc = !call.qualityFlags.includes(CHASE_VOICEMAIL_FLAG) && askedNotToBeCalled(callerSpeech(call.transcript));
     this.trace(call.tenantId, "finished", { callId: item.callId, chaseCallId: call.id, outcome: call.outcome, durationSeconds: call.durationSeconds, doNotCall: dnc });
     if (dnc) await addDoNotCall(this.store, call.tenantId, item.phone, this.clock.now().toISOString());
     await this.store.withLock(chaseCallLock(item.callId), async () => {

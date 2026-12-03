@@ -102,6 +102,11 @@ export const CHASE_RECENT_MS = 30 * 60_000;
 
 /** Kept on the chase call's own record, so its finish knows it is a chase and never chases it again. */
 export const CHASE_CALL_FLAG = "chase_call";
+/**
+ * Otto's call back reached voicemail: Otto starts the moment the phone picks up (no dead air), and machine detection,
+ * still running, hangs up when it hears a machine. Its record is kept, quietly: no task, no owner alert.
+ */
+export const CHASE_VOICEMAIL_FLAG = "chase_voicemail";
 
 export type ChaseReason = "short" | "no_details" | "dropped" | "owner_asked";
 export type ChaseStatus = "waiting" | "calling" | "done" | "stopped";
