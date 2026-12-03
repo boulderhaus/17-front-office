@@ -4,7 +4,7 @@ import { createServer as createHttp2Server, type IncomingHttpHeaders, type Serve
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import {
-  apnsJwt, apnsPayload, eligibleNativeDevices, markSessionSignedOut, revokeNativeDevice, fcmMessage, googleAssertion, http2Transport, listNativeDevices, lockScreenMessage, nativeDeviceId,
+  apnsJwt, apnsPayload, eligibleNativeDevices, markSessionSignedOut, ownerSessionKey, revokeNativeDevice, fcmMessage, googleAssertion, http2Transport, listNativeDevices, lockScreenMessage, nativeDeviceId,
   nativePushPlatforms, nativePushStatus, NativePushSender, parseNativeDevice, PushFanout, readNativeBinding, registerNativeDevice, removeAccountPushDevices,
   saveNativeDevice, type ApnsRequest, type ApnsResponse, type NativePlatform,
 } from "../src/adapters/native-push.js";
@@ -70,7 +70,7 @@ async function addTeammate(store: InMemoryStore, tenantId: string): Promise<stri
 /** What POST /api/app/push/native/register does for a signed-in account. */
 async function register(store: InMemoryStore, tenantId: string, accountId: string, device: { platform: NativePlatform; token: string; environment: "production" | "sandbox" }, at = now): Promise<void> {
   const sessionVersion = (await store.getOwnerAccountById(accountId))?.sessionVersion ?? 0;
-  await registerNativeDevice(store, { tenantId, accountId, sessionVersion, now: at.toISOString(), keepEnvironment: false, device: { platform: device.platform, token: device.token, environment: device.environment } });
+  await registerNativeDevice(store, { tenantId, accountId, sessionVersion, now: at.toISOString(), keepEnvironment: false, device: { platform: device.platform, token: device.token, environment: device.environment }, session: { accountId, csrf: `csrf-${accountId}` } });
 }
 
 describe("native push (the Call Otto phone app)", () => {
@@ -581,5 +581,73 @@ describe("native push (the Call Otto phone app)", () => {
       .send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "batch", now: now.toISOString() }));
     expect(sentTo).toEqual([phoneA.token]);
     expect(result.providerReceipt).toMatch(/:1$/);
+  });
+
+  it("stops pushes to a phone whose sign-in ended, even when that logout never saw the phone's cookie (review round 4)", async () => {
+    const store = new InMemoryStore();
+    const owner = await makeShop(store);
+    const session = { accountId: owner, csrf: "csrf-of-this-sign-in" };
+    // The registration passed the session check and saved; the logout (no device cookie) lands right after.
+    await registerNativeDevice(store, { tenantId: "shop", accountId: owner, sessionVersion: 0, now: now.toISOString(), keepEnvironment: false, device: { platform: "ios", token: ios.token, environment: "production" }, session });
+    expect((await listNativeDevices(store, "shop"))[0]?.sessionKey).toMatch(/^[0-9a-f]{32}$/);
+    const apnsServer = fakeApns();
+    const sender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: apnsServer.transport });
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "before", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+    await markSessionSignedOut(store, session, now.toISOString());
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "after", now: now.toISOString() }))).providerReceipt).toMatch(/:none$/);
+    expect(apnsServer.requests).toHaveLength(1);
+    // Signing in again on the phone (a new session) brings it back.
+    await registerNativeDevice(store, { tenantId: "shop", accountId: owner, sessionVersion: 0, now: now.toISOString(), keepEnvironment: false, device: { platform: "ios", token: ios.token, environment: "production" }, session: { accountId: owner, csrf: "csrf-of-the-next-sign-in" } });
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "again", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+  });
+
+  it("sends nothing to a phone row from before phones kept their sign-in, until the app registers again (review round 5)", async () => {
+    const store = new InMemoryStore();
+    const owner = await makeShop(store);
+    await register(store, "shop", owner, ios);
+    // The same row as an older build saved it: no sessionKey.
+    const [row] = await listNativeDevices(store, "shop");
+    const { sessionKey: _dropped, ...legacy } = row!;
+    await store.saveIntegrationSecret("shop", "push", "native-devices", JSON.stringify([legacy]));
+    expect(await eligibleNativeDevices(store, "shop", await listNativeDevices(store, "shop"), now)).toEqual([]);
+    const apnsServer = fakeApns();
+    const sender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: apnsServer.transport });
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "legacy", now: now.toISOString() }))).providerReceipt).toMatch(/:none$/);
+    expect(apnsServer.requests).toEqual([]);
+    // The app's next open registers it again, with its session: back on.
+    await register(store, "shop", owner, ios);
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "legacy-2", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+  });
+
+  it("learning a sandbox token changes only the environment, never a newer sign-in on the phone (review round 5)", async () => {
+    /** Signs the phone out and back in (a new session) the moment the send's lock on it is let go. */
+    class RelogStore extends InMemoryStore {
+      relog: (() => Promise<void>) | null = null;
+      override async withLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+        const result = await super.withLock(key, task);
+        if (this.relog && key.startsWith("push-device:")) { const relog = this.relog; this.relog = null; await relog(); }
+        return result;
+      }
+    }
+    const store = new RelogStore();
+    const owner = await makeShop(store);
+    const devToken = randomBytes(32).toString("hex");
+    const first = { accountId: owner, csrf: "csrf-first-sign-in" };
+    const second = { accountId: owner, csrf: "csrf-second-sign-in" };
+    await registerNativeDevice(store, { tenantId: "shop", accountId: owner, sessionVersion: 0, now: now.toISOString(), keepEnvironment: false, device: { platform: "ios", token: devToken, environment: "production" }, session: first });
+    // A development build's token: production refuses it, the sandbox takes it.
+    const apnsServer = fakeApns((request) => request.origin === "https://api.push.apple.com" ? { status: 400, body: JSON.stringify({ reason: "BadDeviceToken" }) } : { status: 200, body: "" });
+    const sender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: apnsServer.transport });
+    store.relog = async () => {
+      await markSessionSignedOut(store, first, now.toISOString());
+      await registerNativeDevice(store, { tenantId: "shop", accountId: owner, sessionVersion: 0, now: now.toISOString(), keepEnvironment: true, device: { platform: "ios", token: devToken, environment: "production" }, session: second });
+    };
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "dev", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+    const [row] = await listNativeDevices(store, "shop");
+    expect(row).toMatchObject({ environment: "sandbox", sessionKey: ownerSessionKey(second) });
+    // The new sign-in keeps getting pushes, straight to the sandbox.
+    const before = apnsServer.requests.length;
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "dev-2", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+    expect(apnsServer.requests.slice(before).map((item) => item.origin)).toEqual(["https://api.sandbox.push.apple.com"]);
   });
 });

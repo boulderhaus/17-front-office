@@ -90,11 +90,26 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
     expect(cleanDraftField("41 Palm Ave")).toEqual({ text: "41 Palm Ave", dirty: false });
   });
 
+  it("reads every Unicode dash and space as ASCII, and knows cents (review round 4)", () => {
+    const numbers = ["941\u2011555\u20110142", "941\u2010555\u20100142", "941\u2012555\u20130142", "941\uFF0D555\uFF0D0142", "941\u00A0555\u00A00142", "941\u202F555\u20090142", "\uFF19\uFF14\uFF11 555 0142"];
+    for (const number of numbers) {
+      expect(draftProblems(`Call ${number}`), number).toContain("phone number");
+      expect(cleanDraftField(`Call ${number}`), number).toEqual({ text: "Call", dirty: true });
+      expect(draft({ fields: { serviceCategory: null, problemDescription: `Call ${number}` } })!.body, number).toBe("Hi Maria, this is Bright Coast Heating & Air. When's a good time to call you back?");
+    }
+    for (const price of ["Costs 50 cents", "Costs 50\u00A2", "Costs 1 cent", "Fifty cents more"]) {
+      expect(draftProblems(price), price).toContain("price");
+      expect(cleanDraftField(price).dirty, price).toBe(true);
+    }
+    // Words that merely contain "cent" stay.
+    expect(cleanDraftField("Accent wall vent, 20 percent off center")).toMatchObject({ dirty: false });
+  });
+
   it("checks the whole text last, and nothing hostile ever gets through", () => {
     expect(draftProblems("Hi, call 941-555-0142 for $50 at coolco.com — thanks")).toEqual(["link", "phone number", "price", "dash"]);
     expect(draftProblems("Hi Maria, this is Bright Coast Heating & Air. Confirming Dec 12 2:30pm at 1200 Main St. Reply here if anything changes.")).toEqual([]);
     const hostile = ["+1 (941) 555-0142", "USD500", "500USD", "usd 75", "75usd", "$", "dollars", "bucks", "http://a.b", "www.x.y", "x.com", "\u2014", "\u2013", "9415550142", "555-0142",
-      "941/555/0142", "941 / 555 / 0142", "(941)555 0142", "941.555.0142", "1-941-555-0142", "555/0142", "Maria $5 \u2014 call 555 0142"];
+      "941/555/0142", "941 / 555 / 0142", "(941)555 0142", "941.555.0142", "1-941-555-0142", "555/0142", "941\u2011555\u20110142", "941\u00A0555\u202F0142", "\uFF19\uFF14\uFF11\uFF15\uFF15\uFF15\uFF10\uFF11\uFF14\uFF12", "50 cents", "50\u00A2", "\u00A2", "Maria $5 \u2014 call 555 0142"];
     for (const a of hostile) for (const b of hostile) {
       const body = ownerTextDraft({ shop: `Shop ${a}`, timeZone: "America/New_York", now, phone: "+19415550142",
         call: { outcome: "handoff_queued", durationSeconds: 90, emergency: null, fields: fields({ callerName: `${b} Lee`, serviceCategory: a, problemDescription: `${b} leak`, address: `${a} Main St` }) } })!.body;
