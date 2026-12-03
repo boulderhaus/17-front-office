@@ -80,6 +80,7 @@ import { searchPlacesText } from "../adapters/google-places.js";
 /** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
 const LAB_S2S_BUDGET_MS = 1_200;
 import { pipelineMessage, pipelineSay } from "../voice/pipeline-say.js";
+import { ownerTextDraft } from "../domain/owner-text-draft.js";
 import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
 import { PipelineConductors } from "../application/pipeline-conductors.js";
@@ -2735,6 +2736,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         alerts: notifications.filter((item) => item.channel === "sms" && item.tenantId === account.tenantId).map((item) => ({ priority: item.priority, state: item.state })),
         canDelete: owner,
         path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
+        // "Text them": drafted here so the words live in one place; the owner's own phone sends it, never us.
+        textDraft: ownerTextDraft({
+          shop: config.businessName, timeZone: config.timezone, now: dependencies.clock.now(), phone: apiCall(call, config).phone, call,
+          booking, task: task && task.tenantId === account.tenantId ? task : null,
+        }),
       };
       return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null });
     }

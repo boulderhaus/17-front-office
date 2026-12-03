@@ -13,6 +13,7 @@ import { CALL_STEP_KEYS, callSteps, normalizeCallSteps, normalizeCustomQuestions
 import { isOttoVoice } from "../voice/otto-voices.js";
 import type { GuaranteeStatus } from "../application/billing-jobs.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, OutboxNotification, OwnerAccount, SubscriptionRecord, UsageSummary } from "../domain/models.js";
+import type { OwnerTextDraft } from "../domain/owner-text-draft.js";
 
 /** What the owner app may see about a call. No tenant ids, provider ids or internal flags. */
 export interface ApiCall {
@@ -208,6 +209,8 @@ export interface ApiCallDetail {
   canDelete: boolean;
   /** Otto's path through the call; null for calls from before paths were recorded, and in the demo. */
   path: CallPath | null;
+  /** "Text them": the reply the owner sends from their own phone; null when there's no number to text (domain/owner-text-draft.ts). */
+  textDraft?: OwnerTextDraft | null;
 }
 
 /**

@@ -8,6 +8,7 @@ import type { Tone } from "@/lib/derive"
 import { callerLabel, formatPhone, mapsUrl, visitWords } from "@/lib/format"
 import { nativePlatform } from "@/lib/native"
 import { openAddressInMaps } from "@/lib/maps-native"
+import { textFromThisPhone } from "@/lib/sms-native"
 import { smsDraft, smsHref } from "@/lib/sms-draft"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -134,7 +135,7 @@ export interface Action {
  * (StatusBar): a gray-outline Done (or Reopen) and a quiet Later. Call back, Text and Map never show for likely spam.
  * The call's own page passes no status here and shows StatusBar after the call's details instead (walk 12).
  */
-export function ActionBar({ call, extra = [], reachNote, confirming = false }: { call: ApiCall; extra?: Action[]; reachNote?: ReactNode; confirming?: boolean }) {
+export function ActionBar({ call, extra = [], reachNote, confirming = false, draft }: { call: ApiCall; extra?: Action[]; reachNote?: ReactNode; confirming?: boolean; draft?: { to: string; body: string } | null }) {
   const { preview, dashboard } = useMode()
   const address = call.fields.address?.trim() || null
   const spam = call.outcome === "ignored_spam"
@@ -146,8 +147,15 @@ export function ActionBar({ call, extra = [], reachNote, confirming = false }: {
     actions.push({ key: "call", label: address ? "Call" : callLabel(call), icon: <Phone />, ...(preview ? { onClick: demo("calls") } : { href: `tel:${call.phone}` }), primary: true, group: "reach" })
     // A draft written from the call ("Hi Linda, this is ... Saw you called about ..."): the owner only taps Send.
     // A booked visit: the draft confirms its time instead of asking for one; an asked-for time: whether it still works.
-    const href = textHref(call, dashboard?.shop.businessName ?? null, dashboard?.shop.timezone ?? "America/New_York", confirming)!
-    actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...(preview ? { onClick: demo("texts") } : { href }), group: "reach" })
+    // The call's page brings the server's draft (domain/owner-text-draft.ts); elsewhere the draft is written here.
+    // The iPhone app opens the Messages sheet with it; a browser opens Messages with an sms: link. Either way the
+    // owner taps Send: it goes from their own phone.
+    const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
+    const href = draft ? smsHref(draft.to, draft.body, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac) : textHref(call, dashboard?.shop.businessName ?? null, dashboard?.shop.timezone ?? "America/New_York", confirming)!
+    const text = preview ? { onClick: demo("texts") }
+      : nativePlatform() === "ios" && draft ? { onClick: () => void textFromThisPhone({ to: draft.to, body: draft.body }) }
+      : { href }
+    actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...text, group: "reach" })
   }
   // Map: the iPhone app asks once which maps app (Google Maps, Waze, Apple Maps) and remembers it; Android opens
   // the phone's default maps app (geo:); a browser opens Google Maps.

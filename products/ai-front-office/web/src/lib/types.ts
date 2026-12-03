@@ -262,6 +262,8 @@ export interface ApiCallDetail {
   call: ApiCall
   recordingUrl: string | null
   booking: { status: string; requestedStart: string | null } | null
+  /** "Text": the server's draft of the owner's own reply (domain/owner-text-draft.ts); null when there's no number to text. */
+  textDraft?: { to: string; body: string; kind: "missed" | "callback" | "confirm" | "emergency" } | null
   task: ApiTask | null
   alerts: Array<{ priority: "normal" | "high"; state: string }>
   canDelete: boolean
