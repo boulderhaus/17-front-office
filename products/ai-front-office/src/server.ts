@@ -25,12 +25,18 @@ import { telnyxCallSummarizer } from "./adapters/telnyx-call-summary.js";
 import { conductorQuestions, listenOnlyMessenger } from "./application/call-conductor.js";
 import { conductorFacts, serviceRecorder } from "./application/conductor-recorder.js";
 import { isGptLiveModel, isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
+import { createPriceGate, expectedPrices } from "./application/price-gate.js";
+import { planCatalog } from "./domain/plans.js";
 
 const env = loadEnvironment(process.env);
 const runtime = await createRuntime(env);
 const logger = (entry: Record<string, unknown>): void => console.log(JSON.stringify({ timestamp: new Date().toISOString(), ...entry }));
 const telemetry = createTelemetry(env);
 const handler = createRequestHandler({ env, store: runtime.store, calendar: runtime.calendar, clock: systemClock, integrations: runtime.integrations, logger, telemetry, ownerWeb: { dir: resolve(process.cwd(), "web/dist") } });
+// Review #173: say at boot whether every price for sale is what Stripe charges ("stripe_price_mismatch" or
+// "stripe_prices_verified"). Checkout and plan changes check again on their own and refuse on any mismatch.
+const bootStripe = createStripeClient(env, fetch);
+if (bootStripe) void createPriceGate({ prices: expectedPrices(planCatalog(env)), read: (priceId) => bootStripe.priceFacts(priceId), log: logger }).problems();
 const server = createServer(handler);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;

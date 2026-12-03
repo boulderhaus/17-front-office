@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { withCatalogPrices } from "./support/stripe-prices.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { StripeBillingClient } from "../src/adapters/stripe.js";
@@ -91,7 +92,7 @@ describe("plan and Unlimited changes: a tap never charges", () => {
     now = new Date("2026-12-01T14:00:00.000Z"); // 5 days into a 30-day period
     stripe = fakeStripe();
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", ...STRIPE_ENV });
-    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: stripe.fetcher }));
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(stripe.fetcher) }));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no address");

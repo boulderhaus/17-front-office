@@ -6,6 +6,10 @@ import { FREE_EXTRAS_LINE, renderMarketing } from "../src/admin/marketing.js";
 import { renderOwnerSignup, renderTerms } from "../src/admin/render.js";
 import { ADDON_METADATA_KEY, envNames, ottoPriceBody, planOttoPrices, reconcileOttoPrices } from "../scripts/create-stripe-prices.js";
 import type { StripeCall } from "../scripts/create-stripe-plans.js";
+import { createServer } from "node:http";
+import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
+import { createRequestHandler, PRICES_PAUSED } from "../src/http/app.js";
+import { createPriceGate, expectedPrices, priceProblem, type StripePriceFacts } from "../src/application/price-gate.js";
 
 const STRIPE = {
   STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz",
@@ -29,12 +33,14 @@ describe("final pricing (Brock, 2026-12-02): Solo $49, Team $149, Fleet $299", (
       expect(page).toContain(`<b>${first}</b><s><span class="vh">Regular price </span>${full}</s><small>first month, then ${full}/mo</small>`);
     }
     const words = text(page);
-    expect(words).toContain("Otto never shuts off: past your plan’s calls, each extra call is 75¢.");
+    // The extra-calls sentence stays word for word (walk 12 pins it next to every switch); never shuts off sits under the plans.
+    expect(words).toContain("Past your plan’s calls, each extra call is 75¢.");
+    expect(words).toContain("No setup fee. Cancel anytime. Otto never shuts off.");
     expect(words).toContain("Free on every plan: backup number, Otto’s voice choice, landmark addresses, prices from your website.");
     expect(page).toContain(FREE_EXTRAS_LINE);
     expect(page).not.toMatch(/49\.99|149\.99|349\.99/);
     // No em dash in the new owner copy.
-    expect(`${FREE_EXTRAS_LINE} Otto never shuts off:`).not.toContain("—");
+    expect(`${FREE_EXTRAS_LINE} Otto never shuts off.`).not.toContain("—");
     // Without the offer: the plain monthly price.
     const plain = renderMarketing(createDemoConfig(), [], { plans: planCatalog(demoEnvironment()) });
     for (const full of ["$49", "$149", "$299"]) expect(plain).toContain(`<span class="plan-price"><b>${full}</b><i>/mo</i></span>`);
@@ -102,16 +108,18 @@ describe("scripts/create-stripe-prices.ts", () => {
     expect([addOn.get("metadata[otto_addon]"), addOn.get("metadata[plan]"), addOn.get("unit_amount"), addOn.get("recurring[interval]"), addOn.get("lookup_key")]).toEqual(["chase", "solo", "2000", "month", "otto_addon_chase_solo_2000"]);
     expect(ADDON_METADATA_KEY).toBe("otto_addon");
     expect(envNames(setup)).toEqual([
-      ...setup.prices.map((price) => price.envName), "STRIPE_PRICE_ID", "STRIPE_FIRST_MONTH_COUPON_ID", "STRIPE_FIRST_MONTH_PERCENT_OFF",
-      "STRIPE_PRICE_ID_SOLO_LEGACY_4999", "STRIPE_PRICE_ID_TEAM_LEGACY_14999", "STRIPE_PRICE_ID_FLEET_LEGACY_34999",
+      ...setup.prices.map((price) => price.envName), "STRIPE_FIRST_MONTH_COUPON_ID", "STRIPE_FIRST_MONTH_PERCENT_OFF",
+      "STRIPE_PRICE_ID_SOLO_LEGACY_4999", "STRIPE_PRICE_ID_TEAM_LEGACY_14999", "STRIPE_PRICE_ID_FLEET_LEGACY_34999", "STRIPE_PRICE_ID_TEAM_LEGACY",
     ]);
   });
 
   /** A fake Stripe: products, prices by lookup key, the coupon. Records every call. */
-  const fake = (seed: { products?: Array<Record<string, unknown>>; prices?: Array<Record<string, unknown>>; coupon?: boolean } = {}) => {
+  const MONTHLY = { interval: "month", interval_count: 1 };
+  const HALF_OFF = { percent_off: 50, amount_off: null, duration: "once", valid: true, applies_to: null };
+  const fake = (seed: { products?: Array<Record<string, unknown>>; prices?: Array<Record<string, unknown>>; coupon?: boolean | Record<string, unknown> } = {}) => {
     const products = [...(seed.products ?? [])];
     const prices = [...(seed.prices ?? [])];
-    let coupon = seed.coupon ?? false;
+    let coupon: Record<string, unknown> | null = seed.coupon === true ? HALF_OFF : seed.coupon ? seed.coupon : null;
     const calls: Array<{ method: string; path: string; body?: URLSearchParams }> = [];
     const stripe: StripeCall = async (method, path, body) => {
       calls.push({ method, path, ...(body ? { body } : {}) });
@@ -121,14 +129,14 @@ describe("scripts/create-stripe-prices.ts", () => {
         return { status: 200, json: { data: prices.filter((price) => price.lookup_key === key) } };
       }
       if (method === "GET" && path.startsWith("prices/")) return { status: 200, json: prices.find((price) => price.id === decodeURIComponent(path.slice(7))) ?? {} };
-      if (method === "GET" && path.startsWith("coupons/")) return coupon ? { status: 200, json: { id: decodeURIComponent(path.slice(8)) } } : { status: 404, json: {} };
+      if (method === "GET" && path.startsWith("coupons/")) return coupon ? { status: 200, json: { id: decodeURIComponent(path.slice(8).split("?")[0]!), ...coupon } } : { status: 404, json: {} };
       if (method === "POST" && path === "products") { const id = `prod_${products.length}`; products.push({ id, metadata: Object.fromEntries([...body!].filter(([key]) => key.startsWith("metadata[")).map(([key, value]) => [key.slice(9, -1), value])) }); return { status: 200, json: { id } }; }
       if (method === "POST" && path === "prices") {
         const id = `price_${prices.length}`;
-        prices.push({ id, product: body!.get("product"), unit_amount: Number(body!.get("unit_amount")), currency: "usd", recurring: { interval: "month" }, lookup_key: body!.get("lookup_key"), active: true });
+        prices.push({ id, product: body!.get("product"), unit_amount: Number(body!.get("unit_amount")), currency: "usd", recurring: MONTHLY, lookup_key: body!.get("lookup_key"), active: true });
         return { status: 200, json: { id } };
       }
-      if (method === "POST" && path === "coupons") { coupon = true; return { status: 200, json: { id: body!.get("id") } }; }
+      if (method === "POST" && path === "coupons") { coupon = HALF_OFF; return { status: 200, json: { id: body!.get("id") } }; }
       throw new Error(`unexpected ${method} ${path}`);
     };
     return { stripe, calls };
@@ -145,7 +153,7 @@ describe("scripts/create-stripe-prices.ts", () => {
   });
 
   it("apply: creates what is missing, finds the plan products the old script made, prints the env lines; a rerun creates nothing and nothing is ever archived", async () => {
-    const stripe = fake({ products: [{ id: "prod_solo", metadata: { front_office_product: "solo" } }], coupon: true, prices: [{ id: "price_solo_4999", unit_amount: 4_999, currency: "usd", recurring: { interval: "month" }, lookup_key: "front_office_solo_4999_monthly", active: true }] });
+    const stripe = fake({ products: [{ id: "prod_solo", metadata: { front_office_product: "solo" } }], coupon: true, prices: [{ id: "price_solo_4999", unit_amount: 4_999, currency: "usd", recurring: MONTHLY, lookup_key: "front_office_solo_4999_monthly", active: true }] });
     const first = await reconcileOttoPrices(planOttoPrices({}), stripe.stripe, { apply: true, current: { STRIPE_PRICE_ID_SOLO: "price_solo_4999" }, log: quiet });
     const posts = stripe.calls.filter((call) => call.method === "POST");
     expect(posts.filter((call) => call.path === "products")).toHaveLength(5);
@@ -166,7 +174,137 @@ describe("scripts/create-stripe-prices.ts", () => {
   });
 
   it("stops on a price whose lookup key carries another amount, instead of changing it", async () => {
-    const stripe = fake({ prices: [{ id: "price_wrong", unit_amount: 5_000, currency: "usd", recurring: { interval: "month" }, lookup_key: "otto_plan_solo_4900", active: true }] });
+    const stripe = fake({ prices: [{ id: "price_wrong", unit_amount: 5_000, currency: "usd", recurring: MONTHLY, lookup_key: "otto_plan_solo_4900", active: true }] });
     await expect(reconcileOttoPrices(planOttoPrices({}), stripe.stripe, { apply: true, log: quiet })).rejects.toThrow(/not 4900 usd monthly/);
+  });
+
+  it("review #173: a price billed every 12 months under the lookup key stops the run (interval_count must be 1)", async () => {
+    const stripe = fake({ prices: [{ id: "price_yearly", unit_amount: 4_900, currency: "usd", recurring: { interval: "month", interval_count: 12 }, lookup_key: "otto_plan_solo_4900", active: true }] });
+    await expect(reconcileOttoPrices(planOttoPrices({}), stripe.stripe, { apply: true, log: quiet })).rejects.toThrow(/not 4900 usd monthly/);
+  });
+
+  it("review #173: an existing coupon is used only if it is 50% off, once, valid and on every product", async () => {
+    for (const [coupon, problem] of [
+      [{ ...HALF_OFF, percent_off: 10, duration: "forever" }, /percent_off is 10; duration is forever/],
+      [{ ...HALF_OFF, valid: false }, /no longer valid/],
+      [{ ...HALF_OFF, applies_to: { products: ["prod_solo"] } }, /limited to prod_solo/],
+      [{ ...HALF_OFF, percent_off: null, amount_off: 2_500 }, /amount_off is 2500/],
+    ] as const) {
+      const stripe = fake({ coupon });
+      await expect(reconcileOttoPrices(planOttoPrices({}), stripe.stripe, { apply: true, log: quiet })).rejects.toThrow(problem);
+      expect(stripe.calls.some((call) => call.method === "POST" && call.path === "coupons")).toBe(false);
+    }
+    // It is asked for with its product limits expanded, so a limit can't hide.
+    const ok = fake({ coupon: true });
+    await reconcileOttoPrices(planOttoPrices({}), ok.stripe, { apply: false, log: quiet });
+    expect(ok.calls.find((call) => call.path.startsWith("coupons/"))!.path).toBe("coupons/front_office_first_month_50?expand[]=applies_to");
+  });
+
+  it("review #173: every plan price it replaces is printed as a legacy setting, Solo read through its STRIPE_PRICE_ID fallback", async () => {
+    const old = (id: string, cents: number) => ({ id, unit_amount: cents, currency: "usd", recurring: MONTHLY, lookup_key: null, active: true });
+    const stripe = fake({ coupon: true, prices: [old("price_solo_fallback", 4_999), old("price_team_179", 17_999), old("price_fleet_349", 34_999)] });
+    // Solo only through STRIPE_PRICE_ID (no STRIPE_PRICE_ID_SOLO), Team still on the $179.99 price.
+    const result = await reconcileOttoPrices(planOttoPrices({}), stripe.stripe, { apply: true, current: { STRIPE_PRICE_ID: "price_solo_fallback", STRIPE_PRICE_ID_TEAM: "price_team_179", STRIPE_PRICE_ID_FLEET: "price_fleet_349" }, log: quiet });
+    expect(result.envLines).toEqual(expect.arrayContaining(["STRIPE_PRICE_ID_SOLO_LEGACY_4999=price_solo_fallback", "STRIPE_PRICE_ID_TEAM_LEGACY=price_team_179", "STRIPE_PRICE_ID_FLEET_LEGACY_34999=price_fleet_349"]));
+    // STRIPE_PRICE_ID is never overwritten: left as it is, it stays recognized as the old Solo price.
+    expect(result.envLines.some((line) => line.startsWith("STRIPE_PRICE_ID="))).toBe(false);
+    // And the app reads those lines back as each plan, at what Stripe charges, the fallback id included.
+    const plans = knownPlans(demoEnvironment({ ...STRIPE, STRIPE_PRICE_ID: "price_solo_fallback", ...Object.fromEntries(result.envLines.map((line) => line.split("=") as [string, string])) }));
+    expect(planForPriceIds(plans, ["price_solo_fallback"])).toMatchObject({ id: "solo", priceCents: 4_999 });
+    expect(planForPriceIds(plans, ["price_team_179"])).toMatchObject({ id: "team", priceCents: 17_999 });
+  });
+
+  it("review #173: a replaced price no legacy setting can hold stops the run, with nothing to set", async () => {
+    const stripe = fake({ coupon: true, prices: [{ id: "price_solo_odd", unit_amount: 3_900, currency: "usd", recurring: MONTHLY, lookup_key: null, active: true }] });
+    const lines: string[] = [];
+    await expect(reconcileOttoPrices(planOttoPrices({}), stripe.stripe, { apply: true, current: { STRIPE_PRICE_ID_SOLO: "price_solo_odd" }, log: (line) => lines.push(line) })).rejects.toThrow(/would replace price_solo_odd \(3900 cents a month\)/);
+    expect(lines.some((line) => line.includes("Set these env vars"))).toBe(false);
+  });
+});
+
+describe("review #173: legacy amounts and plans", () => {
+  it("an explicit legacy amount wins when STRIPE_PRICE_ID is the same $49.99 price", () => {
+    const plans = knownPlans(demoEnvironment({ ...STRIPE, STRIPE_PRICE_ID: "price_solo_4999", STRIPE_PRICE_ID_SOLO_LEGACY_4999: "price_solo_4999" }));
+    expect(planForPriceIds(plans, ["price_solo_4999"])).toMatchObject({ id: "solo", priceCents: 4_999 });
+    expect(billedPlan(plans, { planId: "solo", flatMonthlyPriceCents: 4_999 }).priceCents).toBe(4_999);
+  });
+
+  it("a Team or Fleet subscription keeps its plan before that plan's new price is set; it just isn't for sale", () => {
+    const env = demoEnvironment({ STRIPE_SECRET_KEY: STRIPE.STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET: STRIPE.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID_SOLO: "price_solo_new", STRIPE_PRICE_ID_TEAM_LEGACY_14999: "price_team_old", STRIPE_PRICE_ID_FLEET_LEGACY_34999: "price_fleet_old" });
+    const known = knownPlans(env);
+    expect(known.map((plan) => plan.id)).toEqual(["solo", "team", "fleet"]);
+    expect(planCatalog(env).map((plan) => plan.id)).toEqual(["solo"]);
+    expect(planForPriceIds(known, ["price_team_old"])).toMatchObject({ id: "team", priceCents: 14_999 });
+    expect(billedPlan(known, { planId: "fleet", flatMonthlyPriceCents: 34_999 })).toMatchObject({ id: "fleet", priceCents: 34_999 });
+  });
+});
+
+describe("review #173: checkout only when Stripe charges what the pages show (fail closed)", () => {
+  const solo = { priceId: "price_solo_new", cents: 4_900, label: "Solo" };
+  const monthly = (unitAmount: number, intervalCount = 1): StripePriceFacts => ({ unitAmount, currency: "usd", interval: "month", intervalCount, active: true });
+
+  it("names every way a price can differ from the page", () => {
+    expect(priceProblem(solo, monthly(4_900))).toBeNull();
+    expect(priceProblem(solo, monthly(4_999))).toMatch(/Stripe charges 4999, the pages show 4900/);
+    expect(priceProblem(solo, monthly(4_900, 12))).toMatch(/not monthly/);
+    expect(priceProblem(solo, { ...monthly(4_900), currency: "eur" })).toMatch(/not usd/);
+    expect(priceProblem(solo, { ...monthly(4_900), active: false })).toMatch(/archived/);
+    expect(priceProblem(solo, null)).toMatch(/did not return/);
+    expect(expectedPrices(planCatalog(demoEnvironment(STRIPE))).map((price) => [price.priceId, price.cents])).toEqual([["price_solo_new", 4_900], ["price_team_new", 14_900], ["price_fleet_new", 29_900]]);
+  });
+
+  it("refuses while any price differs or Stripe can't be read, logs why, and checks again later", async () => {
+    let clock = 0;
+    const logs: Array<Record<string, unknown>> = [];
+    let answer: StripePriceFacts | Error = monthly(4_999);
+    const gate = createPriceGate({ prices: [solo], read: async () => { if (answer instanceof Error) throw answer; return answer; }, log: (entry) => logs.push(entry), now: () => clock, okForMs: 1_000, retryAfterMs: 100 });
+    expect(await gate.problems()).toHaveLength(1);
+    expect(logs.at(-1)).toMatchObject({ level: "error", event: "stripe_price_mismatch" });
+    answer = new Error("network down");
+    clock = 200;
+    expect(await gate.problems()).toEqual([expect.stringMatching(/did not return/)]);
+    answer = monthly(4_900);
+    clock = 400;
+    expect(await gate.problems()).toEqual([]);
+    expect(logs.at(-1)).toMatchObject({ event: "stripe_prices_verified" });
+  });
+
+  /** Signs a shop up (which goes straight to the card step) against a Stripe whose Solo price charges soloCents. */
+  const signUpAgainst = async (soloCents: number) => {
+    const logs: Array<Record<string, unknown>> = [];
+    const stripeCalls: string[] = [];
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      stripeCalls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.includes("/v1/prices/")) return Response.json({ id: "price_solo_old", unit_amount: soloCents, currency: "usd", recurring: { interval: "month", interval_count: 1 }, active: true });
+      return Response.json({ error: { message: "not in this fake" } }, { status: 500 });
+    }) as typeof fetch;
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig());
+    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "http://127.0.0.1:8787", STRIPE_SECRET_KEY: STRIPE.STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET: STRIPE.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID: "price_solo_old" });
+    const server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-12-02T15:00:00.000Z") }, integrations: {}, logger: (entry) => logs.push(entry), fetcher }));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address() as { port: number };
+      const signup = await fetch(`http://127.0.0.1:${address.port}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Plumbing", email: `owner-${soloCents}@synthetic.example`, password: "long-password-for-tests", phone: "(941) 555-0142", trade: "plumbing" }) });
+      return { logs, stripeCalls, location: signup.headers.get("location") ?? "" };
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  };
+
+  it("over HTTP: an old Solo price left in env ($49.99 under a $49 page) refuses the card step with a clear log line; nothing reaches Checkout", async () => {
+    const result = await signUpAgainst(4_999);
+    expect(result.logs.some((entry) => entry.event === "stripe_price_mismatch" && JSON.stringify(entry.problems).includes("Stripe charges 4999, the pages show 4900"))).toBe(true);
+    expect(result.logs.some((entry) => entry.event === "signup_checkout_failed" && JSON.stringify(entry).includes("Checkout is paused"))).toBe(true);
+    expect(result.stripeCalls.some((call) => call.includes("/v1/checkout/sessions"))).toBe(false);
+    expect(result.location).toBe("/app/start");
+    expect(PRICES_PAUSED).not.toContain("—");
+  });
+
+  it("over HTTP: with Stripe charging what the page shows, the card step goes on to Checkout", async () => {
+    const result = await signUpAgainst(4_900);
+    expect(result.logs.some((entry) => entry.event === "stripe_prices_verified")).toBe(true);
+    expect(result.stripeCalls.some((call) => call.startsWith("POST") && call.includes("/v1/checkout/sessions"))).toBe(true);
   });
 });

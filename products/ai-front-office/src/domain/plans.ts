@@ -148,7 +148,8 @@ function legacyPriceCents(env: Parameters<typeof legacyPlanPriceIds>[0]): Record
   if (env.STRIPE_PRICE_ID_TEAM_LEGACY && env.STRIPE_PRICE_ID_TEAM_LEGACY !== env.STRIPE_PRICE_ID_TEAM) result.team[env.STRIPE_PRICE_ID_TEAM_LEGACY] = LEGACY_PRICE_CENTS.team!;
   for (const [plan, legacy] of Object.entries(DEC_2026_LEGACY_PRICES) as Array<[PlanId, { env: keyof typeof env; cents: number }]>) {
     const id = env[legacy.env];
-    if (id && id !== current[plan] && !(id in result[plan])) result[plan][id] = legacy.cents;
+    // An explicit amount wins over an unknown one (STRIPE_PRICE_ID is often the very same $49.99 Solo price).
+    if (id && id !== current[plan] && (!(id in result[plan]) || Number.isNaN(result[plan][id]))) result[plan][id] = legacy.cents;
   }
   return result;
 }
@@ -190,7 +191,9 @@ export function planBlurb(includedCalls: number): string {
  * (demo, local) all three are shown, add-ons included, for display.
  */
 export function planCatalog(env: PlanEnv): Plan[] {
-  return knownPlans(env).filter((plan) => plan.sold);
+  // For sale only where it can be bought: with checkout on, a plan needs today's price (Solo always has one).
+  const checkout = Boolean(env.STRIPE_SECRET_KEY && planPriceIds(env).solo);
+  return knownPlans(env).filter((plan) => plan.sold && (!checkout || plan.priceId !== null));
 }
 
 /**
@@ -211,7 +214,9 @@ export function knownPlans(env: PlanEnv): Plan[] {
   const legacy = legacyPlanPriceIds(env);
   const legacyCents = legacyPriceCents(env);
   return PLAN_IDS
-    .filter((id) => SOLD_PLAN_IDS.includes(id) ? id === "solo" || !checkout || Boolean(prices[id]) : Boolean(prices[id]) || legacy[id].length > 0 || !checkout)
+    // Review #173: a plan with only a legacy price on live subscriptions is still known (never sold: planCatalog),
+    // so a Team or Fleet subscription keeps its plan even before that plan's new price is set.
+    .filter((id) => id === "solo" || !checkout || Boolean(prices[id]) || legacy[id].length > 0)
     .map((id): Plan => {
       const plan = configured[id];
       const addOnPrice = addOnPrices[id] ?? null;

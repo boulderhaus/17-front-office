@@ -319,6 +319,19 @@ export class StripeBillingClient {
     return { ok: response.ok, status: response.status, payload };
   }
 
+  /** What a price charges, as Stripe has it (for the price gate, application/price-gate.ts). */
+  async priceFacts(priceId: string): Promise<{ unitAmount: number | null; currency: string | null; interval: string | null; intervalCount: number | null; active: boolean }> {
+    const price = await this.get(`prices/${encodeURIComponent(priceId)}`);
+    const recurring = (price.recurring && typeof price.recurring === "object" ? price.recurring : {}) as { interval?: unknown; interval_count?: unknown };
+    return {
+      unitAmount: typeof price.unit_amount === "number" ? price.unit_amount : null,
+      currency: typeof price.currency === "string" ? price.currency : null,
+      interval: typeof recurring.interval === "string" ? recurring.interval : null,
+      intervalCount: typeof recurring.interval_count === "number" ? recurring.interval_count : null,
+      active: price.active !== false,
+    };
+  }
+
   private async get(path: string): Promise<Record<string, unknown>> {
     const response = await withTimeout(this.fetcher(`https://api.stripe.com/v1/${path}`, { headers: { authorization: `Bearer ${this.secretKey}` } }), 8_000);
     const payload = await response.json().catch(() => ({})) as Record<string, unknown> & { error?: { message?: string } };

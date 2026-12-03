@@ -191,8 +191,7 @@ describe("homepage pricing", () => {
 
   it("explains extra calls in one sentence (SITE-12)", () => {
     const extras = /<div class="extras"><strong>Only add what you’ll use\.<\/strong><p>(.*?)<\/p><\/div>/.exec(pricing)![1]!;
-    // Dec 2 final pricing: Otto never shuts off past the plan's calls, still one sentence.
-    expect(extras).toBe("Otto never shuts off: past your plan’s calls, each extra call is&nbsp;75¢.");
+    expect(extras).toBe("Past your plan’s calls, each extra call is&nbsp;75¢.");
     expect(extras.match(/[.!?](\s|$)/g)).toHaveLength(1);
   });
 
@@ -204,7 +203,7 @@ describe("homepage pricing", () => {
     expect(order.every((index) => index > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     // What a visitor reads: it was 289 words before the rebuild. Dec 2 final pricing added the free-extras line
-    // (15 words) and "Otto never shuts off" to the extra-calls sentence.
+    // (15 words) and "Otto never shuts off." under the plans.
     const read = text(pricing).trim().split(" ").length;
     expect(read).toBeLessThanOrEqual(220);
   });

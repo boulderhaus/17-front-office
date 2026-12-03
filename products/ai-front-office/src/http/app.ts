@@ -71,6 +71,7 @@ import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-p
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
 import { buildLabS2sPrompt, labS2sToolNames, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
+import { createPriceGate, expectedPrices } from "../application/price-gate.js";
 import { isOttoVoice, ottoVoiceKeyFor } from "../voice/otto-voices.js";
 import { FIND_ADDRESS_NOT_FOUND, FIND_ADDRESS_OFF, FIND_ADDRESS_PATH, findAddressAnswer, placesQuery } from "../voice/find-address.js";
 import { searchPlacesText } from "../adapters/google-places.js";
@@ -895,6 +896,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     leanVoice: (tenantId) => isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId),
     log: (entry) => log(entry),
   } : null;
+  // Review #173 (P1): checkout and plan changes only once Stripe charges exactly what the pages show (fail closed),
+  // checked before the first one (server.ts also checks at boot, for the log), so a wrong or old price id in env is
+  // logged and refused, never charged.
+  const priceGate = stripeClient ? createPriceGate({ prices: expectedPrices(planCatalog(dependencies.env)), read: (priceId) => stripeClient.priceFacts(priceId), log: (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry) }) : null;
+  /** Throws (nothing charged) unless every price for sale matches Stripe. */
+  const requireMatchingPrices = async (): Promise<void> => {
+    if (priceGate && (await priceGate.problems()).length > 0) throw new HttpError(503, PRICES_PAUSED);
+  };
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
   // Chase (only while CHASE_ENABLED): deleting a call from any route first stops (and hangs up) its call back.
   const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock, {
@@ -3350,6 +3359,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /** Stripe Checkout for this shop, or where to go instead (already paid, payment processing, fix billing). */
   async function startCheckout(account: OwnerAccount, returnTo: "start" | "app", planChoice?: PlanId, unlimitedChoice?: boolean): Promise<string> {
     if (!stripeClient) throw new HttpError(503, "Checkout is not configured yet");
+    await requireMatchingPrices();
     // Same lock as the billing webhook, so a payment cannot land between this read and a new session.
     return dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
       const subscription = await dependencies.store.getSubscription(account.tenantId);
@@ -3509,6 +3519,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (live) {
         if (!stripeClient) throw new HttpError(503, "Plan changes aren’t available yet");
         if (!confirm) throw new HttpError(409, "Check the price first. Nothing was charged.");
+        await requireMatchingPrices();
         const nowSeconds = Math.floor(dependencies.clock.now().getTime() / 1_000);
         if (confirm.prorationDate > nowSeconds + 60 || confirm.prorationDate < nowSeconds - 20 * 60) throw new HttpError(409, "That price is out of date. Check the new price. Nothing was charged.");
         const fresh = await quoteChange(account, plan, unlimitedAsked, confirm.prorationDate);
@@ -6744,6 +6755,9 @@ function serviceAreaMessage(errors: string[]): string {
 }
 
 /** Settings save: a change to "What Otto does on a call" would make Otto's instructions longer than the speaking voice reads. */
+/** Checkout or a plan change while a price for sale doesn't match Stripe (application/price-gate.ts): nothing is charged. */
+export const PRICES_PAUSED = "Checkout is paused for a few minutes while we check our prices. Nothing was charged. Please try again soon.";
+
 export const TOO_MUCH_FOR_A_CALL = "That’s more than Otto can keep in mind on a call. Shorten your questions, then save again.";
 /** The same, for a shop with no questions of its own: a step switched back on brought back long prices or answers. */
 export const TOO_MUCH_WITHOUT_QUESTIONS = "That’s more than Otto can keep in mind on a call. Shorten your prices or answers, then save again.";
