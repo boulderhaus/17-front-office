@@ -1627,7 +1627,9 @@ export class CallService {
       transcript: null,
       recordingUrl: null,
       // Call recordings: whether this call may be recorded, in the same write that creates it (recovery reads it).
-      ...(config && (config.callRecordings === true || config.callRecordingsSyncPending === true) ? { recordingExpected: true } : {}),
+      ...(config && (config.callRecordings === true || config.callRecordingsSyncPending === true)
+        ? { recordingExpected: true, recordingRetention: config.callRecordings === true ? "keep_90d" as const : "delete_now" as const }
+        : {}),
       consentState,
       billingDisposition: "not_billable",
       qualityFlags: pipeline ? [PIPELINE_CALL_FLAG] : [],

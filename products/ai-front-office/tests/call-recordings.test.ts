@@ -500,13 +500,18 @@ describe("call recordings add-on: a failed registration is recovered from the ca
     await store.saveConfig({ ...createDemoConfig("shop"), callRecordings: true });
     const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example");
     const recorded = await service.recordStarted({ eventId: "e1", tenantId: "shop", providerCallId: "v3:on", fromNumber: "+15555550142", startedAt: now.toISOString() });
-    expect(recorded.recordingExpected).toBe(true);
-    await store.saveConfig({ ...(await store.getConfig("shop")), callRecordings: false });
+    expect(recorded).toMatchObject({ recordingExpected: true, recordingRetention: "keep_90d" });
+    // An Off change not yet confirmed by the assistant: it may still record, to be deleted at once.
+    await store.saveConfig({ ...(await store.getConfig("shop")), callRecordings: false, callRecordingsSyncPending: true });
+    const pending = await service.recordStarted({ eventId: "e3", tenantId: "shop", providerCallId: "v3:pending", fromNumber: "+15555550142", startedAt: now.toISOString() });
+    expect(pending).toMatchObject({ recordingExpected: true, recordingRetention: "delete_now" });
+    await store.saveConfig({ ...(await store.getConfig("shop")), callRecordings: false, callRecordingsSyncPending: false });
     const plain = await service.recordStarted({ eventId: "e2", tenantId: "shop", providerCallId: "v3:off", fromNumber: "+15555550142", startedAt: now.toISOString() });
     expect(plain.recordingExpected).toBeUndefined();
-    // Never cleared by a later save (finalizing rewrites the record).
-    await store.saveCall({ ...(await store.getCall(recorded.id))!, recordingExpected: false });
-    expect((await store.getCall(recorded.id))!.recordingExpected).toBe(true);
+    // Never cleared or changed by a later save (finalizing rewrites the record).
+    const { recordingRetention: _dropped, ...rest } = (await store.getCall(recorded.id))!;
+    await store.saveCall({ ...rest, recordingExpected: false });
+    expect(await store.getCall(recorded.id)).toMatchObject({ recordingExpected: true, recordingRetention: "keep_90d" });
   });
 
   it("registers calls recorded when they happened, even after the owner turned recordings off, and nothing else", async () => {
@@ -523,6 +528,36 @@ describe("call recordings add-on: a failed registration is recovered from the ca
     expect(await store.getCallRecordingTrack(never.id)).toBeNull();
     // Beyond the lookback, never touched.
     expect(await store.getCallRecordingTrack(old.id)).toBeNull();
+  });
+
+  it("recovers with the retention decided at call time: kept 90 days, or deleted at once while Off was pending", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...createDemoConfig("shop"), callRecordings: true });
+    const kept = { ...call("shop", 0, false), recordingExpected: true, recordingRetention: "keep_90d" as const };
+    const doomed = { ...call("shop", 0, false), recordingExpected: true, recordingRetention: "delete_now" as const };
+    for (const item of [kept, doomed]) await store.saveCall(item);
+    const deletion = new DataDeletionService(store, { deleteForCall: async () => undefined, getDownloadUrl: async () => null });
+    expect(await deletion.recoverRecordingRegistrations(now)).toBe(2);
+    expect(await store.getCallRecordingTrack(kept.id)).toMatchObject({ keepUntil: new Date(Date.parse(kept.startedAt) + 90 * 86_400_000).toISOString() });
+    // Whatever today's switch says (on here): the call's own retention wins.
+    expect(await store.getCallRecordingTrack(doomed.id)).toMatchObject({ state: "open", keepUntil: null });
+  });
+
+  it("deletes the provider audio of a call recorded when it happened, with no link or row, when the call or the shop is deleted", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    const deleted: string[] = [];
+    const deletion = new DataDeletionService(store, { deleteForCall: async (id) => { deleted.push(id); } });
+    const one = { ...call("shop", 0, false), recordingExpected: true };
+    const two = { ...call("shop", 0, false), recordingExpected: true };
+    const never = call("shop", 0, false);
+    for (const item of [one, two, never]) await store.saveCall(item);
+    expect(await store.getCallRecordingTrack(one.id)).toBeNull();
+    await deletion.deleteCall("shop", one.id);
+    expect(deleted).toEqual([one.providerCallId]);
+    await deletion.deleteWorkspace("shop");
+    expect(deleted).toEqual([one.providerCallId, two.providerCallId]);
+    expect(await store.getCall(two.id)).toBeNull();
   });
 
   it("is never starved by calls that don't qualify: a recorded call after 600 others is registered on the first pass", async () => {
@@ -551,6 +586,13 @@ describe("call recordings add-on: the card", () => {
 });
 
 describe("call recordings add-on: migration 025", () => {
+  it("027 builds its index concurrently, as one statement the runner sends outside a transaction", () => {
+    const sql = readFileSync(new URL("../migrations/027_calls_recording_expected_index.sql", import.meta.url), "utf8");
+    const statements = sql.split("\n").filter((line) => line.trim() && !line.trim().startsWith("--")).join(" ");
+    expect(statements).toMatch(/^CREATE INDEX CONCURRENTLY IF NOT EXISTS calls_recording_expected_started_idx ON calls\(started_at\) WHERE recording_expected$/);
+    expect(statements).not.toMatch(/\bBEGIN\b|;/);
+  });
+
   it("fails fast rather than queue behind a lock on calls", () => {
     const sql = readFileSync(new URL("../migrations/025_call_recordings.sql", import.meta.url), "utf8");
     expect(sql).toMatch(/BEGIN;\n[\s\S]*SET LOCAL lock_timeout = '5s';[\s\S]*CREATE TABLE IF NOT EXISTS call_recordings/);

@@ -7,6 +7,9 @@ SET LOCAL lock_timeout = '5s';
 -- have no call_recordings row (a registration that failed at the call's start), whatever the switch says later.
 -- A constant default: no table rewrite.
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS recording_expected boolean NOT NULL DEFAULT false;
-CREATE INDEX IF NOT EXISTS calls_recording_expected_started_idx ON calls(started_at) WHERE recording_expected;
+-- What to do with that audio, decided at the same moment: keep 90 days (recordings on) or delete at once (an Off
+-- change not yet confirmed). Null for calls that weren't recorded. Nullable without a default: no rewrite either.
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS recording_retention text CHECK (recording_retention IS NULL OR recording_retention IN ('keep_90d', 'delete_now'));
+-- The index is built in 027, concurrently, outside this transaction.
 
 COMMIT;

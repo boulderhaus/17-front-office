@@ -37,11 +37,17 @@ function contract(name: string, store: () => Store) {
       await store().saveCall({ ...recorded, recordingExpected: false, transcript: "Caller: hi" });
       expect((await store().getCall(recorded.id))!.recordingExpected).toBe(true);
       expect((await store().getCall(others[0]!.id))!.recordingExpected).toBeUndefined();
+      // The retention decided at the call's start is kept, never overwritten.
+      const doomed = { ...syntheticCall(tenantId, new Date(base + 2_000).toISOString(), true), recordingRetention: "delete_now" as const };
+      await store().saveCall(doomed);
+      const { recordingRetention: _gone, ...without } = doomed;
+      await store().saveCall({ ...without, transcript: "Caller: later" });
+      expect((await store().getCall(doomed.id))!.recordingRetention).toBe("delete_now");
       // A page of 5 is never filled by the 30 that don't qualify.
       const page = (await store().listCallsWithoutRecordingTrack(new Date(base - 1_000).toISOString(), 5)).filter((item) => item.tenantId === tenantId);
-      expect(page.map((item) => item.id)).toEqual([recorded.id]);
+      expect(page.map((item) => item.id)).toEqual([doomed.id, recorded.id]);
       await store().trackCallRecording({ callId: recorded.id, tenantId, providerCallId: recorded.providerCallId, endedAt: recorded.startedAt, keepUntil: null, state: "open", nextCheckAt: now.toISOString(), attempts: 0, lastError: null, createdAt: now.toISOString(), updatedAt: now.toISOString() });
-      expect((await store().listCallsWithoutRecordingTrack(new Date(base - 1_000).toISOString(), 5)).filter((item) => item.tenantId === tenantId)).toEqual([]);
+      expect((await store().listCallsWithoutRecordingTrack(new Date(base - 1_000).toISOString(), 5)).filter((item) => item.tenantId === tenantId).map((item) => item.id)).toEqual([doomed.id]);
       expect(await store().getCallRecordingTrack(recorded.id)).toMatchObject({ state: "open", keepUntil: null });
       await store().deleteWorkspace(tenantId);
     });

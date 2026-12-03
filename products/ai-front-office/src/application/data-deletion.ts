@@ -25,7 +25,9 @@ export class DataDeletionService {
     const call = await this.store.getCall(callId);
     if (!call || call.tenantId !== tenantId) return false;
     // A link, or a call that may have audio without one (call_recordings): the provider's copy goes first.
-    if (call.recordingUrl || (await this.store.getCallRecordingTrack(call.id))?.state === "open") {
+    // A link, a call that may have audio without one (call_recordings), or one recorded when it happened
+    // (recording_expected): the provider's copy goes first, by the call's id.
+    if (call.recordingUrl || call.recordingExpected === true || (await this.store.getCallRecordingTrack(call.id))?.state === "open") {
       if (!this.recordings) throw new Error("Recording deletion is not configured");
       await this.recordings.deleteForCall(call.providerCallId);
     }
@@ -45,7 +47,7 @@ export class DataDeletionService {
   async deleteRecordings(tenantId: string): Promise<void> {
     const calls = await this.store.listCalls(tenantId, 100_000);
     for (const call of calls) {
-      if (!call.recordingUrl && (await this.store.getCallRecordingTrack(call.id))?.state !== "open") continue;
+      if (!call.recordingUrl && call.recordingExpected !== true && (await this.store.getCallRecordingTrack(call.id))?.state !== "open") continue;
       if (!this.recordings) throw new Error("Recording deletion is not configured");
       await this.recordings.deleteForCall(call.providerCallId);
     }
@@ -88,7 +90,9 @@ export class DataDeletionService {
     // Only calls that were recorded when they happened (recording_expected), whatever the switch says today: one
     // recorded before the owner turned recordings off is still kept 90 days and then deleted like any other.
     for (const call of await this.store.listCallsWithoutRecordingTrack(new Date(now.getTime() - RECORDING_REGISTRATION_LOOKBACK_MS).toISOString(), limit)) {
-      if (await registerPotentialRecording(this.store, call, { callRecordings: true }, now)) registered += 1;
+      // The retention decided when the call started: kept 90 days, or (an Off change still pending) deleted now.
+      const keep = call.recordingRetention !== "delete_now";
+      if (await registerPotentialRecording(this.store, call, { callRecordings: keep, callRecordingsSyncPending: !keep }, now)) registered += 1;
     }
     return registered;
   }

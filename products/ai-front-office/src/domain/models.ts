@@ -81,6 +81,11 @@ export interface CallRecord {
    * provider may hold audio for it. Set with the call's first write and never cleared (migration 026).
    */
   recordingExpected?: boolean;
+  /**
+   * What happens to that audio, decided when the call started: "keep_90d" (recordings were on) or "delete_now" (an
+   * Off change not yet confirmed by the assistant, so it may still record). Set once, never changed (migration 026).
+   */
+  recordingRetention?: "keep_90d" | "delete_now";
   consentState: "unknown" | "disclosed" | "declined";
   billingDisposition: "not_billable" | "billable" | "spam_excluded";
   qualityFlags: string[];

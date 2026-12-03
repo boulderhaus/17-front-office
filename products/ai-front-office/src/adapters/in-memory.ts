@@ -146,8 +146,10 @@ export class InMemoryStore implements Store {
 
   async saveCall(call: CallRecord): Promise<void> {
     // Like the column: once a call may be recorded, it stays so.
-    const expected = this.calls.get(call.id)?.recordingExpected === true || call.recordingExpected === true;
-    this.calls.set(call.id, structuredClone(expected ? { ...call, recordingExpected: true } : call));
+    const before = this.calls.get(call.id);
+    const expected = before?.recordingExpected === true || call.recordingExpected === true;
+    const retention = before?.recordingRetention ?? call.recordingRetention;
+    this.calls.set(call.id, structuredClone({ ...call, ...(expected ? { recordingExpected: true } : {}), ...(retention ? { recordingRetention: retention } : {}) }));
   }
 
   async listCalls(tenantId: string, limit: number): Promise<CallRecord[]> {
