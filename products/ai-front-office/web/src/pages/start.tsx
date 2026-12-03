@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom"
 import { ArrowLeft, ArrowRight, CalendarClock, Check, CheckCircle2, ChevronLeft, Clock3, Loader2, MessageSquareText, Phone, PhoneCall } from "lucide-react"
 import { BrandMark } from "@/components/app/bits"
@@ -16,7 +16,7 @@ import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
 import { endMoneyOpening, openMoneyPage, opensInSafari, useMoneyReturns, usesSheet, type SheetResult } from "@/lib/handoff"
-import { payLabel } from "@/lib/sheet-return"
+import { CHECKOUT_NOTE, OPENS_BROWSER_NOTE, PAY_IN_BROWSER_LINE, payLabel } from "@/lib/sheet-return"
 import { toast } from "sonner"
 
 // Three steps (walk 11-30: "Three steps to go live"): Your shop (the signup form) · Your card · Forward and test.
@@ -84,7 +84,16 @@ export function StartPage() {
   const inApp = Boolean(dashboard?.onboarding.completed) && stepParam === "forward"
   // The in-app version (below) is titled by the app shell.
   useEffect(() => { if (!inApp) document.title = "Set up · Call Otto" }, [inApp])
-  useEffect(() => { window.scrollTo(0, 0) }, [stepParam])
+  // Before paint, and again once the shop has loaded (iPhone walk 12-03: the card step first showed at the last page's
+  // scroll position, then jumped): every step is one page with one scroll that starts at its heading.
+  const loaded = Boolean(dashboard)
+  useLayoutEffect(() => { window.scrollTo(0, 0) }, [stepParam, loaded])
+  useEffect(() => {
+    if (!("scrollRestoration" in window.history)) return
+    const before = window.history.scrollRestoration
+    window.history.scrollRestoration = "manual"
+    return () => { window.history.scrollRestoration = before }
+  }, [])
   // Pin the step once paid, so a background refresh (e.g. forwarding just confirmed) never jumps the screen.
   useEffect(() => {
     if (!dashboard?.paid || params.get("step")) return
@@ -237,11 +246,11 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
             <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Cancel anytime in Settings</li>
           </ul>
           <p className="border-l-4 border-brand-yellow pl-3 text-[13px] text-brand-ink"><strong className="font-semibold">Lead guarantee.</strong> {LEAD_GUARANTEE}</p>
-          <p className="text-[13px] text-muted-foreground">Secure checkout by Stripe. We never see your card number.</p>
         </CardContent>
       </Card>
       {dashboard.checkoutConfigured && quote ? (
         <PriceSummary
+          pinned={false}
           label={quote.todayCents === 0 ? "Today" : offer ? `Today · ${offer}` : "Today"}
           big={cents(quote.todayCents)}
           struck={quote.strikeCents ? cents(quote.strikeCents) : null}
@@ -280,12 +289,13 @@ function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }
   const [busy, setBusy] = useState(false)
   if (!usesSheet()) {
     return (
-      <form method="post" action="/app/billing/checkout">
+      <form method="post" action="/app/billing/checkout" className="grid gap-2">
         <input type="hidden" name="csrf" value={csrf} />
         <input type="hidden" name="from" value="start" />
         {plan && <input type="hidden" name="plan" value={plan} />}
         {unlimited !== undefined && <input type="hidden" name="unlimited" value={unlimited ? "yes" : "no"} />}
         <Button size="tap" variant="brand" className={className}>{children}<ArrowRight /></Button>
+        <p className="text-[13px] text-muted-foreground">{CHECKOUT_NOTE}</p>
       </form>
     )
   }
@@ -307,7 +317,10 @@ function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }
       <Button size="tap" variant="brand" className={className} disabled={busy} onClick={() => void pay()}>
         {busy && <Loader2 className="animate-spin" />}{children}<ArrowRight />
       </Button>
-      {safari && <p className="text-[13px] text-muted-foreground">Opens Safari. Secure checkout by Stripe.</p>}
+      {/* Walk 12-03: it named Safari and opened Chrome (his default browser), with no word that paying
+          happens outside the app. One plain line on what happens, then the small print. */}
+      {safari && <p className="text-[15px] font-medium text-pretty text-brand-ink">{PAY_IN_BROWSER_LINE}</p>}
+      <p className="text-[13px] text-muted-foreground">{safari ? `${OPENS_BROWSER_NOTE} ${CHECKOUT_NOTE}` : CHECKOUT_NOTE}</p>
     </div>
   )
 }

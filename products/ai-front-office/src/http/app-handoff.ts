@@ -117,7 +117,7 @@ export function handoffDoneUrl(base: string, kind: HandoffKind, status: HandoffS
 /** What the Safari return page says, by what happened. "No charge was made" only on Stripe's own cancel return. */
 export function handoffReturnWords(kind: HandoffKind, status: HandoffStatus): { title: string; message: string } {
   if (kind === "billing") return { title: "You’re done here", message: "Go back to the Call Otto app." };
-  if (status === "success") return { title: "Payment received.", message: "Go back to the Call Otto app to finish." };
+  if (status === "success") return { title: "Payment received.", message: "One more tap: open Call Otto to turn on your line." };
   if (status === "cancel") return { title: "No charge was made.", message: "Go back to the Call Otto app when you’re ready." };
   return { title: "Nothing to pay here", message: "Go back to the Call Otto app." };
 }
@@ -130,7 +130,7 @@ export function handoffReturnWords(kind: HandoffKind, status: HandoffStatus): { 
 export function renderHandoffReturn(words: { title: string; message: string }, link: string): string {
   const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Call Otto</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#faf8f1;color:#0b2545;font:500 17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px;box-sizing:border-box}main{width:100%;max-width:340px;display:grid;gap:16px;text-align:center}h1{font-size:24px;margin:0;text-wrap:balance}p{margin:0;text-wrap:pretty}.open{display:flex;align-items:center;justify-content:center;min-height:52px;border-radius:12px;background:#0b2545;color:#fff;font-weight:650;text-decoration:none}.open:focus-visible{outline:3px solid #0b2545;outline-offset:3px}</style>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#faf8f1;color:#0b2545;font:500 17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px;box-sizing:border-box}main{width:100%;max-width:340px;display:grid;gap:16px;text-align:center}h1{font-size:24px;margin:0;text-wrap:balance}p{margin:0;text-wrap:pretty}.open{display:flex;align-items:center;justify-content:center;min-height:60px;margin-top:8px;border-radius:14px;background:#0b2545;color:#fff;font-size:19px;font-weight:700;text-decoration:none;box-shadow:0 0 0 4px #e9f447}.open:focus-visible{outline:3px solid #0b2545;outline-offset:3px}</style>
 </head><body><main><h1>${escape(words.title)}</h1><p>${escape(words.message)}</p><a class="open" id="open-app" href="${escape(link)}">Open Call Otto</a></main><script src="/assets/handoff-return.js" defer></script></body></html>`;
 }
 

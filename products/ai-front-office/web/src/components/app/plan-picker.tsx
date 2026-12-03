@@ -160,13 +160,17 @@ export function PlanChoice({ plans, picked, onPick, unlimited, onUnlimited }: { 
 }
 
 /**
- * The one price summary, pinned at the bottom of the screen above its button on a phone and in the same spot on
- * a computer: the big number, the full price struck through beside it, and one line under it. It changes with
+ * The one price summary. Pinned (Plan and billing): at the bottom of the screen above its button on a phone and in
+ * the same spot on a computer. Not pinned (setup's card step, iPhone walk 12-03: a pinned bar over a scrolling page
+ * read as "two parallaxes"): a box in the page's own flow. Either way: the big number, the full price struck through beside it, and one line under it. It changes with
  * every pick; the button lives inside it, so the two can never disagree.
  */
 export function PriceSummary({ label, big, struck, line, children, live = true, pinned = true }: { label: ReactNode; big: ReactNode; struck?: string | null; line: ReactNode; children?: ReactNode; live?: boolean; pinned?: boolean }) {
   return (
-    <div className="data-[pinned=true]:sticky data-[pinned=true]:bottom-0 md:data-[pinned=true]:bottom-4 z-10 -mx-4 border-t-2 border-brand-ink/10 bg-brand-paper/95 px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur md:mx-0 md:rounded-xl md:border-2 md:border-brand-ink/15 md:bg-card md:px-5 md:py-4 md:backdrop-blur-none" data-pinned={pinned}>
+    <div className={cn(pinned
+      ? "sticky bottom-0 z-10 -mx-4 border-t-2 border-brand-ink/10 bg-brand-paper/95 px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur md:bottom-4 md:mx-0 md:rounded-xl md:border-2 md:border-brand-ink/15 md:bg-card md:px-5 md:py-4 md:backdrop-blur-none"
+      // In the page's own flow (setup's card step): one scroll, the total and its button in one box.
+      : "rounded-xl border-2 border-brand-ink/15 bg-card px-4 py-4 md:px-5")} data-pinned={pinned}>
       <div className="mx-auto grid max-w-xl gap-3 md:max-w-none md:grid-cols-[1fr_auto] md:items-center md:gap-6">
         <div className="grid gap-0.5" aria-live={live ? "polite" : undefined}>
           <span className="text-[13px] font-semibold text-muted-foreground">{label}</span>

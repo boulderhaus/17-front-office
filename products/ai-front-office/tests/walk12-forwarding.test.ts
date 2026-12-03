@@ -28,7 +28,7 @@ describe("the signup SMS opt-in markup stays byte-identical to origin/main (a ca
 });
 
 const PASS_EVERY_CALL: TestedFor = { mode: "every-call", code: "**21*19415550123#", at: "2026-11-30T20:40:00.000Z", timed: true };
-const PASS_RING_FIRST: TestedFor = { mode: "ring-first", code: "**004*19415550123**10#", at: "2026-11-30T20:40:00.000Z", rangSeconds: 10, timed: true };
+const PASS_RING_FIRST: TestedFor = { mode: "ring-first", code: "**61*19415550123**10#", at: "2026-11-30T20:40:00.000Z", rangSeconds: 10, timed: true };
 const later = (status: string, choice: "every-call" | "ring-first" = "ring-first") => ({ startedAt: "2026-11-30T20:50:00.000Z", choice, status });
 
 describe("a later test disproves an older pass (walk 11-30: a stale green 'Forwarding works' for every call)", () => {
@@ -57,19 +57,33 @@ describe("Call me now refuses only when the latest evidence says every call is o
     expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_EVERY_CALL, latest: null, dialed: "away" })).toBe(false);
   });
 
-  it("a passed every-call test that is still the latest, or every call picked with nothing dialed since: refused", () => {
+  it("a passed every-call test that is still the latest: held, whatever is picked now", () => {
     expect(everyCallLikelyOn({ mode: "overflow", testedFor: PASS_EVERY_CALL, latest: null })).toBe(true);
-    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: null })).toBe(true);
-    expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_RING_FIRST, latest: null })).toBe(true);
+    expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_EVERY_CALL, latest: null })).toBe(true);
     // A ring-first test that reached Otto with no ring: every call is on.
     expect(everyCallLikelyOn({ mode: "overflow", testedFor: PASS_RING_FIRST, latest: later("forwards_all") })).toBe(true);
-    // The every-call code dialed since (the app saw it): on.
-    expect(everyCallLikelyOn({ mode: "overflow", testedFor: null, latest: null, dialed: "every-call" })).toBe(true);
   });
 
-  it("every call picked after a ring-first test: that older test says nothing about the every-call code", () => {
-    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("you_answered", "ring-first") })).toBe(true);
-    // An every-call test that rang the phone: every call isn't on.
+  it("iPhone walk 12-03: the choice alone, or a code the app saw copied, never holds the call (only a test does)", () => {
+    // Every call picked, never tested: forwarding isn't confirmed on.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: null })).toBe(false);
+    expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_RING_FIRST, latest: null })).toBe(false);
+    // The app saw the every-call code copied or opened: iOS may have blocked it. Not proof.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: null, dialed: "every-call" })).toBe(false);
+    expect(everyCallLikelyOn({ mode: "overflow", testedFor: null, latest: null, dialed: "every-call" })).toBe(false);
+    // The walk itself: every call picked, the test failed because the iPhone answered it.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("phone_answers", "every-call"), dialed: "every-call" })).toBe(false);
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("you_answered", "every-call") })).toBe(false);
+    // Left every call after the app saw its code opened: recorded as assumed, which holds nothing.
+    expect(everyCallLikelyOn({ mode: "overflow", testedFor: { ...PASS_EVERY_CALL, assumed: true }, latest: null })).toBe(false);
+  });
+
+  it("a test that failed after a pass: the pass no longer holds the call", () => {
+    for (const status of ["phone_answers", "you_answered", "voicemail", "declined", "not_reached", "rings_first"]) {
+      expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_EVERY_CALL, latest: later(status, "every-call") })).toBe(false);
+    }
+    // Every call picked after an older ring-first test, still never tested: placed.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("you_answered", "ring-first") })).toBe(false);
     expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("rings_first", "every-call") })).toBe(false);
     expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("not_reached", "every-call") })).toBe(false);
   });
@@ -101,7 +115,7 @@ describe("one source for the forwarding state: card, menu foot and setup (walk 1
     number: "+19295550199",
     mode: patch.mode ?? "always",
     confirmedAt: "2026-11-30T20:40:00.000Z",
-    check: patch.check ?? { status: "you_answered", choice: "ring-first", code: "**004*19415550123**10#" },
+    check: patch.check ?? { status: "you_answered", choice: "ring-first", code: "**61*19415550123**10#" },
     business: { everyCallOn: false, update: null, plan: { on: "**21*19415550123#" }, superseded: true, ...(patch.business ?? {}) },
   });
   const viewer = (input: LineInput) => lineStatus({ preview: false, viewer: { status: "active" }, shop: { paused: false, pausedForBilling: false }, line: input });
@@ -114,13 +128,13 @@ describe("one source for the forwarding state: card, menu foot and setup (walk 1
     expect(viewer(disproved)).toMatchObject({ tone: "pending", label: "Test again", detail: "Your last test was for Ring my phone first.", to: "/app/start?step=forward" });
     expect(lastTestWasFor(disproved)).toBe("Ring my phone first");
     expect(untestedLine(disproved)).toBe("Test again: your last test was for Ring my phone first");
-    expect(viewer(line({ mode: "overflow", check: { status: "not_reached", choice: "every-call", code: "**21*19415550123#" }, business: { plan: { on: "**004*19415550123**10#" } } })).detail).toBe("Your last test was for Otto answers every call.");
+    expect(viewer(line({ mode: "overflow", check: { status: "not_reached", choice: "every-call", code: "**21*19415550123#" }, business: { plan: { on: "**61*19415550123**10#" } } })).detail).toBe("Your last test was for Otto answers every call.");
     // A changed choice with no test of its own (nothing disproved): not tested yet for today's choice.
     const changed = line({ check: { status: "idle" }, business: { superseded: false, update: { clearFirst: null, leavingEveryCall: false } } });
     expect(lastTestWasFor(changed)).toBeNull();
     expect(untestedLine(changed)).toBe("Not tested yet for Otto answers every call");
     // A failed test for today's choice is its own result: not getting calls yet.
-    expect(viewer(line({ mode: "overflow", business: { plan: { on: "**004*19415550123**10#" } } })).label).toBe("Not getting calls yet");
+    expect(viewer(line({ mode: "overflow", business: { plan: { on: "**61*19415550123**10#" } } })).label).toBe("Not getting calls yet");
     // Without that, a pass for today's choice still reads as working.
     expect(viewer(line({ check: { status: "passed" }, business: { superseded: false, everyCallOn: true } })).label).toBe("Answering every call");
   });

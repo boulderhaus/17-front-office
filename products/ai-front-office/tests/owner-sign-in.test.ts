@@ -708,7 +708,7 @@ describe("email link details", () => {
     await ownerAccount(h, "owner@synthetic.example");
     const login = await (await fetch(`${h.baseUrl}/login?next=/app/settings/data`)).text();
     // One form: "Sign in" posts the password, "Email me a sign-in link instead" posts the same email and next to the link route.
-    expect(login).toMatch(/action="\/login" novalidate><input type="hidden" name="next" value="\/app\/settings\/data">/);
+    expect(login).toMatch(/action="\/login" novalidate class="pwopen"><input type="hidden" name="next" value="\/app\/settings\/data">/);
     expect(login).toContain('formaction="/login/email"');
     await requestLink(h, "owner@synthetic.example", "/app/settings/data");
     const [link] = await queuedLinks(h);

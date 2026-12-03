@@ -60,6 +60,12 @@ export interface ForwardingPlan {
    * calls to Otto, dialed one at a time and only after a timed test proved ring first. Empty elsewhere.
    */
   extras?: string[];
+  /** A Google Fi line (isGoogleFi): sent to the owner app so nothing there matches the carrier's name again. */
+  googleFi?: boolean;
+  /** This line has no ring first at all (Google Fi): `what` says so, and no screen may replace it with steps. */
+  ringFirstUnsupported?: boolean;
+  /** GSM: the off code for each rule on its own (##21# every call; ##61# ##62# ##67# ring first). */
+  offEach?: string[];
 }
 
 /** Which GSM network a carrier is on. Both take **004; only a T-Mobile-family line falls back to **61 after voicemail. */
@@ -136,6 +142,11 @@ export interface TestedFor {
   rangSeconds?: number | null;
   /** Proven by our own timed call (every call: it reached Otto with no ring). A test from another phone isn't. */
   timed?: boolean;
+  /**
+   * Written without a test: the owner left every call after the app saw its code opened, so forward-all may be on.
+   * Enough to keep warm transfers off the number and to show the clear step; never enough to hold a call to the owner.
+   */
+  assumed?: boolean;
 }
 
 /**
@@ -189,7 +200,7 @@ export function parseTestedFor(value: string | null | undefined): TestedFor | nu
   try {
     const parsed = JSON.parse(value) as Partial<TestedFor> | null;
     if (!parsed || (parsed.mode !== "every-call" && parsed.mode !== "ring-first")) return null;
-    return { mode: parsed.mode, code: typeof parsed.code === "string" ? parsed.code : null, at: typeof parsed.at === "string" ? parsed.at : "", rangSeconds: typeof parsed.rangSeconds === "number" && Number.isFinite(parsed.rangSeconds) ? parsed.rangSeconds : null, ...(parsed.timed === true ? { timed: true } : {}) };
+    return { mode: parsed.mode, code: typeof parsed.code === "string" ? parsed.code : null, at: typeof parsed.at === "string" ? parsed.at : "", rangSeconds: typeof parsed.rangSeconds === "number" && Number.isFinite(parsed.rangSeconds) ? parsed.rangSeconds : null, ...(parsed.timed === true ? { timed: true } : {}), ...(parsed.assumed === true ? { assumed: true } : {}) };
   } catch {
     return null;
   }
@@ -233,24 +244,22 @@ export function passSuperseded(testedFor: TestedFor | null | undefined, latest: 
 export type DialedHint = "away" | "every-call" | null;
 
 /**
- * "Call me now" refuses only when the latest evidence says every call to the business number goes to Otto (our call
- * would only reach Otto): a passed every-call test that is still the latest, a ring-first test that reached Otto
- * with no ring, or every call picked, each with no clear or ring-first code dialed since. A saved choice alone never
- * outweighs a later test that rang the phone (walk 11-30: "Your phone already sends every call to Otto" while the
- * owner had dialed ##002# and the ring-first code, and the last test rang their phone). If our call does come back to
- * the Otto line anyway, the loop check on the inbound side ends it.
+ * "Call me now" and the urgent owner call are held only when a real test says every call to the business number goes
+ * to Otto (our call would only reach Otto): a passed every-call test that no later test disproved, or the latest
+ * test reaching Otto with no ring. Never the choice the owner picked, and never a code the app saw copied or opened
+ * (iPhone walk 12-03: every call was picked and its code copied, iOS blocked the pasted code, the test failed, and
+ * Call me now still refused with "Otto answers every call on your mobile"). A clear or ring-first code the app saw
+ * dialed since ("away") places the call. If our call does come back to the Otto line anyway, the loop check on the
+ * inbound side ends it and the screen says so.
  */
-export function everyCallLikelyOn(input: { mode: ForwardingMode; testedFor?: TestedFor | null; latest?: LatestTest | null; dialed?: DialedHint }): boolean {
+export function everyCallLikelyOn(input: { mode?: ForwardingMode; testedFor?: TestedFor | null; latest?: LatestTest | null; dialed?: DialedHint }): boolean {
   if (input.dialed === "away") return false;
-  if (input.dialed === "every-call") return true;
-  const today = forwardingChoice(input.mode);
   const latest = input.latest;
-  // The newest finished test after the last pass. A ring-first test from before the owner picked every call says
-  // nothing about the every-call code they may have dialed since.
-  if (finished(latest) && latest.status !== "passed" && (!input.testedFor?.at || latest.startedAt > input.testedFor.at) && (today === "ring-first" || latest.choice !== "ring-first")) {
+  // The newest finished test after the last pass decides: only one that reached Otto with no ring says every call is on.
+  if (finished(latest) && latest.status !== "passed" && (!input.testedFor?.at || latest.startedAt > input.testedFor.at)) {
     return latest.status === "forwards_all";
   }
-  return input.testedFor?.mode === "every-call" || input.mode === "always";
+  return input.testedFor?.mode === "every-call" && input.testedFor.assumed !== true;
 }
 
 /** True when ringing `phone` could land back on this shop's Call Otto line (see mayForwardAll). */
@@ -260,15 +269,20 @@ export function forwardsBackToOtto(input: { mode: ForwardingMode; businessNumber
 }
 
 /** Families an owner can pick when the lookup is unsure, in the words they'd use. */
-export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">; label: string }> = [
-  { family: "verizon", label: "Verizon, Xfinity Mobile, Spectrum Mobile or Visible" },
-  { family: "gsm", label: "AT&T, T-Mobile, Cricket, Metro, Mint or another cell company" },
+export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile" | "fi"; label: string }> = [
+  // 2026-12-03: Verizon / AT&T / T-Mobile / Other, with the resellers named under the network they run on.
+  { family: "verizon", label: "Verizon (also Visible, Total Wireless, Straight Talk, US Mobile Warp, Xfinity Mobile, Spectrum Mobile)" },
+  { family: "gsm", network: "att", label: "AT&T (also Cricket)" },
+  { family: "gsm", network: "tmobile", label: "T-Mobile (also Metro, Mint)" },
+  // Fi's forwarding lives in the Google Fi app, so it is its own pick, never the T-Mobile codes.
+  { family: "office", network: "fi", label: "Google Fi" },
+  { family: "gsm", label: "Another cell company" },
   { family: "office", label: "An office or landline phone (Comcast Business, Spectrum Business, RingCentral…)" },
 ];
 
 // T-Mobile family, including the legacy names carrier lookups still return for T-Mobile numbers (Aerial
 // Communications, Omnipoint, VoiceStream, Powertel, SunCom, Sprint, Nextel) and the resellers on its network.
-const TMOBILE = /t-?mobile|metro ?pcs|metro by|\bmetro\b|\bmint\b|ultra mobile|\bultra\b|google fi|project fi|us mobile|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|sprint|nextel|assurance wireless/i;
+const TMOBILE = /t-?mobile|metro ?pcs|metro by|\bmetro\b|\bmint\b|ultra mobile|\bultra\b|us mobile|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|sprint|nextel|assurance wireless/i;
 const ATT = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|consumer cellular|aio wireless|h2o|red pocket/i;
 
 /** T-Mobile family, AT&T family, or another GSM carrier, from the carrier name the lookup stored. */
@@ -283,6 +297,8 @@ export function gsmNetwork(name: string | null | undefined): GsmNetwork {
 export interface RingFirstTry {
   /** "combined": **004 (no answer, busy and no signal in one code). "no_answer": **61 (no answer only). */
   code: "combined" | "no_answer";
+  /** The other way to write the number in the code: without the leading 1 (or, on AT&T, with it). */
+  alt?: boolean;
   /** The code that clears forwarding at this point (also the off code for ring first). */
   clear: string;
   retry: RingFirstRetry | null;
@@ -304,10 +320,14 @@ export interface RingFirstTry {
  */
 export function ringFirstTry(_network: GsmNetwork, misses: number): RingFirstTry {
   const count = Number.isFinite(misses) && misses > 0 ? Math.floor(misses) : 0;
-  if (count === 0) return { code: "combined", clear: "##002#", retry: null };
-  if (count === 1) return { code: "combined", clear: "##002#", retry: "clear" };
-  if (count === 2) return { code: "no_answer", clear: "##002#", retry: "instead" };
-  return { code: "no_answer", clear: "##002#", retry: "help" };
+  // 2026-12-03 (iOS 27 research): **004 is published by no carrier as a setter, so ring first is the three
+  // published codes, typed one at a time: **61 (no answer), **62 (unreachable), **67 (busy). The sequence:
+  // the code, missed -> clear with ##002# and the code again, missed again -> the same code with the number written
+  // the other way (without the leading 1; on AT&T without the ring time too), missed again -> help.
+  if (count === 0) return { code: "no_answer", clear: "##002#", retry: null };
+  if (count === 1) return { code: "no_answer", clear: "##002#", retry: "clear" };
+  if (count === 2) return { code: "no_answer", alt: true, clear: "##002#", retry: "instead" };
+  return { code: "no_answer", alt: true, clear: "##002#", retry: "help" };
 }
 
 /** Misses that move a line straight to "Try this code instead" (**61), see ringFirstTry. */
@@ -322,11 +342,12 @@ export function ringFirstMissesKept(_network: GsmNetwork, misses: number): numbe
 }
 
 /**
- * A ring-first test of the combined code on a T-Mobile-family line went to voicemail: the network never took **004
- * (the forward would have fired at the ring time, long before voicemail). The next try is **61 instead.
+ * A ring-first test that ended in the owner's voicemail is a miss: the code never took (the forward would have fired
+ * at the ring time, long before voicemail). It counts like a test that never rang, so the sequence moves one step
+ * on each time (ringFirstTry): first clear and retry, then the other form, then help. Never a skip ahead.
  */
-export function combinedCodeMissed(input: { network: GsmNetwork; code: string | null | undefined; status: string }): boolean {
-  return input.network === "tmobile" && typeof input.code === "string" && input.code.startsWith("**004*") && input.status === "voicemail";
+export function voicemailMiss(input: { choice: ForwardingChoice | null | undefined; status: string }): boolean {
+  return input.choice === "ring-first" && input.status === "voicemail";
 }
 
 /** Misses saved, read back: a whole number, 0 when unset or unreadable. */
@@ -336,13 +357,23 @@ export function parseRingFirstMisses(value: string | null | undefined): number {
 }
 
 const VERIZON = /verizon|cellco|xfinity|comcast.*mobile|spectrum mobile|charter.*mobile|visible|straight ?talk.*verizon|total wireless/i;
-const GSM = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|t-?mobile|metro ?pcs|metro by|mint|sprint|consumer cellular|us mobile|ultra mobile|tracfone|h2o|red pocket|boost|dish wireless|google fi|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|nextel|assurance wireless|project fi|aio wireless/i;
+const GSM = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|t-?mobile|metro ?pcs|metro by|mint|sprint|consumer cellular|us mobile|ultra mobile|tracfone|h2o|red pocket|boost|dish wireless|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|nextel|assurance wireless|aio wireless/i;
+/**
+ * Google Fi sets forwarding in its own app or on fi.google.com, never by a code or the iPhone's switch
+ * (support.google.com/fi/answer/6201380, checked 2026-12-03). It is placed with the lines whose forwarding lives in
+ * the phone company's app or website, with its own steps.
+ */
+const GOOGLE_FI = /google fi|project fi|\bgoogle\b.*\bfi\b/i;
+export function isGoogleFi(name: string | null | undefined): boolean {
+  return GOOGLE_FI.test(name ?? "");
+}
 
 export function carrierFamily(name: string | null | undefined, lineType: string | null | undefined): CarrierFamily {
   const carrier = name ?? "";
   const type = (lineType ?? "").toLowerCase();
   const mobile = type.includes("mobile");
   if (type === "fixed line" || type === "voip") return "office";
+  if (isGoogleFi(carrier)) return "office";
   if (VERIZON.test(carrier)) return "verizon";
   if (GSM.test(carrier)) return "gsm";
   if (mobile) return "unknown";
@@ -362,31 +393,52 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
     return {
       family, on, off: "*73", everyCallOff: "*73", everyCallOffDialLink: telLink("*73"), dialLink: telLink(on), offDialLink: telLink("*73"), forwardsAll: always,
       ringSeconds: always ? null : VERIZON_RING_SECONDS,
-      what: always ? everyCall : "Your phone rings about 30 seconds first (Verizon sets that). Calls you miss or decline go to Call Otto.",
+      what: always ? everyCall : "Your phone rings about 3 to 6 times first (Verizon sets that). Calls you miss or decline go to Call Otto.",
       tips: [],
       confirm: "You’ll hear a tone.",
     };
   }
   if (family === "gsm") {
-    // **004 covers no answer (after T seconds), busy (Decline, Do Not Disturb, a silenced caller) and no signal
-    // (attics, basements) in one code; **61 is no answer only. Which one comes from ringFirstTry. Everything clears
-    // with ##002#.
+    // Ring first is three typed codes, one at a time: **61 no answer, **62 unreachable (off, no signal), **67 busy
+    // (Decline, on a call). The first form is T-Mobile's published one, with the leading 1 and the owner's ring time
+    // (**61*1N**10#), on every cell network: it is what AT&T lines have been dialing here, and it keeps the ring
+    // time the owner picked. The other form (ringFirstTry's "instead") drops the 1, and on AT&T the timer too
+    // (**61*N#). AT&T publishes no codes, so which of the two a line takes is found by the test. ##002# clears it all.
     const seconds = ringFirstSeconds("gsm", answerAfterRings)!;
     const network = gsmNetwork(options.carrierName);
     const step = ringFirstTry(network, options.misses ?? 0);
-    const on = always ? `**21*1${digits}#` : step.code === "no_answer" ? `**61*1${digits}**${seconds}#` : `**004*1${digits}**${seconds}#`;
+    const att = network === "att";
+    const one = step.alt === true ? "" : "1";
+    const timed = !(att && step.alt === true);
+    const on = always ? `**21*1${digits}#` : `**61*${one}${digits}${timed ? `**${seconds}` : ""}#`;
     const everyCallOff = "##002#";
     const off = always ? everyCallOff : step.clear;
     return {
       family, on, off, everyCallOff, everyCallOffDialLink: telLink(everyCallOff), dialLink: telLink(on), offDialLink: telLink(off), forwardsAll: always,
       ringSeconds: always ? null : seconds,
-      what: always ? everyCall : step.code === "no_answer" ? `Your phone rings ${seconds} seconds first. Calls you miss go to Call Otto.` : `Your phone rings ${seconds} seconds first. Calls you miss or decline go to Call Otto.`,
+      what: always ? everyCall : network === "tmobile" ? `Your phone rings about ${seconds} seconds first. Calls you miss or decline go to Call Otto.` : "Your phone rings a few times first. Calls you miss or decline go to Call Otto.",
       tips: [],
       confirm: "You’ll see “Setting Registration Succeeded.”",
       network,
       retry: always ? null : step.retry,
-      // Only after the fallback to **61 (no answer only): busy and no signal, one code at a time, after a pass.
-      extras: !always && step.code === "no_answer" ? [`**67*1${digits}#`, `**62*1${digits}#`] : [],
+      // The other two ring-first codes, typed after the first, one at a time: unreachable, then busy.
+      extras: always ? [] : [`**62*${one}${digits}#`, `**67*${one}${digits}#`],
+      // One rule at a time, for an owner who wants to turn off only part of it. ##002# above turns off everything.
+      offEach: always ? ["##21#"] : ["##61#", "##62#", "##67#"],
+    };
+  }
+  if (family === "office" && isGoogleFi(options.carrierName)) {
+    // Fi's page offers Don't forward, Ring all numbers (both ring at once) and Always forward. Nothing rings the
+    // phone first and forwards a missed call, so ring first says so plainly.
+    return {
+      family, on: null, off: null, dialLink: null, offDialLink: null, forwardsAll: always, ringSeconds: null,
+      what: always
+        ? `Google Fi sets this in its own app, not with a code. Open the Google Fi app or fi.google.com: Home, Phone settings, Call forwarding. Choose Always forward, add ${pretty(frontOfficeNumber)} and save. Fi asks to verify that number with a code: tap Call me now below and we help you with it.`
+        : "Google Fi can’t ring your phone first and then send a missed call on. Its only choices are Always forward and Ring all numbers. Pick Otto answers every call above.",
+      tips: [],
+      confirm: null,
+      googleFi: true,
+      ...(always ? {} : { ringFirstUnsupported: true }),
     };
   }
   if (family === "office") {

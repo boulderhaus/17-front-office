@@ -395,6 +395,8 @@ export interface ForwardingCheckRecord {
   choice?: ForwardingChoice | null;
   /** Our call to the business phone couldn't be placed, so the owner calls from another phone instead. */
   autoFailed?: boolean | null;
+  /** This test ended in voicemail and was counted as a ring-first miss: one test moves the codes on only once. */
+  missCounted?: boolean;
   /** Our own check call reached Otto this many ms after it was placed. */
   forwardedAfterMs?: number | null;
   /** Ring first was picked and that was too fast to have rung: every call is still forwarded. */

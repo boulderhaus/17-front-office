@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { ResendEmailAdapter, resendFrom } from "../src/adapters/resend.js";
 import { demoEnvironment } from "../src/config/environment.js";
-import { OwnerSummaryService } from "../src/application/owner-summary-service.js";
+import { liveSinceLock, OwnerSummaryService } from "../src/application/owner-summary-service.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import type { CallRecord, CallbackTask, OutboxNotification } from "../src/domain/models.js";
 import type { Clock } from "../src/ports.js";
@@ -30,7 +31,7 @@ describe("owner summaries", () => {
       account: {
         id: "00000000-0000-4000-8000-000000000001", tenantId: config.tenantId,
         email: "owner@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-        status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString(),
+        status: "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
       },
     });
     const call = syntheticCall(config.tenantId, now);
@@ -63,13 +64,13 @@ describe("owner summaries", () => {
         account: {
           id: "00000000-0000-4000-8000-000000000002", tenantId: config.tenantId,
           email: "recap@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-          status: accountStatus, createdAt: now.toISOString(), updatedAt: now.toISOString(),
+          status: accountStatus, createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
         },
       });
       if (subscriptionStatus) {
         await store.saveSubscription({
           tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: subscriptionStatus,
-          currentPeriodEnd: null, providerEventCreatedAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString(),
+          currentPeriodEnd: null, providerEventCreatedAt: "2026-11-01T12:00:00.000Z", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
         });
       }
       return (await new OwnerSummaryService(store, new FixedClock(now), "https://front-office.example").runOnce()).smsQueued;
@@ -94,7 +95,7 @@ describe("owner summaries", () => {
         account: {
           id: "00000000-0000-4000-8000-000000000007", tenantId: config.tenantId,
           email: "defaults@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-          status: options.accountStatus ?? "active", createdAt: at, updatedAt: at,
+          status: options.accountStatus ?? "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
         },
       });
       return new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example", options.emailAvailable === undefined ? {} : { emailAvailable: options.emailAvailable }).runOnce();
@@ -110,6 +111,105 @@ describe("owner summaries", () => {
     expect(await run("2026-11-22T14:05:00.000Z", { accountStatus: "pending_activation" })).toEqual({ smsQueued: 0, emailQueued: 0 });
   });
 
+  /** A paying shop. `liveSince`: what go-live stamped when the line turned on (null: live before stamping existed). */
+  const liveShop = async (id: string, input: { accountAt: string; subscriptionAt: string | null; liveSince: string | null }) => {
+    const store = new InMemoryStore();
+    const config = { ...createDemoConfig(id), timezone: "America/New_York" };
+    await store.createOwnerWorkspace({ config, ownerPhone: "+15555550100", account: { id: "00000000-0000-4000-8000-000000000032", tenantId: config.tenantId, email: `${id}@synthetic.example`, displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: input.accountAt, updatedAt: input.accountAt } });
+    if (input.subscriptionAt) await store.saveSubscription({ tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: null, providerEventCreatedAt: input.subscriptionAt, createdAt: input.accountAt, updatedAt: input.subscriptionAt });
+    if (input.liveSince) await store.saveIntegrationSecret(config.tenantId, "owner-summary", "live_since", input.liveSince);
+    const run = (at: string) => new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce();
+    return { store, tenantId: config.tenantId, run };
+  };
+
+  it("iPhone walk 12-03: a shop never gets a recap on the day its line turns on; its first one is the next day's", async () => {
+    // Signed up, paid and went live at 1:05 PM Eastern on a Thursday, long after the 9 AM recap hour: the next run
+    // used to send "Your daily recap / Nothing to call back" two minutes later.
+    const shop = await liveShop("shop-day-one", { accountAt: "2026-12-03T18:01:00.000Z", subscriptionAt: "2026-12-03T18:04:00.000Z", liveSince: "2026-12-03T18:05:00.000Z" });
+    expect(await shop.run("2026-12-03T18:07:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.run("2026-12-04T03:55:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    // The next morning before the hour: still nothing. At 9:05 AM: the first recap, once, with the approved wording.
+    expect(await shop.run("2026-12-04T13:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.run("2026-12-04T14:05:00.000Z")).toEqual({ smsQueued: 1, emailQueued: 0 });
+    expect(await shop.run("2026-12-04T15:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect([...shop.store.notifications.values()].find((item) => item.channel === "sms")?.body).toMatch(/^Otto: Your morning recap\n/);
+  });
+
+  it("review: paid yesterday but the line turned on today is still day one (the line turning on is what counts)", async () => {
+    const shop = await liveShop("shop-live-today", { accountAt: "2026-12-01T15:00:00.000Z", subscriptionAt: "2026-12-02T18:05:00.000Z", liveSince: "2026-12-03T13:30:00.000Z" });
+    expect((await shop.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(0);
+    expect((await shop.run("2026-12-03T22:05:00.000Z")).smsQueued).toBe(0);
+    expect((await shop.run("2026-12-04T14:05:00.000Z")).smsQueued).toBe(1);
+  });
+
+  it("review: an existing live shop whose subscription changed today (a renewal, a new card) keeps today's recap", async () => {
+    // Live for weeks, before go-live stamped anything: read as long live, never treated as new.
+    const renewed = await liveShop("shop-renewed-today", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-12-03T10:00:00.000Z", liveSince: null });
+    expect((await renewed.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    // Nothing is written for it: a missing stamp simply reads as long live (only go-live ever writes one).
+    expect(await renewed.store.getIntegrationSecret(renewed.tenantId, "owner-summary", "live_since")).toBeNull();
+    // Stamped weeks ago and renewed today: the same.
+    const stamped = await liveShop("shop-stamped-renewed", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-12-03T10:00:00.000Z", liveSince: "2026-11-01T12:10:00.000Z" });
+    expect((await stamped.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    // A shop set up by hand, with no subscription and no stamp: the same.
+    const byHand = await liveShop("shop-by-hand", { accountAt: "2026-12-03T12:00:00.000Z", subscriptionAt: null, liveSince: null });
+    expect((await byHand.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    // The service never reads the subscription or the account to decide this.
+    const source = readFileSync(new URL("../src/application/owner-summary-service.ts", import.meta.url), "utf8");
+    expect(source.slice(source.indexOf("private async liveSince"), source.indexOf("private dashboardUrl"))).not.toMatch(/subscription|createdAt|updatedAt/);
+  });
+
+  it("go-live stamps it before the account reads as active, both under the recap's lock", () => {
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    const block = app.slice(app.indexOf("await dependencies.store.withLock(liveSinceLock(account.tenantId), async () => {"), app.indexOf("if (account.status !== \"active\") await announceLineLive("));
+    expect(block.indexOf('if (account.status !== "active") await dependencies.store.saveIntegrationSecret(account.tenantId, "owner-summary", "live_since", now);')).toBeGreaterThan(0);
+    expect(block.indexOf('await dependencies.store.updateOwnerAccountStatus(account.id, "active", now);')).toBeGreaterThan(block.indexOf('"live_since", now);'));
+    expect(liveSinceLock("shop-a")).toBe("owner-live-since:shop-a");
+  });
+
+  it("review round 2, race 1: a line turning on while the recap runs keeps its stamp (never backfilled over) and gets no day-one recap", async () => {
+    // Read as a live shop with no stamp; go-live's stamp lands just before the recap takes the lock.
+    const shop = await liveShop("shop-race-activation", { accountAt: "2026-12-03T18:01:00.000Z", subscriptionAt: "2026-12-03T18:04:00.000Z", liveSince: null });
+    const withLock = shop.store.withLock.bind(shop.store);
+    const locks: string[] = [];
+    shop.store.withLock = (async (key: string, task: () => Promise<unknown>) => {
+      locks.push(key);
+      await shop.store.saveIntegrationSecret(shop.tenantId, "owner-summary", "live_since", "2026-12-03T18:05:00.000Z");
+      return withLock(key, task);
+    }) as typeof shop.store.withLock;
+    expect(await shop.run("2026-12-03T18:07:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBe("2026-12-03T18:05:00.000Z");
+    expect(locks).toEqual([liveSinceLock(shop.tenantId)]);
+    shop.store.withLock = withLock;
+    // The next day: the first recap.
+    expect((await shop.run("2026-12-04T14:05:00.000Z")).smsQueued).toBe(1);
+  });
+
+  it("review round 2, race 2: a shop suspended while the recap runs gets no text and no backfill stamp", async () => {
+    const shop = await liveShop("shop-race-suspended", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-11-01T12:10:00.000Z", liveSince: null });
+    const account = (await shop.store.getOwnerAccountByTenant(shop.tenantId))!;
+    const withLock = shop.store.withLock.bind(shop.store);
+    shop.store.withLock = (async (key: string, task: () => Promise<unknown>) => {
+      await shop.store.updateOwnerAccountStatus(account.id, "suspended", "2026-12-03T14:04:59.000Z");
+      return withLock(key, task);
+    }) as typeof shop.store.withLock;
+    expect(await shop.run("2026-12-03T14:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBeNull();
+    expect([...shop.store.notifications.values()]).toHaveLength(0);
+  });
+
+  it("the recap never writes the stamp at all: only go-live does", async () => {
+    for (const liveSince of ["2026-11-20T15:00:00.000Z", null]) {
+      const shop = await liveShop("shop-stamp-kept", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: null, liveSince });
+      const writes: string[] = [];
+      const save = shop.store.saveIntegrationSecret.bind(shop.store);
+      shop.store.saveIntegrationSecret = (async (tenantId: string, provider: string, key: string, value: string) => { writes.push(`${provider}/${key}`); return save(tenantId, provider, key, value); }) as typeof shop.store.saveIntegrationSecret;
+      expect((await shop.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+      expect(writes).not.toContain("owner-summary/live_since");
+      expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBe(liveSince);
+    }
+  });
+
   it("the morning recap text still needs the owner's text consent: no consented number, no text", async () => {
     const store = new InMemoryStore();
     const at = "2026-11-23T14:05:00.000Z";
@@ -120,7 +220,7 @@ describe("owner summaries", () => {
       account: {
         id: "00000000-0000-4000-8000-000000000008", tenantId: config.tenantId,
         email: "noconsent@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-        status: "active", createdAt: at, updatedAt: at,
+        status: "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
       },
     });
     expect(await new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce()).toEqual({ smsQueued: 0, emailQueued: 0 });
@@ -132,7 +232,7 @@ describe("owner summaries", () => {
     const config = { ...createDemoConfig("shop-owner-booked"), timezone: "America/New_York" };
     await store.createOwnerWorkspace({
       config, ownerPhone: "+15555550100",
-      account: { id: "00000000-0000-4000-8000-000000000021", tenantId: config.tenantId, email: "booked@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() },
+      account: { id: "00000000-0000-4000-8000-000000000021", tenantId: config.tenantId, email: "booked@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z" },
     });
     const inHours = (hours: number) => new Date(now.getTime() + hours * 3_600_000).toISOString();
     const base = syntheticCall(config.tenantId, now);

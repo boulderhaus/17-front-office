@@ -78,6 +78,9 @@ export interface ForwardingPlan {
   retry?: "clear" | "clear_again" | "instead" | "help" | null
   /** T-Mobile family ring first: optional decline and no-signal codes, one at a time, after a ring-first pass. */
   extras?: string[]
+  offEach?: string[]
+  ringFirstUnsupported?: boolean
+  googleFi?: boolean
 }
 
 /** Backup for emergencies: one emergency's follow-up (src/http/backup-routes.ts on the server). */
@@ -152,7 +155,7 @@ export interface ApiDashboard {
       number: string | null
       carrier: { name: string | null; lineType: string | null; family: CarrierFamily; chosen: boolean } | null
       plan: ForwardingPlan | null
-      choices: Array<{ family: Exclude<CarrierFamily, "unknown">; label: string }>
+      choices: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile" | "fi"; label: string }>
       /** The owner's mobile from signup, offered as the number customers call. */
       suggested: string | null
       /**

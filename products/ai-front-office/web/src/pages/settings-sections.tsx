@@ -1929,7 +1929,7 @@ function CancelCard({ summary, tz, onSummary }: { summary: BillingSummary | null
 function ManageBillingCard({ onDone }: { onDone: () => void }) {
   const { busy, open: manage } = useBillingOpener("billing", onDone, "Billing didn’t open. Please try again.")
   return (
-    <SettingsCard title="Plan, card and bills" description={opensInSafari() ? "Change your plan or card, or see your bills, on callotto.co. Opens Safari." : "Change your plan or card, or see your bills, on callotto.co."}>
+    <SettingsCard title="Plan, card and bills" description={opensInSafari() ? "Change your plan or card, or see your bills, on callotto.co. Opens your browser." : "Change your plan or card, or see your bills, on callotto.co."}>
       <Button size="tap" variant="outline" className={actionClass} disabled={busy} onClick={() => void manage()}>
         {busy ? <Loader2 className="motion-safe:animate-spin" /> : <ExternalLink />}Manage plan and billing
       </Button>

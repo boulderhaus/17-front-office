@@ -200,18 +200,23 @@ describe("3, 4, 5. setup's forwarding step", () => {
     const card = web("components/app/forwarding-card.tsx");
     expect(card).not.toMatch(/<Step n=\{/);
     expect(card).not.toContain("Step {n}");
-    // Three steps, plus walk 13's Live Voicemail step for Ring my phone first on an iPhone (before the code).
-    expect(card.match(/<Step icon=\{/g)).toHaveLength(4);
+    // iPhone walk 12-03: the number customers call is the first step, then how calls work, the code and the test,
+    // plus walk 13's Live Voicemail step for Ring my phone first on an iPhone (before the code).
+    expect(card.match(/<Step icon=\{/g)).toHaveLength(5);
+    const order = ["<Step icon={Phone} done={numberDone}", "<Step icon={PhoneIncoming} done={modeDone}", "<Step icon={Smartphone}", "<Step icon={Hash}", "<Step icon={PhoneCall} last"].map((step) => card.indexOf(step));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
     expect(card).toContain("{ringFirstIphone && (\n                  <Step icon={Smartphone}");
   });
 
-  it("offers Code didn't work? where there is no iPhone switch, with fixes that need no phone settings", () => {
+  it("offers Code didn't work? where there is no switch (not on an iPhone, whose typed code always shows the block's fix)", () => {
     const card = web("components/app/forwarding-card.tsx");
-    const help = card.slice(card.indexOf("{!hasSwitch && Boolean(dialCode) && !noCodes && ("), card.indexOf("<Step icon={PhoneCall}"));
+    const help = card.slice(card.indexOf("{!isIphone && !hasSwitch && Boolean(dialCode) && !noCodes && ("), card.indexOf("<Step icon={PhoneCall}"));
     expect(help).toContain("{CODE_FAILED_LINK}");
     expect(help).toContain("{RETRY_CODE_LINE}");
+    expect(card).toContain("{IPHONE_BLOCKED_LINE}</p>");
     expect(help).toContain("Call me now");
-    expect(help).not.toMatch(/Settings/);
+    expect(help).not.toMatch(/SETTINGS_ON_STEPS|SettingsSwitch|Live Voicemail/);
   });
 
   it("reads the Stripe return once and drops it from the address", () => {

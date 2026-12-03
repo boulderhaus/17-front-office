@@ -656,6 +656,8 @@ describe("booking a call with Brock", () => {
     // A one-phone shop: the owner's mobile is the business number, and Otto answers every call on it.
     await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "business_number", "+19415550199");
     await made.store.saveConfig({ ...await made.store.getConfig(account.tenantId), operationMode: "always" });
+    // A test passed for it: only that says our call would reach Otto (the choice alone never does).
+    await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "tested_for", JSON.stringify({ mode: "every-call", code: "**21*19415550123#", at: made.clock.now().toISOString(), timed: true }));
     const token = founderBookingToken(KEY, account.tenantId, made.clock.now());
     const link = `${made.baseUrl}/book-setup?t=${encodeURIComponent(token)}`;
     const picking = await (await fetch(link, { headers: { cookie } })).text();
@@ -691,6 +693,7 @@ describe("booking a call with Brock", () => {
     const { account, cookie } = await made.owner();
     await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "business_number", "+19415550199");
     await made.store.saveConfig({ ...await made.store.getConfig(account.tenantId), operationMode: "always" });
+    await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "tested_for", JSON.stringify({ mode: "every-call", code: "**21*19415550123#", at: made.clock.now().toISOString(), timed: true }));
     const token = founderBookingToken(KEY, account.tenantId, made.clock.now());
     const link = `${made.baseUrl}/book-setup?t=${encodeURIComponent(token)}`;
     const offered = starts(await (await fetch(link, { headers: { cookie } })).text());
@@ -699,8 +702,9 @@ describe("booking a call with Brock", () => {
     expect(booked).toContain("<h1>You’re booked.</h1>");
     expect(booked).toContain('<div class="heads" role="status"><p><strong>Otto answers every call to <span class="nowrap">(941) 555-0199</span> right now,</strong> so our call would reach Otto.</p><p><a href="/app/start?step=forward">Switch to Ring my phone first before your call</a></p></div>');
     expect(booked).toContain("Need a different number or time? Reply to our email.");
-    // Switched to Ring my phone first: the number rings the owner again, so no warning.
+    // Switched to Ring my phone first and a ring-first test passed: the number rings the owner again, so no warning.
     await made.store.saveConfig({ ...await made.store.getConfig(account.tenantId), operationMode: "overflow" });
+    await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "tested_for", JSON.stringify({ mode: "ring-first", code: "**61*19415550123**10#", at: made.clock.now().toISOString(), rangSeconds: 10, timed: true }));
     const after = await (await fetch(`${link}&booked=1`, { headers: { cookie } })).text();
     expect(after).not.toContain('class="heads"');
     expect(after).toContain("Need a different time? Reply to our email.");
@@ -1102,12 +1106,24 @@ describe("Call me now: Otto's support call", () => {
     expect((await owner.api("/api/app/line/help", { device: "iphone" })).status).toBe(429);
   });
 
-  it("their phone forwards every call to Otto: no call (it would come back to Otto), and the screen says so plainly", async () => {
+  it("iPhone walk 12-03: every call picked but never confirmed by a test (the pasted code was blocked): the call goes out", async () => {
     const made = await app({ founders: BROCK });
     const owner = await made.owner();
-    // The owner's mobile IS the business number, and every call is picked.
+    // The owner's mobile IS the business number, and every call is picked. The app saw the code copied; no test passed.
     await made.store.saveIntegrationSecret(owner.account.tenantId, "forwarding", "business_number", "+19415550199");
     await made.store.saveConfig({ ...await made.store.getConfig(owner.account.tenantId), operationMode: "always" });
+    expect((await owner.api("/api/app/line/help", { device: "iphone", dialed: "every-call" })).status).toBe(200);
+    expect(dials(made)).toHaveLength(1);
+    expect((await line(made, owner.cookie)).helpCall).toMatchObject({ outcome: null });
+  });
+
+  it("a test confirmed their phone forwards every call to Otto: no call (it would come back to Otto), and the screen says so plainly", async () => {
+    const made = await app({ founders: BROCK });
+    const owner = await made.owner();
+    // The owner's mobile IS the business number, every call is picked, and a test passed for it.
+    await made.store.saveIntegrationSecret(owner.account.tenantId, "forwarding", "business_number", "+19415550199");
+    await made.store.saveConfig({ ...await made.store.getConfig(owner.account.tenantId), operationMode: "always" });
+    await made.store.saveIntegrationSecret(owner.account.tenantId, "forwarding", "tested_for", JSON.stringify({ mode: "every-call", code: "**21*19415550123#", at: made.clock.now().toISOString(), timed: true }));
     expect((await owner.api("/api/app/line/help", { device: "iphone" })).status).toBe(200);
     expect(dials(made)).toHaveLength(0);
     expect((await line(made, owner.cookie)).helpCall).toMatchObject({ outcome: "looped", endedAt: made.clock.now().toISOString() });

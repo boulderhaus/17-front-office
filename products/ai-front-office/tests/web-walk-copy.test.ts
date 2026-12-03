@@ -30,7 +30,9 @@ describe("owner app words that must match what the screen shows (walk 11-26 re-w
     expect(viaSwitch!.indexOf("{SETTINGS_OFF_LINE}")).toBeGreaterThan(viaSwitch!.indexOf("{RETRY_CODE_LINE}"));
     expect(viaSwitch).toContain("Used Ring my phone first before? Also dial");
     // The default: the off code, no Settings.
-    expect(viaCode).toContain("{plan.off}</code> and press Call.");
+    expect(viaCode).toContain("{plan.off}</code> on the Phone keypad and press Call. That turns off all forwarding.");
+    // One rule at a time too: ##21# for every call; ##61#, ##62#, ##67# for ring first.
+    expect(viaCode).toContain("{plan.offEach.map((code, index)");
     expect(viaCode).not.toContain("SETTINGS");
     expect(card).toContain("const offViaSettings = Boolean(steps?.iphoneSwitch.off) && switchWay");
   });
