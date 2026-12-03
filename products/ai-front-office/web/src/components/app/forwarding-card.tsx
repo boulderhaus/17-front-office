@@ -262,7 +262,11 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
   // In a title line: still a 44px target, without making the line taller.
   const change = changeButton("Change", true)
   // Office line leaving every call (or still forwarding every call): "forward all calls" goes off in the same website.
-  const officeLeaving = Boolean((business.update?.leavingEveryCall || forwardsAll) && plan && !plan.on && plan.family === "office")
+  // A line with no ring first at all (Google Fi): its plain refusal stays whatever was picked before or a test found.
+  const noRingFirst = Boolean(plan?.ringFirstUnsupported)
+  // Google Fi, whichever choice is picked: the ring-first choice itself says it isn't offered there.
+  const fiLine = /google fi|project fi/i.test(business.carrier?.name ?? "") && plan?.family === "office"
+  const officeLeaving = Boolean((business.update?.leavingEveryCall || forwardsAll) && plan && !plan.on && plan.family === "office" && !noRingFirst)
   const what = plan && officeLeaving && line.number
     ? `In your phone company’s website or app, turn off forward all calls. Then forward calls you don’t answer to ${formatPhone(line.number)}.`
     : plan?.what ?? ""
@@ -341,7 +345,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                 <Step icon={PhoneIncoming} done={modeDone} title={modeFolded
                   ? <>{choice === "always" ? "Otto answers every call" : "Ring my phone first"} <span className="whitespace-nowrap">· <button type="button" aria-label="Change how calls work" disabled={checking} className="-my-2.5 inline-flex min-h-11 min-w-11 items-center align-middle font-semibold whitespace-nowrap text-brand-ink underline underline-offset-4 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-brand-ink focus-visible:outline-none disabled:opacity-60" onClick={() => setModeOpen(true)}>Change</button></span></>
                   : "How should calls work?"}>
-                  {modeFolded ? null : <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} network={plan.network ?? null} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />}
+                  {modeFolded ? null : <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} network={plan.network ?? null} noRingFirst={fiLine} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />}
                 </Step>
 
                 {/* Walk 13: Ring my phone first on an iPhone (or a computer, whose owner may carry one) starts with the one
@@ -355,11 +359,11 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                 {/* 3. Turn forwarding on: the code (typed on an iPhone) or, for every call where the iPhone has it, the
                     Settings switch. A green check once the owner came back from the Phone app, the same done mark as
                     every other step, with "Dial it again". The test below says whether it worked. */}
-                <Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone} title={noCodes ? "Let’s set it up together" : clearing ? "Clear the old forwarding first" : retry === "instead" ? "Try this code instead" : viaSettings ? (isIphone ? IPHONE_SETTINGS_TITLE : "Forward calls in iPhone Settings") : isIphone && dialCode ? IPHONE_TYPE_TITLE : "Turn forwarding on"}>
+                <Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone} title={noCodes ? "Let’s set it up together" : clearing ? "Clear the old forwarding first" : retry === "instead" ? "Try this code instead" : viaSettings ? (isIphone ? IPHONE_SETTINGS_TITLE : "Forward calls in iPhone Settings") : isIphone && dialCode ? IPHONE_TYPE_TITLE : noRingFirst ? "Google Fi has no ring first" : "Turn forwarding on"}>
                   {dialDone ? (
                     <Button type="button" variant="link" className={linkButton} onClick={dialAgain}>{isIphone ? "Show again" : "Dial it again"}</Button>
                   ) : <>
-                  {forwardsAll && (
+                  {forwardsAll && !noRingFirst && (
                     <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
                       <strong className="font-semibold">{retry && retry !== "clear" ? "Your phone still never rang." : "Your phone never rang."}</strong> Otto answered {line.check.forwardedAfterSec != null ? `in ${Math.max(1, line.check.forwardedAfterSec)} seconds` : "right away"}{retry === "instead" || noCodes ? "." : ", so every call is still being forwarded."}{" "}
                       {noCodes ? "Ring first didn’t work on this phone. Our team can set it up with you."
@@ -420,8 +424,8 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   </>}
                 </Step>
 
-                {/* 4. Test it. */}
-                <Step icon={PhoneCall} last done={passed} title="Test it">
+                {/* 4. Test it. Never for a choice this line can't do (ring first on Google Fi): nothing to test. */}
+                {!noRingFirst && <Step icon={PhoneCall} last done={passed} title="Test it">
                   {checking ? (
                     <div className="grid gap-2">
                       <p className="flex items-start gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950" role="status">
@@ -448,7 +452,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                       {failedTest && <FailLadder everyCall={plan.forwardsAll} hasSwitch={Boolean(steps?.iphoneSwitch.on) && isIphone} hasCode={Boolean(plan.on)} att={plan.network === "att"} ottoNumber={line.number ? formatPhone(line.number) : null} onShowCode={dialAgain} />}
                     </>
                   )}
-                </Step>
+                </Step>}
             </>
           )}
         </ol>
@@ -468,7 +472,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                 </div>
                 {/* On setup too (walk 11-30: the two choices vanished after a pass, though Settings shows them). */}
                 <p className="-mb-1 text-[15px] font-semibold">How calls work</p>
-                <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} network={plan?.network ?? null} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
+                <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} network={plan?.network ?? null} noRingFirst={fiLine} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
                 {plan?.off && (
                   <details className="group">
                     <summary className="cursor-pointer font-semibold underline underline-offset-4">How to turn forwarding off</summary>
@@ -658,8 +662,8 @@ function proofLine(business: ApiDashboard["line"]["business"], timeZone: string)
  * The two ways calls can work, every call first (the default for new shops). One short line each, with the same
  * ring time everywhere: the carrier's own (GSM timer, Verizon's fixed ~30 s).
  */
-function ModeChoice({ choice, busy, locked, family, network = null, ringFirstSeconds, onPick }: { choice: Choice; busy: boolean; locked: boolean; family: CarrierFamily | null; network?: string | null; ringFirstSeconds: number | null; onPick: (choice: Choice) => void }) {
-  const ringLine = ringFirstLine({ family, network, seconds: ringFirstSeconds })
+function ModeChoice({ choice, busy, locked, family, network = null, noRingFirst = false, ringFirstSeconds, onPick }: { choice: Choice; busy: boolean; locked: boolean; family: CarrierFamily | null; network?: string | null; noRingFirst?: boolean; ringFirstSeconds: number | null; onPick: (choice: Choice) => void }) {
+  const ringLine = noRingFirst ? "Google Fi doesn’t offer this. Pick Otto answers every call." : ringFirstLine({ family, network, seconds: ringFirstSeconds })
   // Walk 13: every call is the recommended choice, the one with nothing to set on the phone.
   const options: Array<{ id: Choice; title: string; line: string; note?: string }> = [
     { id: "always", title: "Otto answers every call", line: family === "office" ? "Otto picks up right away." : "Your phone won’t ring for this number.", note: family === "office" || !isAndroid ? "Easiest." : "Easiest. No phone settings." },

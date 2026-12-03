@@ -254,6 +254,37 @@ describe("review round 1", () => {
   });
 });
 
+describe("review round 2: Google Fi's ring first stays refused wherever it can show", () => {
+  const OTTO = "+19415550123";
+
+  it("the plan marks it, in ring-first mode only, whatever the misses", () => {
+    for (const misses of [0, 1, 2, 3]) {
+      const ring = forwardingPlan("office", OTTO, "overflow", 2, { carrierName: "Google Fi", misses });
+      expect(ring).toMatchObject({ on: null, off: null, ringFirstUnsupported: true });
+      expect(ring.what).toContain("Google Fi can’t ring your phone first");
+    }
+    expect(forwardingPlan("office", OTTO, "after_hours", 2, { carrierName: "Google Fi" }).ringFirstUnsupported).toBe(true);
+    expect(forwardingPlan("office", OTTO, "always", 2, { carrierName: "Google Fi" }).ringFirstUnsupported).toBeUndefined();
+    expect(forwardingPlan("office", OTTO, "overflow", 2, { carrierName: "Comcast Business" }).ringFirstUnsupported).toBeUndefined();
+  });
+
+  it("the card: leaving every call or a 'never rang' test never swaps the refusal for office ring-first steps, and there is nothing to test", () => {
+    const card = web("components/app/forwarding-card.tsx");
+    expect(card).toContain('const officeLeaving = Boolean((business.update?.leavingEveryCall || forwardsAll) && plan && !plan.on && plan.family === "office" && !noRingFirst)');
+    expect(card).toContain("{forwardsAll && !noRingFirst && (");
+    expect(card).toContain('{!noRingFirst && <Step icon={PhoneCall} last done={passed} title="Test it">');
+    expect(card).toContain('noRingFirst ? "Google Fi has no ring first" : "Turn forwarding on"');
+    // The choice itself says so on a Fi line, whichever choice is picked now.
+    expect(card).toContain('const ringLine = noRingFirst ? "Google Fi doesn’t offer this. Pick Otto answers every call." : ringFirstLine(');
+    expect(card.match(/noRingFirst=\{fiLine\}/g)).toHaveLength(2);
+  });
+
+  it("the steps page (QR and emailed link): the same guard on the same swap", () => {
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain('const what = (forwardsAll || update?.leavingEveryCall) && !plan.on && plan.family === "office" && !plan.ringFirstUnsupported');
+  });
+});
+
 describe("4. the test call: a contact card first, and a ladder after a failed test", () => {
   it("serves only our test-call number as a Call Otto contact, and the card offers it on an iPhone", () => {
     const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");

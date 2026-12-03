@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { ResendEmailAdapter, resendFrom } from "../src/adapters/resend.js";
 import { demoEnvironment } from "../src/config/environment.js";
-import { OwnerSummaryService } from "../src/application/owner-summary-service.js";
+import { liveSinceLock, OwnerSummaryService } from "../src/application/owner-summary-service.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import type { CallRecord, CallbackTask, OutboxNotification } from "../src/domain/models.js";
 import type { Clock } from "../src/ports.js";
@@ -158,9 +158,53 @@ describe("owner summaries", () => {
     expect(source.slice(source.indexOf("private async liveSince"), source.indexOf("private dashboardUrl"))).not.toMatch(/subscription|createdAt|updatedAt/);
   });
 
-  it("go-live is what stamps it: the moment the line turns on, and only when it wasn't already on", () => {
+  it("go-live stamps it before the account reads as active, both under the recap's lock", () => {
     const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
-    expect(app).toContain('if (account.status !== "active") await dependencies.store.saveIntegrationSecret(account.tenantId, "owner-summary", "live_since", now);');
+    const block = app.slice(app.indexOf("await dependencies.store.withLock(liveSinceLock(account.tenantId), async () => {"), app.indexOf("if (account.status !== \"active\") await announceLineLive("));
+    expect(block.indexOf('if (account.status !== "active") await dependencies.store.saveIntegrationSecret(account.tenantId, "owner-summary", "live_since", now);')).toBeGreaterThan(0);
+    expect(block.indexOf('await dependencies.store.updateOwnerAccountStatus(account.id, "active", now);')).toBeGreaterThan(block.indexOf('"live_since", now);'));
+    expect(liveSinceLock("shop-a")).toBe("owner-live-since:shop-a");
+  });
+
+  it("review round 2, race 1: a line turning on while the recap runs keeps its stamp (never backfilled over) and gets no day-one recap", async () => {
+    // Read as a live shop with no stamp; go-live's stamp lands just before the recap takes the lock.
+    const shop = await liveShop("shop-race-activation", { accountAt: "2026-12-03T18:01:00.000Z", subscriptionAt: "2026-12-03T18:04:00.000Z", liveSince: null });
+    const withLock = shop.store.withLock.bind(shop.store);
+    const locks: string[] = [];
+    shop.store.withLock = (async (key: string, task: () => Promise<unknown>) => {
+      locks.push(key);
+      await shop.store.saveIntegrationSecret(shop.tenantId, "owner-summary", "live_since", "2026-12-03T18:05:00.000Z");
+      return withLock(key, task);
+    }) as typeof shop.store.withLock;
+    expect(await shop.run("2026-12-03T18:07:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBe("2026-12-03T18:05:00.000Z");
+    expect(locks).toEqual([liveSinceLock(shop.tenantId)]);
+    shop.store.withLock = withLock;
+    // The next day: the first recap.
+    expect((await shop.run("2026-12-04T14:05:00.000Z")).smsQueued).toBe(1);
+  });
+
+  it("review round 2, race 2: a shop suspended while the recap runs gets no text and no backfill stamp", async () => {
+    const shop = await liveShop("shop-race-suspended", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-11-01T12:10:00.000Z", liveSince: null });
+    const account = (await shop.store.getOwnerAccountByTenant(shop.tenantId))!;
+    const withLock = shop.store.withLock.bind(shop.store);
+    shop.store.withLock = (async (key: string, task: () => Promise<unknown>) => {
+      await shop.store.updateOwnerAccountStatus(account.id, "suspended", "2026-12-03T14:04:59.000Z");
+      return withLock(key, task);
+    }) as typeof shop.store.withLock;
+    expect(await shop.run("2026-12-03T14:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBeNull();
+    expect([...shop.store.notifications.values()]).toHaveLength(0);
+  });
+
+  it("the backfill only ever writes when no stamp exists", async () => {
+    const shop = await liveShop("shop-stamp-kept", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: null, liveSince: "2026-11-20T15:00:00.000Z" });
+    const writes: string[] = [];
+    const save = shop.store.saveIntegrationSecret.bind(shop.store);
+    shop.store.saveIntegrationSecret = (async (tenantId: string, provider: string, key: string, value: string) => { writes.push(`${provider}/${key}`); return save(tenantId, provider, key, value); }) as typeof shop.store.saveIntegrationSecret;
+    expect((await shop.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    expect(writes).not.toContain("owner-summary/live_since");
+    expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBe("2026-11-20T15:00:00.000Z");
   });
 
   it("the morning recap text still needs the owner's text consent: no consented number, no text", async () => {

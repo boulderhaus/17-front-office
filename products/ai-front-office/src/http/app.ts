@@ -106,6 +106,7 @@ import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError,
 import { renderReviewAccount } from "../admin/review-account.js";
 import { confirmedDialsBackToOtto } from "../application/forwarding-loop.js";
 import { forwardingHeaderLog, maskPhones } from "../domain/forwarding-headers.js";
+import { liveSinceLock } from "../application/owner-summary-service.js";
 import { carrierFamily, combinedCodeMissed, everyCallLikelyOn, mayForwardAll, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
 import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from "../domain/forwarding-steps.js";
 import { currentTestedFor, FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdateNow, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
@@ -3224,7 +3225,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const clear = forwardingClear({ neverRang: forwardsAll, leavingEveryCall: Boolean(update?.leavingEveryCall), plan });
     const clearFirst = (forwardsAll || steps.clearFirst) && clear && next.mayClear && url.searchParams.get("step") !== "code" ? clear : null;
     const settings = (clearFirst ? !next.clearByCode && steps.iphoneSwitch.clear : steps.iphoneSwitch.on) ? { ottoNumber: prettyPhone(lineNumber) ?? lineNumber, digits: forwardToDigits(lineNumber) } : null;
-    const what = (forwardsAll || update?.leavingEveryCall) && !plan.on && plan.family === "office"
+    // Never for a line with no ring first at all (Google Fi): its plain refusal stays, whatever was on before.
+    const what = (forwardsAll || update?.leavingEveryCall) && !plan.on && plan.family === "office" && !plan.ringFirstUnsupported
       ? `In your phone company’s website or app, turn off forward all calls. Then forward calls you don’t answer to ${prettyPhone(lineNumber) ?? lineNumber}.`
       : plan.what;
     return sendHtml(response, 200, renderDialHandoff({ businessNumber: prettyPhone(state.businessNumber) ?? state.businessNumber, code: plan.on, what, dialLink: plan.dialLink, device, family: plan.family, clearFirst, nextHref: clearFirst ? `${url.pathname}?step=code` : null, settings, retry, moreCodes: plan.forwardsAll ? [] : plan.extras ?? [] }));
@@ -4417,9 +4419,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
             await dependencies.store.saveConfig({ ...fresh, paused: false });
           }
         });
-        await dependencies.store.updateOwnerAccountStatus(account.id, "active", now);
         // The moment the line turns on: the daily recap's first day starts here (application/owner-summary-service.ts).
-        if (account.status !== "active") await dependencies.store.saveIntegrationSecret(account.tenantId, "owner-summary", "live_since", now);
+        // Stamped before the account reads as active, both under the recap's lock, so the recap never sees a live
+        // shop without its stamp (and never backfills over one).
+        await dependencies.store.withLock(liveSinceLock(account.tenantId), async () => {
+          if (account.status !== "active") await dependencies.store.saveIntegrationSecret(account.tenantId, "owner-summary", "live_since", now);
+          await dependencies.store.updateOwnerAccountStatus(account.id, "active", now);
+        });
         if (account.status !== "active") await announceLineLive(account, config.businessName, config.ownerNotificationRefs, inboundNumber, now);
       } catch (error) {
         await liveRoute.setPaused(true).catch((rollbackError) => log({ level: "error", event: "owner_activation_rollback_failed", tenantId: account.tenantId, error: safeError(rollbackError) }));

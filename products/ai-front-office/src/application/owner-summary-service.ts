@@ -6,6 +6,13 @@ import { isCompStatus, isPaidStatus } from "../domain/billing.js";
 import { dailyRecapSms } from "../domain/owner-sms.js";
 import { withOwnerBookings } from "../domain/task-outcome.js";
 
+/** The lock go-live stamps a shop's line-on moment under, and the recap reads (and backfills) it under. */
+export function liveSinceLock(tenantId: string): string {
+  return `owner-live-since:${tenantId}`;
+}
+/** A live shop from before stamping existed. */
+const LONG_LIVE = new Date(0).toISOString();
+
 export class OwnerSummaryService {
   constructor(
     private readonly store: Store,
@@ -49,26 +56,34 @@ export class OwnerSummaryService {
     const paying = account.status === "active" && (!subscription || isPaidStatus(subscription.status));
     // Never on the day a shop's line turns on (iPhone walk 12-03: "Your daily recap / Nothing to call back" two
     // minutes after sign-up, because that day's recap hour had already passed). Its first recap is the next day's.
-    const firstDay = paying && config.ownerDailySmsEnabled && localParts(new Date(await this.liveSince(tenantId)), config.timezone).date === local.date;
-    if (paying && config.ownerDailySmsEnabled && !firstDay && local.hour >= config.ownerDailySmsHour) {
-      const body = dailyRecapSms({
-        callsToReturn: openTasks.length,
-        urgent: openTasks.filter((task) => task.priority === "high").length,
-        visitsBooked: upcomingBookedCalls(calls, now, 1).length,
-        link: this.dashboardUrl(),
-        now,
-        timeZone: config.timezone,
-      });
-      for (const destinationRef of config.ownerNotificationRefs) {
-        if (await this.store.enqueueNotification(notification({
-          tenantId,
-          channel: "sms",
-          destinationRef,
-          body,
-          idempotencyKey: `owner-daily-digest:${tenantId}:${local.date}:${destinationRef}`,
+    // Decided and queued under the lock go-live stamps under, on the account as it is then: a line turning on at
+    // this moment is seen with its stamp (never backfilled over), and a shop suspended at this moment gets nothing.
+    if (paying && config.ownerDailySmsEnabled && local.hour >= config.ownerDailySmsHour) {
+      smsQueued += await this.store.withLock(liveSinceLock(tenantId), async () => {
+        const fresh = await this.store.getOwnerAccountByTenant(tenantId);
+        if (!fresh || fresh.status !== "active") return 0;
+        if (localParts(new Date(await this.liveSince(tenantId)), config.timezone).date === local.date) return 0;
+        const body = dailyRecapSms({
+          callsToReturn: openTasks.length,
+          urgent: openTasks.filter((task) => task.priority === "high").length,
+          visitsBooked: upcomingBookedCalls(calls, now, 1).length,
+          link: this.dashboardUrl(),
           now,
-        }))) smsQueued += 1;
-      }
+          timeZone: config.timezone,
+        });
+        let queued = 0;
+        for (const destinationRef of config.ownerNotificationRefs) {
+          if (await this.store.enqueueNotification(notification({
+            tenantId,
+            channel: "sms",
+            destinationRef,
+            body,
+            idempotencyKey: `owner-daily-digest:${tenantId}:${local.date}:${destinationRef}`,
+            now,
+          }))) queued += 1;
+        }
+        return queued;
+      });
     }
 
     // On by default since 11-30, so like the recap it goes only to live, paying shops (never an unpaid signup).
@@ -96,13 +111,13 @@ export class OwnerSummaryService {
    * When this shop's line turned on: stamped by go-live itself (http/app.ts), the one place a line turns on. Never
    * guessed from the account or the subscription (a renewal or a card update is not an activation). A live shop with
    * no stamp went live before stamping existed: it is marked once as long live, so it is never treated as new.
+   * Only ever called under liveSinceLock, and only writes when no stamp exists: a stamp is never overwritten here.
    */
   private async liveSince(tenantId: string): Promise<string> {
     const saved = await this.store.getIntegrationSecret(tenantId, "owner-summary", "live_since");
     if (saved && Number.isFinite(Date.parse(saved))) return saved;
-    const longLive = new Date(0).toISOString();
-    await this.store.saveIntegrationSecret(tenantId, "owner-summary", "live_since", longLive);
-    return longLive;
+    await this.store.saveIntegrationSecret(tenantId, "owner-summary", "live_since", LONG_LIVE);
+    return LONG_LIVE;
   }
 
   private dashboardUrl(): string {

@@ -60,6 +60,8 @@ export interface ForwardingPlan {
    * calls to Otto, dialed one at a time and only after a timed test proved ring first. Empty elsewhere.
    */
   extras?: string[];
+  /** This line has no ring first at all (Google Fi): `what` says so, and no screen may replace it with steps. */
+  ringFirstUnsupported?: boolean;
   /** GSM: the off code for each rule on its own (##21# every call; ##61# ##62# ##67# ring first). */
   offEach?: string[];
 }
@@ -432,6 +434,7 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
         : "Google Fi can’t ring your phone first and then send a missed call on. Its only choices are Always forward and Ring all numbers. Pick Otto answers every call above.",
       tips: [],
       confirm: null,
+      ...(always ? {} : { ringFirstUnsupported: true }),
     };
   }
   if (family === "office") {

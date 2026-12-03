@@ -79,6 +79,7 @@ export interface ForwardingPlan {
   /** T-Mobile family ring first: optional decline and no-signal codes, one at a time, after a ring-first pass. */
   extras?: string[]
   offEach?: string[]
+  ringFirstUnsupported?: boolean
 }
 
 /** Backup for emergencies: one emergency's follow-up (src/http/backup-routes.ts on the server). */
