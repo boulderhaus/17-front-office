@@ -43,11 +43,21 @@ async function start(extra: Record<string, string>) {
   let nowMs = START;
   const stripeCalls: string[] = [];
   const subscriptions = new Map<string, Record<string, unknown>>();
+  /** Runs once, while Stripe is answering the next Checkout expire (a payment landing mid-claim). */
+  const hooks: { onExpire?: (() => Promise<unknown>) | undefined; pending: Array<Promise<unknown>> } = { pending: [] };
   const fetcher = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     stripeCalls.push(`${init?.method ?? "GET"} ${url.replace("https://api.stripe.com/v1/", "")}`);
     if (url.endsWith("/checkout/sessions") && init?.method === "POST") return new Response(JSON.stringify({ id: "cs_synthetic", url: "https://checkout.stripe.com/c/pay/cs_synthetic" }));
-    if (/\/checkout\/sessions\/[^/]+\/expire$/.test(url) && init?.method === "POST") return Response.json({ status: "expired" });
+    if (/\/checkout\/sessions\/[^/]+\/expire$/.test(url) && init?.method === "POST") {
+      const run = hooks.onExpire;
+      hooks.onExpire = undefined;
+      if (run) {
+        hooks.pending.push(run());
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return Response.json({ status: "expired" });
+    }
     const sub = /\/subscriptions\/([^/?]+)$/.exec(url);
     if (sub && subscriptions.has(decodeURIComponent(sub[1]!))) return Response.json(subscriptions.get(decodeURIComponent(sub[1]!)));
     throw new Error("Unexpected request in test");
@@ -63,7 +73,7 @@ async function start(extra: Record<string, string>) {
   const form = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}) => fetch(`${baseUrl}${path}`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields) });
   const admin = { authorization: `Bearer ${ADMIN}` };
   return {
-    baseUrl, store, stripeCalls, logs, handler, subscriptions, form,
+    baseUrl, store, stripeCalls, logs, handler, subscriptions, form, hooks,
     now: () => nowMs,
     setNow: (iso: string) => { nowMs = Date.parse(iso); },
     /** The founder admin's Add, with the admin token (same route the page's form posts). */
@@ -395,19 +405,74 @@ describe("free creator access: Stripe", () => {
     expect(app.logs.some((entry) => entry.event === "stripe_event_for_creator_shop_ignored")).toBe(true);
   });
 
-  it("a real payment created before the creator sign-in but arriving after it still makes the shop a paying shop", async () => {
+  /** A paid invoice for this shop's subscription, as Stripe sends it. */
+  const paidInvoice = (tenantId: string, id: string, createdMs: number) => ({
+    id, type: "invoice.paid", created: Math.floor(createdMs / 1_000),
+    data: { object: { id: `in_${id}`, amount_paid: 4_900, subscription: "sub_paid", status_transitions: { paid_at: Math.floor(createdMs / 1_000) }, parent: { subscription_details: { metadata: { tenant_id: tenantId } } } } },
+  });
+  const paidSubscription = (tenantId: string) => ({ id: "sub_paid", status: "active", customer: "cus_paid", current_period_end: Math.floor(Date.parse("2027-01-02T15:00:00.000Z") / 1_000), metadata: { tenant_id: tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+
+  it("a paid invoice makes a creator shop a paying shop (even one created before the claim and arriving after), and its grant never expires it", async () => {
     const app = await start(ON);
     const { account } = await creatorShop(app);
-    const paidAt = Math.floor((START - 60_000) / 1_000);
-    app.subscriptions.set("sub_paid", { id: "sub_paid", status: "active", customer: "cus_paid", current_period_end: Math.floor(Date.parse("2027-01-02T15:00:00.000Z") / 1_000), metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
-    const response = await app.webhook({ id: "evt_paid", type: "customer.subscription.created", created: paidAt, data: { object: { id: "sub_paid", status: "active", metadata: { tenant_id: account.tenantId } } } });
+    app.subscriptions.set("sub_paid", paidSubscription(account.tenantId));
+    const response = await app.webhook(paidInvoice(account.tenantId, "evt_paid", START - 60_000));
     expect(response.status).toBe(200);
     expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active", providerSubscriptionId: "sub_paid", providerCustomerId: "cus_paid" });
-    // Its grant is done with it: the pass leaves a paying shop alone and marks it ended.
+    expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at")).not.toBeNull();
+    expect((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.endedAt).not.toBeNull();
+    expect(app.logs.some((entry) => entry.event === "creator_access_converted_to_paid")).toBe(true);
+    // At the grant's end date the pass doesn't touch a paying shop.
     app.setNow(ENDS);
     expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
     expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active" });
-    expect((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.endedAt).not.toBeNull();
+    expect([...app.store.notifications.values()].some((item) => item.idempotencyKey.startsWith(`billing-lapse:${account.tenantId}:`))).toBe(false);
+  });
+
+  it("without a charge nothing converts it: trialing or active subscription events, or a checkout with nothing paid", async () => {
+    const app = await start(ON);
+    const { account } = await creatorShop(app);
+    app.subscriptions.set("sub_trial", { id: "sub_trial", status: "trialing", customer: "cus_t", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_team_synthetic", unit_amount: 14_900 } }] } });
+    app.subscriptions.set("sub_free", { id: "sub_free", status: "active", customer: "cus_f", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_fleet_synthetic", unit_amount: 29_900 } }] } });
+    const at = Math.floor(START / 1_000) + 60;
+    for (const event of [
+      { id: "evt_trial", type: "customer.subscription.created", created: at, data: { object: { id: "sub_trial", status: "trialing", metadata: { tenant_id: account.tenantId } } } },
+      { id: "evt_active", type: "customer.subscription.updated", created: at + 1, data: { object: { id: "sub_free", status: "active", metadata: { tenant_id: account.tenantId } } } },
+      { id: "evt_checkout", type: "checkout.session.completed", created: at + 2, data: { object: { id: "cs_trial", mode: "subscription", subscription: "sub_trial", client_reference_id: account.tenantId, payment_status: "no_payment_required", amount_total: 0, metadata: { tenant_id: account.tenantId } } } },
+    ]) {
+      expect((await app.webhook(event)).status, event.id).toBe(200);
+      expect(await app.store.getSubscription(account.tenantId), event.id).toMatchObject({ status: "creator", providerSubscriptionId: null });
+      expect(await app.store.getConfig(account.tenantId), event.id).toMatchObject({ planId: "solo", includedCalls: 60 });
+    }
+    expect(app.stripeCalls.filter((call) => call.startsWith("GET subscriptions/"))).toEqual([]);
+    expect((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.endedAt).toBeNull();
+  });
+
+  it("a payment landing while the claim is expiring the open Checkout: the claim and the payment take turns, and the shop ends up paying", async () => {
+    // Recorded straight in the store meanwhile: the claim checks again after Stripe answers and stops.
+    const direct = await start(ON);
+    await passwordSignup(direct, "race@creator.example");
+    const first = await owner(direct, "race@creator.example");
+    await direct.grant("race@creator.example");
+    direct.hooks.onExpire = () => recordFirstPaid(direct.store, first.tenantId, new Date(START).toISOString());
+    await provenEmail(direct, "race@creator.example");
+    await Promise.all(direct.hooks.pending);
+    expect(await direct.store.getSubscription(first.tenantId)).toBeNull();
+    expect((await direct.store.getCreatorGrantByEmail("race@creator.example"))!.claimedTenantId).toBeNull();
+    server?.close();
+    server = null;
+    // Its webhook meanwhile: it waits for the claim's billing lock, then makes the shop a paying shop.
+    const app = await start(ON);
+    await passwordSignup(app, "race@creator.example");
+    const account = await owner(app, "race@creator.example");
+    await app.grant("race@creator.example");
+    app.subscriptions.set("sub_paid", paidSubscription(account.tenantId));
+    app.hooks.onExpire = () => app.webhook(paidInvoice(account.tenantId, "evt_race", START));
+    await provenEmail(app, "race@creator.example");
+    const [paid] = await Promise.all(app.hooks.pending) as [Response];
+    expect(paid.status).toBe(200);
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active", providerSubscriptionId: "sub_paid" });
+    expect((await app.store.getCreatorGrantByEmail("race@creator.example"))!.endedAt).not.toBeNull();
   });
 });
 
@@ -474,6 +539,28 @@ describe("free creator access: off (CREATOR_ACCESS_ENABLED unset) changes nothin
     const flowOff = await signupFlow(await start(OFF), "nobody@shop.example");
     const flowOn = await signupFlow(await start(ON), "nobody@shop.example");
     expect(flowOn).toEqual(flowOff);
+  });
+
+  it("the hourly pass with the flag off and no claimed grant: one existence check, no other read or write, no notice", async () => {
+    const store = new InMemoryStore();
+    const calls: string[] = [];
+    const watched = new Proxy(store, { get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver) as unknown;
+      return typeof value === "function" ? (...args: unknown[]) => { calls.push(String(key)); return (value as (...a: unknown[]) => unknown).apply(target, args); } : value;
+    } });
+    const lapses: string[] = [];
+    const creator = new CreatorAccess(watched, { now: () => new Date(START) }, { enabled: false, plans: planCatalog(demoEnvironment({})), lapse: async (tenantId) => { lapses.push(tenantId); }, restore: async () => undefined, expireCheckout: async () => "none", log: () => undefined });
+    // Pending grants (never claimed), one long past its date: still nothing.
+    await store.upsertCreatorGrant({ id: randomUUID(), email: "old@creator.example", plan: "solo", endsAt: "2026-11-01T00:00:00.000Z", note: "", at: "2026-10-01T00:00:00.000Z" });
+    calls.length = 0;
+    expect(await creator.runOnce()).toEqual({ ended: 0, failed: 0 });
+    expect(calls).toEqual(["hasClaimedCreatorGrants"]);
+    expect(lapses).toEqual([]);
+    // And through the app's worker hook: no notices, nothing saved.
+    const app = await start(OFF);
+    const before = { notifications: app.store.notifications.size, subscriptions: app.store.subscriptions.size };
+    expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
+    expect({ notifications: app.store.notifications.size, subscriptions: app.store.subscriptions.size }).toEqual(before);
   });
 
   it("no admin section and no admin routes with the flag off", async () => {

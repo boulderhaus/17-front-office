@@ -139,7 +139,7 @@ import {
   toTelnyxTexmlCallSummary,
   verifyTelnyxWebhook,
 } from "../adapters/telnyx.js";
-import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptionFromStripeEvent, verifyStripeWebhook, type BillLine, type CardOnFile } from "../adapters/stripe.js";
+import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptionFromStripeEvent, verifyStripeWebhook, type BillLine, type CardOnFile, type StripeEvent } from "../adapters/stripe.js";
 import { noopTelemetry, type Telemetry } from "../adapters/posthog.js";
 import { TelnyxTranscriber, type Transcriber } from "../adapters/telnyx-transcribe.js";
 import { telnyxCallSummarizer } from "../adapters/telnyx-call-summary.js";
@@ -5337,6 +5337,46 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     log({ level: "info", event: "billing_restored_resumed", tenantId });
   }
 
+  /**
+   * A successful charge (a paid invoice, or a checkout paid) for a shop on free creator access, or past it: it is a
+   * paying shop now. Its Stripe subscription is read and applied like any payment (plan, status, line), and its grant
+   * is done, so the expiry pass never ends a paying shop. Called under the billing lock.
+   */
+  async function creatorPaid(tenantId: string, event: StripeEvent): Promise<void> {
+    const existing = await dependencies.store.getSubscription(tenantId);
+    if (isCreatorStatus(existing?.status) || existing?.status === "creator_ended") {
+      const object = event.data.object as { subscription?: unknown; parent?: { subscription_details?: { subscription?: unknown } } };
+      const subscriptionId = typeof object.subscription === "string" ? object.subscription
+        : typeof object.parent?.subscription_details?.subscription === "string" ? object.parent.subscription_details.subscription : null;
+      if (!stripeClient || !subscriptionId) {
+        log({ level: "error", event: "creator_payment_unreconciled", tenantId, stripeEventType: event.type });
+        return;
+      }
+      const live = await stripeClient.retrieveSubscription(subscriptionId)
+        .catch(() => { throw new HttpError(502, "Stripe subscription lookup failed; Stripe will retry"); });
+      if ((live.tenantId && live.tenantId !== tenantId) || !stripeClient.hasPlanPrice(live.priceIds)) {
+        log({ level: "error", event: "creator_payment_unreconciled", tenantId, stripeEventType: event.type, reason: "subscription" });
+        return;
+      }
+      await syncPlan(tenantId, live);
+      const now = dependencies.clock.now().toISOString();
+      const record: SubscriptionRecord = {
+        tenantId, providerCustomerId: live.customer ?? null, providerSubscriptionId: live.id, status: live.status,
+        currentPeriodEnd: live.currentPeriodEnd ?? null,
+        providerEventCreatedAt: typeof event.created === "number" ? new Date(event.created * 1_000).toISOString() : now,
+        createdAt: existing?.createdAt ?? now, updatedAt: now,
+      };
+      // As any billing event: the line first, then the record.
+      if (!isPaidStatus(record.status)) await handleBillingLapse(tenantId, record.status, event.id);
+      else await handleBillingRestored(tenantId, event.id);
+      await dependencies.store.saveSubscription(record);
+      if (isPaidStatus(record.status)) await dependencies.store.deleteIntegrationSecret(tenantId, "stripe", "open_checkout");
+      log({ level: "info", event: "creator_access_converted_to_paid", tenantId, status: record.status });
+    }
+    // Paying now (here, or by the checkout just applied): its grant is done.
+    if (!isCreatorStatus((await dependencies.store.getSubscription(tenantId))?.status)) await creatorAccess.paid(tenantId);
+  }
+
   async function handleStripe(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!dependencies.env.STRIPE_WEBHOOK_SECRET) throw new HttpError(503, "Stripe webhooks are not configured");
     const rawBody = await readBody(request, 256_000);
@@ -5358,6 +5398,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (isCompStatus(existing?.status)) {
           // A complimentary shop never takes a Stripe status (it never had a checkout): ignored, and said so.
           log({ level: "error", event: "stripe_event_for_comp_shop_ignored", tenantId, stripeEventType: event.type });
+          return;
+        }
+        if (isCreatorStatus(existing?.status) && firstChargeFromEvent(event) === null) {
+          // Free creator access changes only on a successful charge: a subscription event (trialing or active) or a
+          // checkout with nothing paid leaves the shop, its plan and its add-ons as they are. A charge converts it.
+          log({ level: "warn", event: "stripe_event_for_creator_shop_ignored", tenantId, stripeEventType: event.type });
           return;
         }
         const now = dependencies.clock.now().toISOString();
@@ -5438,7 +5484,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // a paid invoice (paid_at), or a checkout completed with payment. Idempotent (keeps the earliest).
     const firstCharge = firstChargeFromEvent(event);
     if (firstCharge && await dependencies.store.getOwnerAccountByTenant(firstCharge.tenantId)) {
-      await recordFirstPaid(dependencies.store, firstCharge.tenantId, firstCharge.at);
+      // Under the billing lock, as a creator-access claim is: a payment and a claim never interleave.
+      await dependencies.store.withLock(`billing:${firstCharge.tenantId}`, async () => {
+        await recordFirstPaid(dependencies.store, firstCharge.tenantId, firstCharge.at);
+        await creatorPaid(firstCharge.tenantId, event);
+      });
     }
     const firstReceipt = await dependencies.store.claimWebhook(`stripe:${event.id}`);
     if (!firstReceipt) return sendJson(response, 200, { received: true, duplicate: true });

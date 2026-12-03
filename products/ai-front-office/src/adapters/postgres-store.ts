@@ -1190,6 +1190,11 @@ export class PostgresStore implements Store {
     return result.rows.map((row) => creatorGrantRow(row as Row));
   }
 
+  async hasClaimedCreatorGrants(): Promise<boolean> {
+    const result = await this.#pool.query("SELECT EXISTS (SELECT 1 FROM creator_access_grants WHERE claimed_tenant_id IS NOT NULL) AS claimed");
+    return result.rows[0]?.claimed === true;
+  }
+
   async markCreatorGrantEnded(id: string, at: string): Promise<void> {
     await this.#pool.query("UPDATE creator_access_grants SET ended_at=COALESCE(ended_at,$2) WHERE id=$1", [id, at]);
   }

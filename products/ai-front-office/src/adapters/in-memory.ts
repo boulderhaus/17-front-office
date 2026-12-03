@@ -781,6 +781,10 @@ export class InMemoryStore implements Store {
       .map((grant) => structuredClone(grant));
   }
 
+  async hasClaimedCreatorGrants(): Promise<boolean> {
+    return [...this.creatorGrants.values()].some((grant) => grant.claimedTenantId !== null);
+  }
+
   async markCreatorGrantEnded(id: string, at: string): Promise<void> {
     const grant = this.creatorGrants.get(id);
     if (grant && grant.endedAt === null) this.creatorGrants.set(id, { ...grant, endedAt: at });

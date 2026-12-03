@@ -86,6 +86,12 @@ export class CreatorAccess {
         this.options.log({ level: "info", event: "creator_access_checkout_already_paid", tenantId, via });
         return null;
       }
+      // Checked again once Stripe has answered: a payment recorded meanwhile (its webhook takes this same lock) shows.
+      const current = await this.store.getSubscription(tenantId);
+      if (hasBillingHistory(current, await firstPaidAt(this.store, tenantId))) {
+        this.options.log({ level: "info", event: "creator_access_billing_history", tenantId, via });
+        return null;
+      }
       const at = this.clock.now().toISOString();
       const grant = await this.store.claimCreatorGrant(email, tenantId, at);
       if (!grant) return null;
@@ -94,14 +100,14 @@ export class CreatorAccess {
         const config = await this.store.getConfig(tenantId);
         if (!isOnPlan(config, plan)) await this.store.saveConfig(onPlan(config, plan));
       });
-      const renewal = subscription?.status === "creator";
+      const renewal = current?.status === "creator";
       // A shop whose creator access ended (paused for billing) is turned back on first, as a payment would: if that
       // fails, nothing else is saved and the next proof tries again.
       if (!renewal) await this.options.restore(tenantId, `creator:${grant.id}:${at}`);
       // Stripe's event-ordering stamp is left as it was (none: the epoch), so any real Stripe event still applies.
       await this.store.saveSubscription({
         tenantId, providerCustomerId: null, providerSubscriptionId: null, status: "creator", currentPeriodEnd: grant.endsAt,
-        providerEventCreatedAt: subscription?.providerEventCreatedAt ?? NO_STRIPE_EVENT, createdAt: subscription?.createdAt ?? at, updatedAt: at,
+        providerEventCreatedAt: current?.providerEventCreatedAt ?? NO_STRIPE_EVENT, createdAt: current?.createdAt ?? at, updatedAt: at,
       });
       this.options.log({ level: "info", event: renewal ? "creator_access_renewed" : "creator_access_claimed", tenantId, via, plan: plan.id, endsAt: grant.endsAt });
       return grant;
@@ -141,8 +147,12 @@ export class CreatorAccess {
     });
   }
 
-  /** Hourly: every claimed grant that ended or was removed, and isn't done yet, puts its shop on the paywall. */
+  /**
+   * Hourly: every claimed grant that ended or was removed, and isn't done yet, puts its shop on the paywall. With the
+   * flag off and no grant ever claimed, nothing at all (one existence check); claimed grants still end on time.
+   */
   async runOnce(): Promise<{ ended: number; failed: number }> {
+    if (!this.options.enabled && !await this.store.hasClaimedCreatorGrants()) return { ended: 0, failed: 0 };
     const now = this.clock.now().toISOString();
     let ended = 0;
     let failed = 0;
@@ -193,6 +203,15 @@ export class CreatorAccess {
       await this.store.saveSubscription({ ...subscription, currentPeriodEnd: grant.endsAt, updatedAt: this.clock.now().toISOString() });
       this.options.log({ level: "info", event: "creator_access_renewed", tenantId, via: "admin", plan: plan.id, endsAt: grant.endsAt });
     });
+  }
+
+  /** This shop pays now (a successful charge): its grant is done, and the expiry pass never touches it. */
+  async paid(tenantId: string): Promise<void> {
+    const account = await this.store.getOwnerAccountByTenant(tenantId);
+    const grant = account ? await this.store.getCreatorGrantByEmail(normalizeCreatorEmail(account.email)) : null;
+    if (!grant || grant.claimedTenantId !== tenantId || grant.endedAt) return;
+    await this.store.markCreatorGrantEnded(grant.id, this.clock.now().toISOString());
+    this.options.log({ level: "info", event: "creator_access_grant_ended", tenantId, why: "converted_to_paid" });
   }
 
   /** Remove a grant: its shop (if any) goes to the paywall now, not at the next hourly pass. */
