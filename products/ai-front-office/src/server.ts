@@ -71,6 +71,8 @@ const recovery = new CallService(runtime.store, runtime.calendar, systemClock, e
   summarizeCall: env.TELNYX_API_KEY && !env.DEMO_MODE && !env.PROVIDER_TEST_MODE
     ? telnyxCallSummarizer({ apiKey: env.TELNYX_API_KEY, store: runtime.store, models: [env.CALL_SUMMARY_MODEL, env.TELNYX_S2S_BACKEND_MODEL], defaultTenantId: env.DEFAULT_TENANT_ID, defaultAssistantId: env.TELNYX_ASSISTANT_ID, log: logger })
     : null,
+  // Chase (off unless CHASE_ENABLED): a recovered or dropped call may be called back, as on the webhook path.
+  ...(handler.chaseAfterCall ? { afterCall: handler.chaseAfterCall } : {}),
 });
 // A call whose end-of-call callback never arrives is finished from Telnyx's own conversation history, so its
 // transcript, summary, usage count and callback task are kept. Claimed per call in the shared ledger and
@@ -127,6 +129,7 @@ let nextActivationAt = 0;
 let nextFounderAt = 0;
 let nextLineHealthAt = 0;
 let nextBackupAt = 0;
+let nextChaseAt = 0;
 const runWorker = async (): Promise<void> => {
   if (workerActive) return;
   workerActive = true;
@@ -141,6 +144,17 @@ const runWorker = async (): Promise<void> => {
       } catch (error) {
         logger({ level: "error", event: "emergency_backup_cycle_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
         telemetry.captureException(error, { route: "job:emergency_backup" });
+      }
+    }
+    if (env.CHASE_ENABLED && Date.now() >= nextChaseAt) {
+      // Chase: each call back's next step is a due time in Postgres (deploy-safe), locked per call.
+      nextChaseAt = Date.now() + 5_000;
+      try {
+        const chase = await handler.runChase();
+        if (chase.dialed + chase.stopped > 0) logger({ level: "info", event: "chase_cycle", ...chase });
+      } catch (error) {
+        logger({ level: "error", event: "chase_cycle_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
+        telemetry.captureException(error, { route: "job:chase" });
       }
     }
     if (Date.now() >= nextRecoveryAt) {

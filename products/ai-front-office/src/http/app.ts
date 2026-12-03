@@ -57,7 +57,7 @@ import { voicemailEmailContent } from "../domain/owner-email.js";
 import { billingPausedText, billingRestoredText, forwardingHelpEmail, readableCarrier } from "../domain/notices.js";
 import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
 import { redactError, withTimeout } from "../application/retry.js";
-import type { Environment } from "../config/environment.js";
+import { parseOwnerDestinations, type Environment } from "../config/environment.js";
 import { createDemoConfig, normalizeServiceAreaInput } from "../domain/config.js";
 import { CALL_STEP_KEYS, callSteps, hiddenCallPathSteps, MAX_CUSTOM_QUESTION_LENGTH, MAX_CUSTOM_QUESTIONS, normalizeCallSteps, normalizeCustomQuestions, parseCustomQuestions, switchedOffStep, type CallSteps } from "../domain/call-steps.js";
 import { TRADES, tradeForShopName, tradeShortLabel } from "../domain/trades.js";
@@ -77,6 +77,8 @@ import { searchPlacesText } from "../adapters/google-places.js";
 
 /** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
 const LAB_S2S_BUDGET_MS = 1_200;
+/** A Chase call's own call-control events (the assistant's events fall through to the usual handlers). */
+const CHASE_CONTROL_EVENTS = new Set(["call.initiated", "call.answered", "call.hangup", "call.machine.premium.detection.ended"]);
 import { pipelineMessage, pipelineSay } from "../voice/pipeline-say.js";
 import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
@@ -165,6 +167,11 @@ import {
   verifyGoogleOAuthAttempt,
 } from "./security.js";
 import { ROBOTS_TXT, SITE_URL, sitemapXml } from "../admin/seo.js";
+import { chaseCallClientState, chaseCallState, TelnyxChaseCaller, type ChaseCallState } from "../adapters/telnyx-chase-call.js";
+import { Chase } from "../application/chase.js";
+import { CHASE_CALL_FLAG, chaseOpening } from "../domain/chase.js";
+import { buildChasePrompt, chaseToolNames, chaseTools } from "../voice/chase-prompt.js";
+import { chaseActive, chaseApi, chaseCard, chaseOnCall, syncChaseFromStripe, type ChaseContext } from "./chase-routes.js";
 
 /** Public pages that answer HEAD like GET. Everything else keeps HEAD off, so no GET handler with side effects runs. */
 const HEAD_AS_GET = new Set(["/", "/signup", "/login", "/privacy", "/terms", "/robots.txt", "/sitemap.xml"]);
@@ -672,6 +679,10 @@ export type FrontOfficeHandler = RequestListener & {
   runActivationJobs(): Promise<{ activated: number; blocked: number; optInConfirmations: number }>;
   /** Brock's follow-up email for shops whose forwarding still isn't confirmed 20 minutes after asking for setup help. */
   runFounderFollowups(): Promise<{ queued: number }>;
+  /** Chase: every shop's call backs that are due (nothing while CHASE_ENABLED is off). */
+  runChase(): Promise<{ dialed: number; stopped: number }>;
+  /** Chase's hook for a call finished elsewhere (the worker's recovery); null while CHASE_ENABLED is off. */
+  chaseAfterCall: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | null;
   /** Call recordings: pending assistant changes and the Stripe add-on kept in step with the switch. */
 
 };
@@ -706,6 +717,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // A speech-to-speech shop's tool answers follow its call plan; the standard voice's stay as they were.
     speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId),
     summarizeCall: dependencies.callSummarizer !== undefined ? dependencies.callSummarizer : defaultCallSummarizer(dependencies),
+    // Chase (off unless CHASE_ENABLED): a finished call may be called back. Off: no hook at all.
+    ...(dependencies.env.CHASE_ENABLED ? { afterCall: (call: CallRecord, how: "finished" | "repaired") => chase ? chase.afterCall(call, how) : Promise.resolve() } : {}),
   });
   /** Backup for emergencies: each emergency's wait, the backup's calls and who has it (application/emergency-backup.ts). */
   const emergencyBackup = new EmergencyBackup(dependencies.store, dependencies.clock, {
@@ -856,8 +869,37 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     ? new TelnyxVoiceRoutingClient({ apiKey: dependencies.env.TELNYX_API_KEY, phoneNumber: dependencies.env.TELNYX_FROM_NUMBER, assistantId: dependencies.env.TELNYX_ASSISTANT_ID })
     : null;
   const stripeClient = createStripeClient(dependencies.env, dependencies.fetcher ?? fetch);
+  /**
+   * Chase (off unless CHASE_ENABLED): Otto calls back callers who didn't get handled (application/chase.ts), from the
+   * shop's own number over the Call Control connection, on the shop's own lean voice assistant.
+   */
+  const chaseCaller = dependencies.env.CHASE_ENABLED && dependencies.env.TELNYX_API_KEY && dependencies.env.TELNYX_CHECK_CONNECTION_ID
+    ? new TelnyxChaseCaller({
+        apiKey: dependencies.env.TELNYX_API_KEY, connectionId: dependencies.env.TELNYX_CHECK_CONNECTION_ID,
+        webhookUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx`, fetcher: dependencies.fetcher,
+        allowedDestinations: dependencies.env.PROVIDER_TEST_MODE ? new Set(Object.values(parseOwnerDestinations(dependencies.env.OWNER_DESTINATIONS_JSON, false))) : undefined,
+      })
+    : null;
+  const chase: Chase | null = dependencies.env.CHASE_ENABLED
+    ? new Chase(dependencies.store, dependencies.clock, {
+        available: (tenantId) => chaseActive(chaseContext!, tenantId), log: (entry) => log(entry),
+        dial: chaseCaller ? (input) => chaseCaller.dial(input) : undefined,
+        hangUp: chaseCaller ? (callControlId, commandId) => chaseCaller.hangUp(callControlId, commandId) : undefined,
+      })
+    : null;
+  const chaseCents: Partial<Record<PlanId, number>> = { solo: dependencies.env.PLAN_SOLO_CHASE_CENTS, team: dependencies.env.PLAN_TEAM_CHASE_CENTS, fleet: dependencies.env.PLAN_FLEET_CHASE_CENTS };
+  const chaseContext: ChaseContext | null = chase ? {
+    store: dependencies.store, clock: dependencies.clock, chase, stripe: stripeClient,
+    planOf: async (tenantId) => normalizePlanId((await dependencies.store.getConfig(tenantId)).planId) ?? "solo",
+    priceCents: (plan) => (stripeClient?.chasePrice(plan) ? chaseCents[plan] ?? null : null),
+    leanVoice: (tenantId) => isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId),
+    log: (entry) => log(entry),
+  } : null;
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
-  const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock);
+  // Chase (only while CHASE_ENABLED): deleting a call from any route first stops (and hangs up) its call back.
+  const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock, {
+    ...(dependencies.env.CHASE_ENABLED ? { beforeCallDeleted: async (_tenantId: string, callId: string) => { await chase?.cancel({ callId }, "the call was deleted"); } } : {}),
+  });
   const dummyOwnerPasswordHash = hashOwnerPassword(`unregistered:${randomUUID()}`);
   const limiter = new RateLimiter();
   const websiteModel = dependencies.websiteReader?.model !== undefined ? dependencies.websiteReader.model : defaultWebsiteModel(dependencies);
@@ -963,7 +1005,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       else sendJson(response, status, { error: message, request_id: requestId });
     });
   };
-  return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce() });
+  return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce(), runChase: () => chase ? chase.runOnce() : Promise.resolve({ dialed: 0, stopped: 0 }),
+    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chase.afterCall(call, how) : null });
 
   /**
    * The provider only hands a tool's body to the model on 2xx, so every voice tool failure answers 200 with
@@ -2001,6 +2044,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       maySend: async () => !stripeClient || maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status),
       log: (entry) => log(entry),
     })) return;
+    if (chaseContext && await chaseApi(request, response, url, account, (limit) => readApiJson(request, session, limit), chaseContext)) return;
     if (url.pathname === "/api/app/team" || url.pathname.startsWith("/api/app/team/")) {
       if (method === "POST" && url.pathname === "/api/app/team/invite" && !limiter.allow(`invite:${account.id}`, 10, 60 * 60_000)) throw new HttpError(429, "Too many invitations. Please try again later.");
       if (method === "POST" && url.pathname === "/api/app/team/confirm-email" && !limiter.allow(`email-confirm:${account.id}`, 3, 60 * 60_000)) throw new HttpError(429, "We just sent one. Check your email, or try again in an hour.");
@@ -2528,6 +2572,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         recordings: await recordingsState(account.tenantId),
         backup: await backupSettings(dependencies.store, account.tenantId, urgentOwnerCallsConfigured(dependencies.env), owner),
         texts: await textsState(account.tenantId, owner),
+        // Chase: only while CHASE_ENABLED (off: the settings answer is exactly as before).
+        ...(chaseContext ? { chase: await chaseCard(chaseContext, account.tenantId) } : {}),
         values: apiSettings(config, dependencies.clock.now()),
         // Names and words: the words the owner said ("Say it"), for the green check and Play.
         wordClips: (await dependencies.store.listWordClips(account.tenantId)).map((clip) => ({ term: clip.term, heard: clip.heard, savedAt: clip.createdAt })),
@@ -2659,7 +2705,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         canDelete: owner,
         path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
       };
-      return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null });
+      return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null, ...(chaseContext ? await chaseOnCall(chaseContext, call) : {}) });
     }
     const callPathMatch = /^\/api\/app\/calls\/([0-9a-f-]{36})\/path$/i.exec(url.pathname);
     if (callPathMatch?.[1] && method === "GET") {
@@ -3177,6 +3223,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Never throws; a release that fails is logged and the number is retried by hand. It runs before the store
       // delete because that removes the record of which number to give back.
       await releaseProvisionedLine(account.tenantId);
+      // Chase: any call back in flight for the shop is stopped and hung up first.
+      if (chase) await chase.cancel({ tenantId: account.tenantId }, "the shop was deleted").catch((error) => log({ level: "error", event: "chase_cancel_failed", tenantId: account.tenantId, error: safeError(error) }));
       await dependencies.store.deleteWorkspace(account.tenantId);
       log({ level: "warn", event: "owner_workspace_deleted", tenantId: account.tenantId });
       response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
@@ -3635,6 +3683,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // The recordings add-on follows the plan's tier, and stops when Stripe dropped it (settleRecordings).
     await settleRecordings(tenantId).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId, error: safeError(error) }));
     await recordUnlimitedObservation(dependencies.store, tenantId, { at: dependencies.clock.now().toISOString(), items: addOnItems, live: true });
+    // Chase off when Stripe no longer bills it (Stripe never turns it on).
+    if (chaseContext) await syncChaseFromStripe(chaseContext, tenantId, priceIds, live.id ?? null);
   }
 
   /** Void the shop's unpaid checkout if it includes the add-on (the same expiry path a changed pick uses). */
@@ -5192,6 +5242,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       return sendJson(response, 200, { received: true });
     }
+    const chaseCall = chaseCallState(envelope.data.payload.client_state);
+    if (chaseCall && CHASE_CONTROL_EVENTS.has(envelope.data.event_type)) {
+      // Otto's call back to a missed caller (Chase): its call-control steps only. The assistant's own events
+      // (conversation ended, insights) fall through and finish the call's record like any call's.
+      await continueChaseCall(chaseCall, envelope).catch((error) => {
+        log({ level: "error", event: "chase_call_step_failed", step: envelope.data.event_type, error: safeError(error) });
+        throw new HttpError(502, "Chase call step failed");
+      });
+      return sendJson(response, 200, { received: true, chaseCall: true });
+    }
     const ownerAlert = ownerAlertState(envelope.data.payload.client_state);
     if (ownerAlert) {
       // Our urgent call to an owner: speak when answered, hang up when done. Never a customer call record.
@@ -5249,21 +5309,39 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (envelope.data.event_type === "message.received") {
       const received = asTelnyxMessageReceived(envelope);
-      if (!await dependencies.store.claimWebhook(telnyxEventId(envelope, rawBody))) return sendJson(response, 200, { received: true, duplicate: true });
       const action = received.data.payload.autoresponse_type?.toUpperCase();
-      if ((action === "STOP" || action === "START") && /^\+1[2-9]\d{9}$/.test(received.data.payload.from.phone_number)) {
+      const phone = received.data.payload.from.phone_number;
+      if ((action === "STOP" || action === "START") && /^\+1[2-9]\d{9}$/.test(phone)) {
         const tenants = await dependencies.store.listTenantIds();
-        await Promise.all(tenants.map((tenantId) => dependencies.store.setSmsOptOut(tenantId, received.data.payload.from.phone_number, action === "STOP")));
-        // Re-subscribed: the next owner text tells them how to stop again.
-        if (action === "START") await dependencies.store.resetSmsStopNotice(received.data.payload.from.phone_number);
+        // Applied exactly once, atomically: an event already applied changes nothing (a redelivered START can never
+        // undo a later STOP), and a failure records nothing, so Telnyx's redelivery applies it.
+        if (!await dependencies.store.applySmsConsent({ eventId: telnyxEventId(envelope, rawBody), phone, optedOut: action === "STOP", tenantIds: tenants })) {
+          return sendJson(response, 200, { received: true, duplicate: true });
+        }
         log({ level: "info", event: "sms_consent_changed", action, tenantCount: tenants.length });
+        // Chase (only while CHASE_ENABLED): a call back to this number in flight or live is hung up (best effort; the
+        // checks at pick-up hang up anything it misses).
+        if (action === "STOP" && chase) {
+          await chase.cancel({ phone }, "they texted STOP").catch((error) => log({ level: "error", event: "chase_cancel_failed", error: safeError(error) }));
+        }
+        return sendJson(response, 200, { received: true });
       }
+      if (!await dependencies.store.claimWebhook(telnyxEventId(envelope, rawBody))) return sendJson(response, 200, { received: true, duplicate: true });
       return sendJson(response, 200, { received: true });
     }
     if (envelope.data.event_type === "assistant.initialization") {
       const initReceived = performance.now();
       const initialization = asTelnyxInitialization(envelope);
       const tenantId = await tenantForAssistant(initialization.data.payload.assistant_id);
+      // Chase (only while CHASE_ENABLED): Otto's own call back (its record was made when it was picked up) gets its
+      // chase variables, never an incoming call's admission (daily limit, forwarding check, a new record).
+      if (chase) {
+        const chaseRecord = await dependencies.store.getCallByProviderId(initialization.data.payload.call_control_id);
+        if (chaseRecord?.qualityFlags.includes(CHASE_CALL_FLAG) && chaseRecord.tenantId === tenantId) {
+          const variables = await chaseVariables(chaseRecord.tenantId, chaseRecord);
+          if (variables) return sendJson(response, 200, { dynamic_variables: variables, conversation: { metadata: { tenant_id: tenantId } } });
+        }
+      }
       const callerPhone = initialization.data.payload.telnyx_end_user_target ?? "unknown";
       // LAB ONLY: a call the lab assistant takes for the voice lab shop (null when LAB_S2S_ASSISTANT is unset).
       const labCall = await labTenantFor(initialization.data.payload.assistant_id) === tenantId;
@@ -6263,11 +6341,99 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * `budgetMs` (the rest of LAB_S2S_BUDGET_MS since the webhook arrived); past it the prompt goes without them and the
    * stragglers are not awaited.
    */
-  async function labS2sPrompt(config: BusinessConfig, access: PipelineCallContext["callAccess"], callerPhone: string, local: { date: string; time: string }, callId: string, budgetMs: number, toolNames: readonly string[]): Promise<string> {
+  /**
+   * Chase: one step of Otto's call back. Seen, picked up and hang-up move the chase on. Otto starts talking only once
+   * the provider's machine detection says it isn't voicemail: voicemail (or a fax) is hung up on, never left a
+   * message, and never becomes a call record or an owner alert. A chase that moved on meanwhile hangs up.
+   */
+  async function continueChaseCall(state: ChaseCallState, envelope: ReturnType<typeof parseTelnyxEnvelope>): Promise<void> {
+    const callControlId = envelope.data.payload.call_control_id;
+    if (typeof callControlId !== "string" || !chase) return;
+    const { tenantId, callId, attempt } = state;
+    // Every step is checked against this dial's generation (in client_state): an earlier dial's webhook moves nothing.
+    const ref = { tenantId, callId, attempt, generation: state.generation };
+    const type = envelope.data.event_type;
+    // Each step re-checks that this call may go on (STOP, off, do-not-call, deleted); one that may not is hung up
+    // before Otto says anything.
+    if (type === "call.initiated") {
+      if (!await chase.seen(ref, callControlId)) await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      return;
+    }
+    // Picked up (a person or voicemail): when, for the Do Not Disturb sign. Otto waits for machine detection.
+    if (type === "call.answered") {
+      if (!await chase.pickedUp(ref, callControlId)) await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      return;
+    }
+    if (type === "call.hangup") {
+      const cause = (envelope.data.payload as { hangup_cause?: unknown }).hangup_cause;
+      return chase.hungUp(ref, typeof cause === "string" ? cause : null);
+    }
+    const result = typeof envelope.data.payload.result === "string" ? envelope.data.payload.result : null;
+    if (result === "machine" || result === "fax_detected") {
+      await chase.voicemail(ref);
+      log({ level: "info", event: "chase_voicemail", tenantId, callId, attempt });
+      await chaseCaller?.hangUp(callControlId, `chase-voicemail:${envelope.data.id}`);
+      return;
+    }
+    if (!await chase.answered(ref, callControlId)) {
+      await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      return;
+    }
+    await startChaseAssistant(state, callControlId, envelope.data.id, envelope.data.occurred_at ?? null).catch(async (error: unknown) => {
+      // Never a silent line: hang up (the chase records it as reached; the owner still has the missed call).
+      log({ level: "error", event: "chase_start_failed", tenantId, callId, error: safeError(error) });
+      await chaseCaller?.hangUp(callControlId, `chase-failed:${envelope.data.id}`).catch(() => undefined);
+    });
+  }
+
+  /**
+   * Picked up: the chase call gets its own record (so its tools, its end and the owner's summary work like any
+   * call's, linked to the missed call), then the shop's own assistant starts with the chase prompt, opening and tools.
+   */
+  async function startChaseAssistant(state: ChaseCallState, callControlId: string, eventId: string, occurredAt: string | null): Promise<void> {
+    const [item, route] = await Promise.all([dependencies.store.getChase(state.callId), dependencies.store.getProviderRouteForTenant("telnyx", state.tenantId)]);
+    if (!item || item.tenantId !== state.tenantId || !route || !chaseCaller || !chase) throw new Error("Chase call has no chase or assistant");
+    const config = await dependencies.store.getConfig(state.tenantId);
+    const record = await service.recordStarted({
+      eventId: `chase-call:${callControlId}`, tenantId: state.tenantId, providerCallId: callControlId, fromNumber: item.phone, fromNumberVerified: true,
+      startedAt: occurredAt ?? dependencies.clock.now().toISOString(), consentState: config.recordingDisclosure.trim() ? "disclosed" : "unknown", chase: true,
+    });
+    await chase.linkChaseCall({ tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, generation: state.generation }, record.id);
+    // Call recordings: the call back may be recorded like any call, so it is registered (kept 90 days, or deleted) first.
+    if (!await registerPotentialRecording(dependencies.store, record, config, dependencies.clock.now())) log({ level: "error", event: "recording_registration_failed", tenantId: state.tenantId });
+    const variables = await chaseVariables(state.tenantId, record);
+    if (!variables) throw new Error("Chase call has no chase");
+    const tools = chaseTools(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
+    const toolNames = chaseToolNames(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
+    const times = item.mode === "book" && toolNames.includes("book_slot");
+    const local = formatLocalCallContext(dependencies.clock.now(), config.timezone);
+    const base = await labS2sPrompt(config, "allowed", item.phone, local, callControlId, LAB_S2S_BUDGET_MS, toolNames, { times });
+    const prompt = buildChasePrompt(base, { shop: config.businessName, owner: await ownerNameFor(state.tenantId).catch(() => null), opening: variables.opening_greeting!, mode: item.mode, openTimes: times && /\n# Open times \(already checked/.test(base) });
+    await chaseCaller.start({ callControlId, commandId: `chase-start:${eventId}`, clientState: chaseCallClientState(state), assistantId: route.externalId, instructions: prompt, greeting: variables.opening_greeting!, tools, dynamicVariables: variables });
+    log({ level: "info", event: "chase_call_started", tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, mode: item.mode });
+  }
+
+  /** A chase call's variables (its opening among them), from its record and its chase; null when it has none. */
+  async function chaseVariables(tenantId: string, record: CallRecord): Promise<Record<string, string> | null> {
+    const item = await dependencies.store.getChaseByChaseCall(record.id);
+    const missed = item ? await dependencies.store.getCall(item.callId) : null;
+    if (!item || !missed || item.tenantId !== tenantId) return null;
+    const config = await dependencies.store.getConfig(tenantId);
+    const now = dependencies.clock.now();
+    const local = formatLocalCallContext(now, config.timezone);
+    // Call recordings on (or a change not yet confirmed by the assistant): the opening says so, like every greeting.
+    const opening = greetingWithNotice(config, chaseOpening({ shop: config.businessName, missedAt: missed.endedAt ?? missed.startedAt, now, mode: item.mode }));
+    return {
+      tenant_id: tenantId, business_name: config.businessName, call_direction: "outbound_chase", opening_greeting: opening, caller_phone: item.phone,
+      current_local_date: local.date, current_local_time: local.time, business_timezone: config.timezone, call_access: "allowed",
+    };
+  }
+
+  async function labS2sPrompt(config: BusinessConfig, access: PipelineCallContext["callAccess"], callerPhone: string, local: { date: string; time: string }, callId: string, budgetMs: number, toolNames: readonly string[], options: { times?: boolean } = {}): Promise<string> {
     const abort = new AbortController();
     const enrich = (async (): Promise<{ ownerName: string | null; openTimes: LabS2sFacts["openTimes"] }> => {
       const ownerName = await ownerNameFor(config.tenantId).catch(() => null);
-      if (access !== "allowed" || !callSteps(config).offerTimes || abort.signal.aborted) return { ownerName, openTimes: null };
+      if (access !== "allowed" || !callSteps(config).offerTimes || options.times === false || abort.signal.aborted) return { ownerName, openTimes: null };
       const now = dependencies.clock.now();
       const result = await service.checkAvailability({ tenantId: config.tenantId, providerCallId: callId, windowStart: now.toISOString(), windowEnd: new Date(now.getTime() + 7 * 24 * 60 * 60_000).toISOString(), signal: abort.signal });
       const openTimes = result.status === "available" && result.slots.length && result.spokenSummary ? { spoken: result.spokenSummary, starts: result.slots.map((slot) => slot.start) } : null;
@@ -6451,6 +6617,8 @@ export function createStripeClient(env: Environment, fetcher: typeof fetch): Str
     legacy: Object.values(legacyPlanPriceIds(env)).flat(),
     unlimited: Object.fromEntries(Object.entries(unlimitedPriceIds(env)).filter(([, price]) => Boolean(price))) as Partial<Record<PlanId, string>>,
     recordings: recordingsPriceIds(env),
+    // Chase: only while CHASE_ENABLED (off: never sold, never read from a subscription).
+    ...(env.CHASE_ENABLED ? { chase: Object.fromEntries(Object.entries({ solo: env.STRIPE_PRICE_ID_CHASE_SOLO, team: env.STRIPE_PRICE_ID_CHASE_TEAM, fleet: env.STRIPE_PRICE_ID_CHASE_FLEET }).filter(([, price]) => Boolean(price))) as Partial<Record<PlanId, string>> } : {}),
   }, fetcher);
 }
 
