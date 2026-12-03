@@ -233,8 +233,8 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     expect(alertPhrase(["voice judged it emergency: Caller smells gas near the water heater"], "urgent")).toBe("gas smell");
     expect(alertPhrase(["model judgment: water coming through the ceiling onto the electrical panel"], "emergency")).toBe("water leak");
     expect(alertPhrase(["voice judged it urgent"], "urgent", "There's no gas smell. The furnace is out.")).toBe("no heat");
-    // A negation rules out only the hazard in its own clause (Codex on #189).
-    expect(alertPhrase(["voice judged it urgent"], "urgent", "There's no gas smell, but the furnace is out")).toBe("no heat");
+    // One sentence with a negation anywhere names nothing (Codex on #183, round 3).
+    expect(alertPhrase(["voice judged it urgent"], "urgent", "There's no gas smell, but the furnace is out")).toBe("urgent problem");
     expect(alertPhrase(["no cooling", "elderly resident"], "urgent")).toBe("no AC");
     expect(alertPhrase(["caller asked for it to be urgent"], "urgent", "Needs the quote today")).toBe("caller says it's urgent");
     // A hazard is only named from a sentence with no negation anywhere in it (Codex on #183, round 3).
@@ -392,20 +392,6 @@ describe("owner texts: where a sentence really ends, and hazards that were fixed
       expect(alertPhrase(["voice judged it urgent"], "urgent", words), ruledOut).toBe("flooding");
       expect(alertPhrase(["voice judged it urgent"], "urgent", `The gas leak was ${ruledOut}.`), ruledOut).toBe("urgent problem");
     }
-    // An "it's over" word rules out only the hazard before it in its clause (Codex on #189).
-    expect(alertPhrase(["voice judged it urgent"], "urgent", "I replaced the filter and smoke is coming out")).toBe("smoke");
-    expect(ownerCallSms({ call: { fields: { ...fields, callerName: null, problemDescription: "I replaced the filter and smoke is coming out" }, emergency: urgent(["voice judged it urgent"]) }, link: LINK }).split("\n")[0])
-      .toBe("Otto: URGENT - smoke");
-    expect(alertPhrase(["voice judged it urgent"], "urgent", "The repaired pipe burst again")).toBe("burst pipe");
-    expect(alertPhrase(["voice judged it urgent"], "urgent", "Fixed the vent, now there is smoke in the attic")).toBe("smoke");
-    // Both hazards over: triage's own category, never a hazard name.
-    expect(alertPhrase(["voice judged it urgent"], "urgent", "The gas leak was repaired and the smoke has stopped")).toBe("urgent problem");
-    expect(alertPhrase(["reported smoke"], "emergency", "The gas leak was repaired and the smoke has stopped")).toBe("smoke");
-    expect(alertPhrase(["active water or sewage damage"], "urgent", "The pipe burst was fixed and the flooding has stopped")).toBe("water leak");
-    // A plain negation still rules out the hazard in its clause, before or after it, and only there.
-    expect(alertPhrase(["voice judged it urgent"], "urgent", "No gas smell, but water is pouring out")).toBe("water leak");
-    expect(alertPhrase(["active water or sewage damage"], "urgent", "No gas smell, but water is pouring out")).toBe("water leak");
-    expect(alertPhrase(["active water or sewage damage"], "urgent", "Not flooding, but sewage is coming up the drain")).toBe("sewage backup");
     // Water: a burst pipe that was repaired falls to the next hazard, else triage's own category.
     expect(alertPhrase(["active water or sewage damage"], "urgent", "The burst pipe was repaired; sewage is coming up the drain.")).toBe("sewage backup");
     expect(alertPhrase(["active water or sewage damage"], "urgent", "The burst pipe was repaired; water is still on the floor.")).toBe("water leak");

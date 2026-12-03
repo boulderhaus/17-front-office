@@ -691,7 +691,7 @@ export function alertPhrase(evidence: readonly string[], kind: "emergency" | "ur
     if (named) return named;
   }
   if (items.some((item) => item.toLowerCase() === "vulnerable occupant")) return "vulnerable person";
-  const reason = reasons.map((item) => withoutPhoneNumbers(item).replace(/[.!\s]+$/, "")).find((item) => item.length <= 28 && !item.includes("(number)") && !NEGATION.test(item) && !OVER.test(item));
+  const reason = reasons.map((item) => withoutPhoneNumbers(item).replace(/[.!\s]+$/, "")).find((item) => item.length <= 28 && !item.includes("(number)") && !NEGATION.test(item));
   if (reason) return lowerFirst(reason);
   if (items.some((item) => item.toLowerCase() === "caller asked for it to be urgent")) return "caller says it's urgent";
   return kind === "emergency" ? "safety risk" : "urgent problem";
@@ -741,33 +741,24 @@ const NAMED_HAZARDS: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /**
- * The first hazard `words` name (in the table's order) that its clause still says is so (Codex on #183 and #189). A
- * clause is a part of a sentence between commas, semicolons, " and " or " but ". A hazard is ruled out by a plain
- * negation anywhere in its clause ("no gas smell", "sewage is not backing up"), or by an "it's over" word after it in
- * its clause ("the gas leak was repaired", "the smoke has stopped"), never by one about something else ("I replaced
- * the filter and smoke is coming out" is smoke). The hazard's own words ("no heat", "no AC") aren't a negation. Null
- * when every mention is ruled out: the caller falls back to triage's own category.
+ * The first hazard `words` name (in the table's order), only from a sentence (or a part between semicolons) with no
+ * negation anywhere in it (Codex on #183): "Sewage is not backing up. A pipe burst in the kitchen." is a burst pipe;
+ * "The gas leak was repaired; smoke is coming out." is smoke. The hazard's own words
+ * ("no heat", "no AC") aren't a negation. Null when every mention is negated: the caller falls back to triage's own
+ * category.
  */
 function hazardIn(words: string, table: ReadonlyArray<readonly [RegExp, string]> = NAMED_HAZARDS): string | null {
-  const clauses = words.split(/\n+/).flatMap((line) => sentencesOf(line)).flatMap((sentence) => sentence.split(/\s*[,;]\s*|\s+(?:and|but)\s+/i)).filter((clause) => clause.trim());
+  // A semicolon ends the thought here too: "The gas leak was repaired; smoke is coming out." is smoke.
+  const sentences = words.split(/\n+/).flatMap((line) => sentencesOf(line)).flatMap((sentence) => sentence.split(/;\s*/)).filter((sentence) => sentence.trim());
   for (const [pattern, name] of table) {
-    if (clauses.some((clause) => stillSo(clause, pattern))) return name;
+    const plain = sentences.find((sentence) => pattern.test(sentence) && !NEGATION.test(withoutHazards(sentence)));
+    if (plain) return name;
   }
   return null;
 }
 
-/** The clause names the hazard and doesn't rule it out: no plain negation in it, no "it's over" word after it. */
-function stillSo(clause: string, pattern: RegExp): boolean {
-  const match = pattern.exec(clause);
-  if (!match) return false;
-  return !NEGATION.test(withoutHazards(clause)) && !OVER.test(clause.slice(match.index + match[0].length));
-}
-
-/** A plain negation: says a thing isn't so, wherever it sits in the clause. */
-const NEGATION = /\b(?:no|not|never|without|none|nothing|cannot|isnt|arent|wasnt|werent|dont|doesnt|didnt|wont|cant|hasnt|havent|hadnt)\b|n't\b/i;
-
-/** Says a hazard is over: counts only after the hazard, in its clause ("the gas leak was repaired"). */
-const OVER = /\b(?:repaired|resolved|replaced|fixed|stopped(?!\s+up)|gone|taken care of|no longer)\b/i;
+/** A sentence that says a thing isn't so, or isn't so any more. */
+const NEGATION = /\b(?:no|not|never|without|none|nothing|no longer|taken care of|stopped(?!\s+up)|fixed|gone|repaired|resolved|replaced|cannot|isnt|arent|wasnt|werent|dont|doesnt|didnt|wont|cant|hasnt|havent|hadnt)\b|n't\b/i;
 
 /** The sentence without the hazards it names, so "no heat" itself isn't read as a negation. */
 function withoutHazards(sentence: string): string {
