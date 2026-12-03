@@ -174,10 +174,10 @@ import {
 } from "./security.js";
 import { ROBOTS_TXT, SITE_URL, sitemapXml } from "../admin/seo.js";
 import { chaseCallClientState, chaseCallState, TelnyxChaseCaller, type ChaseCallState } from "../adapters/telnyx-chase-call.js";
-import { Chase } from "../application/chase.js";
+import { Chase, chaseError } from "../application/chase.js";
 import { CreatorAccess, type CreatorProof } from "../application/creator-access.js";
 import { creatorEndsAt, creatorGrantState, defaultCreatorEndDate, parseCreatorPlan } from "../domain/creator-access.js";
-import { CHASE_CALL_FLAG, CHASE_VERDICT_WAIT_MS, chaseOpeningParts, type ChaseItem } from "../domain/chase.js";
+import { CHASE_CALL_FLAG, CHASE_VERDICT_WAIT_MS, chaseOpeningMs, chaseOpeningParts, type ChaseItem } from "../domain/chase.js";
 import { buildChasePrompt, chaseToolNames, chaseTools } from "../voice/chase-prompt.js";
 import { chaseActive, chaseApi, chaseCard, chaseOnCall, syncChaseFromStripe, type ChaseContext } from "./chase-routes.js";
 
@@ -936,7 +936,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         lab: (tenantId) => chaseLab.has(tenantId),
         ...(dependencies.env.CHASE_ENABLED ? {} : { onlyTenants: [...chaseLab] }),
         // Picked up, no verdict in time (the sweep's watchdog): Otto starts as for "not sure".
-        onNoVerdict: (ref, callControlId) => startChaseAssistant({ tenantId: ref.tenantId, callId: ref.callId, attempt: ref.attempt, generation: ref.generation }, callControlId, `watchdog:${callControlId}`, true),
+        onNoVerdict: (ref, callControlId) => startChaseAssistant({ tenantId: ref.tenantId, callId: ref.callId, attempt: ref.attempt, generation: ref.generation }, callControlId, true),
       })
     : null;
   const chaseCents: Partial<Record<PlanId, number>> = { solo: dependencies.env.PLAN_SOLO_CHASE_CENTS, team: dependencies.env.PLAN_TEAM_CHASE_CENTS, fleet: dependencies.env.PLAN_FLEET_CHASE_CENTS };
@@ -6044,6 +6044,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         return sendJson(response, 200, { received: true, forwardingCheck: true });
       }
       const existing = await dependencies.store.getCallByProviderId(ended.data.payload.call_control_id);
+      // A record that was deleted (by its owner, or a call back to a machine): its end recreates nothing.
+      if (!existing && await dependencies.store.isProviderCallDeleted(ended.data.payload.call_control_id)) return sendJson(response, 200, { received: true, deleted: true });
       const tenantId = existing?.tenantId ?? routedTenantId;
       if (tenantId !== routedTenantId) throw new HttpError(403, "Webhook assistant does not match the call tenant");
       // Only with the call recordings add-on on; off, anything the provider recorded is deleted (see recordingLink).
@@ -7035,21 +7037,24 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const { tenantId, callId, attempt } = state;
     const ref = { tenantId, callId, attempt, generation: state.generation };
     const type = envelope.data.event_type;
+    // Each hang-up goes through the chase: kept until the provider confirms the call is gone, retried by the sweep.
+    const hangUp = (why: string) => chase.mustHangUp(callId, callControlId, why);
     if (type === "call.initiated") {
-      if (!await chase.seen(ref, callControlId)) await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      if (!await chase.seen(ref, callControlId)) await hangUp("stopped while ringing");
       return;
     }
     if (type === "call.answered") {
       if (!await chase.pickedUp(ref, callControlId)) {
-        await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+        await hangUp("stopped at pickup");
         return;
       }
-      // The verdict's watchdog, here (the sweep does it too, across servers and restarts).
-      setTimeout(() => void startChaseAssistant(state, callControlId, `watchdog:${callControlId}`, true), CHASE_VERDICT_WAIT_MS).unref();
+      watchVerdict(state, callControlId);
       await speakChaseOpening(state, callControlId, envelope.data.occurred_at ?? null);
       return;
     }
     if (type === "call.hangup") {
+      // The call is gone: nothing left to hang up for it, whatever dial it was.
+      await chase.callGone(callId, callControlId);
       const cause = (envelope.data.payload as { hangup_cause?: unknown }).hangup_cause;
       return chase.hungUp(ref, typeof cause === "string" ? cause : null);
     }
@@ -7057,22 +7062,52 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       log({ level: "info", event: "chase_stale_step_ignored", tenantId, callId, attempt, step: type });
       return;
     }
+    // Anything after the pickup also proves it (its own webhook may have been lost): the watchdogs then hold.
+    if (await chase.ensurePickedUp(ref, callControlId)) watchVerdict(state, callControlId);
     if (type === "call.speak.ended") {
-      if (await chase.openingEnded(ref, callControlId)) await startChaseAssistant(state, callControlId, envelope.data.id, false);
+      const ready = await chase.openingEnded(ref, callControlId);
+      // Timing: the line's real end against the pickup and against its estimate (to tune CHASE_START_LEAD_MS).
+      const dial = (await dependencies.store.getChase(callId))?.dial;
+      const now = dependencies.clock.now().getTime();
+      log({
+        level: "info", event: "chase_opening_ended", tenantId, callId, attempt,
+        ...(dial?.pickedUpAt ? { endedSincePickupMs: now - Date.parse(dial.pickedUpAt) } : {}),
+        ...(dial?.openingEndsBy ? { pastEstimateMs: now - Date.parse(dial.openingEndsBy) } : {}),
+        ...(dial?.assistantAt && dial.pickedUpAt ? { startClaimedSincePickupMs: Date.parse(dial.assistantAt) - Date.parse(dial.pickedUpAt) } : {}),
+      });
+      if (ready) await startChaseAssistant(state, callControlId, false);
       return;
     }
     const result = typeof envelope.data.payload.result === "string" ? envelope.data.payload.result : null;
     if (type === "call.machine.premium.greeting.ended" || result === "machine" || result === "fax_detected") {
-      await Promise.all([chase.voicemail(ref), chaseCaller?.hangUp(callControlId, `chase-voicemail:${envelope.data.id}`)]);
+      // A machine: its call back has no conversation. A record a start was making (or one a watchdog start made) goes.
+      const started = (await dependencies.store.getChase(callId))?.chaseCallId ?? null;
+      await chase.voicemail(ref);
+      await dropChaseRecord(tenantId, callControlId, started);
+      await hangUp("a machine answered");
       log({ level: "info", event: "chase_voicemail", tenantId, callId, attempt, beep: type === "call.machine.premium.greeting.ended" });
       return;
     }
     // A person, or not sure: every check once more; then Otto starts once the opening line has ended.
     if (!await chase.answered(ref, callControlId)) {
-      await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      await hangUp("stopped at the verdict");
       return;
     }
-    await startChaseAssistant(state, callControlId, envelope.data.id, false);
+    await startChaseAssistant(state, callControlId, false);
+  }
+
+  /** No verdict within CHASE_VERDICT_WAIT_MS of the pickup: Otto starts as for "not sure" (the sweep does it too). */
+  function watchVerdict(state: ChaseCallState, callControlId: string): void {
+    setTimeout(() => void startChaseAssistant(state, callControlId, true), CHASE_VERDICT_WAIT_MS).unref();
+  }
+
+  /** A call back's record that must not stay (its start never went out, or a machine answered): deleted, tombstoned. */
+  async function dropChaseRecord(tenantId: string, callControlId: string, recordId: string | null): Promise<void> {
+    const record = recordId ? await dependencies.store.getCall(recordId) : await dependencies.store.getCallByProviderId(callControlId);
+    if (record && record.tenantId === tenantId && record.providerCallId === callControlId && record.qualityFlags.includes(CHASE_CALL_FLAG)) {
+      await dependencies.store.deleteCall(tenantId, record.id);
+      log({ level: "info", event: "chase_record_dropped", tenantId });
+    }
   }
 
   /** Milliseconds since the provider's pickup time, for the timing log. */
@@ -7090,69 +7125,93 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!item || !missed) return;
     const { line } = chaseOpeningParts({ shop: config.businessName, missedAt: missed.endedAt ?? missed.startedAt, now: dependencies.clock.now(), mode: item.mode });
     const voice = leanVoiceFor(config, leanVoiceSettings(dependencies.env));
-    const sent = await chase.sendOpening(ref, callControlId, () => chaseCaller.speak({ callControlId, commandId: `chase-open:${callControlId}`, clientState: chaseCallClientState(state), text: line, voice }));
+    const sent = await chase.sendOpening(ref, callControlId, () => chaseCaller.speak({ callControlId, commandId: `chase-open:${callControlId}`, clientState: chaseCallClientState(state), text: line, voice }), chaseOpeningMs(line));
     if (sent === "blocked") {
-      await chaseCaller.hangUp(callControlId, `chase-stop:open:${callControlId}`).catch(() => undefined);
+      await chase.mustHangUp(state.callId, callControlId, "stopped before the opening");
       return;
     }
     if (sent === "not_now") return;
     const sentAfterMs = sincePickup(pickedUpAt);
-    await sent.sending.catch((error: unknown) => log({ level: "warn", event: "chase_opening_failed", tenantId: state.tenantId, callId: state.callId, error: safeError(error) }));
+    await sent.sending.catch((error: unknown) => log({ level: "warn", event: "chase_opening_failed", tenantId: state.tenantId, callId: state.callId, error: chaseError(error) }));
     log({ level: "info", event: "chase_opening_sent", tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, ...(sentAfterMs !== undefined ? { sentSincePickupMs: sentAfterMs } : {}) });
   }
 
   /**
    * Otto's assistant for this dial, exactly once (claimed on the chase; the sweep hangs up a claim not confirmed
-   * within CHASE_START_BOUND_MS). The shop's settings are read once, here, and that one snapshot gives both the
-   * record's recording fields and the greeting's recording notice: a recorded call always says so. No enrichment
-   * wait (a booking call back still looks up its open times). The last check runs right before the start goes out.
+   * within CHASE_START_BOUND_MS). A person confirmed while the opening still has more than CHASE_START_LEAD_MS to
+   * play: the start is timed for that point (a timer here; the line's end and the watchdog start it otherwise).
+   * The recording state is read last, right before the record and the request: a switch after that read (a few
+   * milliseconds) can miss this call's greeting, which Brock accepted. The record is made just before the last check
+   * and deleted in the same step if the start doesn't go out. No enrichment wait (a booking call back still looks up
+   * its open times).
    */
-  async function startChaseAssistant(state: ChaseCallState, callControlId: string, eventId: string, force: boolean): Promise<void> {
+  async function startChaseAssistant(state: ChaseCallState, callControlId: string, force: boolean): Promise<void> {
     const ref = { tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, generation: state.generation };
     if (!chaseCaller || !chase || !chaseFor(state.tenantId)) return;
-    if (!await chase.claimAssistant(ref, callControlId, force)) return;
+    const { claimed, openingSaid, waitMs } = await chase.claimAssistant(ref, callControlId, force);
+    if (!claimed) {
+      // Too early in the line: try again at its estimated end minus the lead (a no-op if something else started it).
+      if (waitMs !== undefined) setTimeout(() => void startChaseAssistant(state, callControlId, false), waitMs + 20).unref();
+      return;
+    }
     const began = Date.now();
+    let recordId: string | null = null;
     try {
-      const [item, route, config] = await Promise.all([dependencies.store.getChase(state.callId), dependencies.store.getProviderRouteForTenant("telnyx", state.tenantId), dependencies.store.getConfig(state.tenantId)]);
+      const [item, route, prepared] = await Promise.all([dependencies.store.getChase(state.callId), dependencies.store.getProviderRouteForTenant("telnyx", state.tenantId), dependencies.store.getConfig(state.tenantId)]);
       const missed = item ? await dependencies.store.getCall(item.callId) : null;
       if (!item || item.tenantId !== state.tenantId || !route || !missed) throw new Error("Chase call has no chase or assistant");
-      // One snapshot: the greeting (and its notice) and the record's recording fields, decided together.
+      const tools = chaseTools(prepared, dependencies.env.PUBLIC_BASE_URL, item.mode);
+      const toolNames = chaseToolNames(prepared, dependencies.env.PUBLIC_BASE_URL, item.mode);
+      const times = item.mode === "book" && toolNames.includes("book_slot");
+      const local = formatLocalCallContext(dependencies.clock.now(), prepared.timezone);
+      const owner = await ownerNameFor(state.tenantId).catch(() => null);
+      const base = await labS2sPrompt(prepared, "allowed", item.phone, local, callControlId, times ? LAB_S2S_BUDGET_MS : 0, toolNames, { times });
+      // The last read of the recording state: the greeting (and its notice), the record's recording fields and its
+      // registration all come from this one read, right before the request. If the pickup's webhook was lost, the
+      // opening line was never said: the greeting says it.
+      const config = await dependencies.store.getConfig(state.tenantId);
       const parts = chaseOpeningParts({ shop: config.businessName, missedAt: missed.endedAt ?? missed.startedAt, now: dependencies.clock.now(), mode: item.mode });
-      const greeting = greetingWithNotice(config, parts.followUp);
+      const greeting = greetingWithNotice(config, openingSaid ? parts.followUp : `${parts.line} ${parts.followUp}`);
+      const instructions = buildChasePrompt(base, { shop: config.businessName, owner, opening: openingSaid ? `${parts.line} ${greeting}` : greeting, mode: item.mode, openTimes: times && /\n# Open times \(already checked/.test(base) });
+      const variables = { ...chaseVariablesFor(state.tenantId, item, missed, config), opening_greeting: greeting };
       const record = await service.recordStarted({
         eventId: `chase-call:${callControlId}`, tenantId: state.tenantId, providerCallId: callControlId, fromNumber: item.phone, fromNumberVerified: true,
         startedAt: item.dial?.pickedUpAt ?? dependencies.clock.now().toISOString(), consentState: config.recordingDisclosure.trim() ? "disclosed" : "unknown", chase: true, config,
       });
-      await chase.linkChaseCall(ref, record.id);
+      recordId = record.id;
       // Call recordings: the call back may be recorded like any call, so it is registered (kept 90 days, or deleted) first.
       if (!await registerPotentialRecording(dependencies.store, record, config, dependencies.clock.now())) log({ level: "error", event: "recording_registration_failed", tenantId: state.tenantId });
-      const tools = chaseTools(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
-      const toolNames = chaseToolNames(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
-      const times = item.mode === "book" && toolNames.includes("book_slot");
-      const local = formatLocalCallContext(dependencies.clock.now(), config.timezone);
-      const owner = await ownerNameFor(state.tenantId).catch(() => null);
-      const base = await labS2sPrompt(config, "allowed", item.phone, local, callControlId, times ? LAB_S2S_BUDGET_MS : 0, toolNames, { times });
-      const instructions = buildChasePrompt(base, { shop: config.businessName, owner, opening: `${parts.line} ${greeting}`, mode: item.mode, openTimes: times && /\n# Open times \(already checked/.test(base) });
-      const variables = { ...chaseVariablesFor(state.tenantId, item, missed, config), opening_greeting: greeting };
       const sent = await chase.sendStart(ref, callControlId, () => chaseCaller.start({ callControlId, commandId: `chase-start:${callControlId}`, clientState: chaseCallClientState(state), assistantId: route.externalId, instructions, greeting, tools, dynamicVariables: variables }));
       if (sent === "blocked" || sent === "not_now") {
-        await chaseCaller.hangUp(callControlId, `chase-stop:start:${callControlId}`).catch(() => undefined);
+        // Never went out: its record goes in the same step, and the call is hung up.
+        await dropChaseRecord(state.tenantId, callControlId, recordId);
+        await chase.mustHangUp(state.callId, callControlId, "stopped before Otto started");
         return;
       }
-      const sentAfterMs = sincePickup(item.dial?.pickedUpAt);
+      const dial = item.dial;
+      const pickedUp = dial?.pickedUpAt ? Date.parse(dial.pickedUpAt) : Number.NaN;
+      const sentAt = dependencies.clock.now().getTime();
       const sending = Date.now();
       await sent.sending;
+      await chase.linkChaseCall(ref, recordId);
       await chase.assistantStarted(ref);
+      const confirmedAt = dependencies.clock.now().getTime();
       log({
-        level: "info", event: "chase_call_started", tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, mode: item.mode, force,
-        // Our part from the verdict to the start request, the request itself, and both against the pickup.
-        oursMs: sending - began, startRequestMs: Date.now() - sending, ...(sentAfterMs !== undefined ? { startSentSincePickupMs: sentAfterMs } : {}),
+        level: "info", event: "chase_call_started", tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, mode: item.mode, force, openingSaid,
+        // Our part from the claim to the start request, and the request itself.
+        oursMs: sending - began, startRequestMs: Date.now() - sending,
+        // Against the pickup (our receipt of it): the start sent and confirmed. The gap after the line is
+        // (first audio) - (chase_opening_ended's endedSincePickupMs); first audio comes a little after the confirm.
+        ...(!Number.isNaN(pickedUp) ? { startSentSincePickupMs: sentAt - pickedUp, startConfirmedSincePickupMs: confirmedAt - pickedUp } : {}),
+        // How far ahead of the line's estimated end the start went out (positive: while the line was still playing).
+        ...(dial?.openingEndsBy ? { sentBeforeEstimatedEndMs: Date.parse(dial.openingEndsBy) - sentAt } : {}),
       });
     } catch (error) {
-      // Never a silent line: hang up, and the try failed (the sweep hangs up anything this misses).
-      log({ level: "error", event: "chase_start_failed", tenantId: state.tenantId, callId: state.callId, error: safeError(error) });
-      await chaseCaller.hangUp(callControlId, `chase-failed:${callControlId}`).catch(() => undefined);
+      // Never a silent line: the try fails and the call is hung up (kept until gone; the sweep retries).
+      log({ level: "error", event: "chase_start_failed", tenantId: state.tenantId, callId: state.callId, error: chaseError(error) });
       await chase.startFailed(ref).catch(() => undefined);
+      await dropChaseRecord(state.tenantId, callControlId, recordId).catch(() => undefined);
+      await chase.mustHangUp(state.callId, callControlId, "Otto's start failed").catch(() => undefined);
     }
   }
 
