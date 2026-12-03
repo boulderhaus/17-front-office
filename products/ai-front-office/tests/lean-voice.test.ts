@@ -102,13 +102,20 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(triage.webhook.body_parameters.properties.severity).toMatchObject({ type: "string", enum: ["routine", "urgent", "emergency"] });
     expect(triage.webhook.body_parameters.properties.reason).toMatchObject({ type: "string" });
     // Coordinator on #174: an urgent or gas call never closes without where they are and a callback number.
-    expect(prompt).toContain("8. After triage comes back urgent or emergency, no goodbye until you have where they are and whether this number is the best one to reach them, unless the caller refuses, has to go, or goes quiet. Never ask for an address and say goodbye in the same reply.");
+    expect(prompt).toContain("8. After triage comes back urgent or emergency, no goodbye until you have where they are and a number that reaches them, unless the caller refuses, has to go, or goes quiet. Never ask for an address and say goodbye in the same reply.");
     expect(prompt).toContain("9. When you've just asked for their name, what they say next is their name");
     expect(prompt).toContain("9. Urgent or emergency and no address or callback yet? Ask for it, don't close.");
     expect(prompt).toContain("10. Asking for an address or for a number? Then no goodbye in this reply.");
-    expect(prompt).toContain('Then, one per reply: "Once you\'re outside, what\'s the address there?", then "Is this number the best one to reach you?" Only after those:');
+    expect(prompt).toContain('Then, one per reply: "Once you\'re outside, what\'s the address there?", then "Is this number the best one to reach you?" (if not, "What\'s the best number?"). Only after those:');
     expect(prompt).toContain("If they say they have to go, or go quiet, say that line at once and call hangup: their safety comes before the details.");
-    expect(prompt).toContain("close only once you have two things: where they are (one ask, plus one clarification) and whether this number is the best one to reach them");
+    expect(prompt).toContain('close only once you have two things: where they are (one ask, plus one clarification) and a number that reaches them ("Is this number the best one to reach you?"; if not, "What\'s the best number?" once)');
+    // Codex's second #174 review: a town alone isn't a location, and a hazard said after the goodbye is triaged.
+    expect(prompt).toContain('If it isn\'t, ask once: "What\'s the best number?"');
+    expect(prompt).toContain('The one exception is a new hazard then (water, sewage, gas, smoke, fire, no heat): call triage_call with their words and say its spoken_tip if it has one; if it comes back urgent or emergency and you don\'t yet have where they are or a number that reaches them, ask for those first');
+    expect(prompt).not.toContain("a town alone isn't enough");
+    const noAddressShop = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
+    expect(noAddressShop).toContain("a town alone isn't enough, so ask once for the street or a landmark near it");
+    expect(noAddressShop).toContain("Caller: Off Maple Road in Lakeview.");
     expect(prompt).toContain("Set its severity from what the caller says is happening now (routine, urgent or emergency) and a few words of reason: a past or fixed problem is routine unless it is happening again.");
     expect(prompt).toContain("If all they say first is your own greeting back");
     expect(prompt).toContain('Only if you didn\'t catch the town clearly, ask once: "Sorry, which town was that?"');
