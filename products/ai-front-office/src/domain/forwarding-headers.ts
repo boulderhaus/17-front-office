@@ -33,7 +33,8 @@ export function forwardingHeaderLog(payload: unknown): Record<string, string> | 
       return;
     }
     if (!inside) return;
-    found[maskPhones(path)] = maskPhones(String(value)).slice(0, MAX_VALUE);
+    // Caller-ID display names ("SMITH JOHN" <sip:...>) are masked too, never only the digits.
+    found[maskPhones(path)] = maskPhones(String(value)).replace(/"[^"]*"(?=\s*<)/g, '"***"').slice(0, MAX_VALUE);
   };
   walk(payload, "", false, 0);
   return Object.keys(found).length > 0 ? found : null;

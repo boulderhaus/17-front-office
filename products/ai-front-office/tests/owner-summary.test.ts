@@ -143,10 +143,11 @@ describe("owner summaries", () => {
   });
 
   it("review: an existing live shop whose subscription changed today (a renewal, a new card) keeps today's recap", async () => {
-    // Live for weeks, before go-live stamped anything: backfilled once as long live, never treated as new.
+    // Live for weeks, before go-live stamped anything: read as long live, never treated as new.
     const renewed = await liveShop("shop-renewed-today", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-12-03T10:00:00.000Z", liveSince: null });
     expect((await renewed.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
-    expect(await renewed.store.getIntegrationSecret(renewed.tenantId, "owner-summary", "live_since")).toBe("1970-01-01T00:00:00.000Z");
+    // Nothing is written for it: a missing stamp simply reads as long live (only go-live ever writes one).
+    expect(await renewed.store.getIntegrationSecret(renewed.tenantId, "owner-summary", "live_since")).toBeNull();
     // Stamped weeks ago and renewed today: the same.
     const stamped = await liveShop("shop-stamped-renewed", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-12-03T10:00:00.000Z", liveSince: "2026-11-01T12:10:00.000Z" });
     expect((await stamped.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
@@ -197,14 +198,16 @@ describe("owner summaries", () => {
     expect([...shop.store.notifications.values()]).toHaveLength(0);
   });
 
-  it("the backfill only ever writes when no stamp exists", async () => {
-    const shop = await liveShop("shop-stamp-kept", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: null, liveSince: "2026-11-20T15:00:00.000Z" });
-    const writes: string[] = [];
-    const save = shop.store.saveIntegrationSecret.bind(shop.store);
-    shop.store.saveIntegrationSecret = (async (tenantId: string, provider: string, key: string, value: string) => { writes.push(`${provider}/${key}`); return save(tenantId, provider, key, value); }) as typeof shop.store.saveIntegrationSecret;
-    expect((await shop.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
-    expect(writes).not.toContain("owner-summary/live_since");
-    expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBe("2026-11-20T15:00:00.000Z");
+  it("the recap never writes the stamp at all: only go-live does", async () => {
+    for (const liveSince of ["2026-11-20T15:00:00.000Z", null]) {
+      const shop = await liveShop("shop-stamp-kept", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: null, liveSince });
+      const writes: string[] = [];
+      const save = shop.store.saveIntegrationSecret.bind(shop.store);
+      shop.store.saveIntegrationSecret = (async (tenantId: string, provider: string, key: string, value: string) => { writes.push(`${provider}/${key}`); return save(tenantId, provider, key, value); }) as typeof shop.store.saveIntegrationSecret;
+      expect((await shop.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+      expect(writes).not.toContain("owner-summary/live_since");
+      expect(await shop.store.getIntegrationSecret(shop.tenantId, "owner-summary", "live_since")).toBe(liveSince);
+    }
   });
 
   it("the morning recap text still needs the owner's text consent: no consented number, no text", async () => {

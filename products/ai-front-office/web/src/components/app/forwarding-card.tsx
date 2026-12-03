@@ -162,10 +162,6 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
   const dialed = viaSettings
     ? !clearing && copied === ottoDigits && platform !== "desktop"
     : Boolean(dialCode) && copied === dialCode && platform !== "desktop"
-  // An iPhone types the code (no Copy to tap): leaving for the Phone app with the code on screen and coming back is
-  // what marks the step done there. Never sent to the server as proof of anything: only a test is.
-  const typedAway = isIphone && !viaSettings && Boolean(dialCode) && !noCodes
-
   // Back on this page after dialing in the Phone app (the iPhone's gray box dismissed): the dial step shows done,
   // grayed, with "Dial it again", and the next step is the test, so bring it into view. Kept for this session.
   // Never for a clear code: that step has its own "I dialed it" button, one code at a time.
@@ -178,7 +174,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
     writeDialedMark(typeof sessionStorage === "undefined" ? null : sessionStorage, next)
   }
   useEffect(() => {
-    if (!(dialed || typedAway) || !markKey) return
+    if (!dialed || !markKey) return
     const back = (event: Event) => {
       if (document.visibilityState !== "visible" || (event.type === "pageshow" && !(event as PageTransitionEvent).persisted)) return
       saveMark({ key: markKey, checkAt })
@@ -191,7 +187,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
       document.removeEventListener("visibilitychange", back)
       window.removeEventListener("pageshow", back)
     }
-  }, [dialed, typedAway, markKey, checkAt])
+  }, [dialed, markKey, checkAt])
   // Picking a choice saves the tenant's mode; the server brings back "ring first" as it was (after hours stays).
   // Leaving every call after its code was dialed on this visit (copied, then back from the Phone app) says so: the
   // phone may forward every call, so Otto keeps off the number until a ring-first test passes. A tap on the choice
@@ -390,6 +386,9 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                         <DialCode key={dialCode} code={dialCode} dialLink={dialLink} family={family} codeRef={codeRef} copied={copied === dialCode} onCopied={() => setCopied(dialCode)} ottoNumber={picked && line.number ? formatPhone(line.number) : null} />
                         {/* AT&T's published form has no 1 before the number; some lines want it. */}
                         {ringCodes && !clearing && plan.network === "att" && !retry && <p className="text-sm text-muted-foreground">If your phone says it failed, type it again without the 1 before the area code.</p>}
+                        {/* An iPhone types the code, so nothing on the page sees it dialed: the owner says so. Leaving the
+                            page alone never counts (review 12-03: a detour to Settings read as dialed). */}
+                        {isIphone && !seqMore && !clearing && markKey && <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} onClick={() => { saveMark({ key: markKey, checkAt }); window.setTimeout(() => { testRef.current?.scrollIntoView({ block: "center" }); testRef.current?.focus({ preventScroll: true }) }, 50) }}>I typed it. Next: test</Button>}
                         {seqMore && <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} onClick={() => { setCopied(null); goSeq(seqIndex + 1); window.setTimeout(() => codeRef.current?.scrollIntoView({ block: "center" }), 50) }}>I typed it. Next: code {seqIndex + 2} of {ringCodes!.length}</Button>}
                         {ringCodes && !clearing && seqIndex > 0 && <Button type="button" variant="link" className={linkButton} onClick={() => goSeq(seqIndex - 1)}>Back to code {seqIndex}</Button>}
                       </>
@@ -443,13 +442,15 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                     <>
                       {!forwardsAll && <CheckResult status={status} plan={plan} viaSettings={onViaSettings} instead={retry === "instead"} personHungUp={line.check.personHungUp === true} />}
                       <p className="text-[15px] font-semibold">{clearing ? (viaSettings ? "After both steps, test again." : "After both codes, test again.") : plan.forwardsAll ? `${tapWord} ${testLabel}. Your phone won’t ring.` : `${tapWord} ${testLabel}. Your phone will ring. Let it ring.`}</p>
-                      <Button ref={testRef} size="tap" variant={clearing || noCodes ? "outline" : "brand"} className={cn(fullButton, (clearing || noCodes) && outlineButton)} disabled={busy === "check"} onClick={startTest}>
+                      {/* Ring first is three codes: the test waits for all three, so codes 2 and 3 are never skipped. */}
+                      {seqMore && <p className="text-sm text-muted-foreground" role="status">Type all {ringCodes!.length} codes first, then test.</p>}
+                      <Button ref={testRef} size="tap" variant={clearing || noCodes ? "outline" : "brand"} className={cn(fullButton, (clearing || noCodes) && outlineButton)} disabled={busy === "check" || seqMore} onClick={startTest}>
                         {busy === "check" ? <><Loader2 className="motion-safe:animate-spin" />Starting…</> : testLabel}
                       </Button>
                       {callerId && <span className="text-center text-[13px] text-muted-foreground">Our test call comes from <span className="tabular whitespace-nowrap">{callerId}</span></span>}
                       {/* An iPhone screens unknown callers; a saved contact always rings. Offered, never required. */}
                       {callerId && isIphone && <p className="text-sm text-pretty text-muted-foreground"><a className="font-semibold text-brand-ink underline underline-offset-4" href="/api/app/line/call-otto.vcf">Save Call Otto as a contact</a> so your iPhone lets our test call through. You don’t need to answer it.</p>}
-                      {failedTest && <FailLadder everyCall={plan.forwardsAll} hasSwitch={Boolean(steps?.iphoneSwitch.on) && isIphone} hasCode={Boolean(plan.on)} att={plan.network === "att"} ottoNumber={line.number ? formatPhone(line.number) : null} onShowCode={dialAgain} />}
+                      {failedTest && <FailLadder verizon={family === "verizon"} everyCall={plan.forwardsAll} hasSwitch={Boolean(steps?.iphoneSwitch.on) && isIphone} hasCode={Boolean(plan.on)} att={plan.network === "att"} ottoNumber={line.number ? formatPhone(line.number) : null} onShowCode={dialAgain} />}
                     </>
                   )}
                 </Step>}
@@ -498,6 +499,14 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                       )}
                     </div>
                   </details>
+                )}
+                {/* A pass with codes still to type (a test from before all three, or another device): finish them here. */}
+                {ringCodes && plan && !plan.forwardsAll && seqIndex < ringCodes.length - 1 && (
+                  <div className="grid gap-2.5 rounded-lg border border-brand-ink/15 p-3.5">
+                    <p className="text-[15px] font-semibold">Finish ring first: code {seqIndex + 2} of {ringCodes.length}, {RING_FIRST_CODE_LABELS[seqIndex + 1]}</p>
+                    <DialCode key={ringCodes[seqIndex + 1]} code={ringCodes[seqIndex + 1]!} dialLink={extraDialLink(ringCodes[seqIndex + 1]!)} family={family} copied={copied === ringCodes[seqIndex + 1]} onCopied={() => setCopied(ringCodes[seqIndex + 1]!)} handoff={false} />
+                    <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} onClick={() => { setCopied(null); goSeq(seqIndex + 1) }}>I typed it</Button>
+                  </div>
                 )}
                 <Button type="button" variant="link" className={linkButton} disabled={busy === "check"} onClick={startTest}>Test it again</Button>
               </div>
@@ -951,16 +960,18 @@ function NoMoreCodes({ bookLink }: { bookLink: string | null }) {
  * After a failed test, what to try, in order (2026-12-03): the code again, the other way to write it, the Settings
  * route (every call where the iPhone has the switch), a script to read to the phone company, then Call me now.
  */
-function FailLadder({ everyCall, hasSwitch, hasCode, att, ottoNumber, onShowCode }: { everyCall: boolean; hasSwitch: boolean; hasCode: boolean; att: boolean; ottoNumber: string | null; onShowCode: () => void }) {
+function FailLadder({ everyCall, hasSwitch, hasCode, att, verizon, ottoNumber, onShowCode }: { everyCall: boolean; hasSwitch: boolean; hasCode: boolean; att: boolean; verizon: boolean; ottoNumber: string | null; onShowCode: () => void }) {
   return (
     <details className="rounded-md border border-brand-ink/15 px-3 py-1">
       <summary className="inline-flex min-h-11 cursor-pointer items-center text-sm font-semibold underline underline-offset-4">Still not working? Try these in order</summary>
       <ol className="mb-2 grid list-decimal gap-2 pl-5 text-sm text-pretty">
         {hasCode && <li>Type the code again and check every key. <button type="button" className="font-semibold underline underline-offset-4" onClick={onShowCode}>Show the code</button></li>}
-        {hasCode && !everyCall && <li>{att ? "On AT&T, try it without the 1 before the area code." : "Try it without the 1 before the area code."} After a failed test the screen shows that code for you.</li>}
+        {/* Verizon's *71 has no 1 to drop and no other form. The no-1 form shows after the second failed test (ringFirstTry). */}
+        {hasCode && !everyCall && !verizon && <li>{att ? "On AT&T, try it without the 1 before the area code." : "Try it without the 1 before the area code."} After a second failed test the screen shows that code for you.</li>}
         {hasSwitch && everyCall && <li>Use iPhone Settings instead: {IPHONE_PHONE_SETTINGS}, Call Forwarding.</li>}
         {ottoNumber && <li>Call your phone company and read this: “Please turn on {everyCall ? "forward all calls" : "conditional forwarding for no answer, busy and unreachable"} on my line to <span className="tabular whitespace-nowrap">{ottoNumber}</span>, voice calls.”</li>}
         <li>{tapWord} <strong className="font-semibold">Call me now</strong> below and we walk you through it.</li>
+        <li>Still stuck? We can move your number to Call Otto or give you a new one: {tapWord.toLowerCase()} Call me now.</li>
       </ol>
     </details>
   )

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { InMemoryStore } from "../src/adapters/in-memory.js";
-import { confirmedDialsBackToOtto, dialsBackToOtto } from "../src/application/forwarding-loop.js";
+import { dialsBackToOtto, urgentCallLoops } from "../src/application/forwarding-loop.js";
+import { TelnyxOwnerCallSender } from "../src/adapters/telnyx-owner-call.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { codeChunks, IPHONE_BLOCKED_LINE, IPHONE_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_TYPE_LINE, IPHONE_TYPE_NOTE, IPHONE_TYPE_TITLE, SETTINGS_ARROW_LINE, SWITCH_CARRIERS_LINE, VERIZON_APP_LINE } from "../src/domain/forwarding-steps.js";
 import { forwardingHeaderLog, maskPhones } from "../src/domain/forwarding-headers.js";
-import { CARRIER_CHOICES, carrierFamily, forwardingPlan, gsmNetwork, isGoogleFi } from "../src/domain/forwarding.js";
+import { CARRIER_CHOICES, carrierFamily, combinedCodeMissed, forwardingPlan, gsmNetwork, isGoogleFi, ringFirstTry } from "../src/domain/forwarding.js";
 import { handoffReturnWords, renderHandoffReturn } from "../src/http/app-handoff.js";
 import { renderOwnerLogin } from "../src/admin/render.js";
 import { everyCallNotOnLines, pasteLine, typesCode } from "../web/src/lib/dial.js";
@@ -54,8 +55,10 @@ describe("1. iPhone types the forwarding code: iOS 27 blocks codes entered for t
     expect(card).toContain("const settingsFirst = isIphone && Boolean(steps?.iphoneSwitch.on) && !clearing");
     expect(card).toContain("{hasSwitch && isIphone && (viaSettings");
     expect(card).toContain("{isIphone && <p className=\"text-sm font-medium\">{SETTINGS_ARROW_LINE}</p>}");
-    // Coming back from the Phone app marks the step done on an iPhone too, and that is never sent as proof.
-    expect(card).toContain("const typedAway = isIphone && !viaSettings && Boolean(dialCode) && !noCodes");
+    // Leaving the page alone never counts as dialed on an iPhone (review 12-03): the owner says "I typed it".
+    expect(card).not.toContain("typedAway");
+    expect(card).toContain("I typed it. Next: test</Button>");
+    expect(card).toContain("if (!dialed || !markKey) return");
     expect(card).toContain('{isIphone ? "Show again" : "Dial it again"}');
   });
 });
@@ -74,7 +77,7 @@ describe("2. a test the phone answered while every call is picked says what happ
   });
 });
 
-describe("3. the urgent owner call is held only when a test confirmed every call goes to Otto", () => {
+describe("3. the urgent owner call has its own rule: held while every call may be on, unless a later test reached the phone", () => {
   const clock = { now: () => new Date("2026-12-03T18:10:00.000Z") };
   const shop = async (mode: "always" | "overflow") => {
     const store = new InMemoryStore();
@@ -84,42 +87,67 @@ describe("3. the urgent owner call is held only when a test confirmed every call
     return { store, set };
   };
   const PASS = { mode: "every-call", code: "**21*19415550123#", at: "2026-12-03T18:00:00.000Z", timed: true };
+  const PHONE_ANSWERED = { startedAt: "2026-12-03T18:05:00.000Z", method: "auto", screenedAt: "2026-12-03T18:05:04.000Z", endedAt: "2026-12-03T18:05:10.000Z", choice: "every-call" };
 
-  it("every call picked but never confirmed: the call goes out (warm transfers still keep off the number)", async () => {
+  it("review 12-03: every call picked and never tested (the iPhone switch flipped, Skip for now) is held, and only for the business number", async () => {
+    const { store } = await shop("always");
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550177")).toBe(true);
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550199")).toBe(false);
+    expect(await urgentCallLoops(store, clock, "shop", null)).toBe(false);
+    // Ring first picked and nothing ever tested or dialed: the phone rings.
+    expect(await urgentCallLoops((await shop("overflow")).store, clock, "shop", "+19415550177")).toBe(false);
+  });
+
+  it("the walk: every call picked, but the test reached the phone (iOS had blocked the code): the call goes out", async () => {
     const { store, set } = await shop("always");
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
+    await set("check", PHONE_ANSWERED);
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550177")).toBe(false);
+    // Warm transfers keep their own, older rule.
     expect(await dialsBackToOtto(store, "shop", "+19415550177")).toBe(true);
-    // The walk: its test failed because the iPhone answered it.
-    await set("check", { startedAt: "2026-12-03T18:05:00.000Z", method: "auto", screenedAt: "2026-12-03T18:05:04.000Z", endedAt: "2026-12-03T18:05:10.000Z", choice: "every-call" });
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
-    // Left every call after the app saw its code opened: assumed, never proof.
-    await set("tested_for", { ...PASS, timed: undefined, assumed: true, at: "2026-12-03T18:06:00.000Z" });
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
   });
 
-  it("confirmed on by a test: held, and only for the forwarded number", async () => {
+  it("left every call with its code maybe still on (assumed): held until a test reaches the phone", async () => {
+    const { store, set } = await shop("overflow");
+    await set("tested_for", { mode: "every-call", code: "**21*19415550123#", at: "2026-12-03T18:06:00.000Z", assumed: true });
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550177")).toBe(true);
+    await set("check", { ...PHONE_ANSWERED, startedAt: "2026-12-03T18:08:00.000Z", screenedAt: "2026-12-03T18:08:04.000Z", endedAt: "2026-12-03T18:08:10.000Z", choice: "ring-first" });
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550177")).toBe(false);
+  });
+
+  it("confirmed on by a test: held; a later test that reached the phone lifts it; one that reached Otto with no ring holds again", async () => {
     const { store, set } = await shop("always");
     await set("confirmed_at", PASS.at);
     await set("tested_for", PASS);
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(true);
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550199")).toBe(false);
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", null)).toBe(false);
-  });
-
-  it("a test that failed after the pass: the call goes out again", async () => {
-    const { store, set } = await shop("always");
-    await set("confirmed_at", PASS.at);
-    await set("tested_for", PASS);
-    await set("check", { startedAt: "2026-12-03T18:05:00.000Z", method: "auto", screenedAt: "2026-12-03T18:05:04.000Z", endedAt: "2026-12-03T18:05:10.000Z", choice: "every-call" });
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
-    // A ring-first test that reached Otto with no ring is a test too: every call is on.
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550177")).toBe(true);
+    await set("check", PHONE_ANSWERED);
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550177")).toBe(false);
     await set("check", { startedAt: "2026-12-03T18:07:00.000Z", method: "auto", endedAt: "2026-12-03T18:07:05.000Z", choice: "ring-first", atOnce: true, forwardedAfterMs: 3000 });
-    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(true);
+    expect(await urgentCallLoops(store, clock, "shop", "+19415550177")).toBe(true);
   });
 
-  it("the owner-call sender and Settings both ask this rule", () => {
-    expect(readFileSync(new URL("../src/runtime.ts", import.meta.url), "utf8")).toContain("forwardsToOtto: (tenantId, phone) => confirmedDialsBackToOtto(store, systemClock, tenantId, phone),");
-    expect(readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8")).toContain("held: await confirmedDialsBackToOtto(dependencies.store, dependencies.clock, tenantId, phone),");
+  it("the sender and Settings both ask this rule; Call me now keeps the test-only rule", () => {
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(readFileSync(new URL("../src/runtime.ts", import.meta.url), "utf8")).toContain("forwardsToOtto: (tenantId, phone) => urgentCallLoops(store, systemClock, tenantId, phone),");
+    expect(app).toContain("held: await urgentCallLoops(dependencies.store, dependencies.clock, tenantId, phone),");
+    expect(app).toContain("callTo === state.businessNumber && everyCallLikelyOn({ mode: config.operationMode, testedFor: currentTestedFor(state, now), latest: latestCheck, dialed })");
+  });
+
+  it("our own urgent call is noted when it dials, and one of ours looping back is never a test leg and never stamps confirmed_at", async () => {
+    const dialed: string[] = [];
+    const sender = new TelnyxOwnerCallSender({
+      apiKey: "KEY_synthetic", connectionId: "conn", from: "+15555550199", clock: { now: () => new Date("2026-12-03T18:10:00.000Z") }, webhookUrl: "https://front-office.example/webhooks/telnyx",
+      resolveDestination: async () => "+19415550177", claimDial: async () => true, hasConsent: async () => true, forwardsToOtto: async () => false,
+      onDial: async (tenantId) => { dialed.push(tenantId); },
+      fetcher: (async () => new Response(JSON.stringify({ data: { call_control_id: "v3:x" } }))) as unknown as typeof fetch,
+    });
+    await sender.send({ id: "n1", tenantId: "shop", callId: null, channel: "voice", destinationRef: "owner-primary", body: "Emergency call waiting.", priority: "high", state: "pending", attempts: 0, nextAttemptAt: "2026-12-03T18:10:00.000Z", idempotencyKey: "k1", providerReceipt: null, lastError: null, createdAt: "2026-12-03T18:10:00.000Z", sentAt: null });
+    expect(dialed).toEqual(["shop"]);
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    const guard = app.slice(app.indexOf("if (ours) await endLoopedSetupCall("), app.indexOf('await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "confirmed_at", now.toISOString());'));
+    // The early return sits before confirmed_at is stamped and before the test-leg code.
+    expect(guard).toContain("if (!open || urgentLive) {");
+    expect(guard).toContain('return "check";');
+    expect(readFileSync(new URL("../src/runtime.ts", import.meta.url), "utf8")).toContain('onDial: (tenantId) => store.saveIntegrationSecret(tenantId, "forwarding", "urgent_call_at", systemClock.now().toISOString()),');
   });
 });
 
@@ -251,6 +279,45 @@ describe("review round 1", () => {
     expect(card).not.toContain("onClick={() => setCleared(clearStep)}");
     // Which code shows comes from that one saved index, and a different first code starts over too.
     expect(card).toContain("const seqIndex = ringCodes && seq?.key === ringCodes[0] ? Math.min(seq.index, ringCodes.length - 1) : 0");
+  });
+});
+
+describe("review 12-03 (second reviewer): ring-first codes 2 and 3, and the failed-test ladder", () => {
+  it("the test waits until all three codes are marked typed, and a pass with codes left offers to finish them", () => {
+    const card = web("components/app/forwarding-card.tsx");
+    expect(card).toContain('disabled={busy === "check" || seqMore} onClick={startTest}>');
+    expect(card).toContain("Type all {ringCodes!.length} codes first, then test.");
+    const passed = card.slice(card.indexOf("{current && ("), card.indexOf("{error && <p role=\"alert\""));
+    expect(passed).toContain("{ringCodes && plan && !plan.forwardsAll && seqIndex < ringCodes.length - 1 && (");
+    expect(passed).toContain("Finish ring first: code {seqIndex + 2} of {ringCodes.length}, {RING_FIRST_CODE_LABELS[seqIndex + 1]}");
+    expect(passed).toContain("goSeq(seqIndex + 1) }}>I typed it</Button>");
+    // The setup helper no longer says one code is enough.
+    expect(readFileSync(new URL("../src/adapters/telnyx-setup-call.ts", import.meta.url), "utf8")).not.toContain("The test only needs the first one");
+  });
+
+  it("the ladder: no drop-the-1 rung on Verizon, the right timing for everyone else, and a last rung", () => {
+    const card = web("components/app/forwarding-card.tsx");
+    const ladder = card.slice(card.indexOf("function FailLadder"), card.indexOf("const SEQ_KEY"));
+    expect(ladder).toContain("{hasCode && !everyCall && !verizon && <li>");
+    expect(ladder).toContain("After a second failed test the screen shows that code for you.");
+    expect(ladder).not.toContain("After a failed test the screen shows");
+    expect(card).toContain('<FailLadder verizon={family === "verizon"}');
+    expect(ladder.indexOf("Still stuck? We can move your number to Call Otto or give you a new one:")).toBeGreaterThan(ladder.indexOf("and we walk you through it."));
+    // The timing it states is the sequence the server follows: the other form only at the second miss.
+    expect(ringFirstTry("tmobile", 1)).toMatchObject({ retry: "clear" });
+    expect(ringFirstTry("tmobile", 1).alt).toBeUndefined();
+    expect(ringFirstTry("tmobile", 2)).toMatchObject({ retry: "instead", alt: true });
+    // Verizon has one form whatever the misses.
+    expect(forwardingPlan("verizon", "+19415550123", "overflow", 2, { misses: 2 }).on).toBe("*719415550123");
+  });
+
+  it("nits: display names masked in header logs, a T-Mobile voicemail miss clears and retries first, Fi in the helper, Verizon resellers", () => {
+    expect(forwardingHeaderLog({ sip_headers: { From: '"SMITH JOHN" <sip:+19415550142@carrier.example>' } })).toEqual({ "sip_headers.From": '"***" <sip:***0142@carrier.example>' });
+    expect(combinedCodeMissed({ network: "tmobile", code: "**61*19415550123**10#", status: "voicemail" })).toBe(false);
+    const helper = readFileSync(new URL("../src/adapters/telnyx-setup-call.ts", import.meta.url), "utf8");
+    expect(helper).toContain("Google Fi has no Ring my phone first");
+    expect(helper).toContain("Never tell them to look for a calls-not-answered option; Fi doesn't have one.");
+    for (const name of ["Total Wireless", "Straight Talk", "US Mobile Warp", "Visible"]) expect(CARRIER_CHOICES[0]!.label).toContain(name);
   });
 });
 

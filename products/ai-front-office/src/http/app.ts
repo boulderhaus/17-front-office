@@ -104,7 +104,7 @@ import { founderBookingToken, founderCallIcs, founderConnectTokenValid, ownerFir
 import { renderFounderBooking, renderFounderCalendars, type FounderBookingView } from "../admin/founder.js";
 import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError, reviewAccountTokenValid } from "../application/review-account.js";
 import { renderReviewAccount } from "../admin/review-account.js";
-import { confirmedDialsBackToOtto } from "../application/forwarding-loop.js";
+import { urgentCallLoops } from "../application/forwarding-loop.js";
 import { forwardingHeaderLog, maskPhones } from "../domain/forwarding-headers.js";
 import { liveSinceLock } from "../application/owner-summary-service.js";
 import { carrierFamily, combinedCodeMissed, everyCallLikelyOn, mayForwardAll, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
@@ -796,7 +796,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       disclosure: OWNER_CALL_CONSENT_SETTINGS_DETAIL,
       // The urgent number is the business number and it may send every call to Otto: urgent calls are held (the
       // owner-call sender skips them), so Settings says so instead of a switch that looks on and does nothing.
-      held: await confirmedDialsBackToOtto(dependencies.store, dependencies.clock, tenantId, phone),
+      held: await urgentCallLoops(dependencies.store, dependencies.clock, tenantId, phone),
     };
   };
   /** Settings › Call recordings: offered only while the add-on's Stripe price is set; on only after the owner turned it on. */
@@ -5367,6 +5367,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * call record, so Otto never talks to Otto. A pass while a test is open records what the owner was set up for when
    * they started it; how long it took never decides which code is on.
    */
+  /** One of our own outbound calls (an urgent alert) reaching the shop's line this soon after it was dialed is that call. */
+  const OWN_CALL_LOOP_MS = 90_000;
   async function noteForwardedCall(tenantId: string, callerPhone: string, callControlId: string, occurredAt?: string | null): Promise<"check" | "customer"> {
     const now = dependencies.clock.now();
     const [checkJson, businessNumber] = await Promise.all([
@@ -5381,6 +5383,17 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!fromCheck && businessNumber !== null && callerPhone === businessNumber) return "customer";
     // The setup helper ringing the business number, forwarded back here: end its leg before the helper can start.
     if (ours) await endLoopedSetupCall(tenantId, businessNumber, now, open && check ? check.startedAt : null);
+    // One of our own calls with no test open (the setup helper or an urgent alert, forwarded back here), or right
+    // after an urgent alert went out: it is that call looped back. Ended like any of ours, but it proves nothing
+    // and is never a test's leg: no confirmed_at, no pass (review 12-03: an emergency could pass an open test).
+    if (ours) {
+      const urgentAt = await dependencies.store.getIntegrationSecret(tenantId, "forwarding", "urgent_call_at");
+      const urgentLive = Boolean(urgentAt) && now.getTime() - Date.parse(urgentAt!) < OWN_CALL_LOOP_MS;
+      if (!open || urgentLive) {
+        log({ level: "info", event: "own_call_forwarded_back", tenantId, urgent: urgentLive, testOpen: open });
+        return "check";
+      }
+    }
     await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "confirmed_at", now.toISOString());
     // Only the test's own leg records what it was set up for (a manual test comes from any phone): a customer call
     // landing during the test proves forwarding works, never which choice is on.

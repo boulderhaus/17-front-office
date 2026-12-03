@@ -110,14 +110,12 @@ export class OwnerSummaryService {
   /**
    * When this shop's line turned on: stamped by go-live itself (http/app.ts), the one place a line turns on. Never
    * guessed from the account or the subscription (a renewal or a card update is not an activation). A live shop with
-   * no stamp went live before stamping existed: it is marked once as long live, so it is never treated as new.
-   * Only ever called under liveSinceLock, and only writes when no stamp exists: a stamp is never overwritten here.
+   * no stamp went live before stamping existed: read as long live, so it is never treated as new. Nothing is written
+   * here (review 12-03: a lazy write could land over a concurrent activation stamp); only go-live writes the stamp.
    */
   private async liveSince(tenantId: string): Promise<string> {
     const saved = await this.store.getIntegrationSecret(tenantId, "owner-summary", "live_since");
-    if (saved && Number.isFinite(Date.parse(saved))) return saved;
-    await this.store.saveIntegrationSecret(tenantId, "owner-summary", "live_since", LONG_LIVE);
-    return LONG_LIVE;
+    return saved && Number.isFinite(Date.parse(saved)) ? saved : LONG_LIVE;
   }
 
   private dashboardUrl(): string {

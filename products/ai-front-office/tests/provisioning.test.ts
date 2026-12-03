@@ -708,7 +708,8 @@ describe("owner one-tap go-live", () => {
           expect(passed.business.lastTest).toMatchObject({ mode: "ring-first", rangSeconds: 10, timed: true });
         });
 
-        it.each([["T-Mobile USA", true], ["AT&T Mobility", false]] as const)("**004 that went to voicemail on %s: moves to **61 instead only on the T-Mobile family (%s)", async (carrierName, moves) => {
+        // Review 12-03: a voicemail miss on today's **61 code never skips ahead on any network (clear and retry first).
+        it.each([["T-Mobile USA", false], ["AT&T Mobility", false]] as const)("a ring-first code that went to voicemail on %s: no skip to the other form (%s)", async (carrierName, moves) => {
           {
             const made = await ringFirstTest(carrierName);
             expect((await made.line()).check.code).toMatch(/^\*\*61\*1/);
@@ -919,14 +920,14 @@ describe("owner one-tap go-live", () => {
       expect(startBody.assistant.tools.map((tool) => tool.webhook?.name ?? tool.type)).toEqual(["start_forwarding_test", "get_test_result", "email_steps", "get_open_times", "book_time", "hangup"]);
       expect(startBody.assistant.tools[0]!.webhook!.url).toMatch(/\/setup-help\/tools\/start_forwarding_test$/);
 
-      // Missed, it forwards into the shop's own line: Otto ends it at once, and that proves forwarding works.
+      // Missed, it forwards into the shop's own line: Otto ends it at once. It is our own help call looped back, with
+      // no test open, so it proves nothing: never a test's leg, never a confirmed_at stamp (review 12-03).
       const looped = JSON.stringify({ data: { record_type: "event", event_type: "assistant.initialization", id: "evt-loop", occurred_at: clock.now().toISOString(), payload: { telnyx_conversation_channel: "phone_call", telnyx_agent_target: "+19415550123", telnyx_end_user_target: "+15555550199", call_control_id: "v3:looped", assistant_id: "assistant-1" } } });
       const reply = await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(looped, privateKey, clock.now()), body: looped });
       expect(((await reply.json()) as { dynamic_variables: { call_access: string } }).dynamic_variables.call_access).toBe("forwarding_check");
       expect(await store.listCalls(account.tenantId, 10)).toHaveLength(0);
-      expect((await dashboard()).line.confirmedAt).toBeTruthy();
-      // Not a test the owner started (and not a call to the business number): it proves forwarding works, but records
-      // no choice.
+      expect((await dashboard()).line.confirmedAt).toBeNull();
+      expect(await store.getIntegrationSecret(account.tenantId, "forwarding", "confirmed_at")).toBeNull();
       expect(await store.getIntegrationSecret(account.tenantId, "forwarding", "tested_for")).toBeNull();
 
       // A second setup call reuses the one setup assistant.
@@ -1140,20 +1141,22 @@ describe("owner one-tap go-live", () => {
         expect(((await line(made)) as unknown as { helpCall: { outcome: string | null } | null }).helpCall).toMatchObject({ outcome: null });
       });
 
-      it("leaving every call after the app saw its code opened: transfers stay off the number, but a call to the owner still goes out (only a test holds it)", async () => {
+      it("leaving every call after the app saw its code opened: transfers and the urgent call stay off the number, but Call me now still goes out (only a test holds it)", async () => {
         const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection", TELNYX_TEMPLATE_ASSISTANT_ID: "template-assistant" }, carriers: { "+19415550199": { name: "AT&T Mobility", type: "mobile" } } });
         const { api, store, account, baseUrl, cookie } = made;
         await api("/api/app/line/business-number", { number: "9415550199" });
         const urgent = async () => ((await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json()) as { urgentCalls: { held: boolean } }).urgentCalls;
-        // Every call is picked (the default) and never tested: nothing says forwarding is on, so urgent calls ring.
-        expect(await urgent()).toMatchObject({ held: false });
+        // Every call is picked (the default) and never tested. The urgent call has its own, wider rule (review
+        // 12-03): every call may be on (the iPhone switch flipped, never tested), nobody watches that call loop, so
+        // it is held and Settings says so.
+        expect(await urgent()).toMatchObject({ held: true });
         // The app saw the every-call code opened (iPhone walk 12-03: iOS had blocked it). Recorded as assumed, never
-        // as a test: warm transfers stay off the number, a call to the owner is not held.
+        // as a test: warm transfers and the urgent call stay off the number; Call me now is not held.
         expect((await api("/api/app/line/mode", { mode: "overflow", dialed: "every-call" })).status).toBe(200);
         expect(await testedFor(made)).toMatchObject({ mode: "every-call", code: "**21*19415550123#", assumed: true });
         expect(await line(made)).toMatchObject({ confirmedAt: null, business: { plan: { on: "**61*19415550123**10#" }, update: { clearFirst: "##002#", leavingEveryCall: true }, everyCallOn: false, everyCallProven: false, mayForwardAll: true } });
         expect(await dialsBackToOtto(store, account.tenantId, "+19415550199")).toBe(true);
-        expect(await urgent()).toMatchObject({ held: false });
+        expect(await urgent()).toMatchObject({ held: true });
         expect((await api("/api/app/line/help", { device: "iphone" })).status).toBe(200);
         expect(helpDials(made).map((call) => (call.body as { to: string }).to)).toEqual(["+19415550199"]);
         // Back and forth changes nothing more; a ring-first test that passes clears it all.

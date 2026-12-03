@@ -269,7 +269,7 @@ export function forwardsBackToOtto(input: { mode: ForwardingMode; businessNumber
 /** Families an owner can pick when the lookup is unsure, in the words they'd use. */
 export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile" | "fi"; label: string }> = [
   // 2026-12-03: Verizon / AT&T / T-Mobile / Other, with the resellers named under the network they run on.
-  { family: "verizon", label: "Verizon (also Visible, Xfinity Mobile, Spectrum Mobile)" },
+  { family: "verizon", label: "Verizon (also Visible, Total Wireless, Straight Talk, US Mobile Warp, Xfinity Mobile, Spectrum Mobile)" },
   { family: "gsm", network: "att", label: "AT&T (also Cricket)" },
   { family: "gsm", network: "tmobile", label: "T-Mobile (also Metro, Mint)" },
   // Fi's forwarding lives in the Google Fi app, so it is its own pick, never the T-Mobile codes.
@@ -340,11 +340,12 @@ export function ringFirstMissesKept(_network: GsmNetwork, misses: number): numbe
 }
 
 /**
- * A ring-first test of the combined code on a T-Mobile-family line went to voicemail: the network never took **004
- * (the forward would have fired at the ring time, long before voicemail). The next try is **61 instead.
+ * Only for the old combined code (**004, no longer shown): a test of it that went to voicemail on a T-Mobile-family
+ * line meant the network never took it, so the next try skipped ahead. Today's ring-first code (**61) never skips:
+ * a voicemail miss is a miss like any other, clear and retry first, then the other form (ringFirstTry).
  */
 export function combinedCodeMissed(input: { network: GsmNetwork; code: string | null | undefined; status: string }): boolean {
-  return input.network === "tmobile" && typeof input.code === "string" && input.code.startsWith("**61*1") && input.status === "voicemail";
+  return input.network === "tmobile" && typeof input.code === "string" && input.code.startsWith("**004*") && input.status === "voicemail";
 }
 
 /** Misses saved, read back: a whole number, 0 when unset or unreadable. */

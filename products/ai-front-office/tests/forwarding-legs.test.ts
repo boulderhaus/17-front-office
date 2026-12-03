@@ -115,11 +115,10 @@ describe("the forwarding plan per network", () => {
     expect(at(3)).toMatchObject({ on: "**61*3125550100**10#", off: "##002#", retry: "help" });
   });
 
-  it("a ring-first code that went to voicemail on a T-Mobile-family line never took: the next try is the other form (never on AT&T)", () => {
-    expect(combinedCodeMissed({ network: "tmobile", code: "**61*13125550100**10#", status: "voicemail" })).toBe(true);
+  it("a voicemail miss never skips ahead for today's **61 code (clear and retry first); only the old **004 did", () => {
+    expect(combinedCodeMissed({ network: "tmobile", code: "**61*13125550100**10#", status: "voicemail" })).toBe(false);
     expect(combinedCodeMissed({ network: "att", code: "**61*13125550100**10#", status: "voicemail" })).toBe(false);
-    expect(combinedCodeMissed({ network: "tmobile", code: "**61*3125550100**10#", status: "voicemail" })).toBe(false);
-    expect(combinedCodeMissed({ network: "tmobile", code: "**61*13125550100**10#", status: "phone_answers" })).toBe(false);
+    expect(combinedCodeMissed({ network: "tmobile", code: "**004*13125550100**10#", status: "voicemail" })).toBe(true);
     expect(combinedCodeMissed({ network: "tmobile", code: null, status: "voicemail" })).toBe(false);
   });
 
@@ -304,12 +303,12 @@ describe("the setup helper says the same steps", () => {
     expect(setupSteps({ ...facts, offCode: "##002#", everyCallOn: true, everyCallOffCode: "##002#", ringFirstRetry: "clear_again" }).join("\n")).toContain("First they dial ##002#");
   });
 
-  it("says ring first is three codes, typed one at a time, and that the test only needs the first", () => {
+  it("says ring first is three codes, typed one at a time, and never that one is enough", () => {
     const text = setupSteps({ ...facts, ringFirstExtras: ["**62*13125550100#", "**67*13125550100#"] }).join("\n");
     expect(text).toContain("Ring my phone first is three codes, typed one at a time, each followed by Call");
     expect(text).toContain("Then **62*13125550100# (say it as:");
     expect(text).toContain("(phone off or no signal), then **67*13125550100# (say it as:");
-    expect(text).toContain("The test only needs the first one.");
+    expect(text).not.toContain("The test only needs the first one");
     expect(setupSteps({ ...facts, forwardsAll: true, ringFirstExtras: ["**62*13125550100#"] }).join("\n")).not.toContain("three codes");
   });
 });
