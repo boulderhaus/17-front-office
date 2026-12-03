@@ -7,6 +7,8 @@ const HERE = new URL(".", import.meta.url).pathname;
 const FONT = HERE + "../../ai-front-office/web/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
 const ICON = HERE + "../assets/icon-1024.png";
 const RAW = HERE + "raw/";
+// Where the pages go (default src/; scenes-1203/build.sh writes its own copy).
+const SRC = process.env.CARDS_SRC || HERE + "src/";
 // pop: [screen, cropX, cropY, cropW, cropH, left, top (against the old phone top of 700), rotateDeg]
 const D = [
   { h: "Every call answered,<br>even when you <em>can’t</em>", s: "Otto picks up, takes the job details and tells you who needs you.", scr: "calls.png", pop: ["calls.png", 51, 799, 1104, 514, 104, 1980, -2] },
@@ -40,7 +42,7 @@ document.fonts.ready.then(() => {
   for (const pop of document.querySelectorAll(".pop")) pop.style.top = Math.round(top + (Number(pop.dataset.y) - BASE_TOP) * scale / BASE_SCALE) + "px";
 });
 </script>`;
-fs.mkdirSync(HERE + "src", { recursive: true });
+fs.mkdirSync(SRC, { recursive: true });
 D.forEach((d, i) => {
   const [img, cx, cy, cw, ch, x, y, rot] = d.pop;
   const k = 1.0; // callouts at 1:1 of the raw screen, larger than the phone's own scale
@@ -53,7 +55,7 @@ D.forEach((d, i) => {
 .logo{position:absolute;left:606px;top:144px;width:108px;height:108px;border-radius:28px;border:5px solid #0B2545;box-shadow:0 6px 18px rgba(11,37,69,.18)}
 h1{position:absolute;left:40px;top:282px;width:1240px;text-align:center;font-weight:800;font-size:80px;line-height:90px;letter-spacing:-2.4px;color:#0B2545;text-wrap:balance}
 h1 em{font-family:Georgia,serif;font-style:italic;font-weight:600;letter-spacing:-1.5px}
-p{position:absolute;left:110px;top:490px;width:1100px;text-align:center;font-size:36px;line-height:46px;font-weight:500;color:#26405F;text-wrap:balance}
+p{position:absolute;left:90px;top:490px;width:1140px;text-align:center;font-size:57px;line-height:70px;font-weight:500;color:#26405F;text-wrap:balance}
 .ph{position:absolute;left:220px;top:700px;width:${PW}px;height:${PH}px;border-radius:${FRAME_RADIUS}px;background:#0B1424;padding:${BEZEL}px;transform:scale(1.04545);transform-origin:0 0;box-shadow:0 30px 70px rgba(11,37,69,.25)}
 .scr{width:${SW}px;height:${SH}px;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:#FAF8F1;position:relative}
 .scr img{position:absolute;left:0;top:0;width:${SW}px;height:${SH}px;object-fit:cover;object-position:50% 0}
@@ -61,6 +63,6 @@ p{position:absolute;left:110px;top:490px;width:1100px;text-align:center;font-siz
 .pop{position:absolute;overflow:hidden;background:#fff;box-shadow:0 24px 60px rgba(11,37,69,.30);outline:3px solid rgba(11,37,69,.08)}
 .pop img{position:absolute;max-width:none}
 </style><div class=b><img class=logo src="file://${ICON}"><h1>${d.h}</h1><p>${d.s}</p><div class=ph><div class=scr><img src="file://${RAW}${d.scr}"><div class=isl></div></div></div>${pop}</div>${LAYOUT}`;
-  fs.writeFileSync(`${HERE}src/${String(i + 1).padStart(2, "0")}.html`, html);
+  fs.writeFileSync(`${SRC}${String(i + 1).padStart(2, "0")}.html`, html);
 });
-console.log(`${D.length} pages in src/`);
+console.log(`${D.length} pages in ${SRC}`);

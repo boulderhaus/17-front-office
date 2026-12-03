@@ -10,6 +10,7 @@ const HERE = new URL(".", import.meta.url).pathname;
 const FONT = HERE + "../../ai-front-office/web/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
 const ICON = HERE + "../assets/icon-1024.png";
 const OTTO = HERE + "src/otto-mascot.png";
+const SRC = process.env.CARDS_SRC || HERE + "src/";
 
 const base = `@font-face{font-family:Geist;src:url("file://${FONT}") format("woff2");font-weight:100 900}
 *{margin:0;box-sizing:border-box}html,body{width:1320px;height:2868px;overflow:hidden}
@@ -17,7 +18,7 @@ const base = `@font-face{font-family:Geist;src:url("file://${FONT}") format("wof
 .logo{position:absolute;left:606px;top:144px;width:108px;height:108px;border-radius:28px;border:5px solid #0B2545;box-shadow:0 6px 18px rgba(11,37,69,.18)}
 h1{position:absolute;left:40px;top:282px;width:1240px;text-align:center;font-weight:800;font-size:80px;line-height:90px;letter-spacing:-2.4px;text-wrap:balance}
 h1 em{font-family:Georgia,serif;font-style:italic;font-weight:600;letter-spacing:-1.5px}
-.lede{position:absolute;left:110px;top:490px;width:1100px;text-align:center;font-size:36px;line-height:46px;font-weight:500;color:#26405F;text-wrap:balance}
+.lede{position:absolute;left:90px;top:490px;width:1140px;text-align:center;font-size:57px;line-height:70px;font-weight:500;color:#26405F;text-wrap:balance}
 .otto{position:absolute;filter:drop-shadow(0 26px 40px rgba(11,37,69,.22))}`;
 
 const page = (css, body, script = "") => `<!doctype html><meta charset=utf-8><style>${base}\n${css}</style><div class=b><img class=logo src="file://${ICON}">${body}</div>${script}`;
@@ -86,8 +87,8 @@ const missed = (promise) => page(`
   // The stats grow until stats + 80 px + the foot fill the column (which ends above the source line).
   fit(".column", 2650, '() => document.querySelector(".stats").getBoundingClientRect().height + 80 + document.querySelector(".foot").getBoundingClientRect().height'));
 
-fs.mkdirSync(HERE + "src", { recursive: true });
-fs.writeFileSync(HERE + "src/07.html", texts);
+fs.mkdirSync(SRC, { recursive: true });
+fs.writeFileSync(SRC + "07.html", texts);
 // 09: Chase. Three made-up moments on a timeline, then what the owner controls. Wording follows the product
 // (src/domain/chase.ts: the first try about 2 minutes after, 1 to 3 tries, always within business hours).
 const step = (time, text, chip, last) => `<div class="step${last ? " last" : ""}"><div class=rail><span class=dot></span></div><div><div class=time>${time}</div><div class=what>${text}</div>${chip}</div></div>`;
@@ -118,6 +119,6 @@ ${step("2:14 PM", "Caller hangs up before leaving details", `<div class="chip gr
   fit(".column", 2868 - 110, '() => document.querySelector(".timeline").getBoundingClientRect().height + 60 + document.querySelector(".you").getBoundingClientRect().height', 3));
 
 // 08 has no Chase line (Chase has its own card, 09), so no two cards say the same thing.
-fs.writeFileSync(HERE + "src/08.html", missed("Otto answers every call you can’t, <em>day and night</em>."));
-fs.writeFileSync(HERE + "src/09.html", chase);
-console.log("src/07.html, src/08.html, src/09.html");
+fs.writeFileSync(SRC + "08.html", missed("Otto answers every call you can’t, <em>day and night</em>."));
+fs.writeFileSync(SRC + "09.html", chase);
+console.log(`07.html, 08.html, 09.html in ${SRC}`);
