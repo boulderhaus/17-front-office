@@ -162,3 +162,6 @@ export function shortDay(value: string, nowMs: number, tz: string): string {
   if (Math.abs(days) < 7) return new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(new Date(value))
   return new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(value))
 }
+
+/** What a paid add-on (call recordings, Chase) says to a shop on free creator access (server: domain/billing.ts). */
+export const CREATOR_ADDON_NOTE = "Not included with creator access."

@@ -69,10 +69,11 @@ export interface SignInDependencies {
   limiter: RateLimiter;
   log: (entry: Record<string, unknown>) => void;
   /**
-   * Runs once an existing account is signed in with a proven email (Google, Microsoft or an email link), before the
-   * session is made: free creator access is applied here. Never in the way of the sign-in: a failure is logged.
+   * Runs once an existing account is signed in by a proof of its email made right now (Google or Microsoft vouching
+   * for it, or an emailed link used), before the session is made: free creator access is applied here. Never a
+   * password sign-in. Never in the way of the sign-in: a failure is logged.
    */
-  afterSignIn?: (account: OwnerAccount) => Promise<void>;
+  afterSignIn?: (account: OwnerAccount, method: VerifiedIdentity["provider"]) => Promise<void>;
 }
 
 class SignInError extends Error {
@@ -376,7 +377,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
         return loginPage(request, response, 403, `This account is switched off.${env.SUPPORT_EMAIL ? ` Email ${env.SUPPORT_EMAIL} for help.` : ""}`);
       }
       if (deps.afterSignIn) {
-        await deps.afterSignIn(account).catch((error: unknown) => log({ level: "error", event: "owner_after_sign_in_failed", method: identity.provider, accountId: account.id, error: error instanceof Error ? error.message.slice(0, 200) : "failed" }));
+        await deps.afterSignIn(account, identity.provider).catch((error: unknown) => log({ level: "error", event: "owner_after_sign_in_failed", method: identity.provider, accountId: account.id, error: error instanceof Error ? error.message.slice(0, 200) : "failed" }));
       }
       cookies.push(ownerSessionCookie(mintOwnerSession(account, key, clock.now().getTime()), env.NODE_ENV === "production"));
       response.setHeader("set-cookie", cookies);

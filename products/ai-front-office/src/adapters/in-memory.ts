@@ -745,8 +745,8 @@ export class InMemoryStore implements Store {
   async upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant> {
     const existing = [...this.creatorGrants.values()].find((grant) => grant.email === input.email);
     const grant: CreatorGrant = existing
-      ? { ...existing, plan: input.plan, endsAt: input.endsAt, note: input.note, revokedAt: null }
-      : { id: input.id, email: input.email, plan: input.plan, endsAt: input.endsAt, note: input.note, createdAt: input.at, revokedAt: null, claimedTenantId: null, claimedAt: null };
+      ? { ...existing, plan: input.plan, endsAt: input.endsAt, note: input.note, revokedAt: null, endedAt: null }
+      : { id: input.id, email: input.email, plan: input.plan, endsAt: input.endsAt, note: input.note, createdAt: input.at, revokedAt: null, claimedTenantId: null, claimedAt: null, endedAt: null };
     this.creatorGrants.set(grant.id, grant);
     return structuredClone(grant);
   }
@@ -771,6 +771,19 @@ export class InMemoryStore implements Store {
     const claimed = { ...grant, claimedTenantId: tenantId, claimedAt: grant.claimedAt ?? at };
     this.creatorGrants.set(grant.id, claimed);
     return structuredClone(claimed);
+  }
+
+  async listDueCreatorGrants(now: string, after: string | null, limit: number): Promise<CreatorGrant[]> {
+    return [...this.creatorGrants.values()]
+      .filter((grant) => grant.claimedTenantId !== null && grant.endedAt === null && (grant.revokedAt !== null || Date.parse(grant.endsAt) <= Date.parse(now)) && (after === null || grant.id > after))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(0, limit)
+      .map((grant) => structuredClone(grant));
+  }
+
+  async markCreatorGrantEnded(id: string, at: string): Promise<void> {
+    const grant = this.creatorGrants.get(id);
+    if (grant && grant.endedAt === null) this.creatorGrants.set(id, { ...grant, endedAt: at });
   }
 
   async revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null> {

@@ -1,22 +1,26 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { parseEmailBody } from "../src/adapters/resend.js";
 import { SMS_CONSENT_VERSION } from "../src/admin/footer.js";
+import { CreatorAccess } from "../src/application/creator-access.js";
+import { recordFirstPaid } from "../src/application/billing-jobs.js";
+import { runRetentionCycle } from "../src/application/retention.js";
 import { UsageAlertService } from "../src/application/usage-alerts.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { creatorEndsAt, creatorGrantState, defaultCreatorEndDate, normalizeCreatorEmail, parseCreatorEmails } from "../src/domain/creator-access.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import type { SubscriptionRecord } from "../src/domain/models.js";
+import { planCatalog } from "../src/domain/plans.js";
 import { createRequestHandler, type FrontOfficeHandler } from "../src/http/app.js";
 import { startSignup } from "./signup-steps.js";
 import { withCatalogPrices } from "./support/stripe-prices.js";
 
 /**
  * Free creator access (CREATOR_ACCESS_ENABLED): emails added on /admin/owners get a plan with no card until an end
- * date, claimed by the shop whose owner proves the email. Stripe and email are stubs: nothing leaves the process.
- * Synthetic emails and 555 numbers only.
+ * date, claimed by a shop with no billing history at the moment its owner proves the email. Stripe and email are
+ * stubs: nothing leaves the process. Synthetic emails and 555 numbers only.
  */
 const WEBHOOK_SECRET = "whsec_synthetic_abcdefghijklmnopqrstuvwxyz";
 const STRIPE_ENV = { STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, STRIPE_PRICE_ID_SOLO: "price_solo_synthetic", STRIPE_PRICE_ID_TEAM: "price_team_synthetic", STRIPE_PRICE_ID_FLEET: "price_fleet_synthetic" };
@@ -25,6 +29,7 @@ const ON = { ...STRIPE_ENV, ...EMAIL_ENV, CREATOR_ACCESS_ENABLED: "true" };
 const OFF = { ...STRIPE_ENV, ...EMAIL_ENV };
 const ADMIN = "admin-token-abcdefghijklmnopqrstuvwxyz";
 const START = Date.parse("2026-12-02T15:00:00.000Z");
+const ENDS = "2027-01-28T05:00:00.000Z";
 
 let server: Server | null = null;
 afterEach(async () => {
@@ -40,9 +45,9 @@ async function start(extra: Record<string, string>) {
   const subscriptions = new Map<string, Record<string, unknown>>();
   const fetcher = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
-    const call = `${init?.method ?? "GET"} ${url.replace("https://api.stripe.com/v1/", "")}`;
-    stripeCalls.push(call);
+    stripeCalls.push(`${init?.method ?? "GET"} ${url.replace("https://api.stripe.com/v1/", "")}`);
     if (url.endsWith("/checkout/sessions") && init?.method === "POST") return new Response(JSON.stringify({ id: "cs_synthetic", url: "https://checkout.stripe.com/c/pay/cs_synthetic" }));
+    if (/\/checkout\/sessions\/[^/]+\/expire$/.test(url) && init?.method === "POST") return Response.json({ status: "expired" });
     const sub = /\/subscriptions\/([^/?]+)$/.exec(url);
     if (sub && subscriptions.has(decodeURIComponent(sub[1]!))) return Response.json(subscriptions.get(decodeURIComponent(sub[1]!)));
     throw new Error("Unexpected request in test");
@@ -59,6 +64,7 @@ async function start(extra: Record<string, string>) {
   const admin = { authorization: `Bearer ${ADMIN}` };
   return {
     baseUrl, store, stripeCalls, logs, handler, subscriptions, form,
+    now: () => nowMs,
     setNow: (iso: string) => { nowMs = Date.parse(iso); },
     /** The founder admin's Add, with the admin token (same route the page's form posts). */
     grant: (emails: string, fields: Record<string, string> = {}) => form("/admin/creators", { emails, plan: "solo", ends: "2027-01-27", ...fields }, admin),
@@ -76,7 +82,7 @@ type App = Awaited<ReturnType<typeof start>>;
 
 const cookieOf = (response: Response, name: string): string | null => response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`))?.split(";")[0] ?? null;
 
-/** "Email me a sign-in link", opened and tapped in this browser: Google and Microsoft land the same way (a proven email). */
+/** "Email me a sign-in link", opened and tapped in this browser: Google and Microsoft land the same way (a proof now). */
 async function provenEmail(app: App, email: string): Promise<Response> {
   await fetch(`${app.baseUrl}/login/email`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email }) });
   const sent = [...app.store.notifications.values()].filter((item) => item.idempotencyKey.startsWith("sign-in-link:") && item.destinationRef === `email:${email}`).at(-1)!;
@@ -91,11 +97,18 @@ async function provenSignup(app: App, email: string, plan = "solo"): Promise<Res
   return app.form("/signup", { businessName: "Synthetic Air", phone: "(555) 555-0123", plan }, { cookie: pending });
 }
 
+/** A password sign-up (proves nothing about the email): it lands on Stripe's card page and never pays. */
+async function passwordSignup(app: App, email: string): Promise<Response> {
+  const { cookie } = await startSignup(app.baseUrl, { email, password: "synthetic-pass-1" });
+  return app.form("/signup", { businessName: "Synthetic Plumbing", phone: "5555550124" }, { cookie });
+}
+
 async function dashboard(app: App, session: string) {
   return await (await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: session } })).json() as { csrf: string; paid: boolean; needsCard: boolean; billing: { status: string; creatorUntil: string | null }; usage: { extraCalls: number; extraCents: number } };
 }
 
 const owner = async (app: App, email: string) => (await app.store.getOwnerAccountByEmail(email))!;
+const stamp = (iso: string): SubscriptionRecord["providerEventCreatedAt"] => iso;
 
 describe("free creator access: the grant", () => {
   it("emails parse from a paste (one per line, commas, any case), deduplicated; anything else is counted, never echoed", () => {
@@ -103,17 +116,36 @@ describe("free creator access: the grant", () => {
     expect(normalizeCreatorEmail("  Maya@Creator.Example ")).toBe("maya@creator.example");
   });
 
-  it("ends at the midnight after the chosen day in New York (winter and summer), never today or before; the default is 8 weeks out", () => {
+  it("ends at the midnight after the chosen day in New York (winter and summer); impossible dates and past days are refused", () => {
     const now = new Date(START);
-    expect(creatorEndsAt("2027-01-27", now)).toBe("2027-01-28T05:00:00.000Z");
-    expect(creatorEndsAt("2027-07-04", now)).toBe("2027-07-05T04:00:00.000Z");
-    expect(creatorEndsAt("2026-12-01", now)).toBeNull();
-    expect(creatorEndsAt("Jan 27", now)).toBeNull();
+    expect(creatorEndsAt("2027-01-27", now)).toEqual({ endsAt: ENDS });
+    expect(creatorEndsAt("2027-07-04", now)).toEqual({ endsAt: "2027-07-05T04:00:00.000Z" });
+    expect(creatorEndsAt("2027-02-31", now)).toEqual({ error: "not_a_date" });
+    expect(creatorEndsAt("2027-13-01", now)).toEqual({ error: "not_a_date" });
+    expect(creatorEndsAt("Jan 27", now)).toEqual({ error: "not_a_date" });
+    expect(creatorEndsAt("2026-12-01", now)).toEqual({ error: "not_after_today" });
     expect(defaultCreatorEndDate(now)).toBe("2027-01-27");
+  });
+
+  it("the admin page refuses an impossible date with a clear message, and adds nothing", async () => {
+    const app = await start(ON);
+    const refused = await app.grant("maya@creator.example", { ends: "2027-02-31" });
+    expect(refused.headers.get("location")).toBe("/admin/owners?creators=not_a_date#creator-access");
+    expect(await app.store.getCreatorGrantByEmail("maya@creator.example")).toBeNull();
+    const page = await (await fetch(`${app.baseUrl}/admin/owners?creators=not_a_date`, { headers: { authorization: `Bearer ${ADMIN}` } })).text();
+    expect(page).toMatch(/That date doesn(?:'|&#39;|&#x27;)t exist\. Pick a real date\./);
+  });
+
+  it("one grant, one shop: a claimed grant can't be claimed by another shop", async () => {
+    const store = new InMemoryStore();
+    await store.upsertCreatorGrant({ id: randomUUID(), email: "one@creator.example", plan: "solo", endsAt: ENDS, note: "", at: "2026-12-02T15:00:00.000Z" });
+    expect(await store.claimCreatorGrant("one@creator.example", "shop_a", "2026-12-02T16:00:00.000Z")).toMatchObject({ claimedTenantId: "shop_a" });
+    expect(await store.claimCreatorGrant("one@creator.example", "shop_b", "2026-12-02T16:00:00.000Z")).toBeNull();
+    expect(await store.claimCreatorGrant("one@creator.example", "shop_a", "2026-12-03T16:00:00.000Z")).toMatchObject({ claimedTenantId: "shop_a", claimedAt: "2026-12-02T16:00:00.000Z" });
   });
 });
 
-describe("free creator access: sign-up and sign-in (CREATOR_ACCESS_ENABLED)", () => {
+describe("free creator access: claimed only at a proof of the email, by a shop with no billing history", () => {
   it("a granted email proven at sign-up skips Checkout: no Stripe call, no customer, the grant's plan, setup next", async () => {
     const app = await start(ON);
     expect((await app.grant("Maya@Creator.example", { plan: "team" })).status).toBe(303);
@@ -122,52 +154,53 @@ describe("free creator access: sign-up and sign-in (CREATOR_ACCESS_ENABLED)", ()
     expect(made.headers.get("location")).toBe("/app/start");
     expect(app.stripeCalls).toEqual([]);
     const account = await owner(app, "maya@creator.example");
-    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", providerCustomerId: null, providerSubscriptionId: null, currentPeriodEnd: "2027-01-28T05:00:00.000Z" });
+    // Stripe's event-ordering stamp is untouched (none yet): any real Stripe event still applies.
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", providerCustomerId: null, providerSubscriptionId: null, currentPeriodEnd: ENDS, providerEventCreatedAt: "1970-01-01T00:00:00.000Z" });
     // The grant's plan, not the one picked at sign-up: Team's calls and limits.
     expect(await app.store.getConfig(account.tenantId)).toMatchObject({ planId: "team", includedCalls: 250, unlimitedCalls: false });
     const model = await dashboard(app, cookieOf(made, "afo_owner")!);
-    expect(model).toMatchObject({ paid: true, needsCard: false, billing: { status: "creator", creatorUntil: "2027-01-28T05:00:00.000Z" } });
+    expect(model).toMatchObject({ paid: true, needsCard: false, billing: { status: "creator", creatorUntil: ENDS } });
     // The admin list says which shop has it; the email is never in a log line.
     expect(await app.adminPage()).toContain(`active on <strong>Synthetic Air</strong> <code>${account.tenantId}</code>`);
     expect(JSON.stringify(app.logs)).not.toContain("creator.example");
-    expect(app.logs.some((entry) => entry.event === "creator_access_claimed" && entry.via === "signup")).toBe(true);
+    expect(app.logs.some((entry) => entry.event === "creator_access_claimed" && entry.via === "sign_up:email_link")).toBe(true);
   });
 
-  it("an existing unpaid account claims its grant when it next signs in with a proven email (the open card page is dropped)", async () => {
+  it("an unpaid sign-up (card page opened, never paid) claims it at its next proven sign-in; the open card page is expired at Stripe first", async () => {
     const app = await start(ON);
-    // A password sign-up before the grant existed: straight to Stripe's card page, and never paid.
-    const { cookie } = await startSignup(app.baseUrl, { email: "leo@creator.example" });
-    const first = await app.form("/signup", { businessName: "Leo Plumbing", phone: "5555550124" }, { cookie });
-    expect(first.headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
+    expect((await passwordSignup(app, "leo@creator.example")).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
     const account = await owner(app, "leo@creator.example");
-    expect(await app.store.getIntegrationSecret(account.tenantId, "stripe", "open_checkout")).not.toBeNull();
-    // Added now: the account's email isn't proven (a password proves nothing), so it waits.
     await app.grant("leo@creator.example");
+    // Adding it applies nothing: the creator proves the email by signing in.
     expect((await app.store.getCreatorGrantByEmail("leo@creator.example"))!.claimedTenantId).toBeNull();
     app.stripeCalls.length = 0;
-    // The email link proves it and signs them in: the grant is theirs, no Stripe call.
     const signedIn = await provenEmail(app, "leo@creator.example");
     expect(signedIn.status).toBe(303);
+    expect(app.stripeCalls).toEqual(["POST checkout/sessions/cs_synthetic/expire"]);
     expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", providerCustomerId: null });
     expect(await app.store.getIntegrationSecret(account.tenantId, "stripe", "open_checkout")).toBeNull();
-    expect(app.stripeCalls).toEqual([]);
-    const model = await dashboard(app, cookieOf(signedIn, "afo_owner")!);
-    expect(model).toMatchObject({ paid: true, needsCard: false });
+    expect(await dashboard(app, cookieOf(signedIn, "afo_owner")!)).toMatchObject({ paid: true, needsCard: false });
   });
 
-  it("an account that already proved its email gets the grant the moment it's added", async () => {
+  it("a stored verified flag is not a proof: a password sign-in never claims, and neither does the admin's Add", async () => {
     const app = await start(ON);
-    const made = await provenSignup(app, "sam@creator.example");
-    expect(made.headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
-    await app.grant("sam@creator.example");
-    expect(await app.store.getSubscription((await owner(app, "sam@creator.example")).tenantId)).toMatchObject({ status: "creator" });
+    await passwordSignup(app, "old@creator.example");
+    const account = await owner(app, "old@creator.example");
+    // As migration 016 left some password-only accounts: marked verified, with no proof of the mailbox.
+    await app.store.markOwnerEmailVerified(account.id, "2026-11-01T00:00:00.000Z", null);
+    await app.grant("old@creator.example");
+    expect((await app.form("/login", { email: "old@creator.example", password: "synthetic-pass-1" })).status).toBe(303);
+    expect((await app.store.getCreatorGrantByEmail("old@creator.example"))!.claimedTenantId).toBeNull();
+    expect(await app.store.getSubscription(account.tenantId)).toBeNull();
+    // Proving it now (the sign-in link) does.
+    await provenEmail(app, "old@creator.example");
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator" });
   });
 
-  it("an unproven email (password sign-up) never claims: no card page either, a confirmation email, and the confirmed link claims it", async () => {
+  it("an unproven password sign-up gets the confirmation email (not the card page); the confirmed link claims it and the password still works", async () => {
     const app = await start(ON);
     await app.grant("ana@creator.example");
-    const { cookie } = await startSignup(app.baseUrl, { email: "ana@creator.example", password: "synthetic-pass-1" });
-    const made = await app.form("/signup", { businessName: "Ana Electric", phone: "5555550125" }, { cookie });
+    const made = await passwordSignup(app, "ana@creator.example");
     expect(made.status).toBe(200);
     const page = await made.text();
     expect(page).toContain("Your free creator access starts when you confirm your email.");
@@ -175,12 +208,8 @@ describe("free creator access: sign-up and sign-in (CREATOR_ACCESS_ENABLED)", ()
     expect(app.stripeCalls).toEqual([]);
     const account = await owner(app, "ana@creator.example");
     expect(await app.store.getSubscription(account.tenantId)).toBeNull();
+    expect((await app.form("/login", { email: "ana@creator.example", password: "synthetic-pass-1" })).status).toBe(303);
     expect((await app.store.getCreatorGrantByEmail("ana@creator.example"))!.claimedTenantId).toBeNull();
-    // Signing in with the password proves nothing either: still not claimed.
-    const login = await app.form("/login", { email: "ana@creator.example", password: "synthetic-pass-1" });
-    expect(login.status).toBe(303);
-    expect((await app.store.getCreatorGrantByEmail("ana@creator.example"))!.claimedTenantId).toBeNull();
-    // The confirmation email, opened signed in: proven, claimed, on to setup. The password still works.
     const confirm = [...app.store.notifications.values()].find((item) => item.idempotencyKey.startsWith("email-confirm:"))!;
     expect(parseEmailBody(confirm.body).subject).toBe("Confirm your Call Otto email");
     const link = /(\/app\/confirm-email\?token=[A-Za-z0-9_%-]+)/.exec(confirm.body)![1]!;
@@ -190,27 +219,62 @@ describe("free creator access: sign-up and sign-in (CREATOR_ACCESS_ENABLED)", ()
     expect((await app.form("/login", { email: "ana@creator.example", password: "synthetic-pass-1" })).status).toBe(303);
   });
 
+  it("a shop with billing history never claims (paying, cancelled, past due, an unfinished subscription, ever paid); the admin row says so", async () => {
+    const app = await start(ON);
+    const histories: Array<[string, Partial<SubscriptionRecord> | null, boolean]> = [
+      ["paying@creator.example", { status: "active", providerCustomerId: "cus_a", providerSubscriptionId: "sub_a" }, false],
+      ["cancelled@creator.example", { status: "canceled", providerCustomerId: "cus_b", providerSubscriptionId: "sub_b" }, false],
+      ["pastdue@creator.example", { status: "past_due", providerCustomerId: "cus_c", providerSubscriptionId: "sub_c" }, false],
+      ["started@creator.example", { status: "incomplete", providerCustomerId: null, providerSubscriptionId: "sub_d" }, false],
+      ["customer@creator.example", { status: "not_started", providerCustomerId: "cus_e", providerSubscriptionId: null }, false],
+      ["paidonce@creator.example", null, true],
+    ];
+    for (const [email, subscription, paidOnce] of histories) {
+      // Accounts made before (straight in the store: the sign-up limits allow only a few sign-ups an hour).
+      const tenantId = `shop_${randomUUID()}`;
+      await app.store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId, email, displayName: "Synthetic Owner", passwordHash: "x", status: "pending_activation", emailVerifiedAt: null, createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }, config: createDemoConfig(tenantId), ownerPhone: "+15555550124" });
+      const account = await owner(app, email);
+      const at = stamp("2026-11-01T00:00:00.000Z");
+      if (subscription) await app.store.saveSubscription({ tenantId: account.tenantId, providerCustomerId: null, providerSubscriptionId: null, status: "not_started", currentPeriodEnd: null, providerEventCreatedAt: at, createdAt: at, updatedAt: at, ...subscription });
+      if (paidOnce) await recordFirstPaid(app.store, account.tenantId, at);
+      await app.grant(email);
+      await provenEmail(app, email);
+      expect((await app.store.getCreatorGrantByEmail(email))!.claimedTenantId, email).toBeNull();
+      expect((await app.store.getSubscription(account.tenantId))?.status ?? null, email).not.toBe("creator");
+    }
+    expect(app.logs.filter((entry) => entry.event === "creator_access_billing_history")).toHaveLength(histories.length);
+    expect((await app.adminPage()).match(/pending: has billing history \(never applies\)/g)).toHaveLength(histories.length);
+  });
+
+  it("a card page already paid when the grant would apply: not claimed (the payment makes it a paying shop)", async () => {
+    const app = await start(ON);
+    await passwordSignup(app, "paid@creator.example");
+    const account = await owner(app, "paid@creator.example");
+    await app.grant("paid@creator.example");
+    let asked = 0;
+    // Stripe answers the expire: that session was already completed.
+    const creator = new CreatorAccess(app.store, { now: () => new Date(app.now()) }, {
+      enabled: true, plans: planCatalog(demoEnvironment({})), lapse: async () => undefined, restore: async () => undefined, log: () => undefined,
+      expireCheckout: async () => { asked += 1; return "complete"; },
+    });
+    expect(await creator.apply(account, { method: "email_link", at: "sign_in" })).toBeNull();
+    expect(asked).toBe(1);
+    expect((await app.store.getCreatorGrantByEmail("paid@creator.example"))!.claimedTenantId).toBeNull();
+    expect(await app.store.getSubscription(account.tenantId)).toBeNull();
+  });
+
   it("an email with no grant still gets the normal card wall; so does a grant that ended or was removed", async () => {
     const app = await start(ON);
     expect((await provenSignup(app, "nobody@shop.example")).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
     await app.grant("late@creator.example");
     await app.grant("gone@creator.example");
-    const gone = (await app.store.getCreatorGrantByEmail("gone@creator.example"))!;
-    await app.remove(gone.id);
+    await app.remove((await app.store.getCreatorGrantByEmail("gone@creator.example"))!.id);
     app.setNow("2027-01-28T05:00:00.000Z");
     expect((await provenSignup(app, "late@creator.example")).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
     expect((await provenSignup(app, "gone@creator.example")).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
     for (const email of ["nobody@shop.example", "late@creator.example", "gone@creator.example"]) {
       expect((await app.store.getSubscription((await owner(app, email)).tenantId))?.status ?? null, email).not.toBe("creator");
     }
-  });
-
-  it("one grant, one shop: a claimed grant can't be claimed by another shop", async () => {
-    const store = new InMemoryStore();
-    await store.upsertCreatorGrant({ id: "00000000-0000-4000-8000-000000000001", email: "one@creator.example", plan: "solo", endsAt: "2027-01-28T05:00:00.000Z", note: "", at: "2026-12-02T15:00:00.000Z" });
-    expect(await store.claimCreatorGrant("one@creator.example", "shop_a", "2026-12-02T16:00:00.000Z")).toMatchObject({ claimedTenantId: "shop_a" });
-    expect(await store.claimCreatorGrant("one@creator.example", "shop_b", "2026-12-02T16:00:00.000Z")).toBeNull();
-    expect(await store.claimCreatorGrant("one@creator.example", "shop_a", "2026-12-03T16:00:00.000Z")).toMatchObject({ claimedTenantId: "shop_a", claimedAt: "2026-12-02T16:00:00.000Z" });
   });
 });
 
@@ -225,26 +289,42 @@ describe("free creator access: ending it", () => {
     return { account, session: cookieOf(made, "afo_owner")! };
   }
 
-  it("at the end date the hourly pass puts a live shop on the normal paywall: paused for billing, the lapse text, a card to start a plan", async () => {
+  it("at the end date the hourly pass puts a live shop on the paywall: paused for billing, the lapse text, the normal Checkout", async () => {
     const app = await start(ON);
     const { account } = await liveCreator(app, "maya@creator.example");
     expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
-    app.setNow("2027-01-28T05:00:00.000Z");
+    app.setNow(ENDS);
     expect(await app.handler.runCreatorAccess()).toEqual({ ended: 1, failed: 0 });
-    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "canceled", providerCustomerId: null, providerSubscriptionId: null });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator_ended", providerCustomerId: null, providerSubscriptionId: null, providerEventCreatedAt: "1970-01-01T00:00:00.000Z" });
     expect(await app.store.getConfig(account.tenantId)).toMatchObject({ paused: true, pausedForBilling: true });
     const text = [...app.store.notifications.values()].find((item) => item.idempotencyKey.startsWith(`billing-lapse:${account.tenantId}:creator-end:`))!;
     expect(text.body).toContain("Your plan isn't active, so Otto is paused");
-    // Eight weeks on, they sign in again (and nothing brings the grant back): the plan isn't active.
+    expect((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.endedAt).toBe(ENDS);
+    // Eight weeks on, they sign in again (nothing brings the grant back): the plan isn't active.
     const again = cookieOf(await provenEmail(app, "maya@creator.example"), "afo_owner")!;
-    expect(await dashboard(app, again)).toMatchObject({ paid: false, billing: { status: "canceled", creatorUntil: null } });
-    // Idempotent: the next pass changes nothing and sends nothing more.
+    expect(await dashboard(app, again)).toMatchObject({ paid: false, billing: { status: "creator_ended", creatorUntil: null } });
+    // Done: the next pass doesn't even look at it.
     expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
-    // Paying is the normal Checkout.
     const { csrf } = await dashboard(app, again);
     const checkout = await app.form("/app/billing/checkout", { csrf, plan: "solo" }, { cookie: again });
     expect(checkout.headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
     expect(await app.adminPage()).toMatch(/<td>ended<\/td>/);
+  });
+
+  it("ending it never starts the cancelled-shop data deletion: the retention job deletes nothing, however long after", async () => {
+    const app = await start(ON);
+    const { account } = await liveCreator(app, "maya@creator.example");
+    app.setNow(ENDS);
+    await app.handler.runCreatorAccess();
+    const deleted: string[] = [];
+    const deletion = { deleteExpired: async (tenantId: string) => { deleted.push(tenantId); return { deleted: 0, failed: 0 }; } };
+    // Long past the 30-day window.
+    await runRetentionCycle(app.store, new Date(Date.parse(ENDS) + 120 * 24 * 60 * 60_000), deletion);
+    expect(deleted).not.toContain(account.tenantId);
+    // A shop that cancelled a paid plan as long ago is still cleaned up (the job itself runs).
+    await app.store.saveSubscription({ ...(await app.store.getSubscription(account.tenantId))!, status: "canceled" });
+    await runRetentionCycle(app.store, new Date(Date.parse(ENDS) + 120 * 24 * 60 * 60_000), deletion);
+    expect(deleted).toContain(account.tenantId);
   });
 
   it("Remove cuts it off at once (not at the next pass); a shop never switched on goes back to the card step", async () => {
@@ -255,47 +335,97 @@ describe("free creator access: ending it", () => {
     const grant = (await app.store.getCreatorGrantByEmail("leo@creator.example"))!;
     const removed = await app.remove(grant.id);
     expect(removed.headers.get("location")).toBe("/admin/owners?creators=removed#creator-access");
-    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "not_started" });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator_ended" });
     expect(await dashboard(app, cookieOf(made, "afo_owner")!)).toMatchObject({ paid: false, needsCard: true });
     expect(creatorGrantState((await app.store.getCreatorGrant(grant.id))!, new Date(START))).toBe("removed");
-    // Signing in again doesn't bring it back.
     await provenEmail(app, "leo@creator.example");
-    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "not_started" });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator_ended" });
   });
 
-  it("re-adding a removed creator puts their shop back on it (and turns a paused line back on)", async () => {
+  it("added again, a removed creator claims it back at the next proof (the paused line turns back on); a renewal moves the end date at once", async () => {
     const app = await start(ON);
     const { account } = await liveCreator(app, "maya@creator.example");
+    await app.grant("maya@creator.example", { ends: "2027-02-10" });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", currentPeriodEnd: "2027-02-11T05:00:00.000Z" });
     await app.remove((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.id);
     expect(await app.store.getConfig(account.tenantId)).toMatchObject({ paused: true, pausedForBilling: true });
     await app.grant("maya@creator.example", { ends: "2027-03-01" });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator_ended" });
+    await provenEmail(app, "maya@creator.example");
     expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", currentPeriodEnd: "2027-03-02T05:00:00.000Z" });
     expect(await app.store.getConfig(account.tenantId)).toMatchObject({ paused: false, pausedForBilling: false });
   });
 
-  it("Stripe never ends it: an old subscription's cancel for a creator shop is ignored", async () => {
-    const app = await start(ON);
+  it("the hourly pass pages through every due grant (never just the newest few thousand)", async () => {
+    const store = new InMemoryStore();
+    const at = "2026-12-01T00:00:00.000Z";
+    for (let index = 0; index < 450; index += 1) {
+      const tenantId = `shop_${index}`;
+      const grant = await store.upsertCreatorGrant({ id: randomUUID(), email: `c${index}@creator.example`, plan: "solo", endsAt: "2026-12-02T00:00:00.000Z", note: "", at });
+      await store.claimCreatorGrant(grant.email, tenantId, "2026-12-01T12:00:00.000Z");
+      await store.saveSubscription({ tenantId, providerCustomerId: null, providerSubscriptionId: null, status: "creator", currentPeriodEnd: grant.endsAt, providerEventCreatedAt: "1970-01-01T00:00:00.000Z", createdAt: at, updatedAt: at });
+    }
+    const pages: number[] = [];
+    const list = store.listDueCreatorGrants.bind(store);
+    store.listDueCreatorGrants = async (now, after, limit) => { const page = await list(now, after, limit); pages.push(page.length); return page; };
+    const creator = new CreatorAccess(store, { now: () => new Date(START) }, { enabled: false, plans: planCatalog(demoEnvironment({})), lapse: async () => undefined, restore: async () => undefined, expireCheckout: async () => "none", log: () => undefined });
+    expect(await creator.runOnce()).toEqual({ ended: 450, failed: 0 });
+    expect(pages).toEqual([200, 200, 50]);
+    for (let index = 0; index < 450; index += 1) expect((await store.getSubscription(`shop_${index}`))!.status).toBe("creator_ended");
+    expect(await creator.runOnce()).toEqual({ ended: 0, failed: 0 });
+  });
+});
+
+describe("free creator access: Stripe", () => {
+  async function creatorShop(app: App) {
     await app.grant("maya@creator.example");
-    await provenSignup(app, "maya@creator.example");
-    const account = await owner(app, "maya@creator.example");
-    app.subscriptions.set("sub_old", { id: "sub_old", status: "canceled", customer: "cus_old", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+    const made = await provenSignup(app, "maya@creator.example");
+    return { account: await owner(app, "maya@creator.example"), session: cookieOf(made, "afo_owner")! };
+  }
+
+  it("an event that isn't a payment changes nothing: no status, no plan (a Fleet price can't come in through it)", async () => {
+    const app = await start(ON);
+    const { account } = await creatorShop(app);
+    app.subscriptions.set("sub_old", { id: "sub_old", status: "canceled", customer: "cus_old", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_fleet_synthetic", unit_amount: 29_900 } }] } });
     app.setNow("2026-12-02T16:00:00.000Z");
-    const response = await app.webhook({ id: "evt_old_cancel", type: "customer.subscription.deleted", created: Math.floor(Date.parse("2026-12-02T16:00:00.000Z") / 1_000), data: { object: { id: "sub_old", status: "canceled", metadata: { tenant_id: account.tenantId } } } });
+    const response = await app.webhook({ id: "evt_old", type: "customer.subscription.updated", created: Math.floor(app.now() / 1_000), data: { object: { id: "sub_old", status: "canceled", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_fleet_synthetic" } }] } } } });
     expect(response.status).toBe(200);
-    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator" });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", providerSubscriptionId: null });
+    expect(await app.store.getConfig(account.tenantId)).toMatchObject({ planId: "solo", includedCalls: 60 });
+    expect(app.logs.some((entry) => entry.event === "stripe_event_for_creator_shop_ignored")).toBe(true);
+  });
+
+  it("a real payment created before the creator sign-in but arriving after it still makes the shop a paying shop", async () => {
+    const app = await start(ON);
+    const { account } = await creatorShop(app);
+    const paidAt = Math.floor((START - 60_000) / 1_000);
+    app.subscriptions.set("sub_paid", { id: "sub_paid", status: "active", customer: "cus_paid", current_period_end: Math.floor(Date.parse("2027-01-02T15:00:00.000Z") / 1_000), metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+    const response = await app.webhook({ id: "evt_paid", type: "customer.subscription.created", created: paidAt, data: { object: { id: "sub_paid", status: "active", metadata: { tenant_id: account.tenantId } } } });
+    expect(response.status).toBe(200);
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active", providerSubscriptionId: "sub_paid", providerCustomerId: "cus_paid" });
+    // Its grant is done with it: the pass leaves a paying shop alone and marks it ended.
+    app.setNow(ENDS);
+    expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active" });
+    expect((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.endedAt).not.toBeNull();
   });
 });
 
 describe("free creator access: the shop's plan", () => {
-  it("never billed: no extra calls shown, no plan change, no billing page; Settings says until when", async () => {
-    const app = await start(ON);
+  it("never billed: no plan change, no billing page, no paid add-ons (recordings, Chase), and no Stripe call", async () => {
+    const app = await start({ ...ON, CHASE_ENABLED: "true", STRIPE_PRICE_ID_CHASE_SOLO: "price_chase_solo_synthetic", STRIPE_PRICE_ID_RECORDINGS_SOLO: "price_rec_solo_synthetic" });
     await app.grant("maya@creator.example");
     const made = await provenSignup(app, "maya@creator.example");
     const session = cookieOf(made, "afo_owner")!;
     const { csrf } = await dashboard(app, session);
-    const change = await fetch(`${app.baseUrl}/api/app/billing/change`, { method: "POST", headers: { cookie: session, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ plan: "fleet" }) });
+    const json = (path: string, body: unknown) => fetch(`${app.baseUrl}${path}`, { method: "POST", headers: { cookie: session, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify(body) });
+    const change = await json("/api/app/billing/change", { plan: "fleet" });
     expect(change.status).toBe(409);
     expect((await change.json() as { error: string }).error).toBe("You’re on free creator access. Your plan stays as it is until it ends.");
+    const recordings = await json("/api/app/recordings", { on: true });
+    expect([recordings.status, (await recordings.json() as { error: string }).error]).toEqual([409, "Not included with creator access."]);
+    const chase = await json("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    expect([chase.status, (await chase.json() as { error: string }).error]).toEqual([409, "Not included with creator access."]);
     const portal = await app.form("/app/billing/portal", { csrf }, { cookie: session, accept: "text/html" });
     expect(portal.headers.get("location")).toBe("/app/settings/plan");
     expect(app.stripeCalls).toEqual([]);
@@ -303,18 +433,16 @@ describe("free creator access: the shop's plan", () => {
 
   it("past the plan's calls: Otto keeps answering, no extra-call alert is sent, and creator_access_over_included is logged", async () => {
     const store = new InMemoryStore();
-    const config = { ...createDemoConfig("shop_creator"), includedCalls: 60, ownerNotificationRefs: ["owner-primary"] };
-    await store.saveConfig(config);
-    const stamp = "2026-12-02T15:00:00.000Z";
-    const subscription: SubscriptionRecord = { tenantId: "shop_creator", providerCustomerId: null, providerSubscriptionId: null, status: "creator", currentPeriodEnd: "2027-01-28T05:00:00.000Z", providerEventCreatedAt: stamp, createdAt: stamp, updatedAt: stamp };
+    await store.saveConfig({ ...createDemoConfig("shop_creator"), includedCalls: 60, ownerNotificationRefs: ["owner-primary"] });
+    const at = "2026-12-02T15:00:00.000Z";
+    const subscription: SubscriptionRecord = { tenantId: "shop_creator", providerCustomerId: null, providerSubscriptionId: null, status: "creator", currentPeriodEnd: ENDS, providerEventCreatedAt: at, createdAt: at, updatedAt: at };
     await store.saveSubscription(subscription);
     store.getUsageSummary = async (_tenant, periodStart, periodEnd) => ({ periodStart, periodEnd, billableCalls: 61, excludedSpamCalls: 0, excludedShortCalls: 0, billedMinutes: 120 });
     const logs: Array<Record<string, unknown>> = [];
-    const alerts = new UsageAlertService(store, { now: () => new Date(stamp) }, "https://callotto.example", false, (entry) => { logs.push(entry); });
+    const alerts = new UsageAlertService(store, { now: () => new Date(at) }, "https://callotto.example", false, (entry) => { logs.push(entry); });
     expect(await alerts.check("shop_creator")).toBe(0);
     expect(store.notifications.size).toBe(0);
     expect(logs).toEqual([{ level: "info", event: "creator_access_over_included", tenantId: "shop_creator", counted: 61, included: 60 }]);
-    // A paying shop at the same count still gets its alert.
     await store.saveSubscription({ ...subscription, status: "active", providerEventCreatedAt: "2026-12-02T15:00:01.000Z" });
     expect(await alerts.check("shop_creator")).toBeGreaterThan(0);
   });
@@ -327,7 +455,7 @@ describe("free creator access: off (CREATOR_ACCESS_ENABLED unset) changes nothin
     const made = await provenSignup(app, email);
     const account = await owner(app, email);
     return {
-      shopPage: shopPage.replace(/shop-step-\d+|value="[A-Za-z0-9_-]{20,}"/g, "x"),
+      shopPage: shopPage.replace(/value="[A-Za-z0-9_-]{20,}"/g, "x"),
       status: made.status,
       location: made.headers.get("location"),
       stripeCalls: [...app.stripeCalls],
@@ -338,16 +466,11 @@ describe("free creator access: off (CREATOR_ACCESS_ENABLED unset) changes nothin
 
   it("the sign-up flow is the same with the flag off as before, even for an email on the list", async () => {
     const off = await start(OFF);
-    // A grant written straight to the table: with the flag off nothing reads it.
-    await off.store.upsertCreatorGrant({ id: "00000000-0000-4000-8000-000000000002", email: "maya@creator.example", plan: "team", endsAt: "2027-01-28T05:00:00.000Z", note: "", at: "2026-12-02T15:00:00.000Z" });
-    const withGrant = await signupFlow(off, "maya@creator.example");
-    expect(withGrant).toMatchObject({ status: 303, location: "https://checkout.stripe.com/c/pay/cs_synthetic", stripeCalls: ["POST checkout/sessions"], subscription: null });
+    await off.store.upsertCreatorGrant({ id: randomUUID(), email: "maya@creator.example", plan: "team", endsAt: ENDS, note: "", at: "2026-12-02T15:00:00.000Z" });
+    expect(await signupFlow(off, "maya@creator.example")).toMatchObject({ status: 303, location: "https://checkout.stripe.com/c/pay/cs_synthetic", stripeCalls: ["POST checkout/sessions"], subscription: null });
     expect((await off.store.getCreatorGrantByEmail("maya@creator.example"))!.claimedTenantId).toBeNull();
-    // And a password sign-up for it goes to the card page, not the confirmation page.
-    const { cookie } = await startSignup(off.baseUrl, { email: "ana@creator.example" });
-    await off.store.upsertCreatorGrant({ id: "00000000-0000-4000-8000-000000000003", email: "ana@creator.example", plan: "solo", endsAt: "2027-01-28T05:00:00.000Z", note: "", at: "2026-12-02T15:00:00.000Z" });
-    expect((await off.form("/signup", { businessName: "Ana Electric", phone: "5555550125" }, { cookie })).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
-    // Off vs on (an email not on the list): the same pages, redirects, Stripe calls and shop.
+    await off.store.upsertCreatorGrant({ id: randomUUID(), email: "ana@creator.example", plan: "solo", endsAt: ENDS, note: "", at: "2026-12-02T15:00:00.000Z" });
+    expect((await passwordSignup(off, "ana@creator.example")).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
     const flowOff = await signupFlow(await start(OFF), "nobody@shop.example");
     const flowOn = await signupFlow(await start(ON), "nobody@shop.example");
     expect(flowOn).toEqual(flowOff);
@@ -382,19 +505,17 @@ describe("free creator access: the founder admin page", () => {
     expect(page).toContain('<option value="solo" selected>Solo</option>');
     expect(page).toContain('value="2027-01-27"');
     const added = await app.grant("a@creator.example\nb@creator.example, nope", { note: "TikTok batch 1" });
-    expect(added.headers.get("location")).toBe("/admin/owners?creators=added_2_0_1#creator-access");
-    const listed = await (await fetch(`${app.baseUrl}/admin/owners?creators=added_2_0_1`, { headers: { authorization: `Bearer ${ADMIN}` } })).text();
-    expect(listed).toContain("Added 2; 1 skipped (not an email).");
+    expect(added.headers.get("location")).toBe("/admin/owners?creators=added_2_1#creator-access");
+    const listed = await (await fetch(`${app.baseUrl}/admin/owners?creators=added_2_1`, { headers: { authorization: `Bearer ${ADMIN}` } })).text();
+    expect(listed).toContain("Added 2; 1 skipped (not an email). Each creator signs in with Google, Microsoft or an email link to start.");
     expect(listed.match(/<td>pending<\/td>/g)).toHaveLength(2);
     expect(listed).toContain("TikTok batch 1");
-    // A signed-in admin browser must send the page's CSRF token.
     const login = await app.form("/admin/login", { token: ADMIN });
     const adminCookie = cookieOf(login, "afo_admin")!;
     expect((await app.form("/admin/creators", { emails: "c@creator.example", plan: "solo", ends: "2027-01-27" }, { cookie: adminCookie })).status).toBe(403);
     const csrf = /name="csrf" value="([^"]+)"/.exec(await (await fetch(`${app.baseUrl}/admin/owners`, { headers: { cookie: adminCookie } })).text())![1]!;
     expect((await app.form("/admin/creators", { emails: "c@creator.example", plan: "fleet", ends: "2027-01-27", csrf }, { cookie: adminCookie })).status).toBe(303);
     expect(await app.store.getCreatorGrantByEmail("c@creator.example")).toMatchObject({ plan: "fleet" });
-    // Nobody else.
     expect((await app.form("/admin/creators", { emails: "d@creator.example", plan: "solo", ends: "2027-01-27" })).status).toBe(401);
     expect(await app.store.getCreatorGrantByEmail("d@creator.example")).toBeNull();
   });

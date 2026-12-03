@@ -5,9 +5,9 @@ SET LOCAL lock_timeout = '5s';
 
 -- Creator access (12-02, off unless CREATOR_ACCESS_ENABLED): free, pre-approved plans for UGC creators, added by
 -- email on the founder admin page with an end date. The first shop whose owner proves that email (Google, Microsoft,
--- an email link, or our own email confirmation) claims it: that shop is on the plan with no card and no Stripe
--- customer until ends_at, or until the grant is removed (revoked_at). One grant, one shop (claimed_tenant_id). The
--- email is stored trimmed and lowercased; it is never logged.
+-- an email link, or our own email confirmation, at that moment) claims it, if the shop has no billing history: that
+-- shop is on the plan with no card and no Stripe customer until ends_at, or until the grant is removed (revoked_at).
+-- One grant, one shop (claimed_tenant_id). The email is stored trimmed and lowercased; it is never logged.
 CREATE TABLE IF NOT EXISTS creator_access_grants (
   id uuid PRIMARY KEY,
   email_normalized text NOT NULL UNIQUE CHECK (email_normalized = lower(btrim(email_normalized)) AND length(email_normalized) BETWEEN 3 AND 254),
@@ -18,7 +18,12 @@ CREATE TABLE IF NOT EXISTS creator_access_grants (
   revoked_at timestamptz,
   claimed_tenant_id text,
   claimed_at timestamptz,
+  -- When the hourly pass (or Remove) finished with this grant's shop; cleared when the grant is added again.
+  ended_at timestamptz,
   CHECK ((claimed_tenant_id IS NULL) = (claimed_at IS NULL))
 );
+
+-- The hourly pass: claimed grants not yet ended, due by date (or removed).
+CREATE INDEX IF NOT EXISTS creator_access_grants_due_idx ON creator_access_grants(ends_at, id) WHERE claimed_tenant_id IS NOT NULL AND ended_at IS NULL;
 
 COMMIT;

@@ -275,6 +275,13 @@ export interface Store {
   claimCreatorGrant(email: string, tenantId: string, at: string): Promise<CreatorGrant | null>;
   /** Remove a grant now (idempotent: the first removal time stays). Returns it, or null when there is none. */
   revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null>;
+  /**
+   * The hourly pass's work: claimed grants not yet ended whose end date has passed (or that were removed), by id after
+   * `after` (null: from the start), at most `limit`. Paged until it returns fewer.
+   */
+  listDueCreatorGrants(now: string, after: string | null, limit: number): Promise<CreatorGrant[]>;
+  /** The pass is done with this grant's shop (idempotent). */
+  markCreatorGrantEnded(id: string, at: string): Promise<void>;
   /** Chase (migration 028): start one missed call's chase. False when the call already has one. Deleted with its call. */
   insertChase(item: ChaseItem): Promise<boolean>;
   saveChase(item: ChaseItem): Promise<void>;

@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { creatorGrantState, creatorGrantUsable, normalizeCreatorEmail, parseCreatorEmails, type CreatorPlan } from "../domain/creator-access.js";
+import { creatorGrantUsable, hasBillingHistory, normalizeCreatorEmail, parseCreatorEmails, type CreatorPlan } from "../domain/creator-access.js";
 import type { BusinessConfig, CreatorGrant, OwnerAccount, SubscriptionRecord } from "../domain/models.js";
 import { pickPlan, type Plan } from "../domain/plans.js";
 import type { Clock, Store } from "../ports.js";
+import { firstPaidAt } from "./billing-jobs.js";
 
-/** Where a grant was applied from (logged; the email never is). */
-export type CreatorAccessVia = "signup" | "sign_in" | "email_confirmed" | "admin";
+/**
+ * The moment that proves the owner controls the email, right now (never a stored flag, never a password):
+ * Google or Microsoft vouching for it at sign-in, an emailed sign-in link being used, or our confirmation link opened
+ * signed in. "sign_up" is the same proof carried into the shop screen of a sign-up (Google, Microsoft or the link).
+ */
+export type CreatorProof = { method: "google" | "microsoft" | "email_link" | "confirmation"; at: "sign_up" | "sign_in" };
 
 export interface CreatorAccessOptions {
   /** CREATOR_ACCESS_ENABLED. Off: nothing is ever claimed (shops already on creator access still end on time). */
@@ -18,22 +23,26 @@ export interface CreatorAccessOptions {
   lapse: (tenantId: string, status: SubscriptionRecord["status"], eventId: string) => Promise<void>;
   /** The normal billing restore (app.ts handleBillingRestored): a shop paused for billing is turned back on. */
   restore: (tenantId: string, eventId: string) => Promise<void>;
+  /**
+   * Expire the shop's open Stripe Checkout page, if any, then forget it. "complete": it was already paid (so this shop
+   * now has billing history). Throws when Stripe can't be reached (nothing is claimed; the next proof tries again).
+   */
+  expireCheckout: (tenantId: string) => Promise<"none" | "expired" | "complete">;
   log: (entry: Record<string, unknown>) => void;
 }
 
-/**
- * A shop's subscription a grant may replace: none yet, a sign-up that never paid, a cancelled plan, or creator access
- * already (a renewal). A shop that pays, or owes on a live Stripe subscription (past due, unpaid), keeps it: the grant
- * waits, and the admin list says pending.
- */
-const CLAIMABLE: ReadonlySet<SubscriptionRecord["status"]> = new Set(["not_started", "incomplete", "canceled", "creator"]);
+/** Stripe's event-ordering stamp for a shop that never had a Stripe event: any real Stripe event is newer. */
+const NO_STRIPE_EVENT = "1970-01-01T00:00:00.000Z";
+const DUE_PAGE = 200;
 
 /**
- * Free creator access: emails added on the founder admin page, each with a plan and an end date. The first shop whose
- * owner proves that email (Google or Microsoft vouching for it, an email link, or our own email confirmation) claims
- * it, at sign-up or sign-in: the shop is on the plan with no card, no Checkout and no Stripe customer, and works like a
- * paying shop (line, assistant, forwarding, alerts). Plan limits apply; extra calls are never billed. When the grant
- * ends or is removed, the shop gets exactly what a lapsed paying shop gets: the paywall, and the same owner notice.
+ * Free creator access: emails added on the founder admin page, each with a plan and an end date. A shop with no billing
+ * history (never a Stripe customer or subscription, never paid) claims its owner's grant at the moment the owner
+ * proves that email: Google or Microsoft vouching for it, an emailed sign-in link, or our confirmation link. The shop is
+ * on the plan with no card, no Checkout and no Stripe customer, and works like a paying shop (line, assistant,
+ * forwarding, alerts). Plan limits apply; extra calls are never billed; paid add-ons aren't included. When the grant
+ * ends or is removed, the shop gets the paywall and the same owner notice a lapsed paying shop gets, as
+ * "creator_ended", which never starts the cancelled-shop data deletion.
  */
 export class CreatorAccess {
   constructor(private readonly store: Store, private readonly clock: Clock, private readonly options: CreatorAccessOptions) {}
@@ -48,20 +57,35 @@ export class CreatorAccess {
     return creatorGrantUsable(await this.store.getCreatorGrantByEmail(normalizeCreatorEmail(email)), tenantId, this.clock.now());
   }
 
+  /** This shop can't get creator access: it has billing history. */
+  async billingHistory(tenantId: string): Promise<boolean> {
+    return hasBillingHistory(await this.store.getSubscription(tenantId), await firstPaidAt(this.store, tenantId));
+  }
+
   /**
-   * Put this account's shop on its grant, when there is one it may use: the owner (never a teammate) of a shop that
-   * isn't switched off, whose email is proven. Returns the grant, or null (nothing changed).
+   * At a proof of the owner's email (see CreatorProof; callers call this only then): put the shop on its grant, when
+   * there is one it may use and the shop has no billing history. The owner only (never a teammate), of a shop that
+   * isn't switched off. Returns the grant, or null (nothing changed).
    */
-  async apply(account: OwnerAccount, via: CreatorAccessVia): Promise<CreatorGrant | null> {
-    if (!this.options.enabled || account.role === "member" || account.status === "suspended" || !account.emailVerifiedAt) return null;
+  async apply(account: OwnerAccount, proof: CreatorProof): Promise<CreatorGrant | null> {
+    if (!this.options.enabled || account.role === "member" || account.status === "suspended") return null;
     const email = normalizeCreatorEmail(account.email);
     // Most sign-ins have no grant: one read, no lock.
     if (!creatorGrantUsable(await this.store.getCreatorGrantByEmail(email), account.tenantId, this.clock.now())) return null;
     const tenantId = account.tenantId;
+    const via = `${proof.at}:${proof.method}`;
     // The billing lock: the Stripe webhook and Checkout take it too, so a payment can't land halfway through.
     return this.store.withLock(`billing:${tenantId}`, async () => {
       const subscription = await this.store.getSubscription(tenantId);
-      if (subscription && !CLAIMABLE.has(subscription.status)) return null;
+      if (hasBillingHistory(subscription, await firstPaidAt(this.store, tenantId))) {
+        this.options.log({ level: "info", event: "creator_access_billing_history", tenantId, via });
+        return null;
+      }
+      // A card page opened before the grant can't stay payable: expired at Stripe first. Paid already: not free.
+      if (await this.options.expireCheckout(tenantId) === "complete") {
+        this.options.log({ level: "info", event: "creator_access_checkout_already_paid", tenantId, via });
+        return null;
+      }
       const at = this.clock.now().toISOString();
       const grant = await this.store.claimCreatorGrant(email, tenantId, at);
       if (!grant) return null;
@@ -71,85 +95,104 @@ export class CreatorAccess {
         if (!isOnPlan(config, plan)) await this.store.saveConfig(onPlan(config, plan));
       });
       const renewal = subscription?.status === "creator";
-      // A shop that lapsed (paused for billing) is turned back on first, as a payment would: if that fails, nothing
-      // else is saved and the next sign-in tries again.
+      // A shop whose creator access ended (paused for billing) is turned back on first, as a payment would: if that
+      // fails, nothing else is saved and the next proof tries again.
       if (!renewal) await this.options.restore(tenantId, `creator:${grant.id}:${at}`);
+      // Stripe's event-ordering stamp is left as it was (none: the epoch), so any real Stripe event still applies.
       await this.store.saveSubscription({
         tenantId, providerCustomerId: null, providerSubscriptionId: null, status: "creator", currentPeriodEnd: grant.endsAt,
-        providerEventCreatedAt: at, createdAt: subscription?.createdAt ?? at, updatedAt: at,
+        providerEventCreatedAt: subscription?.providerEventCreatedAt ?? NO_STRIPE_EVENT, createdAt: subscription?.createdAt ?? at, updatedAt: at,
       });
-      // A card page opened before the grant is not reused.
-      await this.store.deleteIntegrationSecret(tenantId, "stripe", "open_checkout");
       this.options.log({ level: "info", event: renewal ? "creator_access_renewed" : "creator_access_claimed", tenantId, via, plan: plan.id, endsAt: grant.endsAt });
       return grant;
     });
   }
 
   /**
-   * The shop on this grant goes to "plan isn't active", like a lapsed paying shop: a live line moves to the grace
-   * voicemail (or pauses) and the owner is texted the plan link; a shop never switched on goes back to the card step.
-   * Only a shop still on creator access, whose grant is still over. True when it ended one.
+   * The shop on this grant goes to "plan isn't active" (creator_ended), like a lapsed paying shop: a live line moves to
+   * the grace voicemail (or pauses) and the owner is texted the plan link; a shop never switched on goes back to the
+   * card step. Only a shop still on creator access whose grant is still over; the grant is then marked ended. True when
+   * it ended one.
    */
   async end(grant: CreatorGrant): Promise<boolean> {
     const tenantId = grant.claimedTenantId;
     if (!tenantId) return false;
     return this.store.withLock(`billing:${tenantId}`, async () => {
-      const subscription = await this.store.getSubscription(tenantId);
-      if (subscription?.status !== "creator") return false;
       const now = this.clock.now();
-      // Renewed since it was read (re-added on the admin page): nothing ends.
+      // Renewed since it was read (added again on the admin page): nothing ends.
       const current = await this.store.getCreatorGrant(grant.id) ?? grant;
       if (creatorGrantUsable(current, tenantId, now)) return false;
-      const account = await this.store.getOwnerAccountByTenant(tenantId);
-      const live = account?.status === "active";
-      // The line first, as Stripe's lapse does: if it can't be moved, nothing is saved and the next pass retries. The
-      // owner's text says "Your plan isn't active" (the lapse wording for a plan that isn't cancelled or unpaid).
-      if (live) await this.options.lapse(tenantId, "not_started", `creator-end:${current.id}:${current.revokedAt ?? current.endsAt}`);
+      const subscription = await this.store.getSubscription(tenantId);
       const at = now.toISOString();
-      await this.store.saveSubscription({ ...subscription, status: live ? "canceled" : "not_started", providerEventCreatedAt: at, updatedAt: at });
+      if (subscription?.status !== "creator") {
+        // Paying now, or already ended: nothing to end, and the pass is done with it.
+        await this.store.markCreatorGrantEnded(current.id, at);
+        return false;
+      }
+      const account = await this.store.getOwnerAccountByTenant(tenantId);
+      // The line first, as Stripe's lapse does: if it can't be moved, nothing is saved and the next pass retries. The
+      // owner's text says "Your plan isn't active".
+      if (account?.status === "active") await this.options.lapse(tenantId, "creator_ended", `creator-end:${current.id}:${current.revokedAt ?? current.endsAt}`);
+      // Stripe's event-ordering stamp stays as it was.
+      await this.store.saveSubscription({ ...subscription, status: "creator_ended", updatedAt: at });
+      await this.store.markCreatorGrantEnded(current.id, at);
       this.options.log({ level: "info", event: "creator_access_ended", tenantId, why: current.revokedAt ? "removed" : "ended" });
       return true;
     });
   }
 
-  /** Hourly: every claimed grant that ended or was removed puts its shop on the paywall (idempotent). */
+  /** Hourly: every claimed grant that ended or was removed, and isn't done yet, puts its shop on the paywall. */
   async runOnce(): Promise<{ ended: number; failed: number }> {
-    const now = this.clock.now();
+    const now = this.clock.now().toISOString();
     let ended = 0;
     let failed = 0;
-    for (const grant of await this.store.listCreatorGrants(5_000)) {
-      const state = creatorGrantState(grant, now);
-      if (!grant.claimedTenantId || (state !== "ended" && state !== "removed")) continue;
-      try {
-        if (await this.end(grant)) ended += 1;
-      } catch (error) {
-        failed += 1;
-        this.options.log({ level: "error", event: "creator_access_end_failed", tenantId: grant.claimedTenantId, error: error instanceof Error ? error.message.slice(0, 200) : "failed" });
+    let after: string | null = null;
+    for (;;) {
+      const page: CreatorGrant[] = await this.store.listDueCreatorGrants(now, after, DUE_PAGE);
+      for (const grant of page) {
+        try {
+          if (await this.end(grant)) ended += 1;
+        } catch (error) {
+          failed += 1;
+          this.options.log({ level: "error", event: "creator_access_end_failed", tenantId: grant.claimedTenantId, error: error instanceof Error ? error.message.slice(0, 200) : "failed" });
+        }
       }
+      if (page.length < DUE_PAGE) break;
+      after = page[page.length - 1]!.id;
     }
     return { ended, failed };
   }
 
   /**
-   * Add (or renew) grants from a pasted block of emails. An account that already proved one of these emails gets it
-   * now (a renewal moves its end date); everyone else gets it at sign-up or sign-in.
+   * Add (or renew) grants from a pasted block of emails. Nothing is claimed here: each creator claims theirs by
+   * proving the email (Google, Microsoft, an email link or our confirmation link). A shop already on a grant (it proved
+   * the email when it claimed it) gets the new end date and plan now.
    */
-  async add(input: { text: string; plan: CreatorPlan; endsAt: string; note: string }): Promise<{ added: number; applied: number; invalid: number }> {
+  async add(input: { text: string; plan: CreatorPlan; endsAt: string; note: string }): Promise<{ added: number; invalid: number }> {
     const { emails, invalid } = parseCreatorEmails(input.text);
     const at = this.clock.now().toISOString();
-    let applied = 0;
     for (const email of emails) {
-      await this.store.upsertCreatorGrant({ id: randomUUID(), email, plan: input.plan, endsAt: input.endsAt, note: input.note.trim().slice(0, 200), at });
-      const account = await this.store.getOwnerAccountByEmail(email);
-      if (!account) continue;
-      try {
-        if (await this.apply(account, "admin")) applied += 1;
-      } catch (error) {
-        this.options.log({ level: "error", event: "creator_access_apply_failed", tenantId: account.tenantId, via: "admin", error: error instanceof Error ? error.message.slice(0, 200) : "failed" });
-      }
+      const grant = await this.store.upsertCreatorGrant({ id: randomUUID(), email, plan: input.plan, endsAt: input.endsAt, note: input.note.trim().slice(0, 200), at });
+      if (grant.claimedTenantId) await this.renew(grant);
     }
-    this.options.log({ level: "info", event: "creator_access_added", added: emails.length, applied, invalid });
-    return { added: emails.length, applied, invalid };
+    this.options.log({ level: "info", event: "creator_access_added", added: emails.length, invalid });
+    return { added: emails.length, invalid };
+  }
+
+  /** A shop still on creator access from this grant: the new end date and plan. An ended shop claims again at a proof. */
+  private async renew(grant: CreatorGrant): Promise<void> {
+    const tenantId = grant.claimedTenantId!;
+    await this.store.withLock(`billing:${tenantId}`, async () => {
+      const subscription = await this.store.getSubscription(tenantId);
+      if (subscription?.status !== "creator") return;
+      const plan = pickPlan(this.options.plans, grant.plan);
+      await this.store.withLock(`config:${tenantId}`, async () => {
+        const config = await this.store.getConfig(tenantId);
+        if (!isOnPlan(config, plan)) await this.store.saveConfig(onPlan(config, plan));
+      });
+      await this.store.saveSubscription({ ...subscription, currentPeriodEnd: grant.endsAt, updatedAt: this.clock.now().toISOString() });
+      this.options.log({ level: "info", event: "creator_access_renewed", tenantId, via: "admin", plan: plan.id, endsAt: grant.endsAt });
+    });
   }
 
   /** Remove a grant: its shop (if any) goes to the paywall now, not at the next hourly pass. */

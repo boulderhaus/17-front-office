@@ -425,7 +425,7 @@ export function renderPilotSignups(signups: PilotSignup[]): string {
 
 /** The founder admin's "Creator access" section on /admin/owners (only while CREATOR_ACCESS_ENABLED). */
 export interface CreatorAccessSection {
-  grants: Array<{ grant: CreatorGrant; state: CreatorGrantState; shop: string | null }>;
+  grants: Array<{ grant: CreatorGrant; state: CreatorGrantState; shop: string | null; billingHistory: boolean }>;
   defaultEnds: string;
   notice: string | null;
 }
@@ -435,11 +435,12 @@ function renderCreatorAccess(section: CreatorAccessSection, csrf: string): strin
   const plan = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
   const status = (row: CreatorAccessSection["grants"][number]): string => row.state === "active"
     ? `active on ${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`
+    : row.state === "pending" && row.billingHistory ? "pending: has billing history (never applies)"
     : row.state;
   const rows = section.grants.length === 0
     ? `<tr><td colspan="5">No creators yet.</td></tr>`
     : section.grants.map((row) => `<tr><td>${escapeHtml(row.grant.email)}${row.grant.note ? `<br><small>${escapeHtml(row.grant.note)}</small>` : ""}</td><td>${escapeHtml(plan(row.grant.plan))}</td><td>${escapeHtml(creatorUntil(row.grant.endsAt))}</td><td>${status(row)}</td><td>${row.state === "removed" ? "" : `<form method="post" action="/admin/creators/${encodeURIComponent(row.grant.id)}/remove">${csrfField}<button>Remove</button></form>`}</td></tr>`).join("");
-  return `<section id="creator-access"><h2>Creator access</h2><p>Free plans for UGC creators: no card and no Stripe. The shop whose owner proves the email (Google, Microsoft, an email link, or our confirmation email) gets it at sign-up or sign-in. Remove cuts it off now; the shop gets the normal paywall.</p>${section.notice ? `<p class="status" role="status">${escapeHtml(section.notice)}</p>` : ""}<form method="post" action="/admin/creators">${csrfField}<label>Emails (one per line, or separated by commas)<textarea name="emails" rows="4" required></textarea></label><label>Plan<select name="plan"><option value="solo" selected>Solo</option><option value="team">Team</option><option value="fleet">Fleet</option></select></label><label>Free through<input type="date" name="ends" value="${escapeHtml(section.defaultEnds)}" required></label><label>Note (optional)<input name="note" maxlength="200"></label><button>Add</button></form><div class="table"><table><thead><tr><th>Email</th><th>Plan</th><th>Free through</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  return `<section id="creator-access"><h2>Creator access</h2><p>Free plans for UGC creators: no card and no Stripe. It starts when the creator proves the email by signing up or in with Google, Microsoft or an email link (or our confirmation email). Only for an account with no billing history. Remove cuts it off now; the shop gets the normal paywall.</p>${section.notice ? `<p class="status" role="status">${escapeHtml(section.notice)}</p>` : ""}<form method="post" action="/admin/creators">${csrfField}<label>Emails (one per line, or separated by commas)<textarea name="emails" rows="4" required></textarea></label><label>Plan<select name="plan"><option value="solo" selected>Solo</option><option value="team">Team</option><option value="fleet">Fleet</option></select></label><label>Free through<input type="date" name="ends" value="${escapeHtml(section.defaultEnds)}" required></label><label>Note (optional)<input name="note" maxlength="200"></label><button>Add</button></form><div class="table"><table><thead><tr><th>Email</th><th>Plan</th><th>Free through</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 export function renderOwnerAccounts(accounts: OwnerAccount[], csrf: string, creators: CreatorAccessSection | null = null): string {

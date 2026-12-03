@@ -1148,7 +1148,7 @@ export class PostgresStore implements Store {
   async upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant> {
     const result = await this.#pool.query(
       `INSERT INTO creator_access_grants(id,email_normalized,plan,ends_at,note,created_at) VALUES($1,$2,$3,$4,$5,$6)
-       ON CONFLICT (email_normalized) DO UPDATE SET plan=EXCLUDED.plan, ends_at=EXCLUDED.ends_at, note=EXCLUDED.note, revoked_at=NULL
+       ON CONFLICT (email_normalized) DO UPDATE SET plan=EXCLUDED.plan, ends_at=EXCLUDED.ends_at, note=EXCLUDED.note, revoked_at=NULL, ended_at=NULL
        RETURNING *`,
       [input.id, input.email, input.plan, input.endsAt, input.note, input.at],
     );
@@ -1179,6 +1179,19 @@ export class PostgresStore implements Store {
       [email, tenantId, at],
     );
     return result.rows[0] ? creatorGrantRow(result.rows[0] as Row) : null;
+  }
+
+  async listDueCreatorGrants(now: string, after: string | null, limit: number): Promise<CreatorGrant[]> {
+    const result = await this.#pool.query(
+      `SELECT * FROM creator_access_grants WHERE claimed_tenant_id IS NOT NULL AND ended_at IS NULL AND (ends_at <= $1 OR revoked_at IS NOT NULL)
+       AND ($2::uuid IS NULL OR id > $2::uuid) ORDER BY id LIMIT $3`,
+      [now, after, limit],
+    );
+    return result.rows.map((row) => creatorGrantRow(row as Row));
+  }
+
+  async markCreatorGrantEnded(id: string, at: string): Promise<void> {
+    await this.#pool.query("UPDATE creator_access_grants SET ended_at=COALESCE(ended_at,$2) WHERE id=$1", [id, at]);
   }
 
   async revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null> {
@@ -1419,5 +1432,6 @@ function creatorGrantRow(row: Row): CreatorGrant {
     revokedAt: row.revoked_at === null || row.revoked_at === undefined ? null : iso(row.revoked_at),
     claimedTenantId: row.claimed_tenant_id === null || row.claimed_tenant_id === undefined ? null : String(row.claimed_tenant_id),
     claimedAt: row.claimed_at === null || row.claimed_at === undefined ? null : iso(row.claimed_at),
+    endedAt: row.ended_at === null || row.ended_at === undefined ? null : iso(row.ended_at),
   };
 }

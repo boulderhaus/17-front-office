@@ -14,7 +14,7 @@ import { MapsAppSetting } from "@/components/app/maps-chooser"
 import { cents, monthlyOf, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/components/app/plan-picker"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { api, ApiError } from "@/lib/api"
-import { ADDON_NAME, money, perCall } from "@/lib/format"
+import { ADDON_NAME, CREATOR_ADDON_NOTE, money, perCall } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeStart, PlanId } from "@/lib/types"
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
@@ -408,6 +408,8 @@ const CHASE_MODES: Array<[ChaseMode, string]> = [["intake", "Get their details f
  * callers isn't approved yet.
  */
 function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: ApiChase) => void }) {
+  // Free creator access: paid add-ons aren't included (no switch, no Stripe call).
+  const creator = useMode().dashboard?.billing.status === "creator"
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, flashSaved] = useSavedMark()
@@ -427,8 +429,8 @@ function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: Api
     }
   }
   return (
-    <SettingsCard id="chase" title="Chase" description={chase.available && chase.priceLine ? chase.priceLine : "Otto calls back callers who hang up before they’re helped."} action={saved}>
-      {!chase.available ? <p className="text-[15px] text-muted-foreground">Not available on your plan yet.</p> : (
+    <SettingsCard id="chase" title="Chase" description={!creator && chase.available && chase.priceLine ? chase.priceLine : "Otto calls back callers who hang up before they’re helped."} action={saved}>
+      {creator && !chase.on ? <p className="text-[15px] text-muted-foreground">{CREATOR_ADDON_NOTE}</p> : !chase.available ? <p className="text-[15px] text-muted-foreground">Not available on your plan yet.</p> : (
         <>
           <ToggleRow id="chaseOn" label="Call back callers Otto didn’t help" checked={chase.on} disabled={busy} onChange={(on) => void save({ on })}
             hint={chase.on ? "Hung up early, dropped, or under 15 seconds. Never emergencies or spam." : "Off: Otto doesn’t call anyone back."} />
@@ -1113,6 +1115,8 @@ function OffNote({ children }: { children: ReactNode }) {
  * greeting with "calls are recorded"; off takes it off the plan and stops recording at once.
  */
 function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecordings; onChange: (recordings: ApiRecordings) => void }) {
+  // Free creator access: paid add-ons aren't included (no switch, no Stripe call).
+  const creator = useMode().dashboard?.billing.status === "creator"
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, flashSaved] = useSavedMark()
@@ -1132,10 +1136,10 @@ function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecording
     }
   }
   return (
-    <SettingsCard id="call-recordings" title="Call recordings" description={`${price} a month, added to your plan. Turn it off anytime.`}>
-      <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={recordingsSwitchDisabled(recordings, busy)} saved={saved}
+    <SettingsCard id="call-recordings" title="Call recordings" description={creator && !recordings.on ? CREATOR_ADDON_NOTE : `${price} a month, added to your plan. Turn it off anytime.`}>
+      {!(creator && !recordings.on) && <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={recordingsSwitchDisabled(recordings, busy)} saved={saved}
         hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
-        onChange={(on) => void toggle(on)} />
+        onChange={(on) => void toggle(on)} />}
       {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
       {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}
     </SettingsCard>
@@ -1878,7 +1882,9 @@ export function PlanSection() {
   const comp = dashboard?.billing.status === "comp" || creator
   // A complimentary shop has no card, bills or cancel: say so up front, not only after a trip to billing (walk 11-26).
   const billingNote = creator ? (creatorUntil ? `Free creator access until ${creatorDay(creatorUntil, tz)}. No card needed.` : "Free creator access. No card needed.")
-    : comp ? "Complimentary account: no card, no bills, nothing to cancel." : billing === "none" ? "There’s no paid plan to manage yet." : billing === "unavailable" ? "Billing couldn’t open just now. Nothing changed. Try again in a minute." : null
+    : comp ? "Complimentary account: no card, no bills, nothing to cancel."
+    : dashboard?.billing.status === "creator_ended" ? "Your free creator access has ended. Start a plan to keep Otto answering."
+    : billing === "none" ? "There’s no paid plan to manage yet." : billing === "unavailable" ? "Billing couldn’t open just now. Nothing changed. Try again in a minute." : null
   const leads = dashboard?.guarantee.state === "watching" ? dashboard.guarantee.leads : null
   const monthly = plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.priceCents : plan.flatMonthlyPriceCents
   const target = plan.plans.find((item) => item.id === proposal.plan) ?? null

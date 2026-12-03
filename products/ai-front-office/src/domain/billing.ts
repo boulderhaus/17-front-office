@@ -10,6 +10,9 @@ export function isPaidStatus(status: SubscriptionRecord["status"] | null | undef
   return status === "active" || status === "trialing" || status === "creator";
 }
 
+/** What a paid add-on (call recordings, Chase) says to a shop on free creator access, word for word (web too). */
+export const CREATOR_ADDON_NOTE = "Not included with creator access.";
+
 /** Free creator access: on a plan, never billed, no Stripe customer or subscription, no card to add or manage. */
 export function isCreatorStatus(status: SubscriptionRecord["status"] | null | undefined): boolean {
   return status === "creator";
@@ -34,7 +37,8 @@ export function hasPlanAccess(status: SubscriptionRecord["status"] | null | unde
  * subscription row), and a lapsed one (past due, unpaid, canceled), who must see "Paused for billing" and their calls.
  */
 export function isUnpaidSignup(accountStatus: OwnerAccount["status"] | null | undefined, status: SubscriptionRecord["status"] | null | undefined): boolean {
-  return accountStatus === "pending_activation" && (status === null || status === undefined || status === "not_started" || status === "incomplete");
+  // Free creator access that ended before the line was ever switched on: the same card step as any new sign-up.
+  return accountStatus === "pending_activation" && (status === null || status === undefined || status === "not_started" || status === "incomplete" || status === "creator_ended");
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { CreatorGrant } from "./models.js";
+import type { CreatorGrant, SubscriptionRecord } from "./models.js";
 
 /** Free creator access (application/creator-access.ts): the plans a grant can be on, Solo by default. */
 export const CREATOR_PLANS = ["solo", "team", "fleet"] as const;
@@ -45,19 +45,35 @@ export function defaultCreatorEndDate(now: Date): string {
 }
 
 /**
- * The end of the chosen day in New York (the admin picks a date; access runs through it). Null for a date that isn't
- * one, or one not after today.
+ * The end of the chosen day in New York (the admin picks a date; access runs through it), or why the date can't be
+ * used: not a real calendar date (2027-02-31), or not after today.
  */
-export function creatorEndsAt(date: string | null | undefined, now: Date): string | null {
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  const [year, month, day] = date.split("-").map(Number) as [number, number, number];
+export function creatorEndsAt(date: string | null | undefined, now: Date): { endsAt: string } | { error: "not_a_date" | "not_after_today" } {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date ?? "");
+  if (!match) return { error: "not_a_date" };
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  // A real day: the calendar gives back the same year, month and day (February 31st does not).
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return { error: "not_a_date" };
   // Midnight after that day in New York: 05:00Z in winter, 04:00Z in summer. Try both and keep the one that is.
   for (const offset of [5, 4]) {
     const end = new Date(Date.UTC(year, month - 1, day + 1, offset));
     const local = end.toLocaleString("en-US", { timeZone: "America/New_York", hour12: false, hour: "2-digit", minute: "2-digit" });
-    if (local === "24:00" || local === "00:00") return end.getTime() > now.getTime() ? end.toISOString() : null;
+    if (local === "24:00" || local === "00:00") return end.getTime() > now.getTime() ? { endsAt: end.toISOString() } : { error: "not_after_today" };
   }
-  return null;
+  return { error: "not_a_date" };
+}
+
+/**
+ * Billing history: the shop ever had a Stripe customer or subscription, or was ever paid. Such a shop never gets free
+ * creator access (its grant stays pending). Only free creator access of its own (on, or ended) and a bare unpaid
+ * sign-up don't count.
+ */
+export function hasBillingHistory(subscription: SubscriptionRecord | null, firstPaidAt: string | null): boolean {
+  if (firstPaidAt) return true;
+  if (!subscription) return false;
+  if (subscription.providerCustomerId || subscription.providerSubscriptionId) return true;
+  return !(subscription.status === "not_started" || subscription.status === "creator" || subscription.status === "creator_ended");
 }
 
 export type CreatorGrantState = "pending" | "active" | "ended" | "removed";
