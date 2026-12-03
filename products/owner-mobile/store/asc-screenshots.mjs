@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { client, findApp } from "./asc-lib.mjs";
+import { screenshotVerdict } from "./screenshot-state.mjs";
 
 const APPLY = process.argv.includes("--apply");
 const REPLACE = process.argv.includes("--replace");
@@ -23,9 +24,11 @@ for (const shot of shots) {
 
 const { app, version } = await findApp(api);
 if (!app || !version) { console.log("No app record or no iOS version in Prepare for Submission."); process.exit(1); }
-const vloc = (await api("GET", `/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`)).json.data?.find((item) => item.attributes.locale === meta.locale);
+// Every read must succeed: an error read as "nothing there" would create a duplicate slot or upload over screenshots.
+const read = async (path) => { const result = await api("GET", path); if (!result.ok || !Array.isArray(result.json.data)) { console.log(`stopped: could not read ${path}`); process.exit(1); } return result.json.data; };
+const vloc = (await read(`/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`)).find((item) => item.attributes.locale === meta.locale);
 if (!vloc) { console.log(`No ${meta.locale} version localization.`); process.exit(1); }
-let set = (await api("GET", `/v1/appStoreVersionLocalizations/${vloc.id}/appScreenshotSets`)).json.data?.find((item) => item.attributes.screenshotDisplayType === DISPLAY_TYPE);
+let set = (await read(`/v1/appStoreVersionLocalizations/${vloc.id}/appScreenshotSets`)).find((item) => item.attributes.screenshotDisplayType === DISPLAY_TYPE);
 if (!set) {
   const created = await api("POST", "/v1/appScreenshotSets", { data: { type: "appScreenshotSets", attributes: { screenshotDisplayType: DISPLAY_TYPE },
     relationships: { appStoreVersionLocalization: { data: { type: "appStoreVersionLocalizations", id: vloc.id } } } } });
@@ -33,9 +36,9 @@ if (!set) {
   set = created.json.data;
   if (!APPLY) { console.log("dry run: would upload", FILES.join(", ")); process.exit(0); }
 }
-const existing = (await api("GET", `/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`)).json.data ?? [];
+const existing = await read(`/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`);
 if (existing.length && !REPLACE) { console.log(`The 6.9-inch slot already has ${existing.length} screenshots; pass --replace to swap them.`); process.exit(1); }
-for (const old of existing) await api("DELETE", `/v1/appScreenshots/${old.id}`);
+for (const old of existing) if (!(await api("DELETE", `/v1/appScreenshots/${old.id}`)).ok) process.exit(1);
 if (!APPLY) { console.log("dry run: would upload", FILES.join(", ")); process.exit(0); }
 
 const ids = [];
@@ -53,15 +56,14 @@ for (const shot of shots) {
   if (!done.ok) process.exit(1);
   ids.push(id);
 }
-await api("PATCH", `/v1/appScreenshotSets/${set.id}/relationships/appScreenshots`, { data: ids.map((id) => ({ type: "appScreenshots", id })) });
-// Apple processes each upload; wait until every one is COMPLETE (or one FAILED).
-for (let attempt = 0; attempt < 40; attempt += 1) {
-  const now = (await api("GET", `/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`)).json.data ?? [];
-  const states = now.map((item) => item.attributes.assetDeliveryState?.state);
-  if (states.every((state) => state === "COMPLETE") || states.includes("FAILED")) {
-    for (const item of now) console.log(item.attributes.fileName, item.attributes.assetDeliveryState?.state, (item.attributes.assetDeliveryState?.errors ?? []).map((e) => e.description ?? e.code).join(" | "));
-    process.exit(states.includes("FAILED") ? 1 : 0);
-  }
-  await new Promise((resolve) => setTimeout(resolve, 3000));
+if (!(await api("PATCH", `/v1/appScreenshotSets/${set.id}/relationships/appScreenshots`, { data: ids.map((id) => ({ type: "appScreenshots", id })) })).ok) process.exit(1);
+// Apple processes each upload. Success means a good read listing all six uploaded ids as COMPLETE; a failed read, a
+// missing id or running out of attempts exits non-zero.
+let verdict = { state: "pending", lines: [] };
+for (let attempt = 0; attempt < 40 && verdict.state === "pending"; attempt += 1) {
+  if (attempt) await new Promise((resolve) => setTimeout(resolve, 3000));
+  verdict = screenshotVerdict(await api("GET", `/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`), ids);
 }
-console.log("screenshots uploaded; Apple is still processing them");
+for (const line of verdict.lines) console.log(line);
+if (verdict.state !== "complete") { console.log(verdict.state === "pending" ? "not confirmed: Apple has not reported every screenshot COMPLETE" : "a screenshot FAILED"); process.exit(1); }
+console.log(`all ${ids.length} screenshots COMPLETE`);
