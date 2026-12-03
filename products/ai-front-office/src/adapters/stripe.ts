@@ -43,6 +43,8 @@ export interface StripeSubscriptionSnapshot {
   customer: string | null;
   tenantId: string | null;
   priceIds: string[];
+  /** What each of those prices charges a month, as Stripe has it (review #173: a legacy price keeps its real amount). */
+  priceAmounts?: Record<string, number>;
   /** The Unlimited add-on items on the subscription right now (empty: the add-on is off). */
   addOnItems: Array<{ id: string; createdAt: string | null }>;
   currentPeriodEnd: string | null;
@@ -107,7 +109,8 @@ function linkFrom(value: unknown): CardOnFile | null {
 
 export class StripeBillingClient {
   private portalConfiguration: string | null = null;
-  constructor(private readonly secretKey: string, private readonly prices: StripePrices, private readonly fetcher: typeof fetch = fetch) {}
+  /** timeoutMs: the deadline for one read (get), the body included. */
+  constructor(private readonly secretKey: string, private readonly prices: StripePrices, private readonly fetcher: typeof fetch = fetch, private readonly timeoutMs = 8_000) {}
 
   get basePriceId(): string { return this.prices.base; }
 
@@ -319,11 +322,67 @@ export class StripeBillingClient {
     return { ok: response.ok, status: response.status, payload };
   }
 
+  /** What a price charges, as Stripe has it (for the price gate, application/price-gate.ts). */
+  async priceFacts(priceId: string): Promise<{ unitAmount: number | null; currency: string | null; interval: string | null; intervalCount: number | null; active: boolean }> {
+    const price = await this.get(`prices/${encodeURIComponent(priceId)}`);
+    const recurring = (price.recurring && typeof price.recurring === "object" ? price.recurring : {}) as { interval?: unknown; interval_count?: unknown };
+    return {
+      unitAmount: typeof price.unit_amount === "number" ? price.unit_amount : null,
+      currency: typeof price.currency === "string" ? price.currency : null,
+      interval: typeof recurring.interval === "string" ? recurring.interval : null,
+      intervalCount: typeof recurring.interval_count === "number" ? recurring.interval_count : null,
+      active: price.active !== false,
+    };
+  }
+
+  /**
+   * One read. The deadline covers the whole request, the body included (review #173: a body that stalled held the
+   * price gate past the 8 s the fetch alone was given); at the deadline the request is aborted and this throws.
+   */
   private async get(path: string): Promise<Record<string, unknown>> {
-    const response = await withTimeout(this.fetcher(`https://api.stripe.com/v1/${path}`, { headers: { authorization: `Bearer ${this.secretKey}` } }), 8_000);
-    const payload = await response.json().catch(() => ({})) as Record<string, unknown> & { error?: { message?: string } };
-    if (!response.ok) throw new Error(`Stripe GET ${path.split("?")[0]} failed with HTTP ${response.status}${payload.error?.message ? `: ${payload.error.message}` : ""}`);
-    return payload;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`Stripe GET ${path.split("?")[0]} timed out after ${this.timeoutMs} ms`));
+      }, this.timeoutMs);
+    });
+    const read = (async () => {
+      const response = await this.fetcher(`https://api.stripe.com/v1/${path}`, { headers: { authorization: `Bearer ${this.secretKey}` }, signal: controller.signal });
+      const payload = await response.json().catch((error: unknown) => {
+        if (controller.signal.aborted) throw error;
+        return {};
+      }) as Record<string, unknown> & { error?: { message?: string } };
+      if (!response.ok) throw new Error(`Stripe GET ${path.split("?")[0]} failed with HTTP ${response.status}${payload.error?.message ? `: ${payload.error.message}` : ""}`);
+      return payload;
+    })();
+    try {
+      return await Promise.race([read, deadline]);
+    } finally {
+      clearTimeout(timer);
+      read.catch(() => undefined);
+    }
+  }
+
+  /**
+   * Takes the add-on off a subscription and nothing else (review #173): only the add-on's own items are deleted, so a
+   * shop on an older plan price keeps that price. Returns the add-on items left (none).
+   */
+  async removeAddOn(subscriptionId: string): Promise<{ addOnItems: Array<{ id: string; createdAt: string | null }> }> {
+    const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
+    const addOns = this.unlimitedPrices();
+    const items = (subscription.items?.data ?? []).filter((entry) => entry.id && entry.price?.id && addOns.includes(entry.price.id));
+    if (items.length === 0) return { addOnItems: [] };
+    const body = new URLSearchParams();
+    StripeBillingClient.itemParams(body, "items", items.map((item) => ({ id: item.id!, deleted: true })));
+    body.set("proration_behavior", "always_invoice");
+    body.set("payment_behavior", "error_if_incomplete");
+    body.set("metadata[unlimited]", "no");
+    const update = await this.post(`subscriptions/${encodeURIComponent(subscriptionId)}`, body);
+    if (!update.ok || update.payload.id !== subscriptionId) throw new Error(`Stripe add-on removal failed with HTTP ${update.status}${update.payload.error?.message ? `: ${update.payload.error.message}` : ""}`);
+    const updated = update.payload.items as { data?: unknown } | undefined;
+    return { addOnItems: Array.isArray(updated?.data) ? this.addOnItemsFrom(updated.data as Array<Record<string, unknown>>) : [] };
   }
 
   /**
@@ -331,7 +390,18 @@ export class StripeBillingClient {
    * price is swapped, the add-on item is added, re-priced for the new plan, or removed, and a call recordings item
    * moves to the new tier's price. Any other item is left alone.
    */
-  private async planItemChanges(subscriptionId: string, plan: PlanId, unlimited: boolean): Promise<{ changes: Array<{ id?: string; price?: string; deleted?: boolean }>; items: Array<Record<string, unknown>> }> {
+  /** keepPlan: the plan item is left on whatever price it has (taking the add-on off on the same plan, review #173). */
+  private async planItemChanges(subscriptionId: string, plan: PlanId, unlimited: boolean, keepPlan = false): Promise<{ changes: Array<{ id?: string; price?: string; deleted?: boolean }>; items: Array<Record<string, unknown>> }> {
+    if (keepPlan && unlimited) throw new Error("keepPlan is only for taking the add-on off");
+    // Taking the add-on off on the same plan (round 5): only the add-on item is deleted. No current plan price is needed
+    // (a Team or Fleet shop may be on a legacy price only), and the plan and recordings items keep their prices.
+    if (keepPlan) {
+      const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
+      const items = subscription.items?.data ?? [];
+      const addOns = this.unlimitedPrices();
+      const addOnItems = items.filter((entry) => entry.id && entry.price?.id && addOns.includes(entry.price.id) && !this.isRecordingsItem(entry));
+      return { changes: addOnItems.map((entry) => ({ id: entry.id!, deleted: true })), items: items as Array<Record<string, unknown>> };
+    }
     const price = requiredPrice(this.planPrice(plan), `${plan} plan`);
     const addOnPrice = unlimited ? requiredPrice(this.unlimitedPrice(plan), `${plan} Unlimited add-on`) : null;
     const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
@@ -342,7 +412,7 @@ export class StripeBillingClient {
     if (!item?.id) throw new Error("Stripe subscription has no Call Otto plan item");
     const addOnItem = items.find((entry) => entry.price?.id && addOns.includes(entry.price.id) && !this.isRecordingsItem(entry));
     const changes: Array<{ id?: string; price?: string; deleted?: boolean }> = [];
-    if (item.price?.id !== price) changes.push({ id: item.id, price });
+    if (!keepPlan && item.price?.id !== price) changes.push({ id: item.id, price });
     if (addOnPrice && !addOnItem) changes.push({ price: addOnPrice });
     else if (addOnPrice && addOnItem?.id && addOnItem.price?.id !== addOnPrice) changes.push({ id: addOnItem.id, price: addOnPrice });
     else if (!addOnPrice && addOnItem?.id) changes.push({ id: addOnItem.id, deleted: true });
@@ -381,8 +451,8 @@ export class StripeBillingClient {
    * (negative: a credit); chargeCents is what the card would actually be charged now, after any account credit.
    * Passing the same prorationDate to changePlan makes Stripe invoice exactly this amount.
    */
-  async previewChange(subscriptionId: string, plan: PlanId, options: { unlimited: boolean; prorationDate: number }): Promise<{ changeCents: number; chargeCents: number; creditCents: number; noChange: boolean }> {
-    const { changes } = await this.planItemChanges(subscriptionId, plan, options.unlimited);
+  async previewChange(subscriptionId: string, plan: PlanId, options: { unlimited: boolean; prorationDate: number; keepPlan?: boolean }): Promise<{ changeCents: number; chargeCents: number; creditCents: number; noChange: boolean }> {
+    const { changes } = await this.planItemChanges(subscriptionId, plan, options.unlimited, options.keepPlan === true);
     if (changes.length === 0) return { changeCents: 0, chargeCents: 0, creditCents: 0, noChange: true };
     const body = new URLSearchParams({ subscription: subscriptionId });
     StripeBillingClient.itemParams(body, "subscription_details[items]", changes);
@@ -411,9 +481,9 @@ export class StripeBillingClient {
    * invoices the difference now (credit for a downgrade). Only ever called after the owner confirmed the amount:
    * pass the prorationDate that preview used so the invoice matches it to the cent. No change, no write.
    */
-  async changePlan(subscriptionId: string, plan: PlanId, options: { unlimited?: boolean; prorationDate?: number } = {}): Promise<{ addOnItems: Array<{ id: string; createdAt: string | null }> | null }> {
+  async changePlan(subscriptionId: string, plan: PlanId, options: { unlimited?: boolean; prorationDate?: number; keepPlan?: boolean } = {}): Promise<{ addOnItems: Array<{ id: string; createdAt: string | null }> | null }> {
     const unlimited = options.unlimited === true;
-    const { changes, items } = await this.planItemChanges(subscriptionId, plan, unlimited);
+    const { changes, items } = await this.planItemChanges(subscriptionId, plan, unlimited, options.keepPlan === true);
     if (changes.length === 0) return { addOnItems: this.addOnItemsFrom(items) };
     const body = new URLSearchParams();
     StripeBillingClient.itemParams(body, "items", changes);
@@ -763,9 +833,10 @@ export class StripeBillingClient {
     return data.url;
   }
 
-  async createCheckout(input: { tenantId: string; email: string; customerId?: string | null; successUrl: string; cancelUrl: string; idempotencyKey: string; now?: Date; trialDays?: number; submitMessage?: string; plan?: PlanId; unlimited?: boolean; couponId?: string | null }): Promise<{ id: string; url: string; expiresAt: string }> {
-    // Sessions expire in ~31 minutes (Stripe's minimum is 30) so a stale one cannot be paid later.
-    const expiresAt = Math.floor((input.now ?? new Date()).getTime() / 1_000) + 31 * 60;
+  async createCheckout(input: { tenantId: string; email: string; customerId?: string | null; successUrl: string; cancelUrl: string; idempotencyKey: string; now?: Date; expiresAt?: number; trialDays?: number; submitMessage?: string; plan?: PlanId; unlimited?: boolean; couponId?: string | null }): Promise<{ id: string; url: string; expiresAt: string }> {
+    // Sessions expire in ~31 minutes (Stripe's minimum is 30) so a stale one cannot be paid later. A retry of the same
+    // attempt sends the attempt's own expires_at, so its idempotency key sees exactly the same parameters.
+    const expiresAt = input.expiresAt ?? Math.floor((input.now ?? new Date()).getTime() / 1_000) + 31 * 60;
     const body = new URLSearchParams({
       mode: "subscription",
       "line_items[0][price]": requiredPrice(this.planPrice(input.plan ?? "solo"), `${input.plan ?? "solo"} plan`),
@@ -845,11 +916,12 @@ export class StripeBillingClient {
     const payload = await response.json().catch(() => ({})) as {
       id?: string; status?: string; customer?: string | { id?: string }; current_period_end?: number;
       metadata?: Record<string, unknown>;
-      items?: { data?: Array<{ id?: string; created?: number; price?: { id?: string }; current_period_end?: number }> };
+      items?: { data?: Array<{ id?: string; created?: number; price?: { id?: string; unit_amount?: number | null }; current_period_end?: number }> };
       error?: { message?: string };
     };
     if (!response.ok || payload.id !== subscriptionId) throw new Error(`Stripe subscription lookup failed with HTTP ${response.status}`);
     const items = payload.items?.data ?? [];
+    const priceAmounts = Object.fromEntries(items.flatMap((item) => typeof item.price?.id === "string" && typeof item.price.unit_amount === "number" ? [[item.price.id, item.price.unit_amount]] : []));
     // Newer API versions report the period on each item instead of the subscription.
     const periodEnds = [payload.current_period_end, ...items.map((item) => item.current_period_end)].filter((value): value is number => typeof value === "number");
     const customer = typeof payload.customer === "string" ? payload.customer : payload.customer?.id ?? null;
@@ -859,6 +931,7 @@ export class StripeBillingClient {
       customer,
       tenantId: typeof payload.metadata?.tenant_id === "string" ? payload.metadata.tenant_id : null,
       priceIds: items.map((item) => item.price?.id).filter((value): value is string => typeof value === "string"),
+      priceAmounts,
       addOnItems: this.addOnItemsFrom(items),
       currentPeriodEnd: periodEnds.length ? new Date(Math.max(...periodEnds) * 1_000).toISOString() : null,
     };

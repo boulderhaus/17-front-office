@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { withCatalogPrices } from "./support/stripe-prices.js";
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
@@ -55,7 +56,7 @@ describe("plans for sale: Solo, Team, Fleet (Pro is legacy only)", () => {
   it("sells three plans, Solo first, and never offers Pro", () => {
     const plans = planCatalog(demoEnvironment(STRIPE_ENV));
     expect(plans.map((plan) => [plan.id, plan.priceCents, plan.includedCalls, plan.overageCentsPerCall])).toEqual([
-      ["solo", 4_999, 60, 75], ["team", 14_999, 250, 75], ["fleet", 34_999, 500, 75],
+      ["solo", 4_900, 60, 75], ["team", 14_900, 250, 75], ["fleet", 29_900, 500, 75],
     ]);
     expect(planCatalog(demoEnvironment({})).map((plan) => plan.id)).toEqual(["solo", "team", "fleet"]);
   });
@@ -73,9 +74,9 @@ describe("plans for sale: Solo, Team, Fleet (Pro is legacy only)", () => {
     const plans = planCatalog(demoEnvironment(STRIPE_ENV));
     expect(FAIR_USE_MULTIPLIER).toBe(3);
     expect(plans.map((plan) => [plan.id, plan.unlimited?.addOnCents, plan.unlimited?.priceCents, plan.unlimited?.fairUseCalls, plan.unlimited?.priceId])).toEqual([
-      ["solo", 5_000, 9_999, 180, "price_unl_solo"],
-      ["team", 7_500, 22_499, 750, "price_unl_team"],
-      ["fleet", 12_500, 47_499, 1_500, "price_unl_fleet"],
+      ["solo", 5_000, 9_900, 180, "price_unl_solo"],
+      ["team", 7_500, 22_400, 750, "price_unl_team"],
+      ["fleet", 12_500, 42_400, 1_500, "price_unl_fleet"],
     ]);
     // A plan whose add-on price isn't set in Stripe doesn't offer it.
     expect(planCatalog(demoEnvironment({ ...STRIPE_ENV, STRIPE_PRICE_ID_UNLIMITED_TEAM: "" })).find((plan) => plan.id === "team")!.unlimited).toBeNull();
@@ -83,11 +84,11 @@ describe("plans for sale: Solo, Team, Fleet (Pro is legacy only)", () => {
 
   it("takes half off the whole first invoice, add-on included, only with the offer on and the coupon set", () => {
     const withCoupon = planCatalog(demoEnvironment({ ...STRIPE_ENV, STRIPE_FIRST_MONTH_COUPON_ID: "front_office_first_month_50" }));
-    expect(withCoupon.map((plan) => [plan.firstMonthCents, plan.unlimited?.firstMonthCents])).toEqual([[2_499, 4_999], [7_499, 11_249], [17_499, 23_749]]);
+    expect(withCoupon.map((plan) => [plan.firstMonthCents, plan.unlimited?.firstMonthCents])).toEqual([[2_450, 4_950], [7_450, 11_200], [14_950, 21_200]]);
     const off = planCatalog(demoEnvironment({ ...STRIPE_ENV, STRIPE_FIRST_MONTH_COUPON_ID: "front_office_first_month_50", FIRST_MONTH_OFFER_ENABLED: "false" }));
-    expect(off.map((plan) => [plan.firstMonthCents, plan.unlimited?.firstMonthCents])).toEqual([[4_999, 9_999], [14_999, 22_499], [34_999, 47_499]]);
+    expect(off.map((plan) => [plan.firstMonthCents, plan.unlimited?.firstMonthCents])).toEqual([[4_900, 9_900], [14_900, 22_400], [29_900, 42_400]]);
     const noCoupon = planCatalog(demoEnvironment(STRIPE_ENV));
-    expect(noCoupon[0]!.unlimited!.firstMonthCents).toBe(9_999);
+    expect(noCoupon[0]!.unlimited!.firstMonthCents).toBe(9_900);
   });
 });
 
@@ -306,8 +307,9 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
       if (request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic")) return { json: { id: "sub_synthetic" } };
       return null;
     });
-    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", ...STRIPE_ENV, STRIPE_FIRST_MONTH_COUPON_ID: "front_office_first_month_50" });
-    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: stripe.fetcher }));
+    // The $49.99 Solo price (before 2026-12-02) stays recognized for shops still on it (review #173 round 4).
+    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", ...STRIPE_ENV, STRIPE_FIRST_MONTH_COUPON_ID: "front_office_first_month_50", STRIPE_PRICE_ID_SOLO_LEGACY_4999: "price_solo_4999" });
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(stripe.fetcher) }));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no address");
@@ -402,8 +404,8 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     const shop = await owner(false, { addOn: true });
     const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as BillingPlans;
     expect(dashboard.billing.unlimited).toBe(true);
-    expect(dashboard.billing.plans[0]!.unlimited).toMatchObject({ priceCents: 9_999, firstMonthCents: 4_999, fairUseCalls: 180 });
-    expect(dashboard.billing.plans[0]!.unlimited!.chargeNote).toContain("$99.99");
+    expect(dashboard.billing.plans[0]!.unlimited).toMatchObject({ priceCents: 9_900, firstMonthCents: 4_950, fairUseCalls: 180 });
+    expect(dashboard.billing.plans[0]!.unlimited!.chargeNote).toContain("$99");
     stripe.requests.length = 0;
     const response = await fetch(`${baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: shop.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: shop.csrf, from: "start", plan: "team", unlimited: "yes" }) });
     expect(response.status).toBe(303);
@@ -416,7 +418,7 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     const settings = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie: shop.cookie } })).json() as SettingsPlan;
     expect(settings.plan.plans.map((plan) => plan.id)).toEqual(["solo", "team", "fleet"]);
     expect(settings.plan.unlimited).toBe(true);
-    expect(settings.plan.unlimitedOffer).toEqual({ addOnCents: 5_000, priceCents: 9_999, fairUseCalls: 180 });
+    expect(settings.plan.unlimitedOffer).toEqual({ addOnCents: 5_000, priceCents: 9_900, fairUseCalls: 180 });
     expect(settings.plan.plans.every((plan) => plan.unlimited !== null)).toBe(true);
     expect((await shop.post("/api/app/billing/plan", { plan: "pro" })).status).toBe(400);
     const usage = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie: shop.cookie } })).json() as { usage: { unlimited: boolean; fairUseCalls: number | null } };
@@ -442,6 +444,23 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     expect(on.status).toBe(409);
     expect(((await on.json()) as { error: string }).error).toBe(RETIRED);
     expect(stripe.requests).toHaveLength(0);
+  });
+
+  it("review #173 round 4: a $49.99 Solo shop turning the add-on off keeps its plan item, that price and its saved amount", async () => {
+    const shop = await owner(true, { addOn: true });
+    items = [{ id: "si_plan", price: { id: "price_solo_4999" } }, { id: "si_unl", price: { id: "price_unl_solo" } }];
+    await store.saveConfig({ ...await store.getConfig(shop.tenantId), flatMonthlyPriceCents: 4_999 });
+    stripe.requests.length = 0;
+    now = new Date("2026-01-20T08:00:00.000Z");
+    const off = await shop.change("solo", false);
+    expect(off.status).toBe(200);
+    const preview = stripe.requests.find((request) => request.url.endsWith("/v1/invoices/create_preview"))!.body;
+    const update = stripe.requests.filter((request) => request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic")).at(-1)!.body;
+    // Neither the price shown nor the change itself touches the plan item: only the add-on item comes off.
+    for (const body of [preview, update]) expect([...body.keys()].filter((key) => key.endsWith("[price]"))).toEqual([]);
+    expect(Object.fromEntries(update)).toMatchObject({ "items[0][id]": "si_unl", "items[0][deleted]": "true" });
+    expect(update.has("items[1][id]")).toBe(false);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: false, flatMonthlyPriceCents: 4_999 });
   });
 
   it("keeps the add-on a shop has on a plan change, at the new plan's add-on price", async () => {
@@ -562,7 +581,7 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     const preview = await shop.post("/api/app/billing/preview", { plan: "fleet" });
     expect(preview.status).toBe(200);
     const quote = await preview.json() as { plan: string; unlimited: boolean; monthlyCents: number; prorationDate: number; todayCents: number; creditCents: number; estimated: boolean };
-    expect(quote).toMatchObject({ plan: "fleet", unlimited: true, monthlyCents: 34_999 + 12_500 });
+    expect(quote).toMatchObject({ plan: "fleet", unlimited: true, monthlyCents: 29_900 + 12_500 });
     stripe.requests.length = 0;
     const done = await shop.post("/api/app/billing/change", { plan: "fleet", confirm: { prorationDate: quote.prorationDate, todayCents: quote.todayCents, creditCents: quote.creditCents, estimated: quote.estimated } });
     expect(done.status).toBe(200);
@@ -584,8 +603,8 @@ describe("homepage pricing and terms", () => {
     expect(html).not.toContain("Busy season boost");
     expect(html).not.toContain("3× your plan");
     expect(html).not.toContain(">Pro<");
-    for (const price of ["$49.99", "$149.99", "$349.99"]) expect(html).toContain(price);
-    for (const price of ["$99.99", "$224.99", "$474.99"]) expect(html).not.toContain(price);
+    for (const price of ["$49", "$149", "$299"]) expect(html).toContain(price);
+    for (const price of ["$99", "$224", "$424"]) expect(html).not.toContain(price);
     // Nothing is half off without the coupon.
     expect(html).not.toContain("half off");
   });
@@ -630,9 +649,9 @@ describe("scripts/create-stripe-plans.ts", () => {
   it("plans Solo, Team and Fleet, the three Unlimited add-ons by lookup key, and the 50%-once coupon", () => {
     const setup = planStripeSetup({});
     expect(setup.prices.map((price) => [price.envName, price.unitAmount, price.lookupKey])).toEqual([
-      ["STRIPE_PRICE_ID_SOLO", 4_999, "front_office_solo_4999_monthly"],
-      ["STRIPE_PRICE_ID_TEAM", 14_999, "front_office_team_14999_monthly"],
-      ["STRIPE_PRICE_ID_FLEET", 34_999, "front_office_fleet_34999_monthly"],
+      ["STRIPE_PRICE_ID_SOLO", 4_900, "front_office_solo_4900_monthly"],
+      ["STRIPE_PRICE_ID_TEAM", 14_900, "front_office_team_14900_monthly"],
+      ["STRIPE_PRICE_ID_FLEET", 29_900, "front_office_fleet_29900_monthly"],
       ["STRIPE_PRICE_ID_UNLIMITED_SOLO", 5_000, "front_office_unlimited_solo_5000_monthly"],
       ["STRIPE_PRICE_ID_UNLIMITED_TEAM", 7_500, "front_office_unlimited_team_7500_monthly"],
       ["STRIPE_PRICE_ID_UNLIMITED_FLEET", 12_500, "front_office_unlimited_fleet_12500_monthly"],

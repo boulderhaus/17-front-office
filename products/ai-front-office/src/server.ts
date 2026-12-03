@@ -25,6 +25,8 @@ import { telnyxCallSummarizer } from "./adapters/telnyx-call-summary.js";
 import { conductorQuestions, listenOnlyMessenger } from "./application/call-conductor.js";
 import { conductorFacts, serviceRecorder } from "./application/conductor-recorder.js";
 import { isGptLiveModel, isSpeechToSpeechTenant, speechToSpeechSettings } from "./voice/voice-mode.js";
+import { createPriceGate, expectedPrices } from "./application/price-gate.js";
+import { planCatalog } from "./domain/plans.js";
 import { nativePushPlatforms, nativePushStatus } from "./adapters/native-push.js";
 import { appLinkProblems } from "./http/app-links.js";
 
@@ -35,6 +37,10 @@ const logger = (entry: Record<string, unknown>): void => console.log(JSON.string
 for (const problem of [...nativePushStatus(env).problems, ...appLinkProblems(env)]) logger({ level: "warn", event: "owner_app_config", problem });
 const telemetry = createTelemetry(env);
 const handler = createRequestHandler({ env, store: runtime.store, calendar: runtime.calendar, clock: systemClock, integrations: runtime.integrations, logger, telemetry, ownerWeb: { dir: resolve(process.cwd(), "web/dist") } });
+// Review #173: say at boot whether every price for sale is what Stripe charges ("stripe_price_mismatch" or
+// "stripe_prices_verified"). Checkout and plan changes check again on their own and refuse on any mismatch.
+const bootStripe = createStripeClient(env, fetch);
+if (bootStripe) void createPriceGate({ read: (priceId) => bootStripe.priceFacts(priceId), log: logger }).problems(expectedPrices(planCatalog(env)));
 const server = createServer(handler);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;

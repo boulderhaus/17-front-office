@@ -41,6 +41,9 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
    * the fingerprint still proves nothing else moved.
    */
   const EDITS: Array<[now: string, before: string]> = [
+    // 2026-12-02 final pricing: Solo $49, Team $149, Fleet $299 (were $49.99, $149.99, $349.99). Only the amounts moved.
+    ["Solo is $49 per month and includes 60 answered calls; Team is $149 per month and includes 250 answered calls; Fleet is $299 per month", "Solo is $49.99 per month and includes 60 answered calls; Team is $149.99 per month and includes 250 answered calls; Fleet is $349.99 per month"],
+    ["Solo plus $50 per month ($99 in total); Team plus $75 per month ($224 in total); Fleet plus $125 per month ($424 in total)", "Solo plus $50 per month ($99.99 in total); Team plus $75 per month ($224.99 in total); Fleet plus $125 per month ($474.99 in total)"],
     ["A plan’s monthly answered calls are shared by everyone on the team; adding teammates does not add calls.", "Team members are free on every plan; the price is per shop line."],
     // The cancel button on Plan and billing is now "Cancel plan" (SET-17), so the Terms name it.
     ["Settings → Plan and billing, then Cancel plan.", "Settings → Plan and billing, then Manage billing or cancel."],
@@ -60,17 +63,17 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     ["up to 3 times the plan’s included calls in a billing period. Each counted call beyond that is", "up to fair use: 3 times the plan’s included calls in a billing period. Each counted call beyond fair use is"],
   ];
 
-  it("states Team at $149.99 a month, never the old $179.99", () => {
+  it("states the Dec 2 prices (Solo $49, Team $149, Fleet $299), never an old one", () => {
     for (const name of ["terms", "termsWithOffer"] as const) {
-      expect(pages[name]).toContain(EDITS[3]![0]);
-      expect(pages[name]).not.toMatch(/179\.99|254\.99/);
+      expect(pages[name]).toContain(EDITS[0]![0]);
+      expect(pages[name]).not.toMatch(/179\.99|254\.99|49\.99|349\.99/);
     }
   });
 
   it("says calls are shared by the team and records are kept until the shop deletes them, never the old lines", () => {
-    expect(pages.terms).toContain(EDITS[0]![0]);
+    expect(pages.terms).toContain(EDITS[2]![0]);
     expect(pages.terms).not.toMatch(/free on every plan/);
-    expect(pages.privacy).toContain(EDITS[2]![0]);
+    expect(pages.privacy).toContain(EDITS[4]![0]);
     expect(pages.privacy).not.toMatch(/retained for \d+ days/);
   });
 

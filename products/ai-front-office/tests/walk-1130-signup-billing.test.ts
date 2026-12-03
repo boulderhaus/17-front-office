@@ -1,4 +1,5 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
+import { withCatalogPrices } from "./support/stripe-prices.js";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +41,7 @@ async function start(extra: Record<string, string> = {}, options: { web?: boolea
     await writeFile(join(webDir, "index.html"), "<!doctype html><title>Call Otto</title><div id=root></div>");
   }
   const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "https://callotto.example", ...extra });
-  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-12-01T14:00:00.000Z") }, integrations: {}, logger: () => undefined, fetcher, ...(webDir ? { ownerWeb: { dir: webDir } } : {}) }));
+  server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-12-01T14:00:00.000Z") }, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(fetcher), ...(webDir ? { ownerWeb: { dir: webDir } } : {}) }));
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no address");

@@ -177,6 +177,10 @@ const schema = z.object({
   STRIPE_PRICE_ID_TEAM: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   /** The Team price before the 2026-11-26 change to $149.99: Team subscriptions still on it keep being recognized as Team (never sold). */
   STRIPE_PRICE_ID_TEAM_LEGACY: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
+  /** The prices before the 2026-12-02 pricing ($49.99, $149.99, $349.99), set once the plan prices point at the new ones: recognized, never sold (plans.ts DEC_2026_LEGACY_PRICES). */
+  STRIPE_PRICE_ID_SOLO_LEGACY_4999: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
+  STRIPE_PRICE_ID_TEAM_LEGACY_14999: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
+  STRIPE_PRICE_ID_FLEET_LEGACY_34999: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   STRIPE_PRICE_ID_FLEET: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   /** The Unlimited calls add-on, one monthly price per plan (a second subscription item). Unset: that plan doesn't offer it. */
   STRIPE_PRICE_ID_UNLIMITED_SOLO: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
@@ -306,7 +310,7 @@ export function loadEnvironment(values: NodeJS.ProcessEnv): Environment {
   }
   const stripeValues = [parsed.STRIPE_SECRET_KEY, parsed.STRIPE_WEBHOOK_SECRET, parsed.STRIPE_PRICE_ID_SOLO ?? parsed.STRIPE_PRICE_ID].filter(Boolean).length;
   if (stripeValues !== 0 && stripeValues !== 3) throw new Error("STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and STRIPE_PRICE_ID_SOLO (or STRIPE_PRICE_ID) must be configured together");
-  if ((parsed.STRIPE_PRICE_ID_PLUS || parsed.STRIPE_PRICE_ID_PRO || parsed.STRIPE_PRICE_ID_TEAM || parsed.STRIPE_PRICE_ID_TEAM_LEGACY || parsed.STRIPE_PRICE_ID_FLEET || parsed.STRIPE_PRICE_ID_UNLIMITED_SOLO || parsed.STRIPE_PRICE_ID_UNLIMITED_TEAM || parsed.STRIPE_PRICE_ID_UNLIMITED_FLEET || parsed.STRIPE_FIRST_MONTH_COUPON_ID
+  if ((parsed.STRIPE_PRICE_ID_PLUS || parsed.STRIPE_PRICE_ID_PRO || parsed.STRIPE_PRICE_ID_TEAM || parsed.STRIPE_PRICE_ID_TEAM_LEGACY || parsed.STRIPE_PRICE_ID_SOLO_LEGACY_4999 || parsed.STRIPE_PRICE_ID_TEAM_LEGACY_14999 || parsed.STRIPE_PRICE_ID_FLEET_LEGACY_34999 || parsed.STRIPE_PRICE_ID_FLEET || parsed.STRIPE_PRICE_ID_UNLIMITED_SOLO || parsed.STRIPE_PRICE_ID_UNLIMITED_TEAM || parsed.STRIPE_PRICE_ID_UNLIMITED_FLEET || parsed.STRIPE_FIRST_MONTH_COUPON_ID
     || parsed.STRIPE_PRICE_ID_CHASE_SOLO || parsed.STRIPE_PRICE_ID_CHASE_TEAM || parsed.STRIPE_PRICE_ID_CHASE_FLEET) && stripeValues !== 3) {
     throw new Error("The Unlimited add-on prices, the bigger plans and the first-month coupon require the base Stripe configuration");
   }
