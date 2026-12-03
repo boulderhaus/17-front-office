@@ -3210,7 +3210,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const what = (forwardsAll || update?.leavingEveryCall) && !plan.on && plan.family === "office"
       ? `In your phone company’s website or app, turn off forward all calls. Then forward calls you don’t answer to ${prettyPhone(lineNumber) ?? lineNumber}.`
       : plan.what;
-    return sendHtml(response, 200, renderDialHandoff({ businessNumber: prettyPhone(state.businessNumber) ?? state.businessNumber, code: plan.on, what, dialLink: plan.dialLink, device, family: plan.family, clearFirst, nextHref: clearFirst ? `${url.pathname}?step=code` : null, settings, retry }));
+    return sendHtml(response, 200, renderDialHandoff({ businessNumber: prettyPhone(state.businessNumber) ?? state.businessNumber, code: plan.on, what, dialLink: plan.dialLink, device, family: plan.family, clearFirst, nextHref: clearFirst ? `${url.pathname}?step=code` : null, settings, retry, moreCodes: plan.forwardsAll ? [] : plan.extras ?? [] }));
   }
 
   /** This shop's forwarding plan for the phone page and the emailed steps (null until the carrier is known). */

@@ -704,7 +704,7 @@ describe("booking a call with Brock", () => {
     expect(booked).toContain("Need a different number or time? Reply to our email.");
     // Switched to Ring my phone first and a ring-first test passed: the number rings the owner again, so no warning.
     await made.store.saveConfig({ ...await made.store.getConfig(account.tenantId), operationMode: "overflow" });
-    await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "tested_for", JSON.stringify({ mode: "ring-first", code: "**004*19415550123**10#", at: made.clock.now().toISOString(), rangSeconds: 10, timed: true }));
+    await made.store.saveIntegrationSecret(account.tenantId, "forwarding", "tested_for", JSON.stringify({ mode: "ring-first", code: "**61*19415550123**10#", at: made.clock.now().toISOString(), rangSeconds: 10, timed: true }));
     const after = await (await fetch(`${link}&booked=1`, { headers: { cookie } })).text();
     expect(after).not.toContain('class="heads"');
     expect(after).toContain("Need a different time? Reply to our email.");

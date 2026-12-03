@@ -122,20 +122,32 @@ export const SWITCH_INSTEAD_LINE = "Or use the switch on your iPhone:";
 /** From the switch steps back to the code. */
 export const BACK_TO_CODE_LINK = "Back to the code";
 
-/** iPhone: how to dial a code. Typed, never pasted (iOS 27 blocks a pasted forwarding code). */
-export const IPHONE_TYPE_LINE = "Open Phone, tap Keypad and type this code. Then tap Call.";
-/** The one plain line on why there is no Copy button. */
+/** iPhone: the typed-code step (Brock, 2026-12-03, from the iOS 27 research). Typed, never entered for them. */
+export const IPHONE_TYPE_TITLE = "Type this code into your Phone keypad";
+export const IPHONE_TYPE_LINE = "Your iPhone blocks apps from entering this for you. That’s normal. Open the Phone app, tap Keypad, type this exactly, then tap the green call button.";
+export const IPHONE_TYPE_NOTE = "Type the star and # signs too. No spaces. Wait for the tones or the message on screen, then hang up.";
+/** Always shown under a typed code: the Phone app keeps blocking after one block until it is closed. */
+export const IPHONE_BLOCKED_LINE = "Got “Call Forwarding Link Blocked”? Tap OK, swipe up to close the Phone app completely, reopen it, and type the code by hand.";
+/** Paste stays only as a closed second option. */
+export const IPHONE_PASTE_LINK = "Prefer to paste?";
+export const IPHONE_PASTE_LINE = "Paste and tap the green button right away. Don’t leave the Phone app first.";
+/** The one plain line on why there is no Copy button up front (kept for the setup helper and older callers). */
 export const IPHONE_NO_PASTE_LINE = "Pasting won’t work: iPhone blocks pasted forwarding codes.";
-/** The owner already pasted one: the Phone app keeps blocking until it is closed and opened again. */
 export const IPHONE_BLOCKED_TITLE = "Saw “Call Forwarding Link Blocked”?";
 export const IPHONE_BLOCKED_FIX = "Close the Phone app completely (swipe it away), open it again and type the code.";
-/** Every call on a carrier with the switch: the other way, in plain view under the typed code. */
-export const IPHONE_SETTINGS_LINK = "Or use iPhone Settings instead";
-export const IPHONE_SETTINGS_TITLE = "Use the switch in iPhone Settings";
-/** Back from the switch to the typed code. */
-export const BACK_TO_TYPING_LINK = "Back to typing the code";
+/**
+ * Every call on AT&T and T-Mobile families: the iPhone's own switch comes FIRST (no code, nothing iOS can block),
+ * and the typed code is the fallback when the Call Forwarding row is missing.
+ */
+export const IPHONE_SETTINGS_TITLE = "Turn on Call Forwarding in Settings";
+export const IPHONE_SETTINGS_LINK = "Use iPhone Settings instead";
+export const SETTINGS_ARROW_LINE = "You should see a phone-arrow icon at the top of the screen.";
+/** From the switch to the typed code. */
+export const BACK_TO_TYPING_LINK = "No Call Forwarding row? Type a code instead";
 /** We couldn't place the carrier: both ways show, and this says which is which. */
 export const SWITCH_CARRIERS_LINE = "The switch is there on AT&T, T-Mobile and most other carriers. On Verizon, type the code.";
+/** Verizon has no switch: the typed code, or its own app. */
+export const VERIZON_APP_LINE = "Or open the My Verizon app, pick your line, then Manage call forwarding.";
 
 export const OLDER_IPHONE_LINE = "Older iPhones: Settings › Phone.";
 /** The steps after the number is copied. */

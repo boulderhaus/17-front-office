@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { confirmedDialsBackToOtto, dialsBackToOtto } from "../src/application/forwarding-loop.js";
 import { createDemoConfig } from "../src/domain/config.js";
-import { codeChunks, IPHONE_BLOCKED_FIX, IPHONE_BLOCKED_TITLE, IPHONE_NO_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_TYPE_LINE, SWITCH_CARRIERS_LINE } from "../src/domain/forwarding-steps.js";
+import { codeChunks, IPHONE_BLOCKED_LINE, IPHONE_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_TYPE_LINE, IPHONE_TYPE_NOTE, IPHONE_TYPE_TITLE, SETTINGS_ARROW_LINE, SWITCH_CARRIERS_LINE, VERIZON_APP_LINE } from "../src/domain/forwarding-steps.js";
 import { handoffReturnWords, renderHandoffReturn } from "../src/http/app-handoff.js";
 import { renderOwnerLogin } from "../src/admin/render.js";
 import { everyCallNotOnLines, pasteLine, typesCode } from "../web/src/lib/dial.js";
@@ -14,36 +14,47 @@ import { CHECKOUT_NOTE, OPENS_BROWSER_NOTE, PAY_IN_BROWSER_LINE, payLabel } from
  */
 const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
 
-describe("1. iPhone types the forwarding code: iOS 27 blocks a pasted one", () => {
-  it("says to type it, why pasting won't work, and what to do after the block, with no em dashes", () => {
+describe("1. iPhone types the forwarding code: iOS 27 blocks codes entered for the owner", () => {
+  it("says to type it, that the block is normal, and always how to recover, with no em dashes", () => {
     expect(typesCode("iphone")).toBe(true);
     for (const other of ["android", "phone", "desktop"] as const) expect(typesCode(other)).toBe(false);
+    expect(IPHONE_TYPE_TITLE).toBe("Type this code into your Phone keypad");
     expect(pasteLine("iphone")).toBe(IPHONE_TYPE_LINE);
-    expect(IPHONE_NO_PASTE_LINE).toBe("Pasting won’t work: iPhone blocks pasted forwarding codes.");
-    expect(`${IPHONE_BLOCKED_TITLE} ${IPHONE_BLOCKED_FIX}`).toBe("Saw “Call Forwarding Link Blocked”? Close the Phone app completely (swipe it away), open it again and type the code.");
-    for (const line of [IPHONE_TYPE_LINE, IPHONE_NO_PASTE_LINE, IPHONE_BLOCKED_TITLE, IPHONE_BLOCKED_FIX, IPHONE_SETTINGS_LINK, SWITCH_CARRIERS_LINE]) expect(line).not.toMatch(/[—–]/);
+    expect(IPHONE_TYPE_NOTE).toBe("Type the star and # signs too. No spaces. Wait for the tones or the message on screen, then hang up.");
+    expect(IPHONE_BLOCKED_LINE).toBe("Got “Call Forwarding Link Blocked”? Tap OK, swipe up to close the Phone app completely, reopen it, and type the code by hand.");
+    expect(IPHONE_PASTE_LINE).toBe("Paste and tap the green button right away. Don’t leave the Phone app first.");
+    expect(SETTINGS_ARROW_LINE).toBe("You should see a phone-arrow icon at the top of the screen.");
+    expect(VERIZON_APP_LINE).toBe("Or open the My Verizon app, pick your line, then Manage call forwarding.");
+    for (const line of [IPHONE_TYPE_TITLE, IPHONE_TYPE_LINE, IPHONE_TYPE_NOTE, IPHONE_BLOCKED_LINE, IPHONE_PASTE_LINE, IPHONE_SETTINGS_LINK, SWITCH_CARRIERS_LINE, SETTINGS_ARROW_LINE, VERIZON_APP_LINE]) expect(line).not.toMatch(/[—–]/);
   });
 
   it("shows the code in keypad groups that never split the Otto line's digits", () => {
     expect(codeChunks("**21*19415550123#")).toEqual(["**21*1", "941", "555", "0123#"]);
-    expect(codeChunks("**004*19415550123**10#")).toEqual(["**004*1", "941", "555", "0123", "**10#"]);
+    expect(codeChunks("**61*19415550123**10#")).toEqual(["**61*1", "941", "555", "0123", "**10#"]);
+    expect(codeChunks("**62*9415550123#")).toEqual(["**62*", "941", "555", "0123#"]);
     expect(codeChunks("*729415550123")).toEqual(["*72", "941", "555", "0123"]);
     expect(codeChunks("##002#")).toEqual(["##002#"]);
   });
 
-  it("the card: no Copy code on an iPhone, the code not selectable, the Settings way in plain view where the switch exists", () => {
+  it("the card: one chunk per line, the block's fix always shown, paste only behind a closed link, Settings first where the switch exists", () => {
     const card = web("components/app/forwarding-card.tsx");
     const typed = card.slice(card.indexOf("  if (isIphone) {\n    // iPhone: typed on the Phone keypad"), card.indexOf("  return (\n    <div className=\"grid gap-2.5\">\n      {/* Walk 13: the code and its label"));
     expect(typed).toContain("data-typed-code");
     expect(typed).toContain("select-none");
-    expect(typed).toContain("{IPHONE_NO_PASTE_LINE}");
-    expect(typed).not.toMatch(/Copy code|copyNow|<Copy \/>/);
+    expect(typed).toContain('<span aria-hidden className="grid justify-items-center gap-0.5">');
+    expect(typed).toContain("{IPHONE_TYPE_NOTE}");
+    expect(typed).toContain("{IPHONE_BLOCKED_LINE}</p>");
+    // Copy lives only inside the closed "Prefer to paste?".
+    expect(typed.indexOf("<Copy />Copy code")).toBeGreaterThan(typed.indexOf("<details>"));
+    expect(typed).toContain("{IPHONE_PASTE_LINK}</summary>");
+    expect(typed).toContain('{family === "verizon" && code.startsWith("*72") && <p');
     // The switch only where forwardingSteps says it exists (every call, AT&T and T-Mobile families): never Verizon, never ring first.
-    expect(card).toContain("{hasSwitch && isIphone && (switchWay");
-    expect(card).toContain("const hasSwitch = Boolean(ottoDigits) && !(clearing && next.clearByCode) && Boolean(clearing ? steps?.iphoneSwitch.clear : steps?.iphoneSwitch.on)");
+    expect(card).toContain("const settingsFirst = isIphone && Boolean(steps?.iphoneSwitch.on) && !clearing");
+    expect(card).toContain("{hasSwitch && isIphone && (viaSettings");
+    expect(card).toContain("{isIphone && <p className=\"text-sm font-medium\">{SETTINGS_ARROW_LINE}</p>}");
     // Coming back from the Phone app marks the step done on an iPhone too, and that is never sent as proof.
     expect(card).toContain("const typedAway = isIphone && !viaSettings && Boolean(dialCode) && !noCodes");
-    expect(card).toContain("if (!(dialed || typedAway) || !markKey) return");
+    expect(card).toContain('{isIphone ? "Show again" : "Dial it again"}');
   });
 });
 

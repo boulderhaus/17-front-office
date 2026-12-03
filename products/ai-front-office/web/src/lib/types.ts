@@ -78,6 +78,7 @@ export interface ForwardingPlan {
   retry?: "clear" | "clear_again" | "instead" | "help" | null
   /** T-Mobile family ring first: optional decline and no-signal codes, one at a time, after a ring-first pass. */
   extras?: string[]
+  offEach?: string[]
 }
 
 /** Backup for emergencies: one emergency's follow-up (src/http/backup-routes.ts on the server). */

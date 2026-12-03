@@ -16,7 +16,7 @@ export type DialPlatform = "iphone" | "android" | "phone" | "desktop"
 
 // One decision and one set of words, shared with the phone page, the emailed steps and the setup helper
 // (src/domain/forwarding-steps.ts).
-export { codeChunks, codeParts, forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext, BACK_TO_TYPING_LINK, IPHONE_BLOCKED_FIX, IPHONE_BLOCKED_TITLE, IPHONE_NO_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_SETTINGS_TITLE, IPHONE_TYPE_LINE, SWITCH_CARRIERS_LINE, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, OLDER_IPHONE_LINE, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_INSTEAD_LINE, type ForwardingSteps, type RingFirstNext } from "../../../src/domain/forwarding-steps.js"
+export { codeChunks, codeParts, forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext, BACK_TO_TYPING_LINK, IPHONE_BLOCKED_FIX, IPHONE_BLOCKED_LINE, IPHONE_BLOCKED_TITLE, IPHONE_NO_PASTE_LINE, IPHONE_PASTE_LINE, IPHONE_PASTE_LINK, IPHONE_SETTINGS_LINK, IPHONE_SETTINGS_TITLE, IPHONE_TYPE_LINE, IPHONE_TYPE_NOTE, IPHONE_TYPE_TITLE, SETTINGS_ARROW_LINE, SWITCH_CARRIERS_LINE, VERIZON_APP_LINE, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, OLDER_IPHONE_LINE, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_INSTEAD_LINE, type ForwardingSteps, type RingFirstNext } from "../../../src/domain/forwarding-steps.js"
 
 /** True where the code must be typed by hand and is never offered as Copy: an iPhone. */
 export function typesCode(platform: DialPlatform): boolean {
@@ -53,7 +53,21 @@ export function ringSeconds(rings: number): number {
 }
 
 /** Verizon's no-answer timer is fixed: said wherever a Verizon owner picks "Ring my phone first". */
-export const VERIZON_RING_LINE = "Verizon rings about 30 seconds first. Verizon doesn’t allow less."
+export const VERIZON_RING_LINE = "Rings about 3 to 6 times first. Verizon sets that."
+
+/**
+ * "Ring my phone first" in what the owner actually gets (2026-12-03): seconds only where the carrier publishes a ring
+ * time (T-Mobile and its resellers), "3 to 6 rings" on Verizon, "a few rings" on AT&T and everyone else.
+ */
+export function ringFirstLine(input: { family: string | null | undefined; network?: string | null; seconds?: number | null }): string {
+  if (input.family === "office") return "Otto takes the calls you miss."
+  if (input.family === "verizon") return VERIZON_RING_LINE
+  if (input.network === "tmobile") return `Rings about ${input.seconds ?? 10} seconds, then Otto answers.`
+  return "Rings a few times, then Otto answers."
+}
+
+/** What each of the three ring-first codes covers, in the order they are typed. */
+export const RING_FIRST_CODE_LABELS: readonly string[] = ["when you don’t answer", "when your phone is off or has no signal", "when you decline or are on a call"]
 
 /** "Ring my phone first", in what the owner actually gets. Mirrors RING_CHOICES on the server (a test keeps them equal). */
 export const RING_CHOICES: ReadonlyArray<{ rings: number; seconds: number; label: string }> = [

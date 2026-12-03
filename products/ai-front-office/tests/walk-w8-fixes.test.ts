@@ -209,13 +209,12 @@ describe("3, 4, 5. setup's forwarding step", () => {
     expect(card).toContain("{ringFirstIphone && (\n                  <Step icon={Smartphone}");
   });
 
-  it("offers Code didn't work? under every iPhone code and where there is no switch, with fixes that need no phone settings", () => {
+  it("offers Code didn't work? where there is no switch (not on an iPhone, whose typed code always shows the block's fix)", () => {
     const card = web("components/app/forwarding-card.tsx");
-    const help = card.slice(card.indexOf("{(isIphone ? !viaSettings : !hasSwitch) && Boolean(dialCode) && !noCodes && ("), card.indexOf("<Step icon={PhoneCall}"));
+    const help = card.slice(card.indexOf("{!isIphone && !hasSwitch && Boolean(dialCode) && !noCodes && ("), card.indexOf("<Step icon={PhoneCall}"));
     expect(help).toContain("{CODE_FAILED_LINK}");
     expect(help).toContain("{RETRY_CODE_LINE}");
-    // iPhone: what to do after "Call Forwarding Link Blocked" (close Phone, open it again, type the code).
-    expect(help).toContain("{IPHONE_BLOCKED_TITLE}</strong> {IPHONE_BLOCKED_FIX}");
+    expect(card).toContain("{IPHONE_BLOCKED_LINE}</p>");
     expect(help).toContain("Call me now");
     expect(help).not.toMatch(/SETTINGS_ON_STEPS|SettingsSwitch|Live Voicemail/);
   });

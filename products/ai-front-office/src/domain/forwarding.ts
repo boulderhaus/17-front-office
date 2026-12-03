@@ -60,6 +60,8 @@ export interface ForwardingPlan {
    * calls to Otto, dialed one at a time and only after a timed test proved ring first. Empty elsewhere.
    */
   extras?: string[];
+  /** GSM: the off code for each rule on its own (##21# every call; ##61# ##62# ##67# ring first). */
+  offEach?: string[];
 }
 
 /** Which GSM network a carrier is on. Both take **004; only a T-Mobile-family line falls back to **61 after voicemail. */
@@ -286,6 +288,8 @@ export function gsmNetwork(name: string | null | undefined): GsmNetwork {
 export interface RingFirstTry {
   /** "combined": **004 (no answer, busy and no signal in one code). "no_answer": **61 (no answer only). */
   code: "combined" | "no_answer";
+  /** The other way to write the number in the code: without the leading 1 (or, on AT&T, with it). */
+  alt?: boolean;
   /** The code that clears forwarding at this point (also the off code for ring first). */
   clear: string;
   retry: RingFirstRetry | null;
@@ -307,10 +311,14 @@ export interface RingFirstTry {
  */
 export function ringFirstTry(_network: GsmNetwork, misses: number): RingFirstTry {
   const count = Number.isFinite(misses) && misses > 0 ? Math.floor(misses) : 0;
-  if (count === 0) return { code: "combined", clear: "##002#", retry: null };
-  if (count === 1) return { code: "combined", clear: "##002#", retry: "clear" };
-  if (count === 2) return { code: "no_answer", clear: "##002#", retry: "instead" };
-  return { code: "no_answer", clear: "##002#", retry: "help" };
+  // 2026-12-03 (iOS 27 research): **004 is published by no carrier as a setter, so ring first is the three
+  // published codes, typed one at a time: **61 (no answer), **62 (unreachable), **67 (busy). The sequence:
+  // the code, missed -> clear with ##002# and the code again, missed again -> the same code with the number written
+  // the other way (without the leading 1; on AT&T without the ring time too), missed again -> help.
+  if (count === 0) return { code: "no_answer", clear: "##002#", retry: null };
+  if (count === 1) return { code: "no_answer", clear: "##002#", retry: "clear" };
+  if (count === 2) return { code: "no_answer", alt: true, clear: "##002#", retry: "instead" };
+  return { code: "no_answer", alt: true, clear: "##002#", retry: "help" };
 }
 
 /** Misses that move a line straight to "Try this code instead" (**61), see ringFirstTry. */
@@ -329,7 +337,7 @@ export function ringFirstMissesKept(_network: GsmNetwork, misses: number): numbe
  * (the forward would have fired at the ring time, long before voicemail). The next try is **61 instead.
  */
 export function combinedCodeMissed(input: { network: GsmNetwork; code: string | null | undefined; status: string }): boolean {
-  return input.network === "tmobile" && typeof input.code === "string" && input.code.startsWith("**004*") && input.status === "voicemail";
+  return input.network === "tmobile" && typeof input.code === "string" && input.code.startsWith("**61*1") && input.status === "voicemail";
 }
 
 /** Misses saved, read back: a whole number, 0 when unset or unreadable. */
@@ -365,31 +373,38 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
     return {
       family, on, off: "*73", everyCallOff: "*73", everyCallOffDialLink: telLink("*73"), dialLink: telLink(on), offDialLink: telLink("*73"), forwardsAll: always,
       ringSeconds: always ? null : VERIZON_RING_SECONDS,
-      what: always ? everyCall : "Your phone rings about 30 seconds first (Verizon sets that). Calls you miss or decline go to Call Otto.",
+      what: always ? everyCall : "Your phone rings about 3 to 6 times first (Verizon sets that). Calls you miss or decline go to Call Otto.",
       tips: [],
       confirm: "You’ll hear a tone.",
     };
   }
   if (family === "gsm") {
-    // **004 covers no answer (after T seconds), busy (Decline, Do Not Disturb, a silenced caller) and no signal
-    // (attics, basements) in one code; **61 is no answer only. Which one comes from ringFirstTry. Everything clears
-    // with ##002#.
+    // Ring first is three typed codes, one at a time: **61 no answer, **62 unreachable (off, no signal), **67 busy
+    // (Decline, on a call). The first form is T-Mobile's published one, with the leading 1 and the owner's ring time
+    // (**61*1N**10#), on every cell network: it is what AT&T lines have been dialing here, and it keeps the ring
+    // time the owner picked. The other form (ringFirstTry's "instead") drops the 1, and on AT&T the timer too
+    // (**61*N#). AT&T publishes no codes, so which of the two a line takes is found by the test. ##002# clears it all.
     const seconds = ringFirstSeconds("gsm", answerAfterRings)!;
     const network = gsmNetwork(options.carrierName);
     const step = ringFirstTry(network, options.misses ?? 0);
-    const on = always ? `**21*1${digits}#` : step.code === "no_answer" ? `**61*1${digits}**${seconds}#` : `**004*1${digits}**${seconds}#`;
+    const att = network === "att";
+    const one = step.alt === true ? "" : "1";
+    const timed = !(att && step.alt === true);
+    const on = always ? `**21*1${digits}#` : `**61*${one}${digits}${timed ? `**${seconds}` : ""}#`;
     const everyCallOff = "##002#";
     const off = always ? everyCallOff : step.clear;
     return {
       family, on, off, everyCallOff, everyCallOffDialLink: telLink(everyCallOff), dialLink: telLink(on), offDialLink: telLink(off), forwardsAll: always,
       ringSeconds: always ? null : seconds,
-      what: always ? everyCall : step.code === "no_answer" ? `Your phone rings ${seconds} seconds first. Calls you miss go to Call Otto.` : `Your phone rings ${seconds} seconds first. Calls you miss or decline go to Call Otto.`,
+      what: always ? everyCall : network === "tmobile" ? `Your phone rings about ${seconds} seconds first. Calls you miss or decline go to Call Otto.` : "Your phone rings a few times first. Calls you miss or decline go to Call Otto.",
       tips: [],
       confirm: "You’ll see “Setting Registration Succeeded.”",
       network,
       retry: always ? null : step.retry,
-      // Only after the fallback to **61 (no answer only): busy and no signal, one code at a time, after a pass.
-      extras: !always && step.code === "no_answer" ? [`**67*1${digits}#`, `**62*1${digits}#`] : [],
+      // The other two ring-first codes, typed after the first, one at a time: unreachable, then busy.
+      extras: always ? [] : [`**62*${one}${digits}#`, `**67*${one}${digits}#`],
+      // One rule at a time, for an owner who wants to turn off only part of it. ##002# above turns off everything.
+      offEach: always ? ["##21#"] : ["##61#", "##62#", "##67#"],
     };
   }
   if (family === "office") {
