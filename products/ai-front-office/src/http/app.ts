@@ -339,6 +339,16 @@ function fromNumberProblem(value: unknown): string | null {
 const providerFromNumber = z.string().refine((value) => fromNumberProblem(value) === null).transform((value) => value.trim()).catch(UNKNOWN_CALLER);
 /** An optional field the model got wrong is dropped, not fatal: the tool still runs on its required fields. */
 const lenient = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
+
+/**
+ * The voice model's triage_call severity. Routine, urgent and emergency pass as they are (any case or spacing); nothing
+ * sent is nothing; anything else it sent fails toward urgent (Codex on #174): a garbled escalation must never vanish.
+ */
+export function voiceSeverity(value: unknown): "routine" | "urgent" | "emergency" | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const said = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return said === "routine" || said === "urgent" || said === "emergency" ? said : "urgent";
+}
 const FLAG_TEXT: ReadonlyMap<string, boolean> = new Map([["true", true], ["yes", true], ["false", false], ["no", false]]);
 /**
  * A yes/no the caller's rights hang on (wants a person, objects to recording, accepts a fee). The model may
@@ -378,7 +388,8 @@ const triageSchema = baseToolSchema.extend({
   llm_score: emergencyScore,
   llm_reason: lenient(z.string().max(500)),
   urgent_requested: lenient(z.boolean()),
-  severity: lenient(z.enum(["routine", "urgent", "emergency"])),
+  // Any value is kept: an unknown one fails toward urgent in handleTriage (Codex on #174), never dropped.
+  severity: z.unknown().optional(),
   reason: lenient(z.string().max(300)),
 });
 const bookingSchema = baseToolSchema.extend({
@@ -5752,6 +5763,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     requireToolCallId(tool, input.provider_call_id);
     const tenantId = await tenantForCall(input.provider_call_id);
     await requireOperational(tenantId);
+    const severity = voiceSeverity(input.severity);
+    if (severity !== undefined && !(typeof input.severity === "string" && input.severity.trim().toLowerCase() === severity)) {
+      log({ level: "warn", event: "triage_unknown_severity", tenantId, providerCallId: input.provider_call_id, received: String(input.severity).slice(0, 40), treatedAs: severity });
+    }
     const result = await service.triageCall({
       tenantId,
       providerCallId: input.provider_call_id,
@@ -5761,7 +5776,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ...(input.llm_score === undefined ? {} : { llmScore: input.llm_score }),
       ...(input.llm_reason === undefined ? {} : { llmReason: input.llm_reason }),
       ...(input.urgent_requested === true ? { urgentRequested: true } : {}),
-      ...(input.severity ? { severity: input.severity } : {}),
+      ...(severity ? { severity } : {}),
       ...(input.reason ? { severityReason: input.reason } : {}),
     });
     return { ...result, wrap_up: await service.wrapUp(input.provider_call_id) };
