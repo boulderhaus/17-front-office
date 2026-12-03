@@ -25,6 +25,8 @@ export interface NativeDeviceRecord {
   sv?: number;
   /** When the app last registered (it does on every start). */
   createdAt: string;
+  /** The sign-in it registered under (ownerSessionKey): once that session signs out, no push reaches this phone. */
+  sessionKey?: string;
 }
 
 /** One phone, one shop and one account: the newest sign-in on the phone owns its alerts. */
@@ -136,7 +138,10 @@ export async function registerNativeDevice(store: Store, input: {
     if (previous && previous.tenantId !== input.tenantId) await removeNativeDevices(store, previous.tenantId, [input.device.token]);
     const existing = (await listNativeDevices(store, input.tenantId)).find((item) => item.token === input.device.token);
     const environment = input.keepEnvironment && existing ? existing.environment : input.device.environment;
-    await saveNativeDevice(store, input.tenantId, { ...input.device, environment, accountId: input.accountId, sv: input.sessionVersion }, input.now);
+    await saveNativeDevice(store, input.tenantId, {
+      ...input.device, environment, accountId: input.accountId, sv: input.sessionVersion,
+      ...(input.session ? { sessionKey: ownerSessionKey(input.session) } : {}),
+    }, input.now);
     return { known: Boolean(existing && existing.accountId === input.accountId && previous?.accountId === input.accountId) };
   });
 }
@@ -154,7 +159,11 @@ export async function markSessionSignedOut(store: Store, session: { accountId: s
 }
 
 export async function sessionSignedOut(store: Store, session: { accountId: string; csrf: string }): Promise<boolean> {
-  return Boolean(await store.getIntegrationSecret(PLATFORM_TENANT_ID, "owner-session-out", ownerSessionKey(session)));
+  return sessionKeySignedOut(store, ownerSessionKey(session));
+}
+
+async function sessionKeySignedOut(store: Store, key: string): Promise<boolean> {
+  return Boolean(await store.getIntegrationSecret(PLATFORM_TENANT_ID, "owner-session-out", key));
 }
 
 /** When a phone was signed out but its revoke couldn't finish: no push reaches it until it registers again. */
@@ -229,6 +238,8 @@ export async function eligibleNativeDevices(store: Store, tenantId: string, devi
     // Signed out on the phone after it last registered (a revoke that couldn't finish left this mark).
     const revoked = await revokedAt(store, id);
     if (revoked !== null && revoked >= Date.parse(device.createdAt)) continue;
+    // The sign-in it registered under has signed out (even if that logout never saw this phone's cookie).
+    if (device.sessionKey && await sessionKeySignedOut(store, device.sessionKey)) continue;
     if (!accounts.has(device.accountId)) accounts.set(device.accountId, await store.getOwnerAccountById(device.accountId));
     const account = accounts.get(device.accountId);
     if (!account || account.tenantId !== tenantId || account.status === "suspended") continue;
@@ -474,7 +485,7 @@ export class NativePushSender implements NotificationPort {
       ownTransport?.close();
     }
     // A development or Xcode build's token: remember it is a sandbox token, so later sends go straight there.
-    for (const device of sandboxed) await saveNativeDevice(this.options.store, notification.tenantId, { platform: device.platform, token: device.token, environment: "sandbox", accountId: device.accountId, ...(device.sv === undefined ? {} : { sv: device.sv }) }, device.createdAt);
+    for (const device of sandboxed) await saveNativeDevice(this.options.store, notification.tenantId, { platform: device.platform, token: device.token, environment: "sandbox", accountId: device.accountId, ...(device.sv === undefined ? {} : { sv: device.sv }), ...(device.sessionKey ? { sessionKey: device.sessionKey } : {}) }, device.createdAt);
     if (gone.length > 0) {
       await removeNativeDevices(this.options.store, notification.tenantId, gone);
       this.options.log?.({ level: "info", event: "native_push_devices_forgotten", tenantId: notification.tenantId, count: gone.length });

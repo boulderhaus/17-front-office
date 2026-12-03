@@ -582,4 +582,22 @@ describe("native push (the Call Otto phone app)", () => {
     expect(sentTo).toEqual([phoneA.token]);
     expect(result.providerReceipt).toMatch(/:1$/);
   });
+
+  it("stops pushes to a phone whose sign-in ended, even when that logout never saw the phone's cookie (review round 4)", async () => {
+    const store = new InMemoryStore();
+    const owner = await makeShop(store);
+    const session = { accountId: owner, csrf: "csrf-of-this-sign-in" };
+    // The registration passed the session check and saved; the logout (no device cookie) lands right after.
+    await registerNativeDevice(store, { tenantId: "shop", accountId: owner, sessionVersion: 0, now: now.toISOString(), keepEnvironment: false, device: { platform: "ios", token: ios.token, environment: "production" }, session });
+    expect((await listNativeDevices(store, "shop"))[0]?.sessionKey).toMatch(/^[0-9a-f]{32}$/);
+    const apnsServer = fakeApns();
+    const sender = new NativePushSender({ store, clock, apns: apnsConfig, fcm: null, apnsTransport: apnsServer.transport });
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "before", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+    await markSessionSignedOut(store, session, now.toISOString());
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "after", now: now.toISOString() }))).providerReceipt).toMatch(/:none$/);
+    expect(apnsServer.requests).toHaveLength(1);
+    // Signing in again on the phone (a new session) brings it back.
+    await registerNativeDevice(store, { tenantId: "shop", accountId: owner, sessionVersion: 0, now: now.toISOString(), keepEnvironment: false, device: { platform: "ios", token: ios.token, environment: "production" }, session: { accountId: owner, csrf: "csrf-of-the-next-sign-in" } });
+    expect((await sender.send(ownerPushNotification({ tenantId: "shop", callId: null, message, keyBase: "again", now: now.toISOString() }))).providerReceipt).toMatch(/:1$/);
+  });
 });

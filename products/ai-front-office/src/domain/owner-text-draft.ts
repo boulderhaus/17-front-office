@@ -46,10 +46,22 @@ function isPhoneRun(run: string): boolean {
 }
 /**
  * A price in any spelling, the currency touching the digits or not: $500, 500$, USD500, 500USD, USD 500, 500 usd,
- * 500 dollars, 500 bucks; and the bare words and sign.
+ * 500 dollars, 500 bucks, 50 cents, 50¢; and the bare words and signs.
  */
-const PRICE = /(?:\$|(?<![A-Za-z])USD)\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:\$|USD(?![A-Za-z])|dollars?\b|bucks\b)|\$|(?<![A-Za-z])USD(?![A-Za-z])|\bdollars?\b|\bbucks\b/gi;
+const PRICE = /(?:\$|(?<![A-Za-z])USD)\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:\$|¢|USD(?![A-Za-z])|dollars?\b|bucks\b|cents?\b)|\$|¢|(?<![A-Za-z])USD(?![A-Za-z])|\bdollars?\b|\bbucks\b|\bcents?\b/gi;
+/** The long dashes a draft never shows (em, en, figure, minus): reported as such, then written as "-". */
 const DASH = /[\u2012-\u2015\u2212]/g;
+/** Every Unicode dash or hyphen (non-breaking U+2011 included) and every Unicode space, matched as their ASCII kin. */
+const ANY_DASH = /[\u2010-\u2015\u2212\u2043\uFE58\uFE63\uFF0D\u00AD]/g;
+const ANY_SPACE = /[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000\uFEFF]/g;
+
+/**
+ * What the patterns see: NFKC (full-width digits and signs become ASCII), every dash a "-", every space a " ".
+ * "941\u2011555\u20110142" is matched as 941-555-0142.
+ */
+function asAscii(text: string): string {
+  return text.normalize("NFKC").replace(ANY_DASH, "-").replace(ANY_SPACE, " ");
+}
 
 /** Takes out every phone-number-length digit run, leaving shorter ones. */
 function withoutPhones(text: string): string {
@@ -57,12 +69,13 @@ function withoutPhones(text: string): string {
 }
 
 /** Anything a draft must never carry; checked on the finished text, each kind on its own. */
-export function draftProblems(text: string): string[] {
+export function draftProblems(raw: string): string[] {
   const found: string[] = [];
+  const text = asAscii(raw);
   if (new RegExp(LINK.source, "i").test(text)) found.push("link");
   if ((text.match(DIGIT_RUN) ?? []).some(isPhoneRun) || /\d{7,}/.test(text.replace(/\D+/g, (gap) => (gap.length <= 3 && /^[\s./()\-+]+$/.test(gap) ? "" : " ")))) found.push("phone number");
   if (new RegExp(PRICE.source, "i").test(text) || /\d\s*(?:usd|\$)|(?:usd|\$)\s*\d/i.test(text)) found.push("price");
-  if (new RegExp(DASH.source).test(text)) found.push("dash");
+  if (new RegExp(DASH.source).test(raw) || new RegExp(DASH.source).test(raw.normalize("NFKC"))) found.push("dash");
   return found;
 }
 
@@ -72,7 +85,7 @@ export function draftProblems(text: string): string[] {
  * (half a sentence about a price reads worse than no sentence).
  */
 export function cleanDraftField(value: string | null | undefined): { text: string; dirty: boolean } {
-  const original = (value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(DASH, "-").replace(/\s+/g, " ").trim();
+  const original = asAscii((value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ")).replace(/\s+/g, " ").trim();
   const text = withoutPhones(original.replace(LINK, " ")).replace(PRICE, " ")
     .replace(/\s+([,.;:!?])/g, "$1").replace(/\(\s*\)/g, " ").replace(/\s+/g, " ").replace(/^[\s,.;:-]+|[\s,;:-]+$/g, "").trim();
   return { text, dirty: text !== original };
