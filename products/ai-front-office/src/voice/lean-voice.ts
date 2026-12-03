@@ -45,11 +45,22 @@ export function isLeanVoiceTenant(settings: LeanVoiceSettings, tenantId: string)
  */
 export const LEAN_WEBHOOK_TOOLS = ["book_slot", "triage_call", "request_human", "get_approved_answer", "mark_spam_call", "save_intake"] as const;
 
+/**
+ * The lean voice's triage_call also takes urgent_requested (the caller asked for urgent; src/domain/triage.ts). Only
+ * here: every other shop's tool list stays byte for byte as it is.
+ */
+function withUrgentRequest(tool: Record<string, unknown>): Record<string, unknown> {
+  const webhook = tool.webhook as { name?: string; body_parameters?: { properties?: Record<string, unknown> } } | undefined;
+  if (tool.type !== "webhook" || webhook?.name !== "triage_call") return tool;
+  const body = webhook.body_parameters ?? {};
+  return { ...tool, webhook: { ...webhook, body_parameters: { ...body, properties: { ...body.properties, urgent_requested: { type: "boolean", description: "True only when the caller asks for it to be treated as urgent." } } } } };
+}
+
 export function leanTools(config: BusinessConfig, publicBaseUrl: string): Array<Record<string, unknown>> {
   const kept = [...(buildTelnyxAssistantUpdate(config, publicBaseUrl).tools as Array<Record<string, unknown>>)].filter((tool) => {
     if (tool.type === "hangup" || tool.type === "transfer") return true;
     return tool.type === "webhook" && (LEAN_WEBHOOK_TOOLS as readonly string[]).includes(String((tool.webhook as { name?: string })?.name));
-  });
+  }).map(withUrgentRequest);
   if (!callSteps(config).askAddress) return kept;
   // Before the transfer and hang-up, after the shop's own webhook tools.
   const at = kept.findIndex((tool) => tool.type !== "webhook");

@@ -60,6 +60,8 @@ export interface EmergencyDecision {
   score: number;
   evidence: string[];
   immediateInstruction: string | null;
+  /** Words the voice may say as they are: the safety direction, or the one tip that fits an urgent hazard. */
+  spokenTip?: string | null;
 }
 
 export interface CallRecord {

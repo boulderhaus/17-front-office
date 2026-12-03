@@ -716,10 +716,12 @@ export class CallService {
     problemDescription: string;
     llmScore?: number;
     llmReason?: string;
-  }): Promise<{ severity: "routine" | "urgent" | "life_safety"; emergency: boolean; instruction: string; next_question?: string }> {
+    /** The caller asked for it to be urgent (triage_call's urgent_requested). */
+    urgentRequested?: boolean;
+  }): Promise<{ severity: "routine" | "urgent" | "life_safety"; emergency: boolean; instruction: string; spoken_tip: string | null; next_question?: string }> {
     const started = this.clock.now();
     const config = await this.store.getConfig(input.tenantId);
-    const decision = triageEmergency(input.problemDescription, config, input.llmScore, input.llmReason);
+    const decision = triageEmergency(input.problemDescription, config, input.llmScore, input.llmReason, { urgentRequested: input.urgentRequested === true });
     if (decision.emergency) {
       await this.queueHumanHandoff({
         tenantId: input.tenantId,
@@ -750,6 +752,8 @@ export class CallService {
       emergency: decision.emergency,
       instruction: decision.immediateInstruction
         ?? (decision.emergency ? "Stop booking and transfer or queue the owner now." : "Continue the normal intake flow."),
+      // The only words here the voice may say to the caller as they are (null when there is nothing to say).
+      spoken_tip: decision.spokenTip ?? null,
       ...(nextQuestion ? { next_question: nextQuestion } : {}),
     };
   }
