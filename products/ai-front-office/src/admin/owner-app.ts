@@ -1,3 +1,4 @@
+import { ICON_LINKS } from "./icons.js";
 import { forwardingInstructions } from "../adapters/telnyx-provisioning.js";
 import { ringChoicesWith } from "../domain/forwarding.js";
 import { ownerTaskReason } from "../domain/task-reason.js";
@@ -36,9 +37,9 @@ export function ownerShell(input: {
     tab("calendar", link("calendar"), "calendar", "Calendar"),
     tab("settings", settingsHref, "settings", input.preview ? "Start" : "Settings"),
   ].join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#faf8f1"><title>${e(input.title)} · Call Otto</title><style>${OWNER_CSS}</style></head><body class="fo-body"><div class="fo">
-<aside class="fo-side" aria-label="Main navigation"><a class="fo-brand" href="${link("today")}"><span>CO</span><strong>Call <em>Otto</em></strong></a><nav>${tabs}</nav><div class="fo-side-foot">${input.preview ? '<a href="/">Back to site</a><a class="fo-btn" href="/signup">Get started</a>' : '<a href="/app/team">Team &amp; calendars</a><a href="/logout">Sign out</a>'}</div></aside>
-<div class="fo-main"><header class="fo-top"><div class="fo-top-name"><span class="fo-mark">CO</span><span><small>${e(input.businessName)}</small><strong>${e(input.title)}</strong></span></div><a class="fo-status ${input.status.tone}" href="${settingsHref}"><i></i>${e(input.status.label)}</a></header>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#faf8f1"><title>${e(input.title)} · Call Otto</title><style>${OWNER_CSS}</style></head><body class="fo-body"><div class="fo">
+<aside class="fo-side" aria-label="Main navigation"><a class="fo-brand" href="${link("today")}"><span aria-hidden="true"><img src="/assets/otto-head.png" alt="" width="34" height="34"></span><strong>Call <em>Otto</em></strong></a><nav>${tabs}</nav><div class="fo-side-foot">${input.preview ? '<a href="/">Back to site</a><a class="fo-btn" href="/signup">Get started</a>' : '<a href="/app/team">Team &amp; calendars</a><a href="/logout">Sign out</a>'}</div></aside>
+<div class="fo-main"><header class="fo-top"><div class="fo-top-name"><span class="fo-mark" aria-hidden="true"><img src="/assets/otto-head.png" alt="" width="34" height="34"></span><span><small>${e(input.businessName)}</small><strong>${e(input.title)}</strong></span></div><a class="fo-status ${input.status.tone}" href="${settingsHref}"><i></i>${e(input.status.label)}</a></header>
 <main class="fo-content">${input.body}</main></div>
 <nav class="fo-tabs" aria-label="Dashboard">${tabs}</nav></div></body></html>`;
 }
@@ -485,7 +486,7 @@ button{font:inherit;cursor:pointer}svg{width:20px;height:20px;flex:none}
 .fo-top-name>span:last-child{display:grid;min-width:0}
 .fo-top-name small{color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fo-top-name strong{font-size:20px;line-height:1.1;font-weight:800;letter-spacing:-.02em}
-.fo-mark,.fo-brand span{display:grid;place-items:center;width:34px;height:34px;border:1.5px solid var(--ink);border-radius:9px;background:var(--yellow);color:var(--ink);font-weight:900;font-size:13px;box-shadow:2px 2px 0 var(--ink);flex:none}
+.fo-mark,.fo-brand span{display:grid;place-items:center;width:34px;height:34px;border:1.5px solid var(--ink);border-radius:9px;background:var(--yellow);color:var(--ink);font-weight:900;font-size:13px;box-shadow:2px 2px 0 var(--ink);flex:none;overflow:hidden}.fo-mark img,.fo-brand span img{display:block;width:100%;height:100%}
 .fo-status{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);font-size:13px;font-weight:700;text-decoration:none;white-space:nowrap}
 .fo-status i{width:9px;height:9px;border-radius:50%;background:#9aa3b2}
 .fo-status.on i{background:#16a34a;box-shadow:0 0 0 4px #16a34a22}.fo-status.warning i,.fo-status.paused i{background:var(--amber)}.fo-status.pending i{background:#9aa3b2}

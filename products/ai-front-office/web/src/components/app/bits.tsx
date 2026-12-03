@@ -19,9 +19,12 @@ export function ToneBadge({ tone, children, className }: { tone: Tone; children:
   return <span className={cn("inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[13px] font-semibold whitespace-nowrap ring-1 ring-inset", TONES[tone], className)}>{children}</span>
 }
 
+/** The mascot's head on brand yellow beside the "Call Otto" wordmark (walk 12-02: Brock rejected the "CO" letters). */
 export function BrandMark({ className }: { className?: string }) {
   return (
-    <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg bg-brand-yellow text-[13px] font-black tracking-tight text-brand-ink", className)}>CO</span>
+    <span aria-hidden className={cn("block size-8 shrink-0 overflow-hidden rounded-lg bg-brand-yellow", className)}>
+      <img src="/assets/otto-head.png" alt="" width={32} height={32} className="size-full object-cover" />
+    </span>
   )
 }
 

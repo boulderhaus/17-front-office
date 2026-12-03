@@ -2,6 +2,7 @@ import type { ReactNode } from "react"
 import { CalendarClock, ChevronDown, MapPin, MessageSquare, Phone, ShieldAlert, TriangleAlert } from "lucide-react"
 import { toast } from "sonner"
 import { useMode } from "@/lib/mode"
+import { HUNG_UP_EARLY_LINE, hungUpEarly } from "@/lib/alerts"
 import { ToneBadge } from "./bits"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Tone } from "@/lib/derive"
@@ -25,7 +26,7 @@ export function CallHeader({ call, tone, label, page = false }: { call: ApiCall;
         <Heading className="text-2xl leading-tight font-semibold tracking-tight">{callerLabel(call)}</Heading>
         <ToneBadge tone={tone} className="mt-0.5 h-7 px-2.5 text-sm">{label}</ToneBadge>
       </div>
-      <p className="text-base text-foreground/85">{call.fields.problemDescription || (call.outcome === "ignored_spam" ? "Robocall or sales pitch. Nothing to do." : "No problem summary captured")}</p>
+      <p className="text-base text-foreground/85">{call.fields.problemDescription || (call.outcome === "ignored_spam" ? "Robocall or sales pitch. Nothing to do." : hungUpEarly(call) ? HUNG_UP_EARLY_LINE : "No problem summary captured")}</p>
     </div>
   )
 }

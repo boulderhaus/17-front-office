@@ -24,6 +24,7 @@ import { callOrigin, JUMP } from "@/lib/nav"
 import { usageTile, COUNT_NOTE } from "@/lib/usage-tile"
 import { backLabel, laterChoices, laterHint, laterThen, ownerGetsTexts, quietWords } from "@/lib/waiting"
 import { useFreshDashboard } from "@/lib/fresh"
+import { HUNG_UP_EARLY_LINE, hungUpEarly } from "@/lib/alerts"
 import { EmergencyTimeline, emergencyFor, OpenEmergencies } from "@/components/app/emergency-followup"
 
 // One gate for every Done, Later and Undo on the page: one save at a time, and a double-click never reaches the next caller.
@@ -346,10 +347,10 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
       </div>
     )
   }
-  // A time to confirm: Text sits beside Call, on a draft asking whether that time still works (walk 13: "sometimes
-  // calling doesn't work"). Same row, so the card stays the same height; Call drops the name to make room.
-  // Text's words come from the server's draft for this call (it confirms the asked-for time); none: no Text button.
-  const text = !preview && call?.textDraft && badge.label === "Confirm time" && confirmingTime(call, task) ? textAction(call.textDraft) : null
+  // Text sits beside Call wherever the call page has it (walk 12-02: only "Confirm time" cards had it on a phone):
+  // the server's draft for this call, so a time to confirm asks whether that time still works (walk 13). Same row,
+  // so the card stays the same height; Call drops the name to make room. No draft (no number to text): no Text.
+  const text = !preview && call?.textDraft && call.outcome !== "ignored_spam" ? textAction(call.textDraft) : null
   return (
     <article className="grid min-w-0 gap-3 px-4 py-4">
       <CallLink callId={task.callId} className="grid grid-cols-1 gap-1.5">{body}</CallLink>
@@ -487,7 +488,7 @@ export function CallRow({ call, task, tz, nowMs, selected, list }: { call: ApiCa
     <CallLink callId={call.id} list={list} aria-current={selected} className={cn("grid min-h-16 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-4 py-3 hover:bg-muted/50", ROW_FOCUS, selected && SELECTED_ROW)}>
       <strong className={cn("truncate text-base font-semibold", spam && "font-medium text-muted-foreground")}>{callerLabel(call)}</strong>
       <time className="tabular text-right text-sm text-muted-foreground">{compactDate(call.startedAt, tz)}</time>
-      <span className="truncate text-[15px] text-muted-foreground">{call.fields.problemDescription || (spam ? "Robocall or sales pitch" : "No summary")}</span>
+      <span className="truncate text-[15px] text-muted-foreground">{call.fields.problemDescription || (spam ? "Robocall or sales pitch" : hungUpEarly(call) ? HUNG_UP_EARLY_LINE : "No summary")}</span>
       <span className="flex items-center justify-end gap-1.5">
         <ToneBadge tone={badge.tone} className="h-5.5 px-1.5 text-xs">{badge.label}</ToneBadge>
         <ChevronRight className="size-4 text-muted-foreground lg:hidden" />
