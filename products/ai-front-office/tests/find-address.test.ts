@@ -236,28 +236,22 @@ describe("find_address registration", () => {
 describe("find_address prompt rule", () => {
   it("named only where the tool is: lean and lab shops that ask for an address", () => {
     const lean = buildLabS2sPrompt(sarasota(), context, { openTimes: null, towns: ["Sarasota FL"] }, leanToolNames(sarasota(), BASE));
-    // Under the address step, under Tools, and one example turn.
-    expect(lean).toContain(`If they describe a place instead (a store, a landmark, cross streets, part of an address): call find_address, then confirm once from its say line: "The Publix at fifty-three ninety-one Fruitville Road in Sarasota, that right?" Never say an address it didn't return; if it finds nothing, ask for the street address with the town.`);
-    expect(lean).toContain("- find_address only when the caller gives a place instead of a street address, with their words and the town if they said one");
-    expect(lean).toContain("- No lookups besides find_address: everything else you can know is in this prompt.");
-    expect(lean).toContain("and the town if they said one, and no words before it: a short line plays while it looks.");
-    expect(lean).toContain("Call book_slot, triage_call or save_intake with no words before it");
-    expect(lean).toContain("Otto (after find_address): The hardware store at twelve-oh-five Oak Street in Lakeview, that right?");
-    expect(lean).toContain("Write every number in words");
-    // The example turn keeps the thirty-word cap and has no digits.
-    const turn = lean.split("\n").find((line) => line.startsWith("Otto (after find_address):"))!.replace("Otto (after find_address): ", "");
-    expect(turn.split(/\s+/).length).toBeLessThanOrEqual(30);
-    expect(turn).not.toMatch(/\d/);
+    // Under the address step (with its example confirmation) and under Tools.
+    const rule = `A place instead (a store, landmark, cross streets): find_address with their words and town, then read its say line back as a question; never an address it didn't return.`;
+    expect(lean).toContain(rule);
+    expect(lean).toContain("- No lookups besides find_address; never say you'll check.");
+    expect(lean).toContain("book_slot, triage_call, find_address: no words before; speak once the result is back. save_intake goes with your goodbye line; after its result, call hangup with no words.");
+    expect(lean).toContain('Every number in words, never digits ("nine tomorrow morning").');
     const lab = buildLabS2sPrompt(sarasota(), context, { openTimes: null, towns: [] }, labS2sToolNames(sarasota()));
-    expect(lab).toContain("call find_address, then confirm once from its say line");
-    expect(lab).toContain("- find_address only when the caller gives a place");
+    expect(lab).toContain(rule);
+    expect(lab).toContain("- No lookups besides find_address");
     for (const without of [
       buildLabS2sPrompt(sarasota(), context, { openTimes: null, towns: [] }),
       buildLabS2sPrompt(noAddress(sarasota()), context, { openTimes: null, towns: [] }, leanToolNames(noAddress(sarasota()), BASE)),
       buildLabS2sPrompt(noAddress(sarasota()), context, { openTimes: null, towns: [] }, [...LAB_S2S_TOOLS, "find_address"]),
     ]) {
       expect(without).not.toContain("find_address");
-      expect(without).toContain("- No lookups: everything you can know is in this prompt.");
+      expect(without).toContain("- No lookups; never say you'll check.");
     }
   });
 });
