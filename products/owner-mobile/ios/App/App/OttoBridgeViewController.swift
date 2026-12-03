@@ -30,7 +30,7 @@ class OttoBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(shell)
         // Capacitor's "bridge" channel answers every frame; put the top-frame gate in front of it.
         if let handler = (bridge as? CapacitorBridge)?.webViewDelegationHandler {
-            let gate = MainFrameGate(inner: handler, serverHost: bridge?.config.serverURL.host)
+            let gate = MainFrameGate(inner: handler, trusted: AppOrigins.trusted(serverURL: bridge?.config.serverURL), bundled: bridge?.config.localURL)
             handler.contentController.removeScriptMessageHandler(forName: "bridge")
             handler.contentController.add(gate, name: "bridge")
             messageGate = gate
@@ -82,7 +82,7 @@ class OttoBridgeViewController: CAPBridgeViewController {
         view.bringSubviewToFront(cover)
     }
 
-    private var serverHost: String? { bridge?.config.serverURL.host }
+    private var trusted: [Origin] { AppOrigins.trusted(serverURL: bridge?.config.serverURL) }
 
     /// Back swipe only from one app screen to another (never back into sign-in or a finished page), and pull to
     /// refresh only on the lists.
@@ -90,9 +90,9 @@ class OttoBridgeViewController: CAPBridgeViewController {
         guard let webView = webView else { return }
         let here = webView.url
         let back = webView.backForwardList.backItem?.url
-        webView.allowsBackForwardNavigationGestures = OttoShellPlugin.isAppRoute(here, serverHost: serverHost)
-            && OttoShellPlugin.isAppRoute(back, serverHost: serverHost)
-        let listed = OttoShellPlugin.isAppRoute(here, serverHost: serverHost) && Self.refreshablePaths.contains(here?.path ?? "")
+        webView.allowsBackForwardNavigationGestures = OttoShellPlugin.isAppRoute(here, trusted: trusted)
+            && OttoShellPlugin.isAppRoute(back, trusted: trusted)
+        let listed = OttoShellPlugin.isAppRoute(here, trusted: trusted) && Self.refreshablePaths.contains(here?.path ?? "")
         // Capacitor turns the web view's bounce off; the lists need it for the pull.
         if listed, webView.scrollView.refreshControl == nil {
             webView.scrollView.bounces = true
