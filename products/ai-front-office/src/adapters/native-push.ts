@@ -89,6 +89,20 @@ export async function saveNativeDevice(store: Store, tenantId: string, device: O
   });
 }
 
+/**
+ * A send learned which APNs this phone's token belongs to: change only that, on the phone's row as it is now (never
+ * write back a whole row read earlier: a sign-in that happened since must keep its session). No row: nothing.
+ */
+export async function setNativeDeviceEnvironment(store: Store, tenantId: string, token: string, environment: ApnsEnvironment): Promise<void> {
+  await store.withLock(`push-native:${tenantId}`, async () => {
+    const current = await listNativeDevices(store, tenantId);
+    const index = current.findIndex((item) => item.token === token);
+    if (index < 0 || current[index]!.environment === environment) return;
+    const next = current.map((item, at) => (at === index ? { ...item, environment } : item));
+    await store.saveIntegrationSecret(tenantId, "push", "native-devices", JSON.stringify(next));
+  });
+}
+
 export async function removeNativeDevices(store: Store, tenantId: string, tokens: string[]): Promise<void> {
   if (tokens.length === 0) return;
   await store.withLock(`push-native:${tenantId}`, async () => {
@@ -126,11 +140,11 @@ export async function registerNativeDevice(store: Store, input: {
    * /logout) must not switch the phone's pushes back on. Checked under the phone's lock, the same lock the sign-out's
    * revoke takes, so the two can't interleave.
    */
-  session?: { accountId: string; csrf: string };
+  session: { accountId: string; csrf: string };
 }): Promise<{ known: boolean; signedOut?: true }> {
   const id = nativeDeviceId(input.device.token);
   return store.withLock(`push-device:${id}`, async () => {
-    if (input.session && await sessionSignedOut(store, input.session)) return { known: false, signedOut: true as const };
+    if (await sessionSignedOut(store, input.session)) return { known: false, signedOut: true as const };
     const previous = await readNativeBinding(store, id);
     await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device", id, JSON.stringify({ tenantId: input.tenantId, accountId: input.accountId } satisfies NativeDeviceBinding));
     // Signed in again on this phone: an earlier sign-out's marker no longer applies.
@@ -139,8 +153,7 @@ export async function registerNativeDevice(store: Store, input: {
     const existing = (await listNativeDevices(store, input.tenantId)).find((item) => item.token === input.device.token);
     const environment = input.keepEnvironment && existing ? existing.environment : input.device.environment;
     await saveNativeDevice(store, input.tenantId, {
-      ...input.device, environment, accountId: input.accountId, sv: input.sessionVersion,
-      ...(input.session ? { sessionKey: ownerSessionKey(input.session) } : {}),
+      ...input.device, environment, accountId: input.accountId, sv: input.sessionVersion, sessionKey: ownerSessionKey(input.session),
     }, input.now);
     return { known: Boolean(existing && existing.accountId === input.accountId && previous?.accountId === input.accountId) };
   });
@@ -231,6 +244,9 @@ export async function eligibleNativeDevices(store: Store, tenantId: string, devi
   const accounts = new Map<string, Awaited<ReturnType<Store["getOwnerAccountById"]>>>();
   const out: NativeDeviceRecord[] = [];
   for (const device of devices) {
+    // A row from before phones kept their sign-in can't be checked against a sign-out: treated as not registered
+    // (no sends). The app registers again, with its session, the next time it opens.
+    if (!device.sessionKey) continue;
     if (!(now.getTime() - Date.parse(device.createdAt) <= NATIVE_DEVICE_STALE_MS)) continue;
     const id = nativeDeviceId(device.token);
     const binding = await readNativeBinding(store, id);
@@ -239,7 +255,7 @@ export async function eligibleNativeDevices(store: Store, tenantId: string, devi
     const revoked = await revokedAt(store, id);
     if (revoked !== null && revoked >= Date.parse(device.createdAt)) continue;
     // The sign-in it registered under has signed out (even if that logout never saw this phone's cookie).
-    if (device.sessionKey && await sessionKeySignedOut(store, device.sessionKey)) continue;
+    if (await sessionKeySignedOut(store, device.sessionKey)) continue;
     if (!accounts.has(device.accountId)) accounts.set(device.accountId, await store.getOwnerAccountById(device.accountId));
     const account = accounts.get(device.accountId);
     if (!account || account.tenantId !== tenantId || account.status === "suspended") continue;
@@ -457,7 +473,6 @@ export class NativePushSender implements NotificationPort {
     const targets = await eligibleNativeDevices(this.options.store, notification.tenantId, picked, this.options.clock.now());
     if (targets.length === 0) return { providerReceipt: `native:${notification.id}:none` };
     const gone: string[] = [];
-    const sandboxed: NativeDeviceRecord[] = [];
     let delivered = 0;
     let lastError: string | null = null;
     const ownTransport = this.options.apnsTransport ? null : http2Transport();
@@ -466,16 +481,21 @@ export class NativePushSender implements NotificationPort {
         try {
           // Checked again right before this phone's send, under its lock (the one a sign-out's revoke takes), with
           // fresh reads: a phone signed out while this batch was going out gets nothing.
+          // The phone's row as it is now (a sign-in since the batch began may have changed it), not the batch's copy.
           const result = await this.options.store.withLock(`push-device:${nativeDeviceId(target.token)}`, async () => {
-            if ((await eligibleNativeDevices(this.options.store, notification.tenantId, [target], this.options.clock.now())).length === 0) return "skipped" as const;
-            return target.platform === "ios"
-              ? this.sendApns(target, message, notification.id, this.options.apnsTransport ?? ownTransport!)
-              : this.sendFcm(target, message);
+            const current = (await listNativeDevices(this.options.store, notification.tenantId)).find((item) => item.token === target.token);
+            if (!current || (await eligibleNativeDevices(this.options.store, notification.tenantId, [current], this.options.clock.now())).length === 0) return "skipped" as const;
+            const sent = current.platform === "ios"
+              ? await this.sendApns(current, message, notification.id, this.options.apnsTransport ?? ownTransport!)
+              : await this.sendFcm(current, message);
+            // A development or Xcode build's token: remember it is a sandbox token, so later sends go straight there.
+            // Only the environment changes, on the row as it is now, still under this phone's lock.
+            if (sent === "ok-sandbox") await setNativeDeviceEnvironment(this.options.store, notification.tenantId, current.token, "sandbox");
+            return sent;
           });
           if (result === "skipped") continue;
           if (result === "gone") gone.push(target.token);
-          else if (result === "ok") delivered += 1;
-          else if (result === "ok-sandbox") { delivered += 1; sandboxed.push(target); }
+          else if (result === "ok" || result === "ok-sandbox") delivered += 1;
           else lastError = result.error;
         } catch (error) {
           lastError = error instanceof Error ? error.message.slice(0, 200) : "native push failed";
@@ -484,8 +504,6 @@ export class NativePushSender implements NotificationPort {
     } finally {
       ownTransport?.close();
     }
-    // A development or Xcode build's token: remember it is a sandbox token, so later sends go straight there.
-    for (const device of sandboxed) await saveNativeDevice(this.options.store, notification.tenantId, { platform: device.platform, token: device.token, environment: "sandbox", accountId: device.accountId, ...(device.sv === undefined ? {} : { sv: device.sv }), ...(device.sessionKey ? { sessionKey: device.sessionKey } : {}) }, device.createdAt);
     if (gone.length > 0) {
       await removeNativeDevices(this.options.store, notification.tenantId, gone);
       this.options.log?.({ level: "info", event: "native_push_devices_forgotten", tenantId: notification.tenantId, count: gone.length });
