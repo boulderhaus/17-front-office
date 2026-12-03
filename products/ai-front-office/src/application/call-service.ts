@@ -994,8 +994,9 @@ export class CallService {
 
   /**
    * book_slot refused a time (already in, or the call is over): the time is remembered so finalization never books
-   * it, and the owner still hears it. With nothing in yet it stays the call's wanted time ("Wants ..." in the text);
-   * next to a time already in it goes in the notes as "Also asked for ...".
+   * it, and the owner still hears it. With nothing in yet it stays the call's wanted time ("Wants ..." in the text,
+   * "Asked for" on the call page); next to a time already in it goes in fields.alsoAskedFor ("Also asked about ...").
+   * A time saved after the owner's text went out sends no second text: the call page and card show it.
    */
   private async refuseSlot(call: CallRecord, slotStart: string, config: BusinessConfig): Promise<void> {
     const ms = Date.parse(slotStart);
@@ -1007,9 +1008,8 @@ export class CallService {
     const fields = { ...call.fields };
     if (!booked && !fields.requestedStart) {
       fields.requestedStart = iso;
-    } else if (!fields.requestedStart || Date.parse(fields.requestedStart) !== ms) {
-      const note = `Also asked for ${formatLocalDateTime(iso, config.timezone)}`;
-      if (!(fields.accessNotes ?? "").includes(note)) fields.accessNotes = fields.accessNotes?.trim() ? `${fields.accessNotes.trim()}. ${note}` : note;
+    } else if ((!fields.requestedStart || Date.parse(fields.requestedStart) !== ms) && !(fields.alsoAskedFor ?? []).includes(iso)) {
+      fields.alsoAskedFor = [...(fields.alsoAskedFor ?? []), iso];
     }
     await this.store.saveCall({ ...call, fields, updatedAt: this.clock.now().toISOString() });
   }
@@ -1597,7 +1597,7 @@ export class CallService {
     const copyFor = async (keySuffix: string): Promise<OwnerCopy> => {
       if (escalated || !toldOn(keySuffix)) {
         const url = await (link ??= this.ownerCallLink(call));
-        return { body: ownerCallSms({ call, booked, wants, link: url }), update: false, link: url };
+        return { body: ownerCallSms({ call, booked, wants, alsoAsked: this.alsoAskedLine(call.fields, config.timezone), link: url }), update: false, link: url };
       }
       if (!news) return null;
       const url = await (link ??= this.ownerCallLink(call));
@@ -1682,6 +1682,12 @@ export class CallService {
   }
 
   /** "Wants someone today", or the time the caller asked for: "Wants Tue, Nov 24, 9:00 AM". */
+  /** "Also asked about Mon 10am": the first other time book_slot refused on the call (refuseSlot), else null. */
+  private alsoAskedLine(fields: CollectedCallFields, timeZone: string): string | null {
+    const first = (fields.alsoAskedFor ?? []).find((iso) => Number.isFinite(Date.parse(iso)));
+    return first ? `Also asked about ${shortWhen(first, this.clock.now(), timeZone)}` : null;
+  }
+
   private wantsLine(requested: string | null, timeZone: string): string | null {
     if (!requested || Number.isNaN(Date.parse(requested))) return null;
     const day = (value: Date) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(value);
@@ -1804,6 +1810,8 @@ function mergeCollectedFields(existing: CollectedCallFields, incoming: Collected
     ...(existing.askedQuestions ? { askedQuestions: existing.askedQuestions } : {}),
     // Written once, as the call ends (CallService.callSummary); a later pass keeps it.
     ...(existing.summary ? { summary: existing.summary } : {}),
+    // Refused alternate times (refuseSlot): only ever added to.
+    ...(existing.alsoAskedFor?.length || incoming.alsoAskedFor?.length ? { alsoAskedFor: [...new Set([...(existing.alsoAskedFor ?? []), ...(incoming.alsoAskedFor ?? [])])] } : {}),
   };
 }
 

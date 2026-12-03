@@ -6,6 +6,8 @@ import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import type { AvailabilitySlot, CallSummaryInput, CollectedCallFields } from "../src/domain/models.js";
 import { createRequestHandler } from "../src/http/app.js";
+import { apiCall } from "../src/http/owner-api-model.js";
+import { ownerCallSms } from "../src/domain/owner-sms.js";
 import type { Clock } from "../src/ports.js";
 
 // The server-side guard on book_slot (follow-up to #182): once per call, and never once the call is closing, whatever
@@ -138,15 +140,62 @@ describe("a refused time is never booked at finalize, and the owner still hears 
     expect(text).toMatch(/Wants /);
   });
 
-  it("a second time next to one already in goes in the notes as 'Also asked for', never as a booking", async () => {
-    const { offer, book, store, bookingsFor } = await app({ bookingMode: "confirm" });
+  it("a second time next to one already in is kept apart as alsoAskedFor, never a booking, and a later save_intake keeps it", async () => {
+    const { offer, book, store, bookingsFor, intake } = await app({ bookingMode: "confirm" });
     const first = await offer("guard-also", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
     await book("guard-also", first);
     const second = await offer("guard-also", "2026-01-16T15:00:00Z", "2026-01-16T18:00:00Z");
     await book("guard-also", second);
+    // A later save_intake with its own access notes overwrites nothing about it.
+    await store.saveCall({ ...(await store.getCallByProviderId("guard-also"))!, fields: { ...(await store.getCallByProviderId("guard-also"))!.fields, accessNotes: "Side gate code 4411" } });
+    await intake("guard-also", "100 Main St, Springfield IL 62701");
     const call = (await store.getCallByProviderId("guard-also"))!;
-    expect(call.fields.accessNotes).toMatch(/^Also asked for /);
+    expect(call.fields.alsoAskedFor).toEqual([new Date(second).toISOString()]);
+    expect(call.fields.accessNotes).toBe("Side gate code 4411");
     expect(await bookingsFor("guard-also")).toHaveLength(1);
+    // The call page and card get it from the API.
+    expect(apiCall(call).fields.alsoAskedFor).toEqual([new Date(second).toISOString()]);
+  });
+
+  it("the owner text says 'Also asked about', GSM-7, and drops that line first when the text would run past two segments", () => {
+    const fields = {
+      callerName: "Sam Carter", companyName: null, callbackNumber: CALLER, address: "100 Main St, Springfield IL", serviceCategory: "HVAC repair",
+      serviceCategoryConfidence: 1, problemDescription: "Furnace check", equipmentDetails: null, accessNotes: null, requestedStart: null,
+      explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9,
+    };
+    const call = { fields, emergency: null };
+    const short = ownerCallSms({ call, wants: "Wants Tue 10am", alsoAsked: "Also asked about Mon 10am", link: "https://x.example/c/abc" });
+    expect(short).toContain("\nWants Tue 10am\nAlso asked about Mon 10am\n");
+    expect(short).not.toMatch(/[^\x20-\x7E\n]/);
+    expect(short).not.toContain("...");
+    expect(ownerCallSms({ call, wants: "Wants Tue 10am", link: "https://x.example/c/abc" })).toBe(short.replace("\nAlso asked about Mon 10am", ""));
+    const long = { ...fields, summary: "Furnace makes a loud banging noise every few minutes and the house is getting cold. ".repeat(4).trim() };
+    const full = ownerCallSms({ call: { fields: long, emergency: null }, wants: "Wants Tue 10am", alsoAsked: "Also asked about Mon 10am", link: "https://x.example/c/abc" });
+    expect(full).not.toContain("Also asked about");
+    expect(full).toBe(ownerCallSms({ call: { fields: long, emergency: null }, wants: "Wants Tue 10am", link: "https://x.example/c/abc" }));
+  });
+
+  it("a first time refused after the owner's text went out sends no second text; the call page shows it as the wanted time", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...createDemoConfig(), bookingMode: "direct", requireDiagnosticFeeAcceptance: false, ownerRealtimeSmsEnabled: true });
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    const id = "after-text";
+    await service.recordStarted({ eventId: `start:${id}`, tenantId: "demo", providerCallId: id, fromNumber: CALLER, startedAt: clock.now().toISOString() });
+    const done = await service.finalize(summaryFor(id, null as unknown as string));
+    const textsBefore = (await store.listNotifications(done.id)).filter((item) => item.channel === "sms");
+    expect(textsBefore).toHaveLength(1);
+    expect(textsBefore[0]!.body).not.toMatch(/Wants /);
+    const late = await service.bookConfirmedSlot({
+      tenantId: "demo", providerCallId: id, slotStart: "2026-01-16T16:00:00.000Z", callerName: "Sam Carter", callbackNumber: CALLER,
+      address: "100 Main St, Springfield IL 62701", serviceCategory: "HVAC maintenance", problemDescription: "Furnace check",
+      explicitConfirmation: true, diagnosticFeeAccepted: true,
+    });
+    expect(late).toEqual({ status: "pending", message: CALL_CLOSING_MESSAGE });
+    expect((await store.listNotifications(done.id)).filter((item) => item.channel === "sms")).toHaveLength(1);
+    const call = (await store.getCallByProviderId(id))!;
+    expect(call.fields.requestedStart).toBe("2026-01-16T16:00:00.000Z");
+    // The call page's "Asked for" row and the Today card's "Asked for" both read fields.requestedStart.
+    expect(apiCall(call).fields.requestedStart).toBe("2026-01-16T16:00:00.000Z");
   });
 });
 
