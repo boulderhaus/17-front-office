@@ -32,7 +32,7 @@ import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
 import { anyPush, pushDeviceCount, type PushReach } from "../adapters/native-push.js";
 import { EmergencyBackup } from "./emergency-backup.js";
-import { CHASE_CALL_FLAG, CHASE_VERDICT_PENDING_FLAG, CHASE_VOICEMAIL_FLAG, isQuietChaseCall } from "../domain/chase.js";
+import { CHASE_CALL_FLAG } from "../domain/chase.js";
 import { emailAlertWords } from "../adapters/resend.js";
 import { callSummaryFacts, callSummaryMessages, cleanCallSummary, hasSomethingToSummarize, type CallSummarizer } from "../domain/call-summary.js";
 
@@ -276,8 +276,11 @@ export class CallService {
     pipeline?: boolean;
     /** Otto's call back to a missed caller (Chase): the new record carries CHASE_CALL_FLAG. */
     chase?: boolean;
-    /** A call back started before machine detection's verdict: the record also carries CHASE_VERDICT_PENDING_FLAG. */
-    chaseVerdictPending?: boolean;
+    /**
+     * The shop's settings as read once for this call (Chase): the record's recording fields come from this same
+     * snapshot as the greeting's recording notice, so a recorded call always says so. Absent: read here.
+     */
+    config?: BusinessConfig;
   }): Promise<CallRecord> {
     const claimed = await this.store.claimWebhook(input.eventId);
     if (!claimed) {
@@ -289,7 +292,7 @@ export class CallService {
       if (await this.store.isProviderCallDeleted(input.providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
       const existing = await this.store.getCallByProviderId(input.providerCallId);
       if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
-      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown", input.pipeline === true, input.chase === true, input.chaseVerdictPending === true);
+      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown", input.pipeline === true, input.chase === true, input.config);
     });
   }
 
@@ -1191,8 +1194,6 @@ export class CallService {
     try {
       const existing = await this.store.getCallByProviderId(input.providerCallId);
       if (existing && (existing.tenantId !== input.tenantId || existing.endedAt)) return null;
-      // A call back whose content has no effect (verdict pending, or a machine): nothing is summarized.
-      if (existing && isQuietChaseCall(existing)) return null;
       const config = await this.store.getConfig(input.tenantId);
       const saved = existing?.fields ?? EMPTY_FIELDS;
       // As finalizeClaimed merges them: the transcript's opening words never replace a problem saved during the call.
@@ -1222,8 +1223,6 @@ export class CallService {
     if (await this.store.isProviderCallDeleted(input.providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
     const existing = await this.store.getCallByProviderId(input.providerCallId);
     if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
-    // Otto's call back that reached a machine, or ended before the verdict: closed with nothing from its content.
-    if (existing && isQuietChaseCall(existing)) return this.closeQuietChaseCall(existing, input.endedAt ?? null, input.durationSeconds ?? null);
     const config = await this.store.getConfig(input.tenantId);
     // Already closed blind: the owner was alerted and the caller texted then. This pass only repairs the record.
     // Taken over by the pipeline fallback: the same, and the fallback's record holds the one follow-up.
@@ -1238,8 +1237,6 @@ export class CallService {
       ...(isPipelineCall(existing) ? [PIPELINE_CALL_FLAG] : []),
       // So does Otto's call back (Chase): never chased itself, never a plan call.
       ...(existing?.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : []),
-      // A call back that reached voicemail (machine detection, after Otto started): no task, no owner alert.
-      ...(existing?.qualityFlags.includes(CHASE_VOICEMAIL_FLAG) ? [CHASE_VOICEMAIL_FLAG] : []),
       ...(takenOver ? [PIPELINE_FALLBACK_FLAG] : []),
     ])];
     let call = existing ?? await this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, false);
@@ -1394,9 +1391,8 @@ export class CallService {
     // Where the record came from is kept on the call only: it is not a gap the owner has to resolve.
     call = { ...call, outcome, qualityFlags: [...qualityFlags, ...provenanceFlags], updatedAt: this.clock.now().toISOString() };
     await saveUnfinished(call);
-    const chaseVoicemail = provenanceFlags.includes(CHASE_VOICEMAIL_FLAG);
-    if (takenOver || chaseVoicemail) {
-      // No follow-up here: the fallback's record has it (or it was Otto's call back reaching voicemail).
+    if (takenOver) {
+      // No follow-up here: the fallback's record has it.
     } else if (outcome !== "booked") {
       await this.ensureCallbackTask(
         call,
@@ -1407,7 +1403,7 @@ export class CallService {
     } else {
       await this.completeCallbackTask(call.id, "verified_booking");
     }
-    if (!repair && !chaseVoicemail) await this.enqueueOwnerNotifications(call, booking?.requestedStart ?? call.fields.requestedStart, config);
+    if (!repair) await this.enqueueOwnerNotifications(call, booking?.requestedStart ?? call.fields.requestedStart, config);
     // The blind closure only sent "call dropped". An emergency the transcript now shows still reaches the owner once.
     else if (alertNewEmergency && emergency.emergency && existing?.emergency?.emergency !== true) {
       await this.enqueueOwnerNotifications(call, booking?.requestedStart ?? call.fields.requestedStart, config, "repair-emergency");
@@ -1441,14 +1437,9 @@ export class CallService {
           emergency,
           outcome: "handoff_queued",
           billingDisposition: "not_billable",
-          qualityFlags: [BLIND_CLOSURE_FLAG, ...(isPipelineCall(current) ? [PIPELINE_CALL_FLAG] : []), ...(current.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : []), ...(current.qualityFlags.includes(CHASE_VOICEMAIL_FLAG) ? [CHASE_VOICEMAIL_FLAG] : [])],
+          qualityFlags: [BLIND_CLOSURE_FLAG, ...(isPipelineCall(current) ? [PIPELINE_CALL_FLAG] : []), ...(current.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : [])],
           updatedAt: now,
         };
-        // Otto's call back that reached a machine, or never got its verdict: closed with nothing from its content.
-        if (isQuietChaseCall(current)) {
-          recovered += 1;
-          return this.closeQuietChaseCall(current, now, null);
-        }
         await this.store.saveCall(call);
         await this.ensureCallbackTask(call, config, "Provider call ended without a final payload", emergency.emergency);
         const callerNumber = call.fields.callbackNumber ?? call.fromNumber;
@@ -1713,19 +1704,6 @@ export class CallService {
     return `Wants ${shortWhen(requested, this.clock.now(), timeZone)}`;
   }
 
-  /**
-   * The end of a call back whose content has no effect (a machine, or no verdict before it ended): the record is
-   * closed with its times only. Nothing from what was said: no fields, transcript, triage, task, booking, alert or
-   * text. Called under the call's lock.
-   */
-  private async closeQuietChaseCall(current: CallRecord, endedAt: string | null, durationSeconds: number | null): Promise<CallRecord> {
-    const now = this.clock.now().toISOString();
-    const flags = [...new Set([...current.qualityFlags.filter((flag) => flag !== CHASE_VERDICT_PENDING_FLAG), CHASE_VOICEMAIL_FLAG])];
-    const closed: CallRecord = { ...current, endedAt: current.endedAt ?? endedAt ?? now, durationSeconds: current.durationSeconds ?? durationSeconds, outcome: "pending_confirmation", billingDisposition: "not_billable", qualityFlags: flags, updatedAt: now };
-    await this.store.saveCall(closed);
-    return closed;
-  }
-
   private async ensureCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string): Promise<CallRecord> {
     return this.store.withLock(`call:${providerCallId}`, async () => {
       if (await this.store.isProviderCallDeleted(providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
@@ -1735,12 +1713,12 @@ export class CallService {
     });
   }
 
-  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown", pipeline = false, chase = false, chasePending = false): Promise<CallRecord> {
+  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown", pipeline = false, chase = false, snapshot?: BusinessConfig): Promise<CallRecord> {
     const now = this.clock.now().toISOString();
     // "Ask every caller": the questions as they are now stay with the call, so its answers (sent by position) are
     // paired with the questions that were asked even if the owner edits the list before the call is finished. A
     // config that can't be read keeps no list, and the call falls back to the shop's list when an answer arrives.
-    const config = await this.store.getConfig(tenantId).catch(() => null);
+    const config = snapshot ?? await this.store.getConfig(tenantId).catch(() => null);
     const asked = normalizeCustomQuestions(config?.customQuestions);
     const call: CallRecord = {
       id: randomUUID(),
@@ -1763,7 +1741,7 @@ export class CallService {
       consentState,
       billingDisposition: "not_billable",
       // Chase: the call back's flag is in its very first write, so no retry or recovery ever sees it unflagged.
-      qualityFlags: [...(pipeline ? [PIPELINE_CALL_FLAG] : []), ...(chase ? [CHASE_CALL_FLAG] : []), ...(chase && chasePending ? [CHASE_VERDICT_PENDING_FLAG] : [])],
+      qualityFlags: [...(pipeline ? [PIPELINE_CALL_FLAG] : []), ...(chase ? [CHASE_CALL_FLAG] : [])],
       createdAt: now,
       updatedAt: now,
     };

@@ -1,5 +1,5 @@
 import {
-  CHASE_CALL_FLAG, CHASE_CALL_WINDOW_MS, isQuietChaseCall, CHASE_DIAL_STALE_MS, CHASE_DND_FAST_MS, CHASE_DND_REDIAL_MS, CHASE_DND_REJECT_CAUSES, CHASE_DND_WINDOW_MS,
+  CHASE_CALL_FLAG, CHASE_CALL_WINDOW_MS, CHASE_START_BOUND_MS, CHASE_VERDICT_WAIT_MS, CHASE_DIAL_STALE_MS, CHASE_DND_FAST_MS, CHASE_DND_REDIAL_MS, CHASE_DND_REJECT_CAUSES, CHASE_DND_WINDOW_MS,
   CHASE_FIRST_TRY_MS, CHASE_MAX_AGE_MS, CHASE_NUMBER_WINDOW_MS, CHASE_SETTINGS_KEY, DEFAULT_CHASE_SETTINGS,
   askedNotToBeCalled, chaseNumber, chaseReason, chaseSkipRule, chaseTryTime, isChaseableNumber, mayCallAt, nextCallTime, parseChaseSettings,
   type ChaseDndReason, type ChaseEvent, type ChaseItem, type ChaseReason, type ChaseSettings,
@@ -63,6 +63,11 @@ export interface ChaseOptions {
    * number or what was said). Every rule still applies to it. Absent: no lab shop.
    */
   lab?: ((tenantId: string) => boolean) | undefined;
+  /**
+   * Picked up, and machine detection never said what answered (CHASE_VERDICT_WAIT_MS on): treated as "not sure", so
+   * Otto starts listening (http/app.ts). Called by the sweep, so it holds across servers and restarts.
+   */
+  onNoVerdict?: ((ref: ChaseDialRef, callControlId: string) => Promise<void>) | undefined;
   /**
    * The only shops Chase may act for (CHASE_ENABLED off with a lab list: the lab shops). The sweep reads only their due
    * chases (in the query, so other shops' rows can't crowd them out), and a cancel (STOP, do-not-call, a deletion)
@@ -239,6 +244,16 @@ export class Chase {
   private async step(callId: string): Promise<"dialed" | "stopped" | null> {
     const claim = await this.store.withLock(chaseCallLock(callId), () => this.claim(callId));
     if (claim === "stopped" || claim === null) return claim;
+    // Picked up with no verdict in time: Otto starts as for "not sure" (outside the lock: it takes it itself).
+    if ("noVerdict" in claim) {
+      await this.options.onNoVerdict?.(claim.noVerdict.ref, claim.noVerdict.callControlId);
+      return null;
+    }
+    // Otto's start was claimed and never confirmed (it failed, or the server stopped): hung up, never left silent.
+    if ("unattended" in claim) {
+      if (claim.unattended) await this.hangUp(claim.unattended.callControlId, `chase-unattended:${claim.unattended.callControlId}`, claim.unattended.item, "assistant never started");
+      return null;
+    }
     return (await this.dialAttempt(claim)) ? "dialed" : null;
   }
 
@@ -246,12 +261,26 @@ export class Chase {
    * Under the chase's lock (short: no provider request): re-read it, check everything that rules a call back out at
    * this moment, and claim the try. Returns the claim to dial, "stopped", or null for nothing to do now.
    */
-  private async claim(callId: string): Promise<Claimed | "stopped" | null> {
+  private async claim(callId: string): Promise<Claimed | { noVerdict: { ref: ChaseDialRef; callControlId: string } } | { unattended: { item: ChaseItem; callControlId: string } | null } | "stopped" | null> {
     const item = await this.store.getChase(callId);
     if (!item?.dueAt || Date.parse(item.dueAt) > this.clock.now().getTime()) return null;
     if (item.status === "done" || item.status === "stopped") {
       await this.save({ ...item, dueAt: null });
       return null;
+    }
+    const dial = item.status === "calling" ? item.dial : null;
+    const known = dial?.callControlId && dial.callControlId !== "unknown" ? dial.callControlId : null;
+    if (dial && dial.assistantAt && !dial.assistantStartedAt) {
+      // Otto's start was claimed CHASE_START_BOUND_MS ago and never confirmed: the try failed; the call is hung up.
+      const now = this.clock.now();
+      this.options.log?.({ level: "error", event: "chase_assistant_unattended", tenantId: item.tenantId, callId, attempt: item.attempts });
+      await this.save(await this.attemptFailed({ ...item, answered: false }, now, "dial_failed"));
+      return { unattended: known ? { item, callControlId: known } : null };
+    }
+    if (dial && dial.pickedUpAt && !dial.assistantAt && known) {
+      // Picked up, no verdict (or no end of the opening line) in time: the next look is the start's own bound.
+      await this.save({ ...item, dueAt: new Date(this.clock.now().getTime() + CHASE_START_BOUND_MS).toISOString() });
+      return { noVerdict: { ref: { tenantId: item.tenantId, callId, attempt: dial.attempt, generation: dial.generation }, callControlId: known } };
     }
     if (item.status === "calling") {
       // A try still "calling" when it comes due again was never heard from: the dial was claimed and the process
@@ -519,7 +548,8 @@ export class Chase {
     await this.update(ref, async (item, now) => {
       current = true;
       if (item.dial?.pickedUpAt) return null;
-      return { ...item, dial: { ...item.dial!, callControlId: item.dial?.callControlId && item.dial.callControlId !== "unknown" ? item.dial.callControlId : callControlId, pickedUpAt: now.toISOString() } };
+      // The verdict's watchdog: the sweep looks again CHASE_VERDICT_WAIT_MS on.
+      return { ...item, dueAt: new Date(now.getTime() + CHASE_VERDICT_WAIT_MS).toISOString(), dial: { ...item.dial!, callControlId: item.dial?.callControlId && item.dial.callControlId !== "unknown" ? item.dial.callControlId : callControlId, pickedUpAt: now.toISOString() } };
     });
     const wanted = current && await this.stillWanted(ref, callControlId);
     this.trace(ref.tenantId, "picked_up", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation, current, goesOn: wanted });
@@ -579,17 +609,85 @@ export class Chase {
   }
 
   /**
-   * The last word right before Otto's start goes out: still this dial, and nothing rules it out now. When something
-   * does, the chase stops (the caller hangs up, and Otto never speaks).
+   * Send one provider command for this dial (Otto's opening line, or its assistant's start) only if, right now, it is
+   * still this dial and nothing rules the call out: under the chase's own lock (the one a cancel takes), after the
+   * last check's queries, the request is started (not awaited) and the lock let go. A cancel either comes first (the
+   * command is never sent) or after it went out (and hangs the call up). `mark` saves what this step changes.
    */
-  async readyToSpeak(ref: ChaseDialRef, callControlId: string): Promise<boolean> {
-    return await this.isCurrentDial(ref, callControlId) && this.stillWanted(ref, callControlId);
+  private async sendIfWanted(ref: ChaseDialRef, callControlId: string, ready: (item: ChaseItem) => boolean, mark: (item: ChaseItem, now: Date) => ChaseItem | null, send: () => Promise<void>): Promise<{ sending: Promise<void> } | "blocked" | "not_now"> {
+    return this.store.withLock(chaseCallLock(ref.callId), async () => {
+      const item = await this.store.getChase(ref.callId);
+      if (!item || !this.onDial(item, ref, callControlId)) return "blocked";
+      if (!ready(item)) return "not_now";
+      const blocked = await this.pickupBlocked(item);
+      if (blocked) {
+        await this.stop(item, blocked);
+        this.trace(ref.tenantId, "suppressed", { callId: ref.callId, rule: blocked });
+        return "blocked";
+      }
+      const marked = mark(item, this.clock.now());
+      if (marked) await this.save(marked);
+      const sending = send();
+      sending.catch(() => undefined);
+      return { sending };
+    });
   }
 
-  /** Whether a person (or "not sure") answered this very dial: its verdict, for the start that races it. */
-  async answeredOnDial(ref: ChaseDialRef): Promise<boolean> {
-    const item = await this.store.getChase(ref.callId);
-    return Boolean(item && item.status === "calling" && item.dial?.generation === ref.generation && item.answered);
+  private onDial(item: ChaseItem, ref: ChaseDialRef, callControlId: string): boolean {
+    if (item.tenantId !== ref.tenantId || item.status !== "calling" || !item.dial || item.dial.generation !== ref.generation || item.dial.attempt !== ref.attempt) return false;
+    return !item.dial.callControlId || item.dial.callControlId === "unknown" || item.dial.callControlId === callControlId;
+  }
+
+  /** Otto's opening line, once per dial, the moment it is picked up (the call itself speaks it; nothing listens). */
+  async sendOpening(ref: ChaseDialRef, callControlId: string, send: () => Promise<void>): Promise<{ sending: Promise<void> } | "blocked" | "not_now"> {
+    return this.sendIfWanted(ref, callControlId, (item) => !item.dial!.openingAt,
+      (item, now) => ({ ...item, dial: { ...item.dial!, openingAt: now.toISOString() } }), send);
+  }
+
+  /** The opening line finished playing. True when Otto's assistant may start now (a person is confirmed). */
+  async openingEnded(ref: ChaseDialRef, callControlId: string): Promise<boolean> {
+    let ready = false;
+    await this.update(ref, async (item, now) => {
+      ready = item.answered && !item.dial!.assistantAt;
+      return item.dial!.openingEndedAt ? null : { ...item, dial: { ...item.dial!, openingEndedAt: now.toISOString() } };
+    });
+    this.trace(ref.tenantId, "opening_ended", { callId: ref.callId, generation: ref.generation, ready });
+    return ready;
+  }
+
+  /**
+   * Claim Otto's assistant for this dial, exactly once: a person is confirmed and the opening line has ended (or the
+   * watchdog says not to wait any longer). The sweep hangs up a claim never confirmed within CHASE_START_BOUND_MS.
+   */
+  async claimAssistant(ref: ChaseDialRef, callControlId: string, force: boolean): Promise<boolean> {
+    let claimed = false;
+    await this.update(ref, async (item, now) => {
+      const dial = item.dial!;
+      if (dial.assistantAt || (dial.callControlId && dial.callControlId !== "unknown" && dial.callControlId !== callControlId)) return null;
+      if (!force && (!item.answered || !dial.openingEndedAt)) return null;
+      claimed = true;
+      return {
+        ...item, answered: true, dueAt: new Date(now.getTime() + CHASE_START_BOUND_MS).toISOString(), dial: { ...dial, assistantAt: now.toISOString() },
+        timeline: force && !item.answered ? [...item.timeline, { at: now.toISOString(), kind: "answered" as const, note: "no verdict in time" }] : item.timeline,
+      };
+    });
+    this.trace(ref.tenantId, "assistant_claimed", { callId: ref.callId, generation: ref.generation, claimed, force });
+    return claimed;
+  }
+
+  /** Send the assistant's start for this dial (claimed by this server): the last check first, nothing between. */
+  async sendStart(ref: ChaseDialRef, callControlId: string, send: () => Promise<void>): Promise<{ sending: Promise<void> } | "blocked" | "not_now"> {
+    return this.sendIfWanted(ref, callControlId, (item) => Boolean(item.dial!.assistantAt) && !item.dial!.assistantStartedAt, () => null, send);
+  }
+
+  /** The provider confirmed the start: the call is Otto's now (the usual window for its end). */
+  async assistantStarted(ref: ChaseDialRef): Promise<void> {
+    await this.update(ref, async (item, now) => ({ ...item, dueAt: new Date(now.getTime() + CHASE_CALL_WINDOW_MS).toISOString(), dial: { ...item.dial!, assistantStartedAt: now.toISOString() } }));
+  }
+
+  /** The start couldn't be sent or failed: the try failed (the call is hung up by the caller of this). */
+  async startFailed(ref: ChaseDialRef): Promise<void> {
+    await this.update(ref, async (item, now) => this.attemptFailed({ ...item, answered: false }, now, "dial_failed"));
   }
 
   /** The chase call's own record (made when it was picked up), linked to the missed call. */
@@ -644,12 +742,6 @@ export class Chase {
   private async chaseCallEnded(call: CallRecord): Promise<void> {
     const item = await this.store.getChaseByChaseCall(call.id);
     if (!item || item.tenantId !== call.tenantId) return;
-    // A call back that reached a machine, or ended before its verdict: nothing it heard counts, and it ends nothing
-    // (the provider's webhooks already moved the chase on).
-    if (isQuietChaseCall(call)) {
-      this.trace(call.tenantId, "finished", { callId: item.callId, chaseCallId: call.id, quiet: true });
-      return;
-    }
     const dnc = askedNotToBeCalled(callerSpeech(call.transcript));
     this.trace(call.tenantId, "finished", { callId: item.callId, chaseCallId: call.id, outcome: call.outcome, durationSeconds: call.durationSeconds, doNotCall: dnc });
     if (dnc) await addDoNotCall(this.store, call.tenantId, item.phone, this.clock.now().toISOString());
