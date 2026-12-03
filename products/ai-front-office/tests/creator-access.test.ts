@@ -420,8 +420,9 @@ describe("free creator access: Stripe", () => {
     expect(response.status).toBe(200);
     expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active", providerSubscriptionId: "sub_paid", providerCustomerId: "cus_paid" });
     expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at")).not.toBeNull();
-    expect((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.endedAt).not.toBeNull();
+    expect(await app.store.getCreatorGrantByEmail("maya@creator.example")).toMatchObject({ endedReason: "converted_to_paid" });
     expect(app.logs.some((entry) => entry.event === "creator_access_converted_to_paid")).toBe(true);
+    expect(await app.adminPage()).toContain(`paying (converted) on <strong>Synthetic Air</strong> <code>${account.tenantId}</code>`);
     // At the grant's end date the pass doesn't touch a paying shop.
     app.setNow(ENDS);
     expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
@@ -473,6 +474,118 @@ describe("free creator access: Stripe", () => {
     expect(paid.status).toBe(200);
     expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active", providerSubscriptionId: "sub_paid" });
     expect((await app.store.getCreatorGrantByEmail("race@creator.example"))!.endedAt).not.toBeNull();
+  });
+});
+
+describe("free creator access: a shop past it (creator_ended) and Stripe", () => {
+  /** A live creator shop whose grant has ended: paused for billing, on the paywall. */
+  async function endedShop(app: App) {
+    await app.grant("maya@creator.example");
+    await provenSignup(app, "maya@creator.example");
+    const account = await owner(app, "maya@creator.example");
+    await app.store.updateOwnerAccountStatus(account.id, "active", new Date(START).toISOString());
+    await app.store.saveConfig({ ...await app.store.getConfig(account.tenantId), paused: false, ownerNotificationRefs: ["owner-primary"] });
+    app.setNow(ENDS);
+    await app.handler.runCreatorAccess();
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator_ended" });
+    return account;
+  }
+
+  it("an unpaid subscription event (trialing or active, nothing charged) changes nothing: still ended, still paused, never paid", async () => {
+    const app = await start(ON);
+    const account = await endedShop(app);
+    app.subscriptions.set("sub_trial", { id: "sub_trial", status: "trialing", customer: "cus_t", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_team_synthetic", unit_amount: 14_900 } }] } });
+    app.subscriptions.set("sub_free", { id: "sub_free", status: "active", customer: "cus_f", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+    const at = Math.floor(app.now() / 1_000);
+    for (const event of [
+      { id: "evt_e_trial", type: "customer.subscription.created", created: at, data: { object: { id: "sub_trial", status: "trialing", metadata: { tenant_id: account.tenantId } } } },
+      { id: "evt_e_active", type: "customer.subscription.updated", created: at + 1, data: { object: { id: "sub_free", status: "active", metadata: { tenant_id: account.tenantId } } } },
+      // A card-change form (setup mode) completing is not a plan Checkout.
+      { id: "evt_e_setup", type: "checkout.session.completed", created: at + 2, data: { object: { id: "cs_setup", mode: "setup", status: "complete", client_reference_id: account.tenantId, metadata: { tenant_id: account.tenantId } } } },
+    ]) {
+      expect((await app.webhook(event)).status, event.id).toBe(200);
+      expect(await app.store.getSubscription(account.tenantId), event.id).toMatchObject({ status: "creator_ended", providerSubscriptionId: null });
+      expect(await app.store.getConfig(account.tenantId), event.id).toMatchObject({ paused: true, pausedForBilling: true, planId: "solo" });
+    }
+    expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at")).toBeNull();
+  });
+
+  it("our own Checkout for the shop, completed (a trial's card taken, nothing charged yet), makes it a normal shop and turns the line back on", async () => {
+    const app = await start(ON);
+    const account = await endedShop(app);
+    app.subscriptions.set("sub_trial", { id: "sub_trial", status: "trialing", customer: "cus_t", current_period_end: Math.floor(Date.parse("2027-02-11T05:00:00.000Z") / 1_000), metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+    const response = await app.webhook({ id: "evt_e_checkout", type: "checkout.session.completed", created: Math.floor(app.now() / 1_000), data: { object: { id: "cs_synthetic", mode: "subscription", status: "complete", payment_status: "no_payment_required", amount_total: 0, subscription: "sub_trial", client_reference_id: account.tenantId, metadata: { tenant_id: account.tenantId } } } });
+    expect(response.status).toBe(200);
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "trialing", providerSubscriptionId: "sub_trial", providerCustomerId: "cus_t" });
+    expect(await app.store.getConfig(account.tenantId)).toMatchObject({ paused: false, pausedForBilling: false });
+  });
+
+  it("a paid invoice makes a shop past its creator access a normal paying shop", async () => {
+    const app = await start(ON);
+    const account = await endedShop(app);
+    app.subscriptions.set("sub_paid", { id: "sub_paid", status: "active", customer: "cus_paid", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+    const at = Math.floor(app.now() / 1_000);
+    const response = await app.webhook({ id: "evt_e_paid", type: "invoice.paid", created: at, data: { object: { id: "in_e", amount_paid: 4_900, subscription: "sub_paid", status_transitions: { paid_at: at }, parent: { subscription_details: { metadata: { tenant_id: account.tenantId } } } } } });
+    expect(response.status).toBe(200);
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "active", providerSubscriptionId: "sub_paid" });
+    expect(await app.store.getConfig(account.tenantId)).toMatchObject({ paused: false, pausedForBilling: false });
+    expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at")).not.toBeNull();
+  });
+});
+
+describe("free creator access: renewals and the expiry pass take turns", () => {
+  it("a renewal landing while the pass is ending the shop: the grant isn't left marked ended, the creator gets it back at their next proof, and it ends again at its new date", async () => {
+    const store = new InMemoryStore();
+    const tenantId = `shop_${randomUUID()}`;
+    const email = "maya@creator.example";
+    const made = "2026-11-01T00:00:00.000Z";
+    await store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId, email, displayName: "Synthetic Owner", passwordHash: "x", status: "active", emailVerifiedAt: made, createdAt: made, updatedAt: made }, config: createDemoConfig(tenantId), ownerPhone: "+15555550124" });
+    let nowMs = Date.parse(ENDS);
+    let renewal: Promise<unknown> | null = null;
+    const lapses: string[] = [];
+    const creator: CreatorAccess = new CreatorAccess(store, { now: () => new Date(nowMs) }, {
+      enabled: true, plans: planCatalog(demoEnvironment({})), restore: async () => undefined, expireCheckout: async () => "none", log: () => undefined,
+      // While the pass is moving the line (inside its lock), the admin adds the email again with a later date.
+      lapse: async (shop) => {
+        lapses.push(shop);
+        if (!renewal) renewal = creator.add({ text: email, plan: "solo", endsAt: "2027-03-02T05:00:00.000Z", note: "" });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      },
+    });
+    await store.upsertCreatorGrant({ id: randomUUID(), email, plan: "solo", endsAt: ENDS, note: "", at: made });
+    await store.claimCreatorGrant(email, tenantId, made);
+    await store.saveSubscription({ tenantId, providerCustomerId: null, providerSubscriptionId: null, status: "creator", currentPeriodEnd: ENDS, providerEventCreatedAt: "1970-01-01T00:00:00.000Z", createdAt: made, updatedAt: made });
+    expect(await creator.runOnce()).toEqual({ ended: 1, failed: 0 });
+    await renewal;
+    // The pass ended the shop first; the renewal then came in after it, and nothing is left marked ended.
+    expect(await store.getSubscription(tenantId)).toMatchObject({ status: "creator_ended" });
+    expect(await store.getCreatorGrantByEmail(email)).toMatchObject({ endsAt: "2027-03-02T05:00:00.000Z", endedAt: null, endedReason: null });
+    // The creator signs in with a proof: theirs again.
+    const account = (await store.getOwnerAccountByEmail(email))!;
+    expect(await creator.apply(account, { method: "email_link", at: "sign_in" })).not.toBeNull();
+    expect(await store.getSubscription(tenantId)).toMatchObject({ status: "creator", currentPeriodEnd: "2027-03-02T05:00:00.000Z" });
+    // And at the new date the pass ends it again.
+    nowMs = Date.parse("2027-03-02T05:00:00.000Z");
+    expect(await creator.runOnce()).toEqual({ ended: 1, failed: 0 });
+    expect(await store.getSubscription(tenantId)).toMatchObject({ status: "creator_ended" });
+    expect(lapses).toEqual([tenantId, tenantId]);
+  });
+
+  it("a grant renewed before its date (re-added with a later one) isn't ended at the old date, and is at the new one", async () => {
+    const app = await start(ON);
+    await app.grant("leo@creator.example");
+    await provenSignup(app, "leo@creator.example");
+    const account = await owner(app, "leo@creator.example");
+    await app.grant("leo@creator.example", { ends: "2027-02-10" });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", currentPeriodEnd: "2027-02-11T05:00:00.000Z" });
+    app.setNow(ENDS);
+    expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator" });
+    expect((await app.store.getCreatorGrantByEmail("leo@creator.example"))!.endedAt).toBeNull();
+    app.setNow("2027-02-11T05:00:00.000Z");
+    expect(await app.handler.runCreatorAccess()).toEqual({ ended: 1, failed: 0 });
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator_ended" });
+    expect(await app.store.getCreatorGrantByEmail("leo@creator.example")).toMatchObject({ endedReason: "ended" });
   });
 });
 

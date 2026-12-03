@@ -76,11 +76,12 @@ export function hasBillingHistory(subscription: SubscriptionRecord | null, first
   return !(subscription.status === "not_started" || subscription.status === "creator" || subscription.status === "creator_ended");
 }
 
-export type CreatorGrantState = "pending" | "active" | "ended" | "removed";
+export type CreatorGrantState = "pending" | "active" | "ended" | "removed" | "paid";
 
-/** Where a grant stands now: waiting for its email, on a shop, past its end date, or removed. */
+/** Where a grant stands now: waiting for its email, on a shop, past its end date, removed, or its shop pays now. */
 export function creatorGrantState(grant: CreatorGrant, now: Date): CreatorGrantState {
   if (grant.revokedAt) return "removed";
+  if (grant.endedReason === "converted_to_paid") return "paid";
   if (Date.parse(grant.endsAt) <= now.getTime()) return "ended";
   return grant.claimedTenantId ? "active" : "pending";
 }

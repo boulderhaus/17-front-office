@@ -449,6 +449,7 @@ function renderCreatorAccess(section: CreatorAccessSection, csrf: string): strin
   const plan = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
   const status = (row: CreatorAccessSection["grants"][number]): string => row.state === "active"
     ? `active on ${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`
+    : row.state === "paid" ? `paying (converted) on ${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`
     : row.state === "pending" && row.billingHistory ? "pending: has billing history (never applies)"
     : row.state;
   const rows = section.grants.length === 0

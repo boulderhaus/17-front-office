@@ -367,8 +367,9 @@ export interface CreatorGrant {
   revokedAt: string | null;
   claimedTenantId: string | null;
   claimedAt: string | null;
-  /** When the hourly pass (or Remove) finished with its shop. Cleared when the grant is added again. */
+  /** When, and why, the grant was done with its shop. Cleared when the grant is added again or claimed again. */
   endedAt: string | null;
+  endedReason: "ended" | "removed" | "converted_to_paid" | null;
 }
 
 export interface PilotSignup {

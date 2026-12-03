@@ -5377,6 +5377,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!isCreatorStatus((await dependencies.store.getSubscription(tenantId))?.status)) await creatorAccess.paid(tenantId);
   }
 
+  /**
+   * A completed Checkout session that we made for this shop: the card step's subscription Checkout (client reference
+   * is the shop, or it is the session we stored), finished by the owner (paid, or the card taken for a trial).
+   */
+  async function ourCompletedCheckout(tenantId: string, event: StripeEvent): Promise<boolean> {
+    if (event.type !== "checkout.session.completed") return false;
+    const session = event.data.object as { id?: unknown; mode?: unknown; status?: unknown; client_reference_id?: unknown };
+    if (session.mode !== "subscription" || session.status !== "complete") return false;
+    if (session.client_reference_id === tenantId) return true;
+    const stored = await dependencies.store.getIntegrationSecret(tenantId, "stripe", "open_checkout");
+    return Boolean(stored && typeof session.id === "string" && (JSON.parse(stored) as { id?: string }).id === session.id);
+  }
+
   async function handleStripe(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!dependencies.env.STRIPE_WEBHOOK_SECRET) throw new HttpError(503, "Stripe webhooks are not configured");
     const rawBody = await readBody(request, 256_000);
@@ -5400,9 +5413,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           log({ level: "error", event: "stripe_event_for_comp_shop_ignored", tenantId, stripeEventType: event.type });
           return;
         }
-        if (isCreatorStatus(existing?.status) && firstChargeFromEvent(event) === null) {
-          // Free creator access changes only on a successful charge: a subscription event (trialing or active) or a
-          // checkout with nothing paid leaves the shop, its plan and its add-ons as they are. A charge converts it.
+        if ((isCreatorStatus(existing?.status) || existing?.status === "creator_ended") && !await ourCompletedCheckout(tenantId, event)) {
+          // A shop on free creator access, or past it, becomes a normal shop only on a paid invoice (creatorPaid,
+          // below) or a Checkout we made for it that completed (paid, or a card taken for a trial). A subscription
+          // event on its own (trialing or active, nothing charged) changes nothing: no status, plan, add-on or line.
           log({ level: "warn", event: "stripe_event_for_creator_shop_ignored", tenantId, stripeEventType: event.type });
           return;
         }

@@ -1148,7 +1148,7 @@ export class PostgresStore implements Store {
   async upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant> {
     const result = await this.#pool.query(
       `INSERT INTO creator_access_grants(id,email_normalized,plan,ends_at,note,created_at) VALUES($1,$2,$3,$4,$5,$6)
-       ON CONFLICT (email_normalized) DO UPDATE SET plan=EXCLUDED.plan, ends_at=EXCLUDED.ends_at, note=EXCLUDED.note, revoked_at=NULL, ended_at=NULL
+       ON CONFLICT (email_normalized) DO UPDATE SET plan=EXCLUDED.plan, ends_at=EXCLUDED.ends_at, note=EXCLUDED.note, revoked_at=NULL, ended_at=NULL, ended_reason=NULL
        RETURNING *`,
       [input.id, input.email, input.plan, input.endsAt, input.note, input.at],
     );
@@ -1173,7 +1173,7 @@ export class PostgresStore implements Store {
 
   async claimCreatorGrant(email: string, tenantId: string, at: string): Promise<CreatorGrant | null> {
     const result = await this.#pool.query(
-      `UPDATE creator_access_grants SET claimed_tenant_id=$2, claimed_at=COALESCE(claimed_at,$3)
+      `UPDATE creator_access_grants SET claimed_tenant_id=$2, claimed_at=COALESCE(claimed_at,$3), ended_at=NULL, ended_reason=NULL
        WHERE email_normalized=$1 AND revoked_at IS NULL AND ends_at > $3 AND (claimed_tenant_id IS NULL OR claimed_tenant_id=$2)
        RETURNING *`,
       [email, tenantId, at],
@@ -1195,8 +1195,12 @@ export class PostgresStore implements Store {
     return result.rows[0]?.claimed === true;
   }
 
-  async markCreatorGrantEnded(id: string, at: string): Promise<void> {
-    await this.#pool.query("UPDATE creator_access_grants SET ended_at=COALESCE(ended_at,$2) WHERE id=$1", [id, at]);
+  async markCreatorGrantEnded(id: string, at: string, reason: "ended" | "removed" | "converted_to_paid"): Promise<void> {
+    await this.#pool.query(
+      `UPDATE creator_access_grants SET ended_at=$2, ended_reason=$3
+       WHERE id=$1 AND ended_at IS NULL AND ($3 = 'converted_to_paid' OR revoked_at IS NOT NULL OR ends_at <= $2)`,
+      [id, at, reason],
+    );
   }
 
   async revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null> {
@@ -1438,5 +1442,6 @@ function creatorGrantRow(row: Row): CreatorGrant {
     claimedTenantId: row.claimed_tenant_id === null || row.claimed_tenant_id === undefined ? null : String(row.claimed_tenant_id),
     claimedAt: row.claimed_at === null || row.claimed_at === undefined ? null : iso(row.claimed_at),
     endedAt: row.ended_at === null || row.ended_at === undefined ? null : iso(row.ended_at),
+    endedReason: row.ended_reason === null || row.ended_reason === undefined ? null : String(row.ended_reason) as CreatorGrant["endedReason"],
   };
 }

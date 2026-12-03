@@ -130,9 +130,10 @@ export class CreatorAccess {
       if (creatorGrantUsable(current, tenantId, now)) return false;
       const subscription = await this.store.getSubscription(tenantId);
       const at = now.toISOString();
+      const reason = current.revokedAt ? "removed" : "ended";
       if (subscription?.status !== "creator") {
         // Paying now, or already ended: nothing to end, and the pass is done with it.
-        await this.store.markCreatorGrantEnded(current.id, at);
+        await this.store.markCreatorGrantEnded(current.id, at, reason);
         return false;
       }
       const account = await this.store.getOwnerAccountByTenant(tenantId);
@@ -141,8 +142,8 @@ export class CreatorAccess {
       if (account?.status === "active") await this.options.lapse(tenantId, "creator_ended", `creator-end:${current.id}:${current.revokedAt ?? current.endsAt}`);
       // Stripe's event-ordering stamp stays as it was.
       await this.store.saveSubscription({ ...subscription, status: "creator_ended", updatedAt: at });
-      await this.store.markCreatorGrantEnded(current.id, at);
-      this.options.log({ level: "info", event: "creator_access_ended", tenantId, why: current.revokedAt ? "removed" : "ended" });
+      await this.store.markCreatorGrantEnded(current.id, at, reason);
+      this.options.log({ level: "info", event: "creator_access_ended", tenantId, why: reason });
       return true;
     });
   }
@@ -182,7 +183,16 @@ export class CreatorAccess {
     const { emails, invalid } = parseCreatorEmails(input.text);
     const at = this.clock.now().toISOString();
     for (const email of emails) {
-      const grant = await this.store.upsertCreatorGrant({ id: randomUUID(), email, plan: input.plan, endsAt: input.endsAt, note: input.note.trim().slice(0, 200), at });
+      const fields = { id: randomUUID(), email, plan: input.plan, endsAt: input.endsAt, note: input.note.trim().slice(0, 200), at };
+      const claimedBy = (await this.store.getCreatorGrantByEmail(email))?.claimedTenantId ?? null;
+      if (claimedBy) {
+        // A claimed grant changes under its shop's billing lock, which the expiry pass holds while it ends that shop:
+        // a renewal and an expiry take turns, so an expiry never stamps a grant that was just renewed.
+        await this.store.withLock(`billing:${claimedBy}`, async () => this.renew(await this.store.upsertCreatorGrant(fields)));
+        continue;
+      }
+      const grant = await this.store.upsertCreatorGrant(fields);
+      // Claimed between the read and the write: its shop gets the renewal under its lock.
       if (grant.claimedTenantId) await this.renew(grant);
     }
     this.options.log({ level: "info", event: "creator_access_added", added: emails.length, invalid });
@@ -210,7 +220,7 @@ export class CreatorAccess {
     const account = await this.store.getOwnerAccountByTenant(tenantId);
     const grant = account ? await this.store.getCreatorGrantByEmail(normalizeCreatorEmail(account.email)) : null;
     if (!grant || grant.claimedTenantId !== tenantId || grant.endedAt) return;
-    await this.store.markCreatorGrantEnded(grant.id, this.clock.now().toISOString());
+    await this.store.markCreatorGrantEnded(grant.id, this.clock.now().toISOString(), "converted_to_paid");
     this.options.log({ level: "info", event: "creator_access_grant_ended", tenantId, why: "converted_to_paid" });
   }
 

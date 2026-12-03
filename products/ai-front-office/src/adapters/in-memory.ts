@@ -745,8 +745,8 @@ export class InMemoryStore implements Store {
   async upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant> {
     const existing = [...this.creatorGrants.values()].find((grant) => grant.email === input.email);
     const grant: CreatorGrant = existing
-      ? { ...existing, plan: input.plan, endsAt: input.endsAt, note: input.note, revokedAt: null, endedAt: null }
-      : { id: input.id, email: input.email, plan: input.plan, endsAt: input.endsAt, note: input.note, createdAt: input.at, revokedAt: null, claimedTenantId: null, claimedAt: null, endedAt: null };
+      ? { ...existing, plan: input.plan, endsAt: input.endsAt, note: input.note, revokedAt: null, endedAt: null, endedReason: null }
+      : { id: input.id, email: input.email, plan: input.plan, endsAt: input.endsAt, note: input.note, createdAt: input.at, revokedAt: null, claimedTenantId: null, claimedAt: null, endedAt: null, endedReason: null };
     this.creatorGrants.set(grant.id, grant);
     return structuredClone(grant);
   }
@@ -768,7 +768,7 @@ export class InMemoryStore implements Store {
   async claimCreatorGrant(email: string, tenantId: string, at: string): Promise<CreatorGrant | null> {
     const grant = [...this.creatorGrants.values()].find((item) => item.email === email);
     if (!grant || grant.revokedAt || grant.endsAt <= at || (grant.claimedTenantId !== null && grant.claimedTenantId !== tenantId)) return null;
-    const claimed = { ...grant, claimedTenantId: tenantId, claimedAt: grant.claimedAt ?? at };
+    const claimed = { ...grant, claimedTenantId: tenantId, claimedAt: grant.claimedAt ?? at, endedAt: null, endedReason: null };
     this.creatorGrants.set(grant.id, claimed);
     return structuredClone(claimed);
   }
@@ -785,9 +785,11 @@ export class InMemoryStore implements Store {
     return [...this.creatorGrants.values()].some((grant) => grant.claimedTenantId !== null);
   }
 
-  async markCreatorGrantEnded(id: string, at: string): Promise<void> {
+  async markCreatorGrantEnded(id: string, at: string, reason: "ended" | "removed" | "converted_to_paid"): Promise<void> {
     const grant = this.creatorGrants.get(id);
-    if (grant && grant.endedAt === null) this.creatorGrants.set(id, { ...grant, endedAt: at });
+    if (!grant || grant.endedAt !== null) return;
+    if (reason !== "converted_to_paid" && grant.revokedAt === null && Date.parse(grant.endsAt) > Date.parse(at)) return;
+    this.creatorGrants.set(id, { ...grant, endedAt: at, endedReason: reason });
   }
 
   async revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null> {

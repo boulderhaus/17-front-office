@@ -18,9 +18,12 @@ CREATE TABLE IF NOT EXISTS creator_access_grants (
   revoked_at timestamptz,
   claimed_tenant_id text,
   claimed_at timestamptz,
-  -- When the hourly pass (or Remove) finished with this grant's shop; cleared when the grant is added again.
+  -- When, and why, the grant was done with its shop: its date passed, it was removed, or the shop started paying.
+  -- Cleared when the grant is added again or claimed again.
   ended_at timestamptz,
-  CHECK ((claimed_tenant_id IS NULL) = (claimed_at IS NULL))
+  ended_reason text CHECK (ended_reason IN ('ended', 'removed', 'converted_to_paid')),
+  CHECK ((claimed_tenant_id IS NULL) = (claimed_at IS NULL)),
+  CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
 );
 
 -- The hourly pass: claimed grants not yet ended, due by date (or removed).
