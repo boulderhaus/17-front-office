@@ -2129,6 +2129,26 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   // ---- Owner JSON API ------------------------------------------------------------
+  /**
+   * Everything a billing session ever gets about the shop (Codex round 1 on #194): whose billing it is, the plan, its
+   * prices, the month's call count, the lead guarantee's state and the billing status. Picked field by field from the
+   * dashboard model, so nothing new added there can reach a billing page by accident: no calls, transcripts, callers,
+   * tasks, greeting, hours, forwarding or setup links.
+   */
+  async function billingSheetModel(account: OwnerAccount, billing: BillingSession, csrf: string) {
+    const full = await ownerDashboardModel(account, csrf);
+    return {
+      csrf,
+      sheet: { page: billing.page, state: billing.state, via: billing.via, email: account.email },
+      viewer: { role: "owner" as const, status: full.viewer.status },
+      shop: { businessName: full.shop.businessName, timezone: full.shop.timezone },
+      paid: full.paid,
+      checkoutConfigured: full.checkoutConfigured,
+      billing: full.billing,
+      guarantee: full.guarantee,
+      usage: full.usage,
+    };
+  }
   /** Settings › Plan and billing's plan block (the settings answer and the billing page's own). */
   function settingsPlan(config: BusinessConfig, subscription: SubscriptionRecord | null) {
     const current = currentPlan(known, config.planId);
@@ -2180,12 +2200,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     return billingAuth(request);
   }
   /**
-   * What a billing session may call (phase 3): reading the dashboard and its page, everything Plan and billing does
-   * (quote, change, card, bills, cancel), and on an add-on's page that add-on alone. Nothing about calls, settings,
-   * the team, exports or the account.
+   * What a billing session may call (phase 3): its page's own data (/api/app/sheet), everything Plan and billing does
+   * (quote, change, card, bills, cancel), and on an add-on's page that add-on alone. Never the dashboard or anything
+   * about calls, settings, the team, exports or the account (Codex round 1 on #194: the dashboard carried them).
    */
   function billingAllowsApi(billing: BillingSession, method: string, pathname: string): boolean {
-    if (method === "GET" && (pathname === "/api/app/dashboard" || pathname === "/api/app/sheet")) return true;
+    if (method === "GET" && pathname === "/api/app/sheet") return true;
     if (billing.page === "chase") return pathname === "/api/app/chase";
     if (billing.page === "recordings") return pathname === "/api/app/recordings";
     if (method === "GET") return pathname === "/api/app/billing/summary" || pathname === "/api/app/billing/details";
@@ -2348,16 +2368,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (billing && !billingAllowsApi(billing, method, url.pathname)) throw new HttpError(403, "This page can only change billing.");
     if (method === "GET" && url.pathname === "/api/app/dashboard") {
       // The phone app keeps the owner signed in while they use it (see renewedAppSession); the web is unchanged.
-      const renewed = !billing && isOwnerAppRequest(request.headers["user-agent"]) ? renewedAppSession(session, account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime()) : null;
+      const renewed = isOwnerAppRequest(request.headers["user-agent"]) ? renewedAppSession(session, account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime()) : null;
       if (renewed) response.setHeader("set-cookie", ownerSessionCookie(renewed, dependencies.env.NODE_ENV === "production", OWNER_APP_SESSION_TTL_SECONDS));
-      // sheet: a billing session (from GET /handoff), so the web shows that one page, naming the account it's for.
-      const sheet = billing ? { page: billing.page, state: billing.state, via: billing.via, email: account.email } : null;
-      return sendJson(response, 200, { ...await ownerDashboardModel(account, session.csrf), sheet });
+      // A billing session never gets here (billingAllowsApi): its page reads /api/app/sheet.
+      return sendJson(response, 200, { ...await ownerDashboardModel(account, session.csrf), sheet: null });
     }
     // The billing page's own data: the plan and the add-ons, never the shop's settings (a billing session can't read
     // /api/app/settings).
     if (method === "GET" && url.pathname === "/api/app/sheet") {
-      if (!owner) throw new HttpError(403, "Only the owner can see billing");
+      if (!billing) throw new HttpError(403, "This is the billing page’s own data.");
       await settleRecordings(account.tenantId, { throttle: true }).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId: account.tenantId, error: safeError(error) }));
       const [config, subscription] = await Promise.all([dependencies.store.getConfig(account.tenantId), dependencies.store.getSubscription(account.tenantId)]);
       return sendJson(response, 200, {
@@ -2365,6 +2384,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         plan: settingsPlan(config, subscription),
         recordings: await recordingsState(account.tenantId),
         ...(chaseContext ? { chase: await chaseCard(chaseContext, account.tenantId) } : {}),
+        dashboard: await billingSheetModel(account, billing, session.csrf),
       });
     }
     // Review 11-30: anything here that emails someone, places a call or spends our money (invitations, the
@@ -2931,7 +2951,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!plan) throw new HttpError(400, "Pick a plan");
       if (!limiter.allow(`plan-change:${account.tenantId}`, 10, 60 * 60_000)) throw new HttpError(429, "That’s a lot of plan changes. Please try again in a bit.");
       await applyChange(account, plan, unlimited, parseConfirm(body.confirm));
-      return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+      // The billing page gets its own small model, never the owner dashboard (calls, transcripts, setup).
+      return sendJson(response, 200, billing ? await billingSheetModel(account, billing, session.csrf) : await ownerDashboardModel(account, session.csrf));
     }
     if (method === "POST" && url.pathname === "/api/app/billing/lead-refund") {
       if (!owner) throw new HttpError(403, "Only the owner can request the refund");
@@ -3388,6 +3409,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function handleOwner(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
     const auth = await ownerAuth(request, url);
     if (!auth) {
+      // A billing page or one of its forms whose billing session is gone (Done, 30 minutes): only that cookie goes, and
+      // the page says to close it. A callotto.co sign-in in the same browser is never touched (Codex round 1 on #194).
+      if (url.searchParams.get("as") === "billing" || sheetPageOf(url.pathname)) {
+        response.setHeader("cache-control", "no-store");
+        if (readCookie(request, BILLING_SESSION_COOKIE)) response.setHeader("set-cookie", clearBillingSessionCookie(dependencies.env.NODE_ENV === "production"));
+        return sendHtml(response, 410, renderHandoffExpired());
+      }
       // A sign-in cookie that no longer matches its account is cleared; nothing else is touched.
       if (readCookie(request, "afo_owner")) response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
       return redirect(response, request.method === "GET" ? loginReturningTo(url) : "/login");

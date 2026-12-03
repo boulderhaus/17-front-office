@@ -10,6 +10,7 @@ import { createHmac, randomUUID as uuid } from "node:crypto";
 import { BILLING_SESSION_TTL_SECONDS, mintBillingSession, mintOwnerSession, verifyBillingSession, verifyOwnerSession } from "../src/security/owner-auth.js";
 import { payLabel } from "../web/src/lib/sheet-return.js";
 import { readSheetMode, sheetDoneHref, sheetRedirect } from "../web/src/lib/sheet-mode.js";
+import { CallService } from "../src/application/call-service.js";
 import { readSheetReturn } from "../web/src/lib/sheet-return.js";
 import { startSignup } from "./signup-steps.js";
 import { withCatalogPrices } from "./support/stripe-prices.js";
@@ -55,11 +56,11 @@ function fakeStripe() {
   return { calls, fetcher, refuseCancel: () => { cancelRefused = true; }, refuseCheckout: () => { checkoutRefused = true; }, pay: (sessionId: string, tenantId: string) => { paid = { sessionId, tenantId }; } };
 }
 
-async function start(options: { stripe?: boolean } = {}) {
+async function start(options: { stripe?: boolean; chase?: boolean } = {}) {
   const store = new InMemoryStore();
   await store.saveConfig(createDemoConfig());
   const stripe = fakeStripe();
-  const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "https://callotto.example", ...(options.stripe === false ? {} : STRIPE_ENV) });
+  const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "https://callotto.example", ...(options.stripe === false ? {} : STRIPE_ENV), ...(options.chase ? { CHASE_ENABLED: "true" } : {}) });
   server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => NOW }, integrations: {}, logger: () => undefined, fetcher: stripe.fetcher }));
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -200,9 +201,9 @@ describe("the app's checkout sheet", () => {
       expect(billing).toContain("HttpOnly");
       const cookie = billing.split(";")[0]!;
       // Its page, named for the account it's for.
-      const dashboard = await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie, "x-callotto-billing": "1" } });
-      expect(dashboard.status).toBe(200);
-      expect((await dashboard.json() as { sheet: unknown }).sheet).toEqual({ page: next, state: STATE, via: "safari", email: app.account.email });
+      const sheetData = await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie, "x-callotto-billing": "1" } });
+      expect(sheetData.status).toBe(200);
+      expect((await sheetData.json() as { dashboard: { sheet: unknown } }).dashboard.sheet).toEqual({ page: next, state: STATE, via: "safari", email: app.account.email });
     }
     expect(app.stripe.calls).toEqual([]);
   });
@@ -210,7 +211,7 @@ describe("the app's checkout sheet", () => {
   it("a plan started on the billing page comes back to that page and is confirmed there, webhook or not", async () => {
     const app = await start();
     const billing = (await app.open("billing")).headers.getSetCookie().find((value) => value.startsWith("afo_billing="))!.split(";")[0]!;
-    const sheetCsrf = (await (await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: billing, "x-callotto-billing": "1" } })).json() as { csrf: string }).csrf;
+    const sheetCsrf = (await (await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie: billing, "x-callotto-billing": "1" } })).json() as { csrf: string }).csrf;
     // The plan page's own "Start your plan" button (its form carries ?as=billing).
     const started = await fetch(`${app.baseUrl}/app/billing/checkout?as=billing`, { method: "POST", redirect: "manual", headers: { cookie: billing, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: sheetCsrf, plan: "solo" }) });
     const sessionId = /cs_synthetic_\d+$/.exec(started.headers.get("location") ?? "")![0];
@@ -234,7 +235,7 @@ describe("the app's checkout sheet", () => {
     }
     expect((await get("/app/sheet/billing")).headers.get("location")).toBeNull();
     const appAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 CallOttoApp/1.0";
-    const renewed = await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: billing, "x-callotto-billing": "1", "user-agent": appAgent } });
+    const renewed = await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie: billing, "x-callotto-billing": "1", "user-agent": appAgent } });
     expect(renewed.headers.getSetCookie()).toEqual([]);
   });
 
@@ -398,7 +399,7 @@ describe("phase 3: money pages in real Safari, back by the 'Open Call Otto' page
 describe("phase 3: the billing session is billing-only", () => {
   const openBilling = async (app: Awaited<ReturnType<typeof start>>, next: "billing" | "chase" | "recordings" = "billing", via?: "safari") => {
     const cookie = (await app.open(next, {}, via)).headers.getSetCookie().find((value) => value.startsWith("afo_billing="))!.split(";")[0]!;
-    const csrf = (await (await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie, "x-callotto-billing": "1" } })).json() as { csrf: string }).csrf;
+    const csrf = (await (await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie, "x-callotto-billing": "1" } })).json() as { csrf: string }).csrf;
     return { cookie, csrf };
   };
 
@@ -425,7 +426,7 @@ describe("phase 3: the billing session is billing-only", () => {
     const sheet = await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie, "x-callotto-billing": "1" } });
     expect(sheet.status).toBe(200);
     const data = await sheet.json() as Record<string, unknown>;
-    expect(Object.keys(data).sort()).toEqual(["businessName", "csrf", "plan", "recordings", "shopId", "values", "version"]);
+    expect(Object.keys(data).sort()).toEqual(["businessName", "csrf", "dashboard", "plan", "recordings", "shopId", "values", "version"]);
     expect(data.values).toEqual({});
   });
 
@@ -449,8 +450,9 @@ describe("phase 3: the billing session is billing-only", () => {
     expect((await fetch(`${app.baseUrl}/api/app/settings`, { headers: { cookie: both } })).status).toBe(200);
     expect((await fetch(`${app.baseUrl}/app/jobs`, { redirect: "manual", headers: { cookie: both, accept: "text/html" } })).headers.get("location") ?? "").not.toContain("/app/sheet");
     // The billing page itself, and its calls, use the billing session even with a sign-in present.
-    const page = await (await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: both, "x-callotto-billing": "1" } })).json() as { sheet: { page: string } | null };
-    expect(page.sheet?.page).toBe("billing");
+    const page = await (await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie: both, "x-callotto-billing": "1" } })).json() as { dashboard: { sheet: { page: string } | null } };
+    expect(page.dashboard.sheet?.page).toBe("billing");
+    expect((await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: both, "x-callotto-billing": "1" } })).status).toBe(403);
     expect((await fetch(`${app.baseUrl}/api/app/settings`, { headers: { cookie: both, "x-callotto-billing": "1" } })).status).toBe(403);
   });
 
@@ -469,7 +471,7 @@ describe("phase 3: the billing session is billing-only", () => {
     expect(verifyBillingSession(minted.value, app.env.SESSION_SIGNING_KEY!, NOW.getTime() + BILLING_SESSION_TTL_SECONDS * 1_000 - 1)).not.toBeNull();
     expect(verifyBillingSession(minted.value, app.env.SESSION_SIGNING_KEY!, NOW.getTime() + BILLING_SESSION_TTL_SECONDS * 1_000)).toBeNull();
     // A billing session the server never recorded (minted elsewhere, or ended) is refused.
-    expect((await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: `afo_billing=${encodeURIComponent(minted.value)}`, "x-callotto-billing": "1" } })).status).toBe(401);
+    expect((await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie: `afo_billing=${encodeURIComponent(minted.value)}`, "x-callotto-billing": "1" } })).status).toBe(401);
   });
 
   it("Done ends the billing session on the server and shows the 'Open Call Otto' page", async () => {
@@ -477,18 +479,99 @@ describe("phase 3: the billing session is billing-only", () => {
     const { cookie } = await openBilling(app, "billing", "safari");
     // The wrong state ends nothing.
     await fetch(`${app.baseUrl}/handoff/done?kind=billing&status=done&state=${"f".repeat(32)}&via=safari`, { headers: { cookie } });
-    expect((await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie, "x-callotto-billing": "1" } })).status).toBe(200);
+    expect((await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie, "x-callotto-billing": "1" } })).status).toBe(200);
     const done = await fetch(`${app.baseUrl}/handoff/done?kind=billing&status=done&state=${STATE}&via=safari`, { redirect: "manual", headers: { cookie } });
     expect(done.status).toBe(200);
     expect(done.headers.getSetCookie().some((value) => value.startsWith("afo_billing=;") && value.includes("Max-Age=0"))).toBe(true);
     const html = await done.text();
     expect(html).toContain(`href="callotto://billing/done?status=done&amp;state=${STATE}"`);
     // Ended on the server: the same cookie, kept anyway, is refused.
-    expect((await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie, "x-callotto-billing": "1" } })).status).toBe(401);
+    expect((await fetch(`${app.baseUrl}/api/app/sheet`, { headers: { cookie, "x-callotto-billing": "1" } })).status).toBe(401);
     // Build 2's sheet: Done still redirects back to the app.
     const sheet = await openBilling(app, "billing");
     const redirected = await fetch(`${app.baseUrl}/handoff/done?kind=billing&status=done&state=${STATE}`, { redirect: "manual", headers: { cookie: sheet.cookie } });
     expect(redirected.headers.get("location")).toBe(`callotto://billing/done?status=done&state=${STATE}`);
+  });
+});
+
+describe("phase 3, Codex round 1: a billing session never sees owner data, and never signs a browser out", () => {
+  const CALLER_NAME = "Zebediah Quillfeather";
+  const TRANSCRIPT = "Caller: my unicorn-grade boiler hisses at midnight.";
+  const CALLER_PHONE = "+15555550199";
+
+  it("walks every route a billing session may use: none answers with calls, callers, transcripts, tasks, greeting, hours, forwarding or setup links", async () => {
+    const app = await start({ chase: true });
+    // A call with a caller and a transcript no billing page should ever carry.
+    const service = new CallService(app.store, new InMemoryCalendar(), { now: () => NOW }, "https://callotto.example");
+    await service.finalize({
+      webhookEventId: "end:leak-probe", tenantId: app.account.tenantId, providerCallId: "leak-probe", fromNumber: CALLER_PHONE, startedAt: NOW.toISOString(), endedAt: NOW.toISOString(),
+      durationSeconds: 120, transcript: TRANSCRIPT, recordingUrl: null, consentState: "disclosed",
+      fields: { callerName: CALLER_NAME, companyName: null, callbackNumber: CALLER_PHONE, address: "77 Moonbeam Lane, Springfield IL 62701", serviceCategory: "HVAC repair", serviceCategoryConfidence: 1, problemDescription: "Boiler hisses", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 },
+    });
+    // The owner's own dashboard does carry it (so the probe is real).
+    expect(await (await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: app.cookie } })).text()).toContain(CALLER_NAME);
+    const forbidden = [CALLER_NAME, "Zebediah", "unicorn-grade", "Moonbeam", "5555550199", "(555) 555-0123", "5555550123", "transcript", "\"calls\"", "\"tasks\"", "\"greeting\"", "\"hours\"", "forwarding", "\"line\"", "book-setup", "\"followups\""];
+    const check = (route: string, body: string) => { for (const word of forbidden) expect(body, `${route} carried ${word}`).not.toContain(word); };
+    for (const next of ["billing", "recordings", "chase"] as const) {
+      const cookie = (await app.open(next, {}, "safari")).headers.getSetCookie().find((value) => value.startsWith("afo_billing="))!.split(";")[0]!;
+      const headers = { cookie, "x-callotto-billing": "1" };
+      const sheet = await fetch(`${app.baseUrl}/api/app/sheet`, { headers });
+      const sheetBody = await sheet.text();
+      expect(sheet.status).toBe(200);
+      check(`${next} GET /api/app/sheet`, sheetBody);
+      const csrf = (JSON.parse(sheetBody) as { csrf: string }).csrf;
+      const post = (path: string, body: unknown) => fetch(`${app.baseUrl}${path}`, { method: "POST", headers: { ...headers, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify(body) });
+      const routes: Array<[string, () => Promise<Response>]> = next === "billing" ? [
+        ["GET /api/app/billing/summary", () => fetch(`${app.baseUrl}/api/app/billing/summary`, { headers })],
+        ["GET /api/app/billing/details", () => fetch(`${app.baseUrl}/api/app/billing/details`, { headers })],
+        ["POST /api/app/billing/preview", () => post("/api/app/billing/preview", { plan: "solo" })],
+        ["POST /api/app/billing/card", () => post("/api/app/billing/card", { hosted: true })],
+        ["POST /api/app/billing/card/complete", () => post("/api/app/billing/card/complete", { sessionId: "cs_synthetic_card" })],
+        ["POST /api/app/billing/card/sync", () => post("/api/app/billing/card/sync", {})],
+        ["POST /api/app/billing/cancel", () => post("/api/app/billing/cancel", {})],
+        ["POST /api/app/billing/keep", () => post("/api/app/billing/keep", {})],
+        ["POST /api/app/billing/change", () => post("/api/app/billing/change", { plan: "solo" })],
+        ["POST /api/app/billing/plan", () => post("/api/app/billing/plan", { plan: "solo" })],
+        ["POST /api/app/billing/unlimited", () => post("/api/app/billing/unlimited", { on: false })],
+      ] : next === "recordings" ? [["POST /api/app/recordings", () => post("/api/app/recordings", { on: false })]] : [["POST /api/app/chase", () => post("/api/app/chase", { on: false })]];
+      for (const [route, call] of routes) {
+        const answer = await call();
+        // Every route is really reached (a 404 would prove nothing): it answers, with an error or with data.
+        expect(answer.status, `${next} ${route}`).not.toBe(404);
+        check(`${next} ${route}`, await answer.text());
+      }
+      // The plan change answers with the billing page's own model: whose it is and the plan, nothing else.
+      if (next === "billing") {
+        for (const path of ["/api/app/billing/change", "/api/app/billing/plan"]) {
+          const changed = await post(path, { plan: "solo" });
+          expect(changed.status, path).toBe(200);
+          expect(Object.keys(await changed.json() as object).sort()).toEqual(["billing", "checkoutConfigured", "csrf", "guarantee", "paid", "sheet", "shop", "usage", "viewer"]);
+        }
+      }
+      // And the dashboard itself is refused outright.
+      expect((await fetch(`${app.baseUrl}/api/app/dashboard`, { headers })).status).toBe(403);
+      expect((await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie } })).status).toBe(403);
+    }
+  });
+
+  it("a stale billing form (expired or ended billing cookie, ?as=billing) clears only the billing cookie; the owner stays signed in", async () => {
+    const app = await start();
+    const expired = mintBillingSession(app.account, app.env.SESSION_SIGNING_KEY!, NOW.getTime() - 31 * 60_000, { page: "billing", state: STATE, via: "safari" }).value;
+    for (const billingCookie of [`afo_billing=${encodeURIComponent(expired)}`, ""]) {
+      const posted = await fetch(`${app.baseUrl}/app/billing/checkout?as=billing`, { method: "POST", redirect: "manual", headers: { cookie: [app.cookie, billingCookie].filter(Boolean).join("; "), "content-type": "application/x-www-form-urlencoded", accept: "text/html" }, body: new URLSearchParams({ csrf: app.csrf, plan: "solo" }) });
+      expect(posted.status).toBe(410);
+      expect(await posted.text()).toContain("This link has expired");
+      const cookies = posted.headers.getSetCookie();
+      expect(cookies.some((value) => value.startsWith("afo_owner="))).toBe(false);
+      if (billingCookie) expect(cookies.some((value) => value.startsWith("afo_billing=;"))).toBe(true);
+      // The normal sign-in still works.
+      expect((await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: app.cookie } })).status).toBe(200);
+    }
+    // The billing page itself, with its session ended: the same page, never a sign-out.
+    const page = await fetch(`${app.baseUrl}/app/sheet/billing`, { redirect: "manual", headers: { cookie: `afo_billing=${encodeURIComponent(expired)}`, accept: "text/html" } });
+    expect(page.status).toBe(410);
+    expect(page.headers.getSetCookie().some((value) => value.startsWith("afo_owner="))).toBe(false);
+    expect(app.stripe.calls.filter((call) => call.path === "checkout/sessions")).toEqual([]);
   });
 });
 

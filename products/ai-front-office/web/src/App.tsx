@@ -50,7 +50,12 @@ function Loading() {
 
 function Workspace({ base }: { base: "/app" | "/demo" }) {
   const preview = base === "/demo"
-  const dashboard = useApi<ApiDashboard>(preview ? "/api/demo/dashboard" : "/api/app/dashboard")
+  const location = useLocation()
+  // The iPhone app's billing page reads its own small model (/api/app/sheet's `dashboard`), never the owner dashboard:
+  // a billing session can't read that (src/http/app.ts billingSheetModel).
+  const onSheet = !preview && sheetPageOfPath(location.pathname) !== null
+  const loaded = useApi<ApiDashboard & { dashboard?: ApiDashboard }>(preview ? "/api/demo/dashboard" : onSheet ? "/api/app/sheet" : "/api/app/dashboard")
+  const dashboard = { data: onSheet ? loaded.data?.dashboard ?? null : loaded.data, error: loaded.error, reload: loaded.reload }
   const member = dashboard.data?.viewer.role === "member"
   const mode = useMemo<AppMode>(() => ({ base, preview, member, dashboard: dashboard.data, reload: dashboard.reload }), [base, preview, member, dashboard.data, dashboard.reload])
   useEffect(() => identifyOwner(dashboard.data?.analytics), [dashboard.data?.analytics])
@@ -70,7 +75,6 @@ function Workspace({ base }: { base: "/app" | "/demo" }) {
   // redirects a fresh page load; this covers moves inside the app). Settings stays open: the mobile lives there.
   // The server decides who that is: a lapsed shop (past due, canceled) or one set up by hand is not sent there,
   // so it sees its calls and "Paused for billing".
-  const location = useLocation()
   // The iPhone app's billing sheet (lib/sheet-mode.ts): its one page, alone, whatever link inside it was followed.
   // Decided by the server's answer only; until it comes, a sheet address shows nothing of the app.
   if (!preview) {
