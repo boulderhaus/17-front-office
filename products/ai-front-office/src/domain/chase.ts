@@ -233,6 +233,23 @@ export function chaseReason(call: CallRecord): Exclude<ChaseReason, "owner_asked
   return null;
 }
 
+/**
+ * Why chaseReason said no, in one plain line (the lab log only; never the number or what was said). Same checks, same
+ * order.
+ */
+export function chaseSkipRule(call: CallRecord): string {
+  if (call.qualityFlags.includes(CHASE_CALL_FLAG)) return "it was Otto's own call back";
+  if (call.outcome === "in_progress") return "the call is still in progress";
+  if (call.outcome === "ignored_spam" || call.billingDisposition === "spam_excluded" || call.qualityFlags.includes("spam_excluded")) return "the call was marked spam";
+  if (call.outcome === "booked") return "the call booked a job";
+  if (call.emergency?.emergency === true) return "an emergency (never chased)";
+  if (call.fields.humanRequested) return "the caller asked for a person";
+  if (!isChaseableNumber(chaseNumber(call))) return "no US number to call back";
+  if (askedNotToBeCalled(callerSpeech(call.transcript))) return "the caller asked not to be called";
+  if (call.fields.problemDescription.trim() && call.fields.callerName?.trim()) return "the caller gave a name and a problem (handled)";
+  return `not short (${CHASE_SHORT_CALL_SECONDS}s or longer), not dropped, and a problem was given`;
+}
+
 /** The number to call back: the number they gave, else the one they called from. */
 export function chaseNumber(call: Pick<CallRecord, "fields" | "fromNumber">): string {
   return call.fields.callbackNumber ?? call.fromNumber;

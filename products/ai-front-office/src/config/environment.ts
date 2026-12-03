@@ -234,6 +234,13 @@ const schema = z.object({
    */
   CHASE_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
   /**
+   * Chase lab shops (comma-separated shop ids): Chase runs for these shops only, with CHASE_ENABLED off, to place real
+   * test call backs. No Stripe: it stands in for "Chase sold, the shop paying, the owner switched it on" (default
+   * settings when none are saved), nothing else; every Chase rule still applies, and the shop must be on the lean voice.
+   * No Settings card, price or switch anywhere. Each chase decision is logged as one "chase_lab" line. Unset: nothing.
+   */
+  CHASE_LAB_TENANT_IDS: z.preprocess((value) => value === undefined ? "" : value, z.string().max(2_000)).transform((value) => value.split(",").map((id) => id.trim()).filter(Boolean)),
+  /**
    * Free creator access (src/application/creator-access.ts): emails added on the founder admin page get a plan with no
    * card until an end date. "false" (the default): no admin section, nothing is claimed, sign-up and sign-in are
    * unchanged for everyone.

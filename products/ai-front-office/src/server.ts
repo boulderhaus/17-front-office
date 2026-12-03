@@ -158,7 +158,7 @@ const runWorker = async (): Promise<void> => {
         telemetry.captureException(error, { route: "job:emergency_backup" });
       }
     }
-    if (env.CHASE_ENABLED && Date.now() >= nextChaseAt) {
+    if ((env.CHASE_ENABLED || env.CHASE_LAB_TENANT_IDS.length > 0) && Date.now() >= nextChaseAt) {
       // Chase: each call back's next step is a due time in Postgres (deploy-safe), locked per call.
       nextChaseAt = Date.now() + 5_000;
       try {

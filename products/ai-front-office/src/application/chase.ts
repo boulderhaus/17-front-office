@@ -1,7 +1,7 @@
 import {
   CHASE_CALL_FLAG, CHASE_CALL_WINDOW_MS, CHASE_DIAL_STALE_MS, CHASE_DND_FAST_MS, CHASE_DND_REDIAL_MS, CHASE_DND_REJECT_CAUSES, CHASE_DND_WINDOW_MS,
-  CHASE_FIRST_TRY_MS, CHASE_MAX_AGE_MS, CHASE_NUMBER_WINDOW_MS, CHASE_SETTINGS_KEY,
-  askedNotToBeCalled, chaseNumber, chaseReason, chaseTryTime, isChaseableNumber, mayCallAt, nextCallTime, parseChaseSettings,
+  CHASE_FIRST_TRY_MS, CHASE_MAX_AGE_MS, CHASE_NUMBER_WINDOW_MS, CHASE_SETTINGS_KEY, DEFAULT_CHASE_SETTINGS,
+  askedNotToBeCalled, chaseNumber, chaseReason, chaseSkipRule, chaseTryTime, isChaseableNumber, mayCallAt, nextCallTime, parseChaseSettings,
   type ChaseDndReason, type ChaseEvent, type ChaseItem, type ChaseReason, type ChaseSettings,
 } from "../domain/chase.js";
 import { callerSpeech } from "../domain/call-transcript.js";
@@ -57,6 +57,17 @@ export interface ChaseOptions {
   /** Hang up one of our calls (a call back that must stop). Absent: nothing can be hung up (no outbound calling). */
   hangUp?: ((callControlId: string, commandId: string) => Promise<void>) | undefined;
   log?: ((entry: Record<string, unknown>) => void) | undefined;
+  /**
+   * The lab shops (CHASE_LAB_TENANT_IDS): a shop listed here reads as Chase on with the default settings when its
+   * owner saved none, and every chase decision for it is logged as one "chase_lab" line (tenant and call ids, never a
+   * number or what was said). Every rule still applies to it. Absent: no lab shop.
+   */
+  lab?: ((tenantId: string) => boolean) | undefined;
+  /**
+   * The shops whose due chases the sweep may step (CHASE_ENABLED off with a lab list: the lab shops only, so nothing
+   * acts for any other shop). Absent: every shop.
+   */
+  scope?: ((tenantId: string) => boolean) | undefined;
 }
 
 /** What a dial needs from its claim: the claimed try, the number it goes out from, and the shop's settings then. */
@@ -83,12 +94,21 @@ export class Chase {
     }
     // Asked not to be called on an incoming call: remembered, so no chase (or owner request) ever calls them.
     if (isChaseableNumber(chaseNumber(call)) && askedNotToBeCalled(callerSpeech(call.transcript))) {
+      this.trace(call.tenantId, "skipped", { callId: call.id, rule: "the caller asked not to be called (do-not-call saved)" });
       await this.doNotCall(call.tenantId, chaseNumber(call));
       return;
     }
-    if (how === "repaired") return;
+    if (how === "repaired") {
+      this.trace(call.tenantId, "skipped", { callId: call.id, rule: "a repaired call record never starts a call back" });
+      return;
+    }
     const reason = chaseReason(call);
-    if (reason) await this.enqueue(call, reason);
+    if (!reason) {
+      this.trace(call.tenantId, "skipped", { callId: call.id, rule: chaseSkipRule(call), durationSeconds: call.durationSeconds });
+      return;
+    }
+    const started = await this.enqueue(call, reason);
+    if (typeof started === "string") this.trace(call.tenantId, "skipped", { callId: call.id, rule: started });
   }
 
   /** "Don't call me": the suppression first, then any dial to them from this shop is hung up. */
@@ -140,7 +160,7 @@ export class Chase {
   /** Whether the call card offers "Have Otto call them back": Chase on, and nothing rules this call out. */
   async canAsk(call: CallRecord): Promise<boolean> {
     if (blockedForOwner(call)) return false;
-    const settings = await readChaseSettings(this.store, call.tenantId);
+    const settings = await this.settingsFor(call.tenantId);
     if (!settings.on || !await this.options.available(call.tenantId)) return false;
     return !await this.store.getChase(call.id);
   }
@@ -153,7 +173,7 @@ export class Chase {
    */
   private async enqueue(call: CallRecord, reason: ChaseReason): Promise<ChaseItem | string> {
     const owner = reason === "owner_asked";
-    const settings = await readChaseSettings(this.store, call.tenantId);
+    const settings = await this.settingsFor(call.tenantId);
     if (!settings.on || !await this.options.available(call.tenantId)) return "Chase is off.";
     return this.store.withLock(`chase:${call.tenantId}`, async () => {
       const existing = await this.store.getChase(call.id);
@@ -180,6 +200,7 @@ export class Chase {
       };
       if (!await this.store.insertChase(item)) return (await this.store.getChase(call.id)) ?? "Couldn’t start the call back.";
       this.options.log?.({ level: "info", event: "chase_queued", tenantId: call.tenantId, callId: call.id, reason, dueAt: item.dueAt });
+      this.trace(call.tenantId, "queued", { callId: call.id, reason, dueAt: item.dueAt, attempts: item.maxAttempts, deferred: timeline.some((entry) => entry.kind === "deferred") });
       return item;
     });
   }
@@ -202,6 +223,7 @@ export class Chase {
   async runOnce(limit = 25): Promise<{ dialed: number; stopped: number }> {
     const result = { dialed: 0, stopped: 0 };
     for (const candidate of await this.store.listDueChases(this.clock.now().toISOString(), limit)) {
+      if (this.options.scope && !this.options.scope(candidate.tenantId)) continue;
       try {
         const step = await this.step(candidate.callId);
         if (step === "dialed") result.dialed += 1;
@@ -408,7 +430,7 @@ export class Chase {
    * "don't call me" a repair added, which is kept for good). Null when nothing does.
    */
   private async suppressedReason(item: ChaseItem): Promise<string | null> {
-    const settings = await readChaseSettings(this.store, item.tenantId);
+    const settings = await this.settingsFor(item.tenantId);
     if (!settings.on || !await this.options.available(item.tenantId)) return "Chase is off";
     const excluded = await this.excluded(item.tenantId, item.phone);
     if (excluded) return excluded.replace(/\.$/, "");
@@ -481,7 +503,9 @@ export class Chase {
       if (item.dial?.callControlId && item.dial.callControlId !== "unknown") return null;
       return { ...item, dial: { ...item.dial!, callControlId } };
     });
-    return current && this.stillWanted(ref, callControlId);
+    const wanted = current && await this.stillWanted(ref, callControlId);
+    this.trace(ref.tenantId, "ringing", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation, current, goesOn: wanted });
+    return wanted;
   }
 
   /**
@@ -495,7 +519,9 @@ export class Chase {
       if (item.dial?.pickedUpAt) return null;
       return { ...item, dial: { ...item.dial!, callControlId: item.dial?.callControlId && item.dial.callControlId !== "unknown" ? item.dial.callControlId : callControlId, pickedUpAt: now.toISOString() } };
     });
-    return current && this.stillWanted(ref, callControlId);
+    const wanted = current && await this.stillWanted(ref, callControlId);
+    this.trace(ref.tenantId, "picked_up", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation, current, goesOn: wanted });
+    return wanted;
   }
 
   /**
@@ -509,7 +535,9 @@ export class Chase {
       if (item.answered) return null;
       return { ...item, answered: true, dial: { ...item.dial!, callControlId }, timeline: [...item.timeline, { at: now.toISOString(), kind: "answered" }] };
     });
-    return current && this.stillWanted(ref, callControlId);
+    const wanted = current && await this.stillWanted(ref, callControlId);
+    this.trace(ref.tenantId, "answered", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation, current, goesOn: wanted });
+    return wanted;
   }
 
   /** The current dial may go on: nothing suppresses it. When something does, the chase stops (the caller hangs up). */
@@ -523,6 +551,7 @@ export class Chase {
       if (current && current.status === "calling" && current.dial?.generation === ref.generation) await this.stop(current, suppressed);
     });
     this.options.log?.({ level: "info", event: "chase_suppressed_on_call", tenantId: ref.tenantId, callId: ref.callId, callControlId: callControlId ? "known" : "none", note: suppressed });
+    this.trace(ref.tenantId, "suppressed", { callId: ref.callId, rule: suppressed });
     return false;
   }
 
@@ -536,6 +565,7 @@ export class Chase {
    * the dial is the Do Not Disturb sign (one redial of this try); otherwise the try failed.
    */
   async voicemail(ref: ChaseDialRef): Promise<void> {
+    this.trace(ref.tenantId, "voicemail", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation });
     await this.update(ref, async (item, now) => {
       const pickedUp = item.dial?.pickedUpAt ? Date.parse(item.dial.pickedUpAt) : now.getTime();
       const fast = item.dial ? pickedUp - Date.parse(item.dial.claimedAt) <= CHASE_DND_FAST_MS : false;
@@ -548,6 +578,7 @@ export class Chase {
    * the dial) is the Do Not Disturb sign (one redial of this try); anything else is a failed try.
    */
   async hungUp(ref: ChaseDialRef, cause?: string | null): Promise<void> {
+    this.trace(ref.tenantId, "hung_up", { callId: ref.callId, attempt: ref.attempt, generation: ref.generation, cause: cause ?? null });
     await this.update(ref, async (item, now) => {
       if (item.answered) return { ...item, status: "done", outcome: "talked", dial: null, dueAt: null, timeline: [...item.timeline, { at: now.toISOString(), kind: "talked" }] };
       const declined = Boolean(cause && CHASE_DND_REJECT_CAUSES.includes(cause)) && !item.dial?.pickedUpAt
@@ -577,6 +608,7 @@ export class Chase {
     const item = await this.store.getChaseByChaseCall(call.id);
     if (!item || item.tenantId !== call.tenantId) return;
     const dnc = askedNotToBeCalled(callerSpeech(call.transcript));
+    this.trace(call.tenantId, "finished", { callId: item.callId, chaseCallId: call.id, outcome: call.outcome, durationSeconds: call.durationSeconds, doNotCall: dnc });
     if (dnc) await addDoNotCall(this.store, call.tenantId, item.phone, this.clock.now().toISOString());
     await this.store.withLock(chaseCallLock(item.callId), async () => {
       const current = await this.store.getChase(item.callId);
@@ -608,6 +640,23 @@ export class Chase {
 
   private async save(item: ChaseItem): Promise<void> {
     await this.store.saveChase({ ...item, updatedAt: this.clock.now().toISOString() });
+    const last = item.timeline.at(-1);
+    this.trace(item.tenantId, "state", { callId: item.callId, status: item.status, outcome: item.outcome, attempts: item.attempts, maxAttempts: item.maxAttempts, dueAt: item.dueAt, last: last?.kind ?? null, note: last?.note ?? null });
+  }
+
+  /**
+   * The shop's Chase settings. A lab shop (CHASE_LAB_TENANT_IDS) whose owner saved none reads as on, with the defaults
+   * (the only thing the lab path stands in for here: the owner switching Chase on).
+   */
+  private async settingsFor(tenantId: string): Promise<ChaseSettings> {
+    const raw = await this.store.getIntegrationSecret(tenantId, "chase", CHASE_SETTINGS_KEY);
+    if (raw === null && this.options.lab?.(tenantId)) return { ...DEFAULT_CHASE_SETTINGS, on: true };
+    return parseChaseSettings(raw);
+  }
+
+  /** One "chase_lab" line for a lab shop's chase decision: ids and rules only, never a number or what was said. */
+  private trace(tenantId: string, step: string, fields: Record<string, unknown>): void {
+    if (this.options.lab?.(tenantId)) this.options.log?.({ level: "info", event: "chase_lab", step, tenantId, ...fields });
   }
 }
 

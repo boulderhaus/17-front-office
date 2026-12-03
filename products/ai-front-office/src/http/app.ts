@@ -739,6 +739,12 @@ function defaultWebsiteModel(dependencies: AppDependencies): SuggestionModel | n
 }
 
 export function createRequestHandler(dependencies: AppDependencies): FrontOfficeHandler {
+  /** Chase lab shops (CHASE_LAB_TENANT_IDS): Chase runs for these with CHASE_ENABLED off. Empty: exactly as before. */
+  const chaseLab = new Set(dependencies.env.CHASE_LAB_TENANT_IDS);
+  /** Chase's engine (worker, webhooks, hooks) runs: sold to everyone, or for the lab shops only. */
+  const chaseEngine = dependencies.env.CHASE_ENABLED || chaseLab.size > 0;
+  /** Chase may act for this shop at all: every shop while it's sold, else only a lab shop. */
+  const chaseFor = (tenantId: string): boolean => dependencies.env.CHASE_ENABLED || chaseLab.has(tenantId);
   const service = new CallService(dependencies.store, dependencies.calendar, dependencies.clock, dependencies.env.PUBLIC_BASE_URL, {
     ownerEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
@@ -748,7 +754,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId),
     summarizeCall: dependencies.callSummarizer !== undefined ? dependencies.callSummarizer : defaultCallSummarizer(dependencies),
     // Chase (off unless CHASE_ENABLED): a finished call may be called back. Off: no hook at all.
-    ...(dependencies.env.CHASE_ENABLED ? { afterCall: (call: CallRecord, how: "finished" | "repaired") => chase ? chase.afterCall(call, how) : Promise.resolve() } : {}),
+    // Chase lab shops (CHASE_LAB_TENANT_IDS): the hook runs for those shops only.
+    ...(dependencies.env.CHASE_ENABLED || chaseLab.size > 0 ? { afterCall: (call: CallRecord, how: "finished" | "repaired") => chase && chaseFor(call.tenantId) ? chase.afterCall(call, how) : Promise.resolve() } : {}),
     log: (entry) => log(entry),
   });
   /** Backup for emergencies: each emergency's wait, the backup's calls and who has it (application/emergency-backup.ts). */
@@ -909,22 +916,29 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * Chase (off unless CHASE_ENABLED): Otto calls back callers who didn't get handled (application/chase.ts), from the
    * shop's own number over the Call Control connection, on the shop's own lean voice assistant.
    */
-  const chaseCaller = dependencies.env.CHASE_ENABLED && dependencies.env.TELNYX_API_KEY && dependencies.env.TELNYX_CHECK_CONNECTION_ID
+  const chaseCaller = chaseEngine && dependencies.env.TELNYX_API_KEY && dependencies.env.TELNYX_CHECK_CONNECTION_ID
     ? new TelnyxChaseCaller({
         apiKey: dependencies.env.TELNYX_API_KEY, connectionId: dependencies.env.TELNYX_CHECK_CONNECTION_ID,
         webhookUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx`, fetcher: dependencies.fetcher,
         allowedDestinations: dependencies.env.PROVIDER_TEST_MODE ? new Set(Object.values(parseOwnerDestinations(dependencies.env.OWNER_DESTINATIONS_JSON, false))) : undefined,
       })
     : null;
-  const chase: Chase | null = dependencies.env.CHASE_ENABLED
+  const chase: Chase | null = chaseEngine
     ? new Chase(dependencies.store, dependencies.clock, {
-        available: (tenantId) => chaseActive(chaseContext!, tenantId), log: (entry) => log(entry),
+        // A lab shop stands in for "sold, paying, switched on" and still needs the lean voice; everyone else as before.
+        available: async (tenantId) => chaseLab.has(tenantId)
+          ? isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId)
+          : dependencies.env.CHASE_ENABLED && chaseContext !== null && chaseActive(chaseContext, tenantId),
+        log: (entry) => log(entry),
         dial: chaseCaller ? (input) => chaseCaller.dial(input) : undefined,
         hangUp: chaseCaller ? (callControlId, commandId) => chaseCaller.hangUp(callControlId, commandId) : undefined,
+        lab: (tenantId) => chaseLab.has(tenantId),
+        ...(dependencies.env.CHASE_ENABLED ? {} : { scope: (tenantId: string) => chaseLab.has(tenantId) }),
       })
     : null;
   const chaseCents: Partial<Record<PlanId, number>> = { solo: dependencies.env.PLAN_SOLO_CHASE_CENTS, team: dependencies.env.PLAN_TEAM_CHASE_CENTS, fleet: dependencies.env.PLAN_FLEET_CHASE_CENTS };
-  const chaseContext: ChaseContext | null = chase ? {
+  // The Settings card, its routes and billing: only while Chase is sold (CHASE_ENABLED), never for the lab list.
+  const chaseContext: ChaseContext | null = chase && dependencies.env.CHASE_ENABLED ? {
     store: dependencies.store, clock: dependencies.clock, chase, stripe: stripeClient,
     planOf: async (tenantId) => normalizePlanId((await dependencies.store.getConfig(tenantId)).planId) ?? "solo",
     priceCents: (plan) => (stripeClient?.chasePrice(plan) ? chaseCents[plan] ?? null : null),
@@ -942,7 +956,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
   // Chase (only while CHASE_ENABLED): deleting a call from any route first stops (and hangs up) its call back.
   const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock, {
-    ...(dependencies.env.CHASE_ENABLED ? { beforeCallDeleted: async (_tenantId: string, callId: string) => { await chase?.cancel({ callId }, "the call was deleted"); } } : {}),
+    ...(chaseEngine ? { beforeCallDeleted: async (_tenantId: string, callId: string) => { await chase?.cancel({ callId }, "the call was deleted"); } } : {}),
   });
   const dummyOwnerPasswordHash = hashOwnerPassword(`unregistered:${randomUUID()}`);
   const limiter = new RateLimiter();
@@ -1115,7 +1129,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     });
   };
   return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce(), runChase: () => chase ? chase.runOnce() : Promise.resolve({ dialed: 0, stopped: 0 }),
-    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chase.afterCall(call, how) : null,
+    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chaseFor(call.tenantId) ? chase.afterCall(call, how) : Promise.resolve() : null,
     runCreatorAccess: () => creatorAccess.runOnce() });
 
   /**
