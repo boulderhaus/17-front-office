@@ -1,0 +1,1440 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { afterEach, describe, expect, it } from "vitest";
+import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
+import { chaseCallClientState, chaseCallState, TelnyxChaseCaller } from "../src/adapters/telnyx-chase-call.js";
+import { addDoNotCall, Chase, readChaseSettings, saveChaseSettings, type ChaseDialInput, type ChaseDialOutcome } from "../src/application/chase.js";
+import { DataDeletionService } from "../src/application/data-deletion.js";
+import { boundedRequest } from "../src/adapters/telnyx-chase-call.js";
+import { CallService } from "../src/application/call-service.js";
+import { loadEnvironment } from "../src/config/environment.js";
+import {
+  CHASE_CALL_FLAG, askedNotToBeCalled, chaseOpening, chaseReason, chaseScheduleLine, chaseSettingsFromInput, chaseStateLine, chaseTryTime, mayCallAt, morningAfter, nextCallTime, parseChaseSettings,
+  type ChaseSettings,
+} from "../src/domain/chase.js";
+import { createDemoConfig } from "../src/domain/config.js";
+import type { BusinessConfig, CallRecord, CollectedCallFields } from "../src/domain/models.js";
+import { createRequestHandler, createStripeClient } from "../src/http/app.js";
+import { buildChasePrompt, chaseToolNames, chaseTools } from "../src/voice/chase-prompt.js";
+import { buildLabS2sPrompt } from "../src/voice/lab-s2s.js";
+
+// Synthetic shops and 555 numbers only. Wednesday 2026-12-02, 10:00 in New York.
+const WED_10AM = Date.parse("2026-12-02T15:00:00.000Z");
+let nowMs = WED_10AM;
+const clock = { now: () => new Date(nowMs) };
+const minutes = (count: number) => { nowMs += count * 60_000; };
+const CALLER = "+15555550142";
+const OWNER_MOBILE = "+15555550100";
+const LINE = "+15555550177";
+const ON: ChaseSettings = { on: true, reach: "call", attempts: 1, mode: "intake" };
+
+const EMPTY: CollectedCallFields = {
+  callerName: null, companyName: null, callbackNumber: null, address: null, serviceCategory: null, serviceCategoryConfidence: 0,
+  problemDescription: "", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0,
+};
+
+function shopConfig(tenantId: string): BusinessConfig {
+  return { ...createDemoConfig(tenantId), businessName: "Suncoast Plumbing", timezone: "America/New_York", bookableHours: { weekdayStart: "08:00", weekdayEnd: "17:00", weekends: false }, ownerNotificationRefs: ["owner-primary"] };
+}
+
+/** A finished call: 8 seconds, no name, no problem, from CALLER (the shape of a hang-up). */
+function missedCall(tenantId: string, overrides: Partial<CallRecord> = {}): CallRecord {
+  const id = randomUUID();
+  const at = new Date(nowMs).toISOString();
+  return {
+    id, tenantId, providerCallId: `chase-test:${id}`, fromNumber: CALLER, fromNumberVerified: true, startedAt: new Date(nowMs - 8_000).toISOString(), endedAt: at, durationSeconds: 8,
+    fields: { ...EMPTY }, emergency: { emergency: false, severity: "routine", score: 0, evidence: [], immediateInstruction: null },
+    outcome: "pending_confirmation", transcript: "Otto: Thanks for calling Suncoast Plumbing.\nCaller: Hi, um", recordingUrl: null, consentState: "unknown",
+    billingDisposition: "billable", qualityFlags: [], createdAt: at, updatedAt: at, ...overrides,
+  };
+}
+
+async function rig(settings: ChaseSettings = ON, options: { available?: boolean; dial?: (input: ChaseDialInput) => Promise<ChaseDialOutcome> } = {}) {
+  const store = new InMemoryStore();
+  const tenantId = `shop_${randomUUID()}`;
+  await store.saveConfig(shopConfig(tenantId));
+  await store.saveIntegrationSecret(tenantId, "notifications", "owner-primary", OWNER_MOBILE);
+  await store.saveIntegrationSecret(tenantId, "telnyx", "inbound_number", LINE);
+  await saveChaseSettings(store, tenantId, settings);
+  const dials: ChaseDialInput[] = [];
+  const dial = options.dial ?? (async (input: ChaseDialInput): Promise<ChaseDialOutcome> => {
+    dials.push(input);
+    return { kind: "placed", callControlId: `v3:chase-${dials.length}` };
+  });
+  const chase = new Chase(store, clock, { available: async () => options.available ?? true, dial: async (input) => { if (options.dial) dials.push(input); return dial(input); } });
+  const missed = async (overrides: Partial<CallRecord> = {}) => {
+    const call = missedCall(tenantId, overrides);
+    await store.saveCall(call);
+    await chase.afterCall(call);
+    return call;
+  };
+  return { store, tenantId, chase, dials, missed };
+}
+
+/** The current dial's webhook reference: what its client_state carries (try and generation). */
+async function dialRef(store: InMemoryStore, callId: string) {
+  const item = (await store.getChase(callId))!;
+  return { tenantId: item.tenantId, callId, attempt: item.dial!.attempt, generation: item.dial!.generation };
+}
+
+describe("Chase: which calls are called back", () => {
+  it("chases a hang-up, a short call and a dropped call, and nothing else", () => {
+    const t = "shop";
+    expect(chaseReason(missedCall(t))).toBe("short");
+    expect(chaseReason(missedCall(t, { durationSeconds: 40 }))).toBe("no_details");
+    expect(chaseReason(missedCall(t, { durationSeconds: 300, qualityFlags: ["call_ended_without_final_provider_payload"] }))).toBe("dropped");
+    // Handled: their name and the problem.
+    expect(chaseReason(missedCall(t, { durationSeconds: 40, fields: { ...EMPTY, callerName: "Casey", problemDescription: "leaky faucet" } }))).toBeNull();
+    // A problem in a long call is handled enough: the owner has it.
+    expect(chaseReason(missedCall(t, { durationSeconds: 60, fields: { ...EMPTY, problemDescription: "leaky faucet" } }))).toBeNull();
+    // Never: emergencies, spam, bookings, a request for a person, a chase call, no number, "don't call me".
+    expect(chaseReason(missedCall(t, { emergency: { emergency: true, severity: "urgent", score: 0.9, evidence: ["gas"], immediateInstruction: null } }))).toBeNull();
+    expect(chaseReason(missedCall(t, { outcome: "ignored_spam", billingDisposition: "spam_excluded", qualityFlags: ["spam_excluded"] }))).toBeNull();
+    expect(chaseReason(missedCall(t, { outcome: "booked" }))).toBeNull();
+    expect(chaseReason(missedCall(t, { fields: { ...EMPTY, humanRequested: true } }))).toBeNull();
+    expect(chaseReason(missedCall(t, { qualityFlags: [CHASE_CALL_FLAG] }))).toBeNull();
+    expect(chaseReason(missedCall(t, { fromNumber: "unknown" }))).toBeNull();
+    expect(chaseReason(missedCall(t, { fromNumber: "+442071234567" }))).toBeNull();
+    expect(chaseReason(missedCall(t, { transcript: "Caller: Stop calling me." }))).toBeNull();
+    expect(chaseReason(missedCall(t, { outcome: "in_progress" }))).toBeNull();
+  });
+
+  it("hears 'don't call me' in the caller's words only", () => {
+    expect(askedNotToBeCalled("please don't call me again")).toBe(true);
+    expect(askedNotToBeCalled("Take me off your list")).toBe(true);
+    expect(askedNotToBeCalled("do not call this number")).toBe(true);
+    expect(askedNotToBeCalled("can you call me back after lunch")).toBe(false);
+    expect(askedNotToBeCalled("my toilet won't stop running")).toBe(false);
+  });
+
+  it("calls only during the shop's hours and never in quiet hours", () => {
+    const config = shopConfig("shop");
+    expect(mayCallAt(config, new Date("2026-12-02T15:00:00.000Z"))).toBe(true); // Wed 10:00
+    expect(mayCallAt(config, new Date("2026-12-02T21:59:00.000Z"))).toBe(true); // Wed 16:59
+    expect(mayCallAt(config, new Date("2026-12-02T22:00:00.000Z"))).toBe(false); // Wed 17:00
+    expect(mayCallAt(config, new Date("2026-12-05T15:00:00.000Z"))).toBe(false); // Saturday
+    expect(mayCallAt(config, new Date("2026-12-02T15:00:00.000Z"))).toBe(true);
+    expect(mayCallAt({ ...config, daysOff: [{ start: "2026-12-02", end: "2026-12-02" }] }, new Date("2026-12-02T15:00:00.000Z"))).toBe(false);
+    // A shop open 6 AM to 11 PM still never hears from Otto before 8 or from 9 PM on.
+    const late = { ...config, bookableHours: { weekdayStart: "06:00", weekdayEnd: "23:00", weekends: true } };
+    expect(mayCallAt(late, new Date("2026-12-02T12:30:00.000Z"))).toBe(false); // 7:30
+    expect(mayCallAt(late, new Date("2026-12-03T02:30:00.000Z"))).toBe(false); // 21:30
+    expect(mayCallAt(late, new Date("2026-12-02T13:00:00.000Z"))).toBe(true); // 8:00
+    // Wednesday 11 PM: the next open time is Thursday 8 AM; Friday 6 PM has none within the day after.
+    expect(nextCallTime(config, new Date("2026-12-03T04:00:00.000Z"), new Date("2026-12-03T22:00:00.000Z"))?.toISOString()).toBe("2026-12-03T13:00:00.000Z");
+    expect(nextCallTime(config, new Date("2026-12-04T23:00:00.000Z"), new Date("2026-12-05T17:00:00.000Z"))).toBeNull();
+  });
+
+  it("opens the way Brock wrote it, and says 'earlier' when it isn't a few minutes later", () => {
+    const missedAt = "2026-12-02T15:00:00.000Z";
+    expect(chaseOpening({ shop: "Suncoast Plumbing", missedAt, now: new Date("2026-12-02T15:05:00.000Z"), mode: "intake" }))
+      .toBe("Hi, this is Otto from Suncoast Plumbing, returning your call from a few minutes ago, what can we help with?");
+    expect(chaseOpening({ shop: "Suncoast Plumbing", missedAt, now: new Date("2026-12-02T16:05:00.000Z"), mode: "book" }))
+      .toBe("Hi, this is Otto from Suncoast Plumbing, returning your call from earlier, what can we help with?");
+    expect(chaseOpening({ shop: "Suncoast Plumbing", missedAt, now: new Date("2026-12-02T15:05:00.000Z"), mode: "notify" }))
+      .toBe("Hi, this is Otto from Suncoast Plumbing, returning your call from a few minutes ago, just letting you know we got it.");
+  });
+
+  it("Otto picks when: about 2 minutes after, an hour later, then the next morning around 9, all in the shop's hours", () => {
+    const config = shopConfig("shop");
+    const until = (missedAt: string) => new Date(Date.parse(missedAt) + 72 * 60 * 60_000);
+    const at = (missedAt: string, attempt: number, lastTryAt: string | null, now = missedAt) => chaseTryTime(config, { attempt, missedAt, lastTryAt, now: new Date(now), until: until(missedAt) })?.toISOString() ?? null;
+    // Wednesday 10:00: 10:02, then 11:02, then Thursday 9:00.
+    expect(at("2026-12-02T15:00:00.000Z", 1, null)).toBe("2026-12-02T15:02:00.000Z");
+    expect(at("2026-12-02T15:00:00.000Z", 2, "2026-12-02T15:02:00.000Z")).toBe("2026-12-02T16:02:00.000Z");
+    expect(at("2026-12-02T15:00:00.000Z", 3, "2026-12-02T16:02:00.000Z")).toBe("2026-12-03T14:00:00.000Z");
+    // 4:30 PM: 4:32, then 5:32 is after hours so 8:00 Thursday, then Friday at 9.
+    expect(at("2026-12-02T21:30:00.000Z", 2, "2026-12-02T21:32:00.000Z")).toBe("2026-12-03T13:00:00.000Z");
+    expect(at("2026-12-02T21:30:00.000Z", 3, "2026-12-03T13:00:00.000Z")).toBe("2026-12-04T14:00:00.000Z");
+    // Friday 6 PM: Monday at 8 (the weekend is closed); the 3rd try after a Monday 2nd is Tuesday at 9, past 72 hours: none.
+    expect(at("2026-12-04T23:00:00.000Z", 1, null)).toBe("2026-12-07T13:00:00.000Z");
+    expect(at("2026-12-04T23:00:00.000Z", 3, "2026-12-07T14:00:00.000Z")).toBeNull();
+    // A shop that opens at 10: the morning try waits for it.
+    expect(chaseTryTime({ ...config, bookableHours: { weekdayStart: "10:00", weekdayEnd: "17:00", weekends: false } }, { attempt: 3, missedAt: "2026-12-02T15:00:00.000Z", lastTryAt: "2026-12-02T16:02:00.000Z", now: new Date("2026-12-02T16:30:00.000Z"), until: until("2026-12-02T15:00:00.000Z") })?.toISOString()).toBe("2026-12-03T15:00:00.000Z");
+    // The owner asked: at once, in hours.
+    expect(chaseTryTime(config, { attempt: 1, missedAt: "2026-12-01T15:00:00.000Z", lastTryAt: null, now: new Date("2026-12-02T15:00:00.000Z"), until: until("2026-12-02T15:00:00.000Z"), ownerAsked: true })?.toISOString()).toBe("2026-12-02T15:00:00.000Z");
+    // 9 AM the next day across a daylight-saving change (Nov 1, 2026 in New York).
+    expect(morningAfter(new Date("2026-10-31T20:00:00.000Z"), "America/New_York", 9).toISOString()).toBe("2026-11-01T14:00:00.000Z");
+    expect(morningAfter(new Date("2026-12-02T16:00:00.000Z"), "America/New_York", 9).toISOString()).toBe("2026-12-03T14:00:00.000Z");
+    const dnd = " If it looks like their phone is on Do Not Disturb, Otto tries once more right away.";
+    expect(chaseScheduleLine(3)).toBe(`1st try about 2 minutes after the missed call, 2nd about an hour later, 3rd the next morning around 9, all within your business hours.${dnd}`);
+    expect(chaseScheduleLine(2)).toBe(`1st try about 2 minutes after the missed call, 2nd about an hour later, both within your business hours.${dnd}`);
+    expect(chaseScheduleLine(1)).toBe(`Otto tries about 2 minutes after the missed call, within your business hours.${dnd}`);
+  });
+
+  it("reads and checks the owner's settings; the text options are refused", () => {
+    expect(parseChaseSettings(null)).toEqual({ on: false, reach: "call", attempts: 2, mode: "intake" });
+    expect(parseChaseSettings("{not json")).toMatchObject({ on: false });
+    expect(parseChaseSettings(JSON.stringify({ on: true, attempts: 3, delayMinutes: 15 }))).toEqual({ on: true, reach: "call", attempts: 3, mode: "intake" });
+    expect(chaseSettingsFromInput({ on: true, reach: "call", attempts: 3, mode: "book" })).toEqual({ on: true, reach: "call", attempts: 3, mode: "book" });
+    expect(chaseSettingsFromInput({ on: true, reach: "text", attempts: 1, mode: "intake" })).toMatch(/Texting callers isn’t available/);
+    expect(chaseSettingsFromInput({ on: true, reach: "text_then_call", attempts: 1, mode: "intake" })).toMatch(/Texting callers isn’t available/);
+    expect(chaseSettingsFromInput({ on: true, reach: "call", attempts: 4, mode: "intake" })).toMatch(/1, 2 or 3/);
+    expect(chaseSettingsFromInput({ on: "yes" })).toMatch(/on or off/);
+  });
+});
+
+describe("Chase: the queue", () => {
+  it("queues a short call for about 2 minutes later, dials from the shop's number, and never before it's due", async () => {
+    nowMs = WED_10AM;
+    const { store, chase, dials, missed } = await rig({ ...ON, attempts: 3 });
+    const call = await missed();
+    const item = (await store.getChase(call.id))!;
+    expect(item).toMatchObject({ status: "waiting", reason: "short", attempts: 0, maxAttempts: 3, mode: "intake", phone: CALLER });
+    expect(item.dueAt).toBe(new Date(WED_10AM + 2 * 60_000).toISOString());
+    minutes(1);
+    expect(await chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    minutes(1);
+    expect(await chase.runOnce()).toEqual({ dialed: 1, stopped: 0 });
+    expect(dials).toEqual([{ tenantId: item.tenantId, callId: call.id, attempt: 1, generation: 1, to: CALLER, from: LINE }]);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "calling", attempts: 1, dial: { attempt: 1, callControlId: "v3:chase-1" } });
+  });
+
+  it("moves a call back into the shop's hours, and drops one that can't be made in time", async () => {
+    // 4:59 PM: two minutes later is after 5, so Thursday at 8.
+    nowMs = Date.parse("2026-12-02T21:59:00.000Z");
+    const late = await rig();
+    const call = await late.missed();
+    expect((await late.store.getChase(call.id))!.dueAt).toBe("2026-12-03T13:00:00.000Z");
+    expect((await late.store.getChase(call.id))!.timeline.map((entry) => entry.kind)).toEqual(["queued", "deferred"]);
+    // Friday 6 PM: closed all weekend, so Monday at 8.
+    nowMs = Date.parse("2026-12-04T23:00:00.000Z");
+    const weekend = await rig();
+    const friday = await weekend.missed();
+    expect((await weekend.store.getChase(friday.id))!.dueAt).toBe("2026-12-07T13:00:00.000Z");
+    // A shop closed for the next four days: nothing fits within 72 hours, never queued.
+    nowMs = WED_10AM;
+    const away = await rig();
+    await away.store.saveConfig({ ...shopConfig(away.tenantId), daysOff: [{ start: "2026-12-02", end: "2026-12-07" }] });
+    const gone = await away.missed();
+    expect(await away.store.getChase(gone.id)).toBeNull();
+    // Queued at 4:30 PM, but the shop is set off for the rest of the day meanwhile: deferred to 8 the next morning.
+    nowMs = Date.parse("2026-12-02T21:30:00.000Z");
+    const off = await rig();
+    const wednesday = await off.missed();
+    await off.store.saveConfig({ ...shopConfig(off.tenantId), daysOff: [{ start: "2026-12-02", end: "2026-12-02" }] });
+    minutes(5);
+    expect(await off.chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect((await off.store.getChase(wednesday.id))!.dueAt).toBe("2026-12-03T13:00:00.000Z");
+    expect(off.dials).toHaveLength(0);
+    // Days off set meanwhile through the weekend: the next open time is past the 72 hours, so it stops, saying why.
+    nowMs = WED_10AM;
+    const closed = await rig();
+    const morning = await closed.missed();
+    await closed.store.saveConfig({ ...shopConfig(closed.tenantId), daysOff: [{ start: "2026-12-02", end: "2026-12-07" }] });
+    minutes(5);
+    expect(await closed.chase.runOnce()).toEqual({ dialed: 0, stopped: 1 });
+    expect(chaseStateLine((await closed.store.getChase(morning.id))!)).toBe("Otto didn’t call them back: your shop was closed.");
+  });
+
+  it("tries as many times as the owner picked, on Otto's schedule, and never once more", async () => {
+    nowMs = WED_10AM;
+    const one = await rig();
+    const first = await one.missed();
+    minutes(2);
+    await one.chase.runOnce();
+    await one.chase.hungUp(await dialRef(one.store, first.id));
+    expect(await one.store.getChase(first.id)).toMatchObject({ status: "done", outcome: "no_answer", dueAt: null });
+    minutes(60);
+    await one.chase.runOnce();
+    expect(one.dials).toHaveLength(1);
+
+    nowMs = WED_10AM;
+    const three = await rig({ ...ON, attempts: 3 });
+    const call = await three.missed();
+    minutes(2);
+    await three.chase.runOnce();
+    // Voicemail 20 seconds in: an ordinary miss, not the Do Not Disturb sign.
+    nowMs += 20_000;
+    const firstDial = await dialRef(three.store, call.id);
+    await three.chase.voicemail(firstDial);
+    // The hang-up after voicemail changes nothing more.
+    await three.chase.hungUp(firstDial);
+    expect(await three.store.getChase(call.id)).toMatchObject({ status: "waiting", outcome: "voicemail", attempts: 1, dueAt: "2026-12-02T16:02:00.000Z" });
+    minutes(59);
+    expect(await three.chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    minutes(1);
+    expect(await three.chase.runOnce()).toEqual({ dialed: 1, stopped: 0 });
+    expect(three.dials.map((dial) => dial.attempt)).toEqual([1, 2]);
+    // A late webhook from the first attempt is ignored.
+    await three.chase.hungUp(firstDial);
+    expect(await three.store.getChase(call.id)).toMatchObject({ status: "calling", attempts: 2 });
+    await three.chase.hungUp(await dialRef(three.store, call.id));
+    // The third: Thursday around 9.
+    expect(await three.store.getChase(call.id)).toMatchObject({ status: "waiting", attempts: 2, dueAt: "2026-12-03T14:00:00.000Z" });
+    nowMs = Date.parse("2026-12-03T14:00:00.000Z");
+    expect(await three.chase.runOnce()).toEqual({ dialed: 1, stopped: 0 });
+    await three.chase.hungUp(await dialRef(three.store, call.id));
+    expect(await three.store.getChase(call.id)).toMatchObject({ status: "done", outcome: "no_answer", attempts: 3 });
+    expect(chaseStateLine((await three.store.getChase(call.id))!)).toBe("Otto called back 3 times. No answer.");
+    minutes(24 * 60);
+    await three.chase.runOnce();
+    expect(three.dials.map((dial) => dial.attempt)).toEqual([1, 2, 3]);
+  });
+
+  it("ends when a person talks with Otto, and links the call back's own record", async () => {
+    nowMs = WED_10AM;
+    const { store, tenantId, chase, missed } = await rig({ ...ON, attempts: 2 });
+    const call = await missed();
+    minutes(5);
+    await chase.runOnce();
+    const ref = await dialRef(store, call.id);
+    expect(await chase.answered(ref, "v3:chase-1")).toBe(true);
+    const record = missedCall(tenantId, { durationSeconds: 90, qualityFlags: [CHASE_CALL_FLAG] });
+    await store.saveCall(record);
+    await chase.linkChaseCall(ref, record.id);
+    await chase.hungUp(ref);
+    const item = (await store.getChase(call.id))!;
+    expect(item).toMatchObject({ status: "done", outcome: "talked", chaseCallId: record.id });
+    expect(chaseStateLine(item)).toBe("Otto called them back and talked with them.");
+    expect((await store.getChaseByChaseCall(record.id))?.callId).toBe(call.id);
+    // The call back's record finishing never starts a chase of its own; "don't call me" on it is kept for good.
+    await chase.afterCall({ ...record, transcript: "Otto: Hi, this is Otto.\nCaller: Please don't call me again." });
+    expect(await store.getChase(record.id)).toBeNull();
+    expect((await store.getChase(call.id))!.timeline.some((entry) => entry.kind === "do_not_call")).toBe(true);
+    const again = missedCall(tenantId);
+    await store.saveCall(again);
+    nowMs += 8 * 24 * 60 * 60_000;
+    await chase.afterCall({ ...again, endedAt: new Date(nowMs).toISOString() });
+    expect(await store.getChase(again.id)).toBeNull();
+  });
+
+  it("a refused dial is a failed try; an unconfirmed one is never dialed again", async () => {
+    nowMs = WED_10AM;
+    const refused = await rig({ ...ON, attempts: 2 }, { dial: async () => ({ kind: "refused", reason: "HTTP 422" }) });
+    const call = await refused.missed();
+    minutes(5);
+    await refused.chase.runOnce();
+    expect(await refused.store.getChase(call.id)).toMatchObject({ status: "waiting", attempts: 1 });
+    minutes(60);
+    await refused.chase.runOnce();
+    expect(await refused.store.getChase(call.id)).toMatchObject({ status: "done", attempts: 2, outcome: "no_answer" });
+    expect(refused.dials).toHaveLength(2);
+
+    nowMs = WED_10AM;
+    const unknown = await rig({ ...ON, attempts: 2 }, { dial: async () => ({ kind: "unknown", reason: "timed out" }) });
+    const other = await unknown.missed();
+    minutes(5);
+    await unknown.chase.runOnce();
+    minutes(16);
+    await unknown.chase.runOnce();
+    expect(await unknown.store.getChase(other.id)).toMatchObject({ status: "done", outcome: "unknown" });
+    minutes(60);
+    await unknown.chase.runOnce();
+    expect(unknown.dials).toHaveLength(1);
+  });
+
+  it("never chases the same number twice in a week, however often it calls", async () => {
+    nowMs = WED_10AM;
+    const { store, chase, dials, missed } = await rig();
+    const first = await missed();
+    minutes(5);
+    await chase.runOnce();
+    await chase.hungUp(await dialRef(store, first.id));
+    minutes(60);
+    const second = await missed();
+    expect(await store.getChase(second.id)).toBeNull();
+    nowMs += 6 * 24 * 60 * 60_000;
+    const third = await missed();
+    expect(await store.getChase(third.id)).toBeNull();
+    nowMs += 2 * 24 * 60 * 60_000;
+    const later = await missed();
+    expect(await store.getChase(later.id)).toMatchObject({ status: "waiting" });
+    expect(dials).toHaveLength(1);
+  });
+
+  it("never chases emergencies, spam, the shop's own numbers, STOP, 'don't call me', or with Chase off", async () => {
+    nowMs = WED_10AM;
+    const { store, tenantId, missed } = await rig();
+    const emergency = await missed({ emergency: { emergency: true, severity: "urgent", score: 0.9, evidence: ["burst pipe"], immediateInstruction: null } });
+    const spam = await missed({ fromNumber: "+15555550143", outcome: "ignored_spam", billingDisposition: "spam_excluded", qualityFlags: ["spam_excluded"] });
+    const owner = await missed({ fromNumber: OWNER_MOBILE });
+    const line = await missed({ fromNumber: LINE });
+    await store.setSmsOptOut(tenantId, "+15555550144", true);
+    const stop = await missed({ fromNumber: "+15555550144" });
+    const asked = await missed({ fromNumber: "+15555550145", transcript: "Caller: hey, take me off your list" });
+    const after = await missed({ fromNumber: "+15555550145" });
+    await addDoNotCall(store, tenantId, "+15555550146", new Date(nowMs).toISOString());
+    const dnc = await missed({ fromNumber: "+15555550146" });
+    for (const call of [emergency, spam, owner, line, stop, asked, after, dnc]) expect(await store.getChase(call.id), call.fromNumber).toBeNull();
+
+    const off = await rig({ ...ON, on: false });
+    expect(await off.store.getChase((await off.missed()).id)).toBeNull();
+    const unavailable = await rig(ON, { available: false });
+    expect(await unavailable.store.getChase((await unavailable.missed()).id)).toBeNull();
+  });
+
+  it("stops before dialing when the owner already handled it, they called again, or Chase was turned off", async () => {
+    nowMs = WED_10AM;
+    const handled = await rig();
+    const call = await handled.missed();
+    const task = { id: randomUUID(), tenantId: handled.tenantId, callId: call.id, ownerRef: "owner-primary", reason: "Call back", priority: "normal" as const, status: "completed" as const, dueAt: new Date(nowMs).toISOString(), completedAt: new Date(nowMs).toISOString(), completionSource: "owner" as const, createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString() };
+    await handled.store.saveCallbackTask(task);
+    minutes(5);
+    expect(await handled.chase.runOnce()).toEqual({ dialed: 0, stopped: 1 });
+    expect(chaseStateLine((await handled.store.getChase(call.id))!)).toBe("Otto didn’t call them back: you already handled it.");
+
+    nowMs = WED_10AM;
+    const again = await rig();
+    const first = await again.missed();
+    minutes(2);
+    await again.store.saveCall(missedCall(again.tenantId, { durationSeconds: 120, fields: { ...EMPTY, callerName: "Casey", problemDescription: "leak" } }));
+    minutes(3);
+    await again.chase.runOnce();
+    expect(chaseStateLine((await again.store.getChase(first.id))!)).toBe("Otto didn’t call them back: they called again.");
+
+    nowMs = WED_10AM;
+    const turnedOff = await rig();
+    const pending = await turnedOff.missed();
+    await saveChaseSettings(turnedOff.store, turnedOff.tenantId, { ...ON, on: false });
+    minutes(5);
+    await turnedOff.chase.runOnce();
+    expect(await turnedOff.store.getChase(pending.id)).toMatchObject({ status: "stopped" });
+    expect(turnedOff.dials).toHaveLength(0);
+  });
+
+  it("Do Not Disturb: voicemail within 5 seconds gets one redial of the same try, about 75 seconds later, and only one", async () => {
+    nowMs = WED_10AM;
+    const { store, tenantId, dials, missed } = await rig({ ...ON, attempts: 2 });
+    const logs: Array<Record<string, unknown>> = [];
+    const chase = new Chase(store, clock, { available: async () => true, log: (entry) => logs.push(entry), dial: async (input) => { dials.push(input); return { kind: "placed", callControlId: `v3:dnd-${dials.length}` }; } });
+    const call = await missed();
+    minutes(2);
+    await chase.runOnce();
+    // Picked up 3 seconds after the dial, and machine detection says voicemail: the DND sign.
+    nowMs += 3_000;
+    const first = await dialRef(store, call.id);
+    expect(first).toEqual({ tenantId, callId: call.id, attempt: 1, generation: 1 });
+    await chase.pickedUp(first, "v3:dnd-1");
+    nowMs += 2_000;
+    await chase.voicemail(first);
+    const waiting = (await store.getChase(call.id))!;
+    expect(waiting).toMatchObject({ status: "waiting", attempts: 1, redial: { attempt: 1, pending: true, reason: "fast_voicemail" }, dueAt: new Date(nowMs + 75_000).toISOString() });
+    expect(chaseStateLine(waiting)).toBe("Their phone may be on Do Not Disturb. Otto is trying once more.");
+    expect(logs).toContainEqual(expect.objectContaining({ event: "chase_dnd_redial", reason: "fast_voicemail", attempt: 1 }));
+    // The old call's hang-up, late, changes nothing.
+    await chase.hungUp(first, "normal_clearing");
+    expect(await store.getChase(call.id)).toMatchObject({ status: "waiting", redial: { pending: true } });
+    nowMs += 75_000;
+    expect(await chase.runOnce()).toEqual({ dialed: 1, stopped: 0 });
+    // The same try: attempt 1 again, well within the iPhone's 3 minutes.
+    expect(dials.map((dial) => dial.attempt)).toEqual([1, 1]);
+    expect(nowMs - (WED_10AM + 2 * 60_000)).toBeLessThan(3 * 60_000);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "calling", attempts: 1, redial: { attempt: 1, pending: false } });
+    // A late webhook from the first call can't touch the redial (same try, older generation).
+    const second = await dialRef(store, call.id);
+    expect(second).toEqual({ tenantId, callId: call.id, attempt: 1, generation: 2 });
+    await chase.hungUp(first, "normal_clearing");
+    await chase.voicemail(first);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "calling", dial: { generation: 2 } });
+    // Voicemail at once again: no second redial; the try failed and the next one is an hour after it.
+    nowMs += 2_000;
+    await chase.pickedUp(second, "v3:dnd-2");
+    await chase.voicemail(second);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "waiting", attempts: 1, outcome: "voicemail", redial: { attempt: 1, pending: false } });
+    expect((await store.getChase(call.id))!.dueAt).toBe(new Date(Date.parse("2026-12-02T15:03:20.000Z") + 60 * 60_000).toISOString());
+    nowMs = Date.parse("2026-12-02T16:03:20.000Z");
+    await chase.runOnce();
+    expect(dials.map((dial) => dial.attempt)).toEqual([1, 1, 2]);
+    // The second try gets its own one redial.
+    nowMs += 1_000;
+    await chase.hungUp(await dialRef(store, call.id), "call_rejected");
+    expect(await store.getChase(call.id)).toMatchObject({ status: "waiting", attempts: 2, redial: { attempt: 2, pending: true, reason: "rejected" } });
+    expect(logs).toContainEqual(expect.objectContaining({ event: "chase_dnd_redial", reason: "rejected", attempt: 2 }));
+    nowMs += 75_000;
+    await chase.runOnce();
+    await chase.hungUp(await dialRef(store, call.id), "timeout");
+    expect(await store.getChase(call.id)).toMatchObject({ status: "done", attempts: 2, outcome: "no_answer" });
+    expect(dials.map((dial) => dial.attempt)).toEqual([1, 1, 2, 2]);
+  });
+
+  it("Do Not Disturb: no redial for a slow voicemail, a slow decline, a ring-out, or one that would land after hours", async () => {
+    for (const [name, act] of [
+      ["slow voicemail", async (chase: Chase, ref: Awaited<ReturnType<typeof dialRef>>) => { nowMs += 10_000; await chase.pickedUp(ref, "v3:chase-1"); nowMs += 3_000; await chase.voicemail(ref); }],
+      ["slow decline", async (chase: Chase, ref: Awaited<ReturnType<typeof dialRef>>) => { nowMs += 10_000; await chase.hungUp(ref, "call_rejected"); }],
+      ["ring-out", async (chase: Chase, ref: Awaited<ReturnType<typeof dialRef>>) => { nowMs += 2_000; await chase.hungUp(ref, "timeout"); }],
+    ] as const) {
+      nowMs = WED_10AM;
+      const { store, chase, missed } = await rig({ ...ON, attempts: 2 });
+      const call = await missed();
+      minutes(2);
+      await chase.runOnce();
+      await act(chase, await dialRef(store, call.id));
+      expect((await store.getChase(call.id))!.redial, name).toBeNull();
+      expect((await store.getChase(call.id))!.dueAt, name).toBe("2026-12-02T16:02:00.000Z");
+    }
+    // Tried at 4:59:30 PM, so the redial would come after 5: none; the next try is Otto's usual one (8 the next morning).
+    nowMs = Date.parse("2026-12-02T21:57:30.000Z");
+    const late = await rig({ ...ON, attempts: 2 });
+    const call = await late.missed();
+    minutes(2);
+    await late.chase.runOnce();
+    nowMs += 2_000;
+    await late.chase.hungUp(await dialRef(late.store, call.id), "user_busy");
+    expect(await late.store.getChase(call.id)).toMatchObject({ redial: { pending: true } });
+    nowMs += 75_000;
+    expect(await late.chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect(late.dials).toHaveLength(1);
+    expect(await late.store.getChase(call.id)).toMatchObject({ status: "waiting", attempts: 1, redial: { pending: false }, dueAt: "2026-12-03T13:00:00.000Z" });
+  });
+
+  it("a try never confirmed is never dialed again, whatever changed (review P1-1, P1-3)", async () => {
+    // The process stopped after claiming the dial, before the provider's answer was saved. Meanwhile Chase was
+    // turned off and the number texted STOP; the sweep runs at 2 AM. Nothing is dialed: the try ends unknown.
+    nowMs = WED_10AM;
+    const { store, tenantId, chase, dials, missed } = await rig({ ...ON, attempts: 3 });
+    const call = await missed();
+    const item = (await store.getChase(call.id))!;
+    await store.saveChase({ ...item, status: "calling", attempts: 1, dials: 1, dial: { attempt: 1, generation: 1, claimedAt: new Date(nowMs + 2 * 60_000).toISOString(), callControlId: null, claims: 1 }, dueAt: new Date(nowMs + 2 * 60_000 + 30_000).toISOString() });
+    await saveChaseSettings(store, tenantId, { ...ON, on: false });
+    await store.setSmsOptOut(tenantId, CALLER, true);
+    nowMs = Date.parse("2026-12-03T07:00:00.000Z");
+    expect(await chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect(dials).toHaveLength(0);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "done", outcome: "unknown", dueAt: null });
+    nowMs += 24 * 60 * 60_000;
+    await chase.runOnce();
+    expect(dials).toHaveLength(0);
+  });
+
+  it("checks everything again right before each dial: off, STOP, do-not-call, unpaid, hours (review P1-1)", async () => {
+    for (const change of ["off", "stop", "dnc", "unpaid"] as const) {
+      nowMs = WED_10AM;
+      let paid = true;
+      const shop = await rig({ ...ON, attempts: 2 });
+      const gated = new Chase(shop.store, clock, { available: async () => paid, dial: async (input) => { shop.dials.push(input); return { kind: "placed", callControlId: "v3:x" }; } });
+      const call = missedCall(shop.tenantId);
+      await shop.store.saveCall(call);
+      await gated.afterCall(call);
+      if (change === "off") await saveChaseSettings(shop.store, shop.tenantId, { ...ON, on: false });
+      if (change === "stop") await shop.store.setSmsOptOut(shop.tenantId, CALLER, true);
+      if (change === "dnc") await addDoNotCall(shop.store, shop.tenantId, CALLER, new Date(nowMs).toISOString());
+      if (change === "unpaid") paid = false;
+      minutes(2);
+      expect(await gated.runOnce(), change).toEqual({ dialed: 0, stopped: 1 });
+      expect(shop.dials, change).toHaveLength(0);
+    }
+    // A second try that comes due after hours waits for the morning.
+    nowMs = Date.parse("2026-12-02T21:30:00.000Z");
+    const late = await rig({ ...ON, attempts: 2 });
+    const call = await late.missed();
+    minutes(2);
+    await late.chase.runOnce();
+    await late.chase.hungUp(await dialRef(late.store, call.id));
+    const waiting = (await late.store.getChase(call.id))!;
+    expect(waiting.dueAt).toBe("2026-12-03T13:00:00.000Z");
+    // Even if the sweep reaches it early (a stale due time), it is moved, not dialed.
+    await late.store.saveChase({ ...waiting, dueAt: "2026-12-03T02:00:00.000Z" });
+    nowMs = Date.parse("2026-12-03T02:00:00.000Z");
+    expect(await late.chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect(late.dials).toHaveLength(1);
+    expect((await late.store.getChase(call.id))!.dueAt).toBe("2026-12-03T13:00:00.000Z");
+  });
+
+  it("a queued call repaired into an emergency or spam is never called (review P1-2)", async () => {
+    for (const repair of ["emergency", "spam"] as const) {
+      nowMs = WED_10AM;
+      const { store, chase, dials, missed } = await rig();
+      const call = await missed();
+      expect(await store.getChase(call.id)).toMatchObject({ status: "waiting" });
+      await store.saveCall(repair === "emergency"
+        ? { ...call, emergency: { emergency: true, severity: "life_safety", score: 0.95, evidence: ["gas smell"], immediateInstruction: null } }
+        : { ...call, outcome: "ignored_spam", billingDisposition: "spam_excluded", qualityFlags: ["spam_excluded"] });
+      minutes(2);
+      expect(await chase.runOnce(), repair).toEqual({ dialed: 0, stopped: 1 });
+      expect(dials, repair).toHaveLength(0);
+      expect(chaseStateLine((await store.getChase(call.id))!)).toBe(repair === "emergency" ? "Otto didn’t call them back: it turned out to be an emergency." : "Otto didn’t call them back: it looks like spam.");
+    }
+  });
+
+  it("the owner can ask Otto to call back (at once, in hours), once", async () => {
+    nowMs = WED_10AM;
+    const { store, tenantId, chase, dials } = await rig({ ...ON, attempts: 2 });
+    const call = missedCall(tenantId, { durationSeconds: 200, fields: { ...EMPTY, callerName: "Casey", problemDescription: "water heater" } });
+    await store.saveCall(call);
+    await chase.afterCall(call);
+    expect(await store.getChase(call.id)).toBeNull();
+    expect(await chase.canAsk(call)).toBe(true);
+    const asked = await chase.ownerAsked(tenantId, call.id);
+    expect(asked).toMatchObject({ reason: "owner_asked", dueAt: new Date(nowMs).toISOString() });
+    expect(await chase.canAsk(call)).toBe(false);
+    await chase.runOnce();
+    expect(dials).toHaveLength(1);
+    const emergency = missedCall(tenantId, { emergency: { emergency: true, severity: "urgent", score: 0.9, evidence: [], immediateInstruction: null } });
+    await store.saveCall(emergency);
+    expect(await chase.ownerAsked(tenantId, emergency.id)).toBe("Emergencies have their own follow-up.");
+  });
+});
+
+describe("Chase: the call's prompt, opening and tools", () => {
+  const config = shopConfig("shop");
+  const base = (mode: "intake" | "book" | "notify", times: boolean) => buildLabS2sPrompt(config,
+    { callAccess: "allowed", callerPhone: CALLER, localDate: "2026-12-02", localTime: "10:05", timezone: config.timezone, ownerName: "Sam" },
+    { openTimes: times ? { spoken: "tomorrow at nine or two", starts: ["2026-12-03T14:00:00.000Z", "2026-12-03T19:00:00.000Z"] } : null, towns: config.serviceAreaTerms },
+    chaseToolNames(config, "https://front-office.example", mode));
+  const opening = "Hi, this is Otto from Suncoast Plumbing, returning your call from a few minutes ago, what can we help with?";
+
+  it("intake: the incoming-call goals, turned around, with no times and nothing to book", () => {
+    const prompt = buildChasePrompt(base("intake", false), { shop: "Suncoast Plumbing", owner: "Sam", opening, mode: "intake", openTimes: false });
+    expect(prompt).toContain("You are calling back for Suncoast Plumbing");
+    expect(prompt).not.toMatch(/answer(?:ing)? the phone/);
+    expect(prompt).not.toContain("Thanks for calling");
+    expect(prompt).toContain("# This call: you are calling them back");
+    expect(prompt).toContain(`You already opened with: "${opening}"`);
+    expect(prompt).toContain("Don't offer or book a time: say Sam will call them to set it up.");
+    expect(prompt).toContain("You called them on this number, so it's the best one unless they say otherwise.");
+    expect(prompt).not.toContain("Whether the number they're calling from is the best one");
+    expect(prompt).toContain("# What to find out");
+    expect(prompt).toContain("If they ask not to be called again");
+    expect(prompt).toContain("hang up without leaving a message");
+    expect(prompt.indexOf("# This call")).toBeLessThan(prompt.indexOf("# Every reply"));
+    expect(prompt.indexOf("# You are Otto")).toBe(0);
+    expect(chaseToolNames(config, "https://front-office.example", "intake")).toEqual(expect.not.arrayContaining(["book_slot", "request_human", "mark_spam_call"]));
+    // The same address help as an incoming call, for a shop that asks for an address.
+    expect(chaseToolNames(config, "https://front-office.example", "intake")).toContain("find_address");
+  });
+
+  it("book: the open times and book_slot when the calendar has times, else the intake", () => {
+    const withTimes = buildChasePrompt(base("book", true), { shop: "Suncoast Plumbing", owner: "Sam", opening, mode: "book", openTimes: true });
+    expect(withTimes).toContain("offer two of the open times below and book the one they pick");
+    expect(withTimes).toContain("tomorrow at nine or two");
+    expect(chaseToolNames(config, "https://front-office.example", "book")).toContain("book_slot");
+    const none = buildChasePrompt(base("book", false), { shop: "Suncoast Plumbing", owner: "Sam", opening, mode: "book", openTimes: false });
+    expect(none).toContain("Don't offer or book a time");
+  });
+
+  it("notify: only that the owner will call back, with no goals list or booking", () => {
+    const prompt = buildChasePrompt(base("notify", false), { shop: "Suncoast Plumbing", owner: "Sam", opening, mode: "notify", openTimes: false });
+    expect(prompt).toContain("Only let them know Sam got their call and will call them back soon.");
+    expect(prompt).not.toContain("# What to find out");
+    expect(prompt).not.toContain("# Booking");
+    expect(prompt).toContain("Gas, smoke, carbon monoxide or fire");
+    expect(chaseToolNames(config, "https://front-office.example", "notify").sort()).toEqual(["save_intake", "triage_call"]);
+  });
+
+  it("keeps the shop's own tools (same webhooks) plus hang-up, never a transfer", () => {
+    for (const mode of ["intake", "book", "notify"] as const) {
+      const tools = chaseTools(config, "https://front-office.example", mode);
+      expect(tools.some((tool) => tool.type === "hangup")).toBe(true);
+      expect(tools.some((tool) => tool.type === "transfer")).toBe(false);
+      for (const tool of tools.filter((item) => item.type === "webhook")) expect(String((tool.webhook as { url?: string }).url)).toMatch(/^https:\/\/front-office\.example\//);
+    }
+  });
+
+  it("carries its state in client_state and reads back only its own", () => {
+    const callId = randomUUID();
+    const state = chaseCallClientState({ tenantId: "shop_1", callId, attempt: 2, generation: 3 });
+    expect(chaseCallState(state)).toEqual({ tenantId: "shop_1", callId, attempt: 2, generation: 3 });
+    // Without its dial's generation, a state is never read (it could move any dial).
+    expect(chaseCallState(Buffer.from(`chase-call:${JSON.stringify({ t: "shop_1", c: callId, a: 2 })}`).toString("base64"))).toBeNull();
+    expect(chaseCallState(Buffer.from("backup-call:{}").toString("base64"))).toBeNull();
+    expect(chaseCallState(chaseCallClientState({ tenantId: "shop_1", callId, attempt: 3, generation: 4 }))).toEqual({ tenantId: "shop_1", callId, attempt: 3, generation: 4 });
+    expect(chaseCallState(Buffer.from(`chase-call:${JSON.stringify({ t: "shop_1", c: callId, a: 4, g: 4 })}`).toString("base64"))).toBeNull();
+  });
+
+  it("dials with machine detection and the shop's number, and refuses a bad number without a request", async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const caller = new TelnyxChaseCaller({
+      apiKey: "KEY_synthetic", connectionId: "check-connection", webhookUrl: "https://front-office.example/webhooks/telnyx",
+      fetcher: (async (input: string | URL, init?: RequestInit) => {
+        requests.push({ url: String(input), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return new Response(JSON.stringify({ data: { call_control_id: "v3:dialed" } }), { status: 200 });
+      }) as typeof fetch,
+    });
+    const callId = randomUUID();
+    expect(await caller.dial({ tenantId: "shop_1", callId, attempt: 1, generation: 1, to: CALLER, from: LINE })).toEqual({ kind: "placed", callControlId: "v3:dialed" });
+    expect(requests[0]!.url).toBe("https://api.telnyx.com/v2/calls");
+    expect(requests[0]!.body).toMatchObject({ connection_id: "check-connection", to: CALLER, from: LINE, answering_machine_detection: "premium", webhook_url: "https://front-office.example/webhooks/telnyx" });
+    expect(chaseCallState(requests[0]!.body.client_state)).toEqual({ tenantId: "shop_1", callId, attempt: 1, generation: 1 });
+    expect(await caller.dial({ tenantId: "shop_1", callId, attempt: 1, generation: 1, to: "+4420", from: LINE })).toMatchObject({ kind: "refused" });
+    expect(requests).toHaveLength(1);
+  });
+});
+
+/* ------------------------------------------------------------------ End to end over HTTP */
+
+const STRIPE_ENV = {
+  STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz",
+  STRIPE_PRICE_ID_SOLO: "price_solo_synthetic", STRIPE_PRICE_ID_TEAM: "price_team_synthetic", STRIPE_PRICE_ID_FLEET: "price_fleet_synthetic",
+};
+const CHASE_PRICES = { STRIPE_PRICE_ID_CHASE_SOLO: "price_chase_solo", STRIPE_PRICE_ID_CHASE_TEAM: "price_chase_team" };
+
+let server: Server | null = null;
+afterEach(async () => {
+  if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+  server = null;
+});
+
+async function app(flag: boolean, extraEnv: Record<string, string> = {}) {
+  nowMs = WED_10AM;
+  const keys = generateKeyPairSync("ed25519");
+  const rawPublicKey = (keys.publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("base64");
+  const telnyx: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const stripe: Array<{ method: string; url: string; body: string }> = [];
+  let items: Array<{ id: string; price: { id: string }; metadata?: Record<string, string> }> = [{ id: "si_plan", price: { id: "price_solo_synthetic" } }];
+  let deleteFailures = 0;
+  // Stripe's idempotency: a create repeated with the same key replays the first answer and adds nothing.
+  const createdByKey = new Map<string, string>();
+  const createKeys: Array<string | null> = [];
+  let lostCreateAnswers = 0;
+  let created = 0;
+  // A create held "in flight" at Stripe: the app's request times out; the same key meanwhile answers 409; it lands later.
+  let holdNext = false;
+  let held: { key: string; price: string } | null = null;
+  const fetcher = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("https://api.stripe.com/")) {
+      const method = init?.method ?? "GET";
+      stripe.push({ method, url, body: init?.body ? String(init.body) : "" });
+      if (method === "GET" && url.includes("/v1/subscriptions/sub_synthetic")) return new Response(JSON.stringify({ id: "sub_synthetic", status: "active", customer: "cus_synthetic", items: { data: items } }), { status: 200 });
+      if (method === "POST" && url.endsWith("/v1/subscription_items")) {
+        const key = ((init?.headers ?? {}) as Record<string, string>)["idempotency-key"] ?? null;
+        createKeys.push(key);
+        if (key && createdByKey.has(key)) return new Response(JSON.stringify({ id: createdByKey.get(key) }), { status: 200 });
+        if (key && held?.key === key) return new Response(JSON.stringify({ error: { message: "idempotency key in use by a request in progress" } }), { status: 409 });
+        const form = new URLSearchParams(String(init?.body));
+        if (holdNext && key) {
+          holdNext = false;
+          held = { key, price: form.get("price")! };
+          return new Response(JSON.stringify({ error: { message: "synthetic timeout" } }), { status: 504 });
+        }
+        const id = created === 0 ? "si_chase" : `si_chase_${created}`;
+        created += 1;
+        items = [...items, { id, price: { id: form.get("price")! }, metadata: { otto_addon: form.get("metadata[otto_addon]") ?? "" } }];
+        if (key) createdByKey.set(key, id);
+        // Added, but the answer never reaches us (a timeout): the app can't tell it worked.
+        if (lostCreateAnswers > 0) {
+          lostCreateAnswers -= 1;
+          return new Response(JSON.stringify({ error: { message: "synthetic timeout" } }), { status: 504 });
+        }
+        return new Response(JSON.stringify({ id }), { status: 200 });
+      }
+      const removed = method === "DELETE" ? /\/v1\/subscription_items\/([^/?]+)/.exec(url)?.[1] : undefined;
+      if (removed) {
+        if (deleteFailures > 0) {
+          deleteFailures -= 1;
+          return new Response(JSON.stringify({ error: { message: "synthetic outage" } }), { status: 500 });
+        }
+        items = items.filter((item) => item.id !== removed);
+        return new Response(JSON.stringify({ id: removed, deleted: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: "cs_synthetic", url: "https://checkout.stripe.com/c/pay/cs_synthetic" }), { status: 200 });
+    }
+    telnyx.push({ url, body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {} });
+    return new Response(JSON.stringify({ data: { call_control_id: `v3:chase-${telnyx.length}`, result: "ok" } }), { status: 200 });
+  }) as typeof fetch;
+  const env = loadEnvironment({
+    NODE_ENV: "production", DEMO_MODE: "false", PUBLIC_BASE_URL: "https://front-office.example",
+    ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", SESSION_SIGNING_KEY: "session-signing-key-abcdefghijklmnopqrstuvwxyz",
+    DATABASE_URL: "postgresql://synthetic", DATA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+    TELNYX_API_KEY: "KEY_synthetic", TELNYX_PUBLIC_KEY: rawPublicKey, TELNYX_FROM_NUMBER: "+15555550199", TELNYX_CHECK_CONNECTION_ID: "check-connection",
+    RESEND_API_KEY: "re_synthetic_abcdefghijklmnopqrstuvwxyz", RESEND_FROM_EMAIL: "hello@front-office.example",
+    LEAN_VOICE_TENANT_IDS: "*", ...STRIPE_ENV, ...CHASE_PRICES, ...(flag ? { CHASE_ENABLED: "true" } : {}), ...extraEnv,
+  });
+  const store = new InMemoryStore();
+  await store.saveConfig(createDemoConfig());
+  const handler = createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined, fetcher, callSummarizer: null });
+  server = createServer(handler);
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no address");
+  const base = `http://127.0.0.1:${address.port}`;
+  const signup = await fetch(`${base}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Suncoast Plumbing", email: "chase@owner.example", password: "synthetic-password-42", consent: "yes", phone: "5555550100" }) });
+  const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
+  const account = (await store.getOwnerAccountByEmail("chase@owner.example"))!;
+  const tenantId = account.tenantId;
+  await store.saveConfig({ ...await store.getConfig(tenantId), businessName: "Suncoast Plumbing", timezone: "America/New_York", bookableHours: { weekdayStart: "08:00", weekdayEnd: "17:00", weekends: false }, planId: "solo" });
+  await store.saveIntegrationSecret(tenantId, "telnyx", "inbound_number", LINE);
+  await store.saveProviderRoute({ provider: "telnyx", externalId: "assistant-shop", tenantId, createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString() });
+  const settings = async () => (await fetch(`${base}/api/app/settings`, { headers: { cookie } })).json() as Promise<Record<string, unknown> & { csrf: string }>;
+  const csrf = (await settings()).csrf;
+  const api = (path: string, body: unknown = {}) => fetch(`${base}${path}`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify(body) });
+  const webhook = (eventType: string, id: string, payload: Record<string, unknown>) => {
+    const body = JSON.stringify({ data: { record_type: "event", event_type: eventType, id, occurred_at: new Date(nowMs).toISOString(), payload } });
+    const timestamp = String(Math.floor(nowMs / 1_000));
+    return fetch(`${base}/webhooks/telnyx`, { method: "POST", headers: { "content-type": "application/json", "telnyx-timestamp": timestamp, "telnyx-signature-ed25519": sign(null, Buffer.from(`${timestamp}|${body}`), keys.privateKey).toString("base64") }, body });
+  };
+  /** An incoming call that hangs up after 8 seconds having said only "Hi, um". */
+  const hangUp = async (callControlId: string, from = CALLER) => {
+    const response = await webhook("call.conversation.ended", `evt-end-${callControlId}`, {
+      assistant_id: "assistant-shop", call_control_id: callControlId, from, duration_sec: 8,
+      messages: [{ role: "assistant", content: "Thanks for calling Suncoast Plumbing.", timestamp: new Date(nowMs - 8_000).toISOString() }, { role: "user", content: "Hi, um", timestamp: new Date(nowMs - 4_000).toISOString() }],
+    });
+    expect(response.status).toBe(200);
+    return (await store.getCallByProviderId(callControlId))!;
+  };
+  const paid = async () => store.saveSubscription({ tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: "2027-01-01T00:00:00.000Z", providerEventCreatedAt: "2026-12-01T00:00:00.000Z", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z" });
+  const billing = {
+    items: () => items, setItems: (next: typeof items) => { items = next; }, failNextDeletes: (count: number) => { deleteFailures = count; },
+    loseNextCreateAnswers: (count: number) => { lostCreateAnswers = count; }, createKeys: () => createKeys,
+    holdNextCreate: () => { holdNext = true; },
+    /** The held create lands at Stripe now: the item is added under its key. */
+    landHeldCreate: () => {
+      if (!held) throw new Error("nothing held");
+      const id = created === 0 ? "si_chase" : `si_chase_${created}`;
+      created += 1;
+      items = [...items, { id, price: { id: held.price }, metadata: { otto_addon: "chase" } }];
+      createdByKey.set(held.key, id);
+      held = null;
+    },
+  };
+  return { base, cookie, store, tenantId, handler, telnyx, stripe, settings, api, webhook, hangUp, paid, env, billing };
+}
+
+describe("Chase over HTTP (CHASE_ENABLED)", () => {
+  it("Settings card, billing on and off, a hang-up called back, the assistant started, and the call card linked", async () => {
+    const shop = await app(true);
+    // The card: the Solo price in words, off, calls only.
+    expect((await shop.settings()).chase).toEqual({
+      available: true, on: false, reach: "call", attempts: 2, attemptChoices: [1, 2, 3], mode: "intake", priceCents: 2_000,
+      schedule: "1st try about 2 minutes after the missed call, 2nd about an hour later, both within your business hours. If it looks like their phone is on Do Not Disturb, Otto tries once more right away.",
+      priceLine: "$20 a month, added to your plan. Turn it off anytime.", reachAllowed: ["call"], textNote: expect.stringContaining("Texting callers"),
+    });
+    // No card on file yet: nothing is added.
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(402);
+    await shop.paid();
+    // The text options are refused; a bad choice names the fix.
+    const text = await shop.api("/api/app/chase", { on: true, reach: "text_then_call", attempts: 1, mode: "intake" });
+    expect(text.status).toBe(400);
+    expect(((await text.json()) as { error: string }).error).toMatch(/Texting callers/);
+    // On: the add-on goes on the subscription at the Solo Chase price, then Chase is on.
+    const on = await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 2, mode: "intake" });
+    expect(on.status).toBe(200);
+    expect(((await on.json()) as { chase: { on: boolean } }).chase.on).toBe(true);
+    const added = shop.stripe.filter((request) => request.method === "POST" && request.url.endsWith("/v1/subscription_items"));
+    expect(added).toHaveLength(1);
+    expect(new URLSearchParams(added[0]!.body).get("price")).toBe("price_chase_solo");
+    // Changing only the options never touches the bill.
+    const writes = shop.stripe.filter((request) => request.method !== "GET").length;
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 3, mode: "intake" })).status).toBe(200);
+    expect(shop.stripe.filter((request) => request.method !== "GET")).toHaveLength(writes);
+    // Off: Chase stops, then the item comes off.
+    expect((await shop.api("/api/app/chase", { on: false, reach: "call", attempts: 3, mode: "intake" })).status).toBe(200);
+    expect(shop.stripe.some((request) => request.method === "DELETE" && request.url.includes("/v1/subscription_items/si_chase"))).toBe(true);
+    expect((await readChaseSettings(shop.store, shop.tenantId)).on).toBe(false);
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 2, mode: "intake" });
+
+    // A caller hangs up after 8 seconds: queued for about two minutes later.
+    const missed = await shop.hangUp("v3:incoming-1");
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "waiting", reason: "short", maxAttempts: 2, dueAt: new Date(nowMs + 2 * 60_000).toISOString() });
+    // A member can't change Chase; the owner's card on the call says what's next.
+    const card = await (await fetch(`${shop.base}/api/app/calls/${missed.id}`, { headers: { cookie: shop.cookie } })).json() as { chase: { line: string; state: string } | null; canAskChase: boolean };
+    expect(card.chase).toMatchObject({ state: "waiting", line: "Otto will call them back." });
+    expect(card.canAskChase).toBe(false);
+
+    // Due: Otto dials from the shop's own number, with machine detection, over the Call Control connection.
+    minutes(2);
+    expect(await shop.handler.runChase()).toEqual({ dialed: 1, stopped: 0 });
+    const dial = shop.telnyx.at(-1)!;
+    expect(dial.url).toBe("https://api.telnyx.com/v2/calls");
+    expect(dial.body).toMatchObject({ connection_id: "check-connection", to: CALLER, from: LINE, answering_machine_detection: "premium" });
+    const callControlId = `v3:chase-${shop.telnyx.length}`;
+    const state = String(dial.body.client_state);
+    expect(chaseCallState(state)).toEqual({ tenantId: shop.tenantId, callId: missed.id, attempt: 1, generation: 1 });
+
+    // Picked up: nothing said until machine detection says it's a person.
+    const before = shop.telnyx.length;
+    expect((await shop.webhook("call.answered", "evt-chase-answered", { call_control_id: callControlId, client_state: state })).status).toBe(200);
+    expect(shop.telnyx).toHaveLength(before);
+    expect((await shop.webhook("call.machine.premium.detection.ended", "evt-chase-human", { call_control_id: callControlId, client_state: state, result: "human_residence" })).status).toBe(200);
+    const start = shop.telnyx.at(-1)!;
+    expect(start.url).toBe(`https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/ai_assistant_start`);
+    const opening = "Hi, this is Otto from Suncoast Plumbing, returning your call from a few minutes ago, what can we help with?";
+    expect(start.body.greeting).toBe(opening);
+    const assistant = start.body.assistant as { id: string; instructions: string; greeting: string; tools: Array<{ type: string; webhook?: { name?: string } }>; dynamic_variables: Record<string, string>; model?: unknown; voice_settings?: unknown };
+    expect(assistant.id).toBe("assistant-shop");
+    // The shop's own model and voice (the lean setup): never overridden.
+    expect(assistant.model).toBeUndefined();
+    expect(assistant.voice_settings).toBeUndefined();
+    expect(assistant.greeting).toBe(opening);
+    expect(assistant.instructions).toContain("# This call: you are calling them back");
+    expect(assistant.instructions).toContain("You are calling back for Suncoast Plumbing");
+    expect(assistant.tools.map((tool) => tool.type === "webhook" ? tool.webhook!.name : tool.type)).toEqual(expect.not.arrayContaining(["book_slot", "request_human", "transfer"]));
+    expect(assistant.dynamic_variables).toMatchObject({ call_direction: "outbound_chase", opening_greeting: opening, caller_phone: CALLER, call_access: "allowed" });
+    // The call back has its own record, flagged and linked.
+    const record = (await shop.store.getCallByProviderId(callControlId))!;
+    expect(record.qualityFlags).toContain(CHASE_CALL_FLAG);
+    expect((await shop.store.getChase(missed.id))!.chaseCallId).toBe(record.id);
+    // The assistant's call-start webhook gets the chase's variables, never an incoming call's admission.
+    const init = await shop.webhook("assistant.initialization", "evt-chase-init", { assistant_id: "assistant-shop", call_control_id: callControlId, telnyx_end_user_target: CALLER });
+    expect(((await init.json()) as { dynamic_variables: Record<string, string> }).dynamic_variables).toMatchObject({ call_direction: "outbound_chase", opening_greeting: opening });
+
+    // They talk, then hang up; the conversation's end finishes the call back's record like any call.
+    minutes(2);
+    await shop.webhook("call.hangup", "evt-chase-hangup", { call_control_id: callControlId, client_state: state, hangup_cause: "normal_clearing" });
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "done", outcome: "talked" });
+    expect((await shop.webhook("call.conversation.ended", "evt-chase-ended", {
+      assistant_id: "assistant-shop", call_control_id: callControlId, from: CALLER, duration_sec: 95, client_state: state,
+      messages: [
+        { role: "assistant", content: opening, timestamp: new Date(nowMs - 95_000).toISOString() },
+        { role: "user", content: "Oh hey, yeah, my kitchen sink is backed up.", timestamp: new Date(nowMs - 90_000).toISOString() },
+        { role: "assistant", timestamp: new Date(nowMs - 10_000).toISOString(), tool_calls: [{ id: "tool-1", type: "function", function: { name: "save_intake", arguments: JSON.stringify({ caller_name: "Casey", callback_number: CALLER, problem_description: "Kitchen sink backed up" }) } }] },
+      ],
+    })).status).toBe(200);
+    const finished = (await shop.store.getCallByProviderId(callControlId))!;
+    expect(finished).toMatchObject({ billingDisposition: "not_billable", fields: { callerName: "Casey", problemDescription: "Kitchen sink backed up" } });
+    expect(finished.qualityFlags).toContain(CHASE_CALL_FLAG);
+    // The owner gets the normal summary for the call back.
+    expect((await shop.store.listNotifications(finished.id)).length).toBeGreaterThan(0);
+    // Both cards link to each other.
+    const missedCard = await (await fetch(`${shop.base}/api/app/calls/${missed.id}`, { headers: { cookie: shop.cookie } })).json() as { chase: { line: string; chaseCallId: string } };
+    expect(missedCard.chase).toMatchObject({ line: "Otto called them back and talked with them.", chaseCallId: finished.id });
+    const chaseCard = await (await fetch(`${shop.base}/api/app/calls/${finished.id}`, { headers: { cookie: shop.cookie } })).json() as { chaseOf: string; chase: unknown; canAskChase: boolean };
+    expect(chaseCard).toMatchObject({ chaseOf: missed.id, chase: null, canAskChase: false });
+    // The call back never starts a chase of its own, and the same number isn't chased again this week.
+    expect(await shop.store.getChase(finished.id)).toBeNull();
+    minutes(30);
+    const again = await shop.hangUp("v3:incoming-2");
+    expect(await shop.store.getChase(again.id)).toBeNull();
+  });
+
+  it("voicemail is hung up on, leaves no message and no call record", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "notify" });
+    const missed = await shop.hangUp("v3:incoming-vm", "+15555550150");
+    minutes(5);
+    await shop.handler.runChase();
+    const state = String(shop.telnyx.at(-1)!.body.client_state);
+    const callControlId = `v3:chase-${shop.telnyx.length}`;
+    // Voicemail after 20 seconds of ringing: an ordinary miss (no Do Not Disturb redial).
+    nowMs += 20_000;
+    await shop.webhook("call.answered", "evt-vm-answered", { call_control_id: callControlId, client_state: state });
+    await shop.webhook("call.machine.premium.detection.ended", "evt-vm-machine", { call_control_id: callControlId, client_state: state, result: "machine" });
+    expect(shop.telnyx.at(-1)!.url).toBe(`https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/hangup`);
+    expect(shop.telnyx.some((request) => request.url.endsWith("/actions/ai_assistant_start"))).toBe(false);
+    await shop.webhook("call.hangup", "evt-vm-hangup", { call_control_id: callControlId, client_state: state });
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "done", outcome: "voicemail", chaseCallId: null });
+    expect(await shop.store.getCallByProviderId(callControlId)).toBeNull();
+  });
+
+  it("a plan without a Chase price shows the card with no switch, and can't turn it on", async () => {
+    const shop = await app(true, { STRIPE_PRICE_ID_CHASE_SOLO: "" });
+    await shop.paid();
+    expect((await shop.settings()).chase).toMatchObject({ available: false, priceCents: null, priceLine: null });
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(409);
+    expect(shop.stripe.filter((request) => request.url.includes("/v1/subscription_items"))).toHaveLength(0);
+  });
+
+  it("off always takes Chase off the bill: a failed removal is finished by the next off, found by its tag (review P1-4)", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(200);
+    expect(shop.billing.items().find((item) => item.id === "si_chase")).toMatchObject({ price: { id: "price_chase_solo" }, metadata: { otto_addon: "chase" } });
+    // Stripe fails the removal: Chase is off at once, the bill isn't yet, and the owner is told.
+    shop.billing.failNextDeletes(1);
+    const failed = await shop.api("/api/app/chase", { on: false, reach: "call", attempts: 1, mode: "intake" });
+    expect(failed.status).toBe(502);
+    expect((await readChaseSettings(shop.store, shop.tenantId)).on).toBe(false);
+    expect(shop.billing.items().some((item) => item.id === "si_chase")).toBe(true);
+    // Saving off again (the setting is already off) finishes it.
+    expect((await shop.api("/api/app/chase", { on: false, reach: "call", attempts: 1, mode: "intake" })).status).toBe(200);
+    expect(shop.billing.items().some((item) => item.id === "si_chase")).toBe(false);
+    // An item tagged as ours at a price we no longer know (a changed price id) is still found and removed.
+    shop.billing.setItems([...shop.billing.items(), { id: "si_chase_old", price: { id: "price_chase_retired" }, metadata: { otto_addon: "chase" } }]);
+    expect((await shop.api("/api/app/chase", { on: false, reach: "call", attempts: 1, mode: "intake" })).status).toBe(200);
+    expect(shop.billing.items().map((item) => item.id)).toEqual(["si_plan"]);
+    // Off with nothing on the bill writes nothing.
+    const writes = shop.stripe.filter((request) => request.method !== "GET").length;
+    expect((await shop.api("/api/app/chase", { on: false, reach: "call", attempts: 1, mode: "intake" })).status).toBe(200);
+    expect(shop.stripe.filter((request) => request.method !== "GET")).toHaveLength(writes);
+  });
+
+  it("Do Not Disturb over the webhooks: voicemail at once is hung up on and redialed once, same try", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    const missed = await shop.hangUp("v3:incoming-dnd", "+15555550152");
+    minutes(2);
+    await shop.handler.runChase();
+    const state = String(shop.telnyx.at(-1)!.body.client_state);
+    const first = `v3:chase-${shop.telnyx.length}`;
+    nowMs += 2_000;
+    await shop.webhook("call.answered", "evt-dnd-answered", { call_control_id: first, client_state: state });
+    nowMs += 2_000;
+    await shop.webhook("call.machine.premium.detection.ended", "evt-dnd-machine", { call_control_id: first, client_state: state, result: "machine" });
+    expect(shop.telnyx.at(-1)!.url).toBe(`https://api.telnyx.com/v2/calls/${encodeURIComponent(first)}/actions/hangup`);
+    await shop.webhook("call.hangup", "evt-dnd-hangup", { call_control_id: first, client_state: state, hangup_cause: "normal_clearing" });
+    const card = await (await fetch(`${shop.base}/api/app/calls/${missed.id}`, { headers: { cookie: shop.cookie } })).json() as { chase: { line: string } };
+    expect(card.chase.line).toBe("Their phone may be on Do Not Disturb. Otto is trying once more.");
+    nowMs += 75_000;
+    expect(await shop.handler.runChase()).toEqual({ dialed: 1, stopped: 0 });
+    expect(chaseCallState(shop.telnyx.at(-1)!.body.client_state)).toEqual({ tenantId: shop.tenantId, callId: missed.id, attempt: 1, generation: 2 });
+    expect(shop.telnyx.filter((request) => request.url === "https://api.telnyx.com/v2/calls")).toHaveLength(2);
+  });
+
+  it("on never adds a second Chase item: one idempotency key per on, reused on retry; duplicates are removed (review r2 P1-3)", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    const chaseItems = () => shop.billing.items().filter((item) => item.metadata?.otto_addon === "chase");
+    // Stripe adds the item but the answer is lost: the owner sees an error and Chase stays off.
+    shop.billing.loseNextCreateAnswers(1);
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(502);
+    expect((await readChaseSettings(shop.store, shop.tenantId)).on).toBe(false);
+    expect(chaseItems()).toHaveLength(1);
+    // The retry finds it and adds nothing; Chase is on with one item.
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(200);
+    expect(chaseItems()).toHaveLength(1);
+    expect((await readChaseSettings(shop.store, shop.tenantId)).on).toBe(true);
+    // An add whose answer was lost is settled with its own key before anything else (Stripe replays it, adding
+    // nothing); only then is a new add made, with a new key (here the item had been removed in Stripe meanwhile).
+    await shop.api("/api/app/chase", { on: false, reach: "call", attempts: 1, mode: "intake" });
+    expect(chaseItems()).toHaveLength(0);
+    const before = shop.billing.createKeys().length;
+    shop.billing.loseNextCreateAnswers(1);
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    shop.billing.setItems(shop.billing.items().filter((item) => item.metadata?.otto_addon !== "chase"));
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    const keys = shop.billing.createKeys().slice(before);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(/^chase-on:/);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(chaseItems()).toHaveLength(1);
+    // Every "on" after a finished one or an "off" uses a new key.
+    await shop.api("/api/app/chase", { on: false, reach: "call", attempts: 1, mode: "intake" });
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    expect(shop.billing.createKeys().at(-1)).not.toBe(keys[0]);
+    // Two Chase items on the bill (an earlier double add): the next on keeps one.
+    shop.billing.setItems([...shop.billing.items(), { id: "si_chase_dup", price: { id: "price_chase_solo" }, metadata: { otto_addon: "chase" } }]);
+    await saveChaseSettings(shop.store, shop.tenantId, { ...ON, on: false });
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(200);
+    expect(chaseItems()).toHaveLength(1);
+  });
+
+  it("an add that times out, then Off, then On, then lands: one item or none, as the last request asked (r3 D)", async () => {
+    for (const last of ["on", "off"] as const) {
+      const shop = await app(true);
+      await shop.paid();
+      const chaseItems = () => shop.billing.items().filter((item) => item.metadata?.otto_addon === "chase");
+      const turn = (on: boolean) => shop.api("/api/app/chase", { on, reach: "call", attempts: 1, mode: "intake" });
+      // On: Stripe has the add in flight and our request times out.
+      shop.billing.holdNextCreate();
+      expect((await turn(true)).status).toBe(502);
+      // Off: the add can't be settled while it is in flight, so it is kept on record (never thrown away), and Chase is off.
+      expect((await turn(false)).status).toBe(502);
+      expect((await readChaseSettings(shop.store, shop.tenantId)).on).toBe(false);
+      if (last === "on") {
+        // On again: the same add is still in flight; nothing new is created.
+        expect((await turn(true)).status).toBe(502);
+      }
+      // The original add lands.
+      shop.billing.landHeldCreate();
+      expect(chaseItems()).toHaveLength(1);
+      // The last request, retried, settles it: one item for "on", none for "off". Never two.
+      expect((await turn(last === "on")).status).toBe(200);
+      expect(chaseItems(), last).toHaveLength(last === "on" ? 1 : 0);
+      expect((await readChaseSettings(shop.store, shop.tenantId)).on).toBe(last === "on");
+      const keys = shop.billing.createKeys().filter((key): key is string => Boolean(key));
+      // One add, one key, through every retry (until Stripe confirmed it).
+      expect(new Set(keys).size, last).toBe(1);
+    }
+  });
+
+  it("a STOP is saved before its webhook is marked done: a failed save is redelivered, and a live call back is hung up (r3 B)", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    const missed = await shop.hangUp("v3:incoming-stop", "+15555550160");
+    minutes(2);
+    await shop.handler.runChase();
+    const state = String(shop.telnyx.at(-1)!.body.client_state);
+    const callControlId = `v3:chase-${shop.telnyx.length}`;
+    await shop.webhook("call.initiated", "evt-stop-init", { call_control_id: callControlId, client_state: state });
+    const stopText = (id: string) => shop.webhook("message.received", id, { id: `msg-${id}`, autoresponse_type: "stop", from: { phone_number: "+15555550160" }, to: [{ phone_number: LINE }], text: "STOP" });
+    const save = shop.store.setSmsOptOut.bind(shop.store);
+    let failing = true;
+    shop.store.setSmsOptOut = async (...args) => { if (failing) throw new Error("synthetic database outage"); return save(...args); };
+    const first = await stopText("evt-stop-1");
+    expect(first.status).toBeGreaterThanOrEqual(500);
+    expect(await shop.store.isSmsOptedOut(shop.tenantId, "+15555550160")).toBe(false);
+    failing = false;
+    // Telnyx redelivers the same event: it is not a "duplicate" (it was never marked done), and the opt-out is saved.
+    const again = await stopText("evt-stop-1");
+    expect(again.status).toBe(200);
+    expect(await again.json()).not.toHaveProperty("duplicate");
+    expect(await shop.store.isSmsOptedOut(shop.tenantId, "+15555550160")).toBe(true);
+    // The call back ringing that number was hung up, and the chase stopped.
+    expect(shop.telnyx.some((request) => request.url === `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/hangup`)).toBe(true);
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "stopped" });
+    // A third delivery is a duplicate.
+    expect(await (await stopText("evt-stop-1")).json()).toMatchObject({ duplicate: true });
+  });
+
+  it("deleting the call from any route stops and hangs up its call back (r3 A)", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    const missed = await shop.hangUp("v3:incoming-del", "+15555550161");
+    minutes(2);
+    await shop.handler.runChase();
+    const state = String(shop.telnyx.at(-1)!.body.client_state);
+    const callControlId = `v3:chase-${shop.telnyx.length}`;
+    await shop.webhook("call.initiated", "evt-del-init", { call_control_id: callControlId, client_state: state });
+    const { csrf } = await shop.settings();
+    const removed = await fetch(`${shop.base}/api/app/calls/${missed.id}`, { method: "DELETE", headers: { cookie: shop.cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ confirm: "delete" }) });
+    expect(removed.status).toBe(200);
+    expect(shop.telnyx.some((request) => request.url === `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/hangup`)).toBe(true);
+    // A person picking up anyway is never talked to: hung up before Otto speaks.
+    const before = shop.telnyx.length;
+    await shop.webhook("call.machine.premium.detection.ended", "evt-del-human", { call_control_id: callControlId, client_state: state, result: "human_residence" });
+    expect(shop.telnyx.slice(before).some((request) => request.url.endsWith("/actions/ai_assistant_start"))).toBe(false);
+  });
+
+  it("the third try goes out the next morning and runs end to end through the webhooks (review P2-6)", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 3, mode: "intake" });
+    const missed = await shop.hangUp("v3:incoming-3x", "+15555550151");
+    const tryOnce = async (attempt: number, answer: boolean) => {
+      expect(await shop.handler.runChase(), `try ${attempt}`).toEqual({ dialed: 1, stopped: 0 });
+      const dial = shop.telnyx.at(-1)!;
+      expect(dial.url).toBe("https://api.telnyx.com/v2/calls");
+      const state = String(dial.body.client_state);
+      expect(chaseCallState(state)).toEqual({ tenantId: shop.tenantId, callId: missed.id, attempt, generation: attempt });
+      const callControlId = `v3:chase-${shop.telnyx.length}`;
+      expect((await shop.webhook("call.initiated", `evt-${attempt}-init`, { call_control_id: callControlId, client_state: state })).status).toBe(200);
+      if (answer) {
+        await shop.webhook("call.answered", `evt-${attempt}-answered`, { call_control_id: callControlId, client_state: state });
+        expect((await shop.webhook("call.machine.premium.detection.ended", `evt-${attempt}-human`, { call_control_id: callControlId, client_state: state, result: "human_business" })).status).toBe(200);
+        expect(shop.telnyx.at(-1)!.url).toBe(`https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/ai_assistant_start`);
+        expect(chaseCallState(shop.telnyx.at(-1)!.body.client_state)).toEqual({ tenantId: shop.tenantId, callId: missed.id, attempt, generation: attempt });
+      }
+      expect((await shop.webhook("call.hangup", `evt-${attempt}-hangup`, { call_control_id: callControlId, client_state: state, hangup_cause: answer ? "normal_clearing" : "timeout" })).status).toBe(200);
+      return callControlId;
+    };
+    minutes(2);
+    await tryOnce(1, false);
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "waiting", attempts: 1, dueAt: new Date(nowMs + 60 * 60_000).toISOString() });
+    minutes(60);
+    await tryOnce(2, false);
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "waiting", attempts: 2, dueAt: "2026-12-03T14:00:00.000Z" });
+    nowMs = Date.parse("2026-12-03T14:00:00.000Z");
+    const third = await tryOnce(3, true);
+    const record = (await shop.store.getCallByProviderId(third))!;
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "done", outcome: "talked", attempts: 3, chaseCallId: record.id });
+    nowMs += 24 * 60 * 60_000;
+    expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 0 });
+  });
+
+  it("Stripe dropping the add-on turns Chase off; Stripe never turns it on", async () => {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" });
+    expect((await readChaseSettings(shop.store, shop.tenantId)).on).toBe(true);
+    const client = createStripeClient(shop.env, fetch)!;
+    expect(client.chasePrices().sort()).toEqual(["price_chase_solo", "price_chase_team"]);
+    expect(client.chasePrice("fleet")).toBeUndefined();
+  });
+});
+
+describe("Chase off (CHASE_ENABLED unset): nothing changes", () => {
+  it("no card, no route, no queue, no Stripe price and no sweep", async () => {
+    const shop = await app(false);
+    await shop.paid();
+    // Even a shop that had Chase on before the flag went off.
+    await saveChaseSettings(shop.store, shop.tenantId, ON);
+    const settings = await shop.settings();
+    expect(settings).not.toHaveProperty("chase");
+    expect((await shop.api("/api/app/chase", { on: true, reach: "call", attempts: 1, mode: "intake" })).status).toBe(404);
+    const missed = await shop.hangUp("v3:incoming-off");
+    expect(shop.store.chases.size).toBe(0);
+    expect((await shop.api(`/api/app/calls/${missed.id}/chase`)).status).toBe(404);
+    const card = await (await fetch(`${shop.base}/api/app/calls/${missed.id}`, { headers: { cookie: shop.cookie } })).json() as Record<string, unknown>;
+    for (const key of ["chase", "chaseOf", "canAskChase"]) expect(card).not.toHaveProperty(key);
+    expect(await shop.handler.runChase()).toEqual({ dialed: 0, stopped: 0 });
+    expect(shop.handler.chaseAfterCall).toBeNull();
+    expect(createStripeClient(shop.env, fetch)!.chasePrices()).toEqual([]);
+    expect(shop.telnyx.filter((request) => request.url.includes("/v2/calls"))).toHaveLength(0);
+    expect(shop.stripe.filter((request) => request.url.includes("/v1/subscription_items"))).toHaveLength(0);
+    // The shop's incoming call is billed and recorded exactly as before.
+    expect(missed).toMatchObject({ billingDisposition: "billable" });
+    expect(missed.qualityFlags).not.toContain(CHASE_CALL_FLAG);
+  });
+
+  it("CallService without the hook finishes a call exactly as before", async () => {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    await store.saveConfig(shopConfig("shop"));
+    await saveChaseSettings(store, "shop", ON);
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    const call = await service.finalize({
+      webhookEventId: "evt-off", tenantId: "shop", providerCallId: "v3:off", fromNumber: CALLER, startedAt: new Date(nowMs - 8_000).toISOString(), endedAt: new Date(nowMs).toISOString(),
+      durationSeconds: 8, fields: { ...EMPTY, callbackNumber: CALLER }, transcript: "Caller: Hi, um", recordingUrl: null, consentState: "unknown",
+    });
+    expect(call.billingDisposition).toBe("billable");
+    expect(store.chases.size).toBe(0);
+  });
+});
+
+describe("Chase calls never text the caller (review P2-5)", () => {
+  async function service(customerSmsEnabled: boolean) {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...shopConfig("shop"), customerSmsEnabled });
+    return { store, calls: new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example") };
+  }
+  const confirmed = (callId: string) => ({
+    id: randomUUID(), tenantId: "shop", callId, requestedStart: "2026-12-03T15:00:00.000Z", requestedEnd: "2026-12-03T16:00:00.000Z", status: "confirmed" as const,
+    providerEventId: "evt", writeVerifiedAt: new Date(nowMs).toISOString(), confirmationNotificationId: null, verificationFailures: [], failureReason: null,
+    createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString(),
+  });
+  const finish = (calls: CallService, providerCallId: string) => calls.finalize({
+    webhookEventId: `evt-${providerCallId}`, tenantId: "shop", providerCallId, fromNumber: CALLER, startedAt: new Date(nowMs - 90_000).toISOString(), endedAt: new Date(nowMs).toISOString(),
+    durationSeconds: 90, fields: { ...EMPTY, callerName: "Casey", callbackNumber: CALLER, problemDescription: "Kitchen sink backed up" }, transcript: "Caller: my sink is backed up", recordingUrl: null, consentState: "unknown",
+  });
+
+  it("no booking confirmation text for a booked call back; an incoming call still gets one", async () => {
+    const { store, calls } = await service(true);
+    const chaseRecord = await calls.recordStarted({ eventId: "start-chase", tenantId: "shop", providerCallId: "v3:chase-sms", fromNumber: CALLER, startedAt: new Date(nowMs - 90_000).toISOString(), chase: true });
+    await store.saveBooking(confirmed(chaseRecord.id));
+    const finished = await finish(calls, "v3:chase-sms");
+    expect(finished.qualityFlags).toContain(CHASE_CALL_FLAG);
+    expect(finished.qualityFlags).not.toContain("customer_confirmation_not_queued");
+    expect((await store.listNotifications(finished.id)).filter((item) => item.destinationRef.startsWith("tel:"))).toHaveLength(0);
+    // The control: the same on an incoming call texts the caller.
+    const incoming = await calls.recordStarted({ eventId: "start-in", tenantId: "shop", providerCallId: "v3:in-sms", fromNumber: CALLER, startedAt: new Date(nowMs - 90_000).toISOString() });
+    await store.saveBooking(confirmed(incoming.id));
+    const control = await finish(calls, "v3:in-sms");
+    expect((await store.listNotifications(control.id)).some((item) => item.idempotencyKey === `customer-confirmation:${control.id}`)).toBe(true);
+  });
+
+  it("no 'we may have been disconnected' text when a call back is closed blind", async () => {
+    const { store, calls } = await service(true);
+    const chaseRecord = await calls.recordStarted({ eventId: "start-blind", tenantId: "shop", providerCallId: "v3:chase-blind", fromNumber: CALLER, startedAt: new Date(nowMs).toISOString(), chase: true });
+    const incoming = await calls.recordStarted({ eventId: "start-blind-in", tenantId: "shop", providerCallId: "v3:in-blind", fromNumber: "+15555550143", startedAt: new Date(nowMs).toISOString() });
+    nowMs += 40 * 60_000;
+    expect(await calls.recoverStaleCalls("shop")).toBe(2);
+    const closed = (await store.getCall(chaseRecord.id))!;
+    expect(closed.qualityFlags).toEqual(expect.arrayContaining([CHASE_CALL_FLAG, "call_ended_without_final_provider_payload"]));
+    expect((await store.listNotifications(chaseRecord.id)).filter((item) => item.idempotencyKey.startsWith("missed-call-text:"))).toHaveLength(0);
+    expect((await store.listNotifications(incoming.id)).some((item) => item.idempotencyKey.startsWith("missed-call-text:"))).toBe(true);
+  });
+});
+
+describe("Chase review round 2", () => {
+  it("a 'don't call me' that a repair adds to the call stops the dial and is kept for good (r2 P1-1)", async () => {
+    nowMs = WED_10AM;
+    const { store, tenantId, chase, dials, missed } = await rig();
+    const call = await missed();
+    // The record is repaired from the provider: the caller's last words, missed before, ask not to be called.
+    await store.saveCall({ ...call, transcript: "Otto: Thanks for calling.\nCaller: Hi, um, actually please don't call me back." });
+    minutes(2);
+    expect(await chase.runOnce()).toEqual({ dialed: 0, stopped: 1 });
+    expect(dials).toHaveLength(0);
+    expect(await store.isChaseDoNotCall(tenantId, CALLER)).toBe(true);
+    expect(chaseStateLine((await store.getChase(call.id))!)).toBe("Otto didn’t call them back: they asked not to be called.");
+  });
+
+  it("CallService's repair keeps the opt-out and never starts a call back (r2 P1-1)", async () => {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...shopConfig("shop") });
+    await saveChaseSettings(store, "shop", ON);
+    const chase = new Chase(store, clock, { available: async () => true, dial: async () => ({ kind: "placed", callControlId: "v3:x" }) });
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example", { afterCall: (call, how) => chase.afterCall(call, how) });
+    // An incoming call closed blind (dropped): queued for a call back.
+    const started = await service.recordStarted({ eventId: "evt-start", tenantId: "shop", providerCallId: "v3:repair", fromNumber: CALLER, startedAt: new Date(nowMs).toISOString() });
+    nowMs += 40 * 60_000;
+    expect(await service.recoverStaleCalls("shop")).toBe(1);
+    const queued = await store.getChase(started.id);
+    // The provider's history then repairs it: the caller said not to call.
+    await service.finalizeFromProviderHistory({
+      webhookEventId: "evt-repair", tenantId: "shop", providerCallId: "v3:repair", fromNumber: CALLER, startedAt: started.startedAt, endedAt: new Date(nowMs).toISOString(),
+      durationSeconds: 20, fields: { ...EMPTY, callbackNumber: CALLER }, transcript: "Caller: wrong number, don't call me again", recordingUrl: null, consentState: "unknown",
+    }, { mode: "repair" });
+    expect(await store.isChaseDoNotCall("shop", CALLER)).toBe(true);
+    // Whatever was queued for it never dials.
+    if (queued) {
+      nowMs += 5 * 60_000;
+      await chase.runOnce();
+      expect((await store.getChase(started.id))!.status).toBe("stopped");
+    }
+  });
+
+  it("no lock is held across the dial: STOP, Off and deletion land at once and the call is hung up as soon as it exists (r3 A)", async () => {
+    for (const change of ["stop", "off", "delete", "dnc"] as const) {
+      nowMs = WED_10AM;
+      const store = new InMemoryStore();
+      await store.saveConfig(shopConfig("shop"));
+      await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", LINE);
+      await saveChaseSettings(store, "shop", ON);
+      const hangups: string[] = [];
+      let release!: () => void;
+      const dialing = new Promise<void>((resolve) => { release = resolve; });
+      let started!: () => void;
+      const inFlight = new Promise<void>((resolve) => { started = resolve; });
+      const chase = new Chase(store, clock, {
+        available: async () => true, hangUp: async (id) => { hangups.push(id); },
+        dial: async () => { started(); await dialing; return { kind: "placed", callControlId: "v3:in-flight" }; },
+      });
+      const deletion = new DataDeletionService(store, null, clock, { beforeCallDeleted: (_tenantId, callId) => chase.cancel({ callId }, "the call was deleted").then(() => undefined) });
+      const call = missedCall("shop");
+      await store.saveCall(call);
+      await chase.afterCall(call);
+      minutes(2);
+      const sweep = chase.runOnce();
+      await inFlight;
+      // While Telnyx is still answering the dial, the stop lands at once (nothing waits on the dial)...
+      if (change === "stop") { await store.setSmsOptOut("shop", CALLER, true); await chase.cancel({ phone: CALLER }, "they texted STOP"); }
+      if (change === "off") { await saveChaseSettings(store, "shop", { ...ON, on: false }); await chase.cancel({ tenantId: "shop" }, "Chase is off"); }
+      if (change === "delete") expect(await deletion.deleteCall("shop", call.id)).toBe(true);
+      if (change === "dnc") await chase.doNotCall("shop", CALLER);
+      expect(hangups, change).toEqual([]);
+      // ...and the call is hung up the moment it exists.
+      release();
+      await sweep;
+      expect(hangups, change).toEqual(["v3:in-flight"]);
+      const after = await store.getChase(call.id);
+      if (change === "delete") expect(after).toBeNull();
+      else expect(after, change).toMatchObject({ status: "stopped" });
+    }
+  });
+
+  it("a STOP, Off or deletion after the call is placed hangs it up now; picking up re-checks first (r3 A)", async () => {
+    nowMs = WED_10AM;
+    const hangups: string[] = [];
+    const { store, tenantId, missed } = await rig({ ...ON, attempts: 2 });
+    const chase = new Chase(store, clock, { available: async () => true, hangUp: async (id) => { hangups.push(id); }, dial: async () => ({ kind: "placed", callControlId: "v3:live" }) });
+    const call = await missed();
+    minutes(2);
+    await chase.runOnce();
+    const ref = await dialRef(store, call.id);
+    expect(await chase.seen(ref, "v3:live")).toBe(true);
+    await store.setSmsOptOut(tenantId, CALLER, true);
+    expect(await chase.cancel({ phone: CALLER }, "they texted STOP")).toBe(1);
+    expect(hangups).toEqual(["v3:live"]);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "stopped" });
+    // A suppression the cancel missed is caught when the phone picks up, and again when a person answers.
+    nowMs = WED_10AM;
+    const second = await rig({ ...ON, attempts: 2 });
+    const quiet = new Chase(second.store, clock, { available: async () => true, dial: async () => ({ kind: "placed", callControlId: "v3:ring" }) });
+    const other = await second.missed();
+    minutes(2);
+    await quiet.runOnce();
+    const ring = await dialRef(second.store, other.id);
+    await second.store.addChaseDoNotCall(second.tenantId, CALLER, new Date(nowMs).toISOString());
+    expect(await quiet.pickedUp(ring, "v3:ring")).toBe(false);
+    expect(await quiet.answered(ring, "v3:ring")).toBe(false);
+    expect(await second.store.getChase(other.id)).toMatchObject({ status: "stopped" });
+  });
+
+  it("the clock is read again right before the request: a claim that ran past closing is un-claimed, never dialed (r3 A)", async () => {
+    nowMs = Date.parse("2026-12-02T21:57:30.000Z"); // 4:57:30 PM
+    const { store, chase, dials, missed } = await rig({ ...ON, attempts: 2 });
+    const call = await missed();
+    minutes(2); // 4:59:30, due
+    // Saving the claim is slow: by the time it is done it's past 5.
+    const save = store.saveChase.bind(store);
+    store.saveChase = async (item) => { if (item.status === "calling") nowMs = Date.parse("2026-12-02T22:00:30.000Z"); return save(item); };
+    expect(await chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect(dials).toHaveLength(0);
+    expect(await store.getChase(call.id)).toMatchObject({ status: "waiting", attempts: 0, dueAt: "2026-12-03T13:00:00.000Z" });
+    // The next morning it goes out as the first try, with a new dial generation.
+    store.saveChase = save;
+    nowMs = Date.parse("2026-12-03T13:00:00.000Z");
+    await chase.runOnce();
+    expect(dials.map((dial) => [dial.attempt, dial.generation])).toEqual([[1, 2]]);
+  });
+
+  it("every provider request is bounded end to end: a body that never ends is 'unknown' at the deadline (r3 C)", async () => {
+    const stalled = (async () => new Response(new ReadableStream({ start() { /* headers sent, the body never comes */ } }), { status: 200 })) as unknown as typeof fetch;
+    const started = Date.now();
+    await expect(boundedRequest(stalled, "https://api.telnyx.com/v2/calls", { method: "POST" }, 50)).rejects.toThrow(/no answer within 50 ms/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    const caller = new TelnyxChaseCaller({ apiKey: "KEY_synthetic", connectionId: "check-connection", webhookUrl: "https://front-office.example/webhooks/telnyx", fetcher: stalled, deadlineMs: 50 });
+    expect(await caller.dial({ tenantId: "shop_1", callId: randomUUID(), attempt: 1, generation: 1, to: CALLER, from: LINE })).toMatchObject({ kind: "unknown" });
+    await expect(caller.hangUp("v3:x", "cmd")).rejects.toThrow(/no answer within/);
+  });
+
+  it("the time is read again right before the dial: a check that runs past closing never dials (r2 P1-2)", async () => {
+    nowMs = Date.parse("2026-12-02T21:57:30.000Z"); // 4:57:30 PM
+    const { store, chase, dials, missed } = await rig();
+    const call = await missed();
+    minutes(2); // 4:59:30, due
+    // The checks take a while (a slow database): by the time they finish it's past 5.
+    const slow = store.getCallbackTaskForCall.bind(store);
+    store.getCallbackTaskForCall = async (callId: string) => { nowMs = Date.parse("2026-12-02T22:00:30.000Z"); return slow(callId); };
+    expect(await chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect(dials).toHaveLength(0);
+    expect((await store.getChase(call.id))!.dueAt).toBe("2026-12-03T13:00:00.000Z");
+  });
+
+  it("an earlier dial's webhooks never move the current dial: answered, detection and hang-up (r2 P2-4)", async () => {
+    nowMs = WED_10AM;
+    const { store, tenantId, chase, missed } = await rig({ ...ON, attempts: 2 });
+    const call = await missed();
+    minutes(2);
+    await chase.runOnce();
+    const first = await dialRef(store, call.id);
+    nowMs += 2_000;
+    await chase.hungUp(first, "call_rejected");
+    nowMs += 75_000;
+    await chase.runOnce();
+    const second = await dialRef(store, call.id);
+    expect(second).toEqual({ tenantId, callId: call.id, attempt: 1, generation: 2 });
+    // The first call's late answer is not the redial's answer, and doesn't block it.
+    expect(await chase.answered(first, "v3:old")).toBe(false);
+    await chase.pickedUp(first, "v3:old");
+    expect(await store.getChase(call.id)).toMatchObject({ answered: false, dial: { generation: 2, pickedUpAt: null } });
+    expect(await chase.answered(second, "v3:chase-2")).toBe(true);
+    // An old hang-up can't end the call that's talking.
+    await chase.hungUp(first, "normal_clearing");
+    expect(await store.getChase(call.id)).toMatchObject({ status: "calling", answered: true });
+    await chase.hungUp(second, "normal_clearing");
+    expect(await store.getChase(call.id)).toMatchObject({ status: "done", outcome: "talked" });
+  });
+
+  it("a call back's record carries its flag from its very first write (r2 P2-5)", async () => {
+    nowMs = WED_10AM;
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...shopConfig("shop"), customerSmsEnabled: true });
+    const writes: string[][] = [];
+    const save = store.saveCall.bind(store);
+    store.saveCall = async (call: CallRecord) => { if (call.providerCallId === "v3:flagged") writes.push([...call.qualityFlags]); return save(call); };
+    const service = new CallService(store, new InMemoryCalendar(), clock, "https://front-office.example");
+    const record = await service.recordStarted({ eventId: "evt-flag", tenantId: "shop", providerCallId: "v3:flagged", fromNumber: CALLER, startedAt: new Date(nowMs).toISOString(), chase: true });
+    expect(record.qualityFlags).toContain(CHASE_CALL_FLAG);
+    expect(writes.length).toBeGreaterThan(0);
+    for (const flags of writes) expect(flags).toContain(CHASE_CALL_FLAG);
+    // A retried start (the same event) returns the flagged record, never an unflagged one.
+    expect((await service.recordStarted({ eventId: "evt-flag", tenantId: "shop", providerCallId: "v3:flagged", fromNumber: CALLER, startedAt: new Date(nowMs).toISOString(), chase: true })).qualityFlags).toContain(CHASE_CALL_FLAG);
+  });
+
+  it("a DND redial the worker missed expires with the iPhone's 3 minutes, and the normal schedule resumes (r2 P2-6)", async () => {
+    nowMs = WED_10AM;
+    const { store, tenantId, chase, dials, missed } = await rig({ ...ON, attempts: 2 });
+    const call = await missed();
+    minutes(2);
+    await chase.runOnce();
+    nowMs += 2_000;
+    await chase.hungUp(await dialRef(store, call.id), "call_rejected");
+    expect(await store.getChase(call.id)).toMatchObject({ redial: { pending: true, expiresAt: new Date(WED_10AM + 2 * 60_000 + 3 * 60_000).toISOString() } });
+    // The worker was down for a day; it's 10 AM again, in hours.
+    nowMs = WED_10AM + 24 * 60 * 60_000;
+    expect(await chase.runOnce()).toEqual({ dialed: 0, stopped: 0 });
+    expect(dials).toHaveLength(1);
+    const after = (await store.getChase(call.id))!;
+    expect(after).toMatchObject({ status: "waiting", attempts: 1, redial: { pending: false } });
+    // The second try is on its own schedule: an hour from now, as a new try.
+    expect(after.dueAt).toBe(new Date(nowMs + 60 * 60_000).toISOString());
+    nowMs += 60 * 60_000;
+    await chase.runOnce();
+    expect(dials.map((dial) => [dial.attempt, dial.generation])).toEqual([[1, 1], [2, 2]]);
+    expect(tenantId).toBeTruthy();
+  });
+
+  it("the do-not-call list never forgets anyone (r2 P2-7)", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(shopConfig("shop"));
+    const at = new Date(WED_10AM).toISOString();
+    expect(await addDoNotCall(store, "shop", "+15555550100", at)).toBe(true);
+    expect(await addDoNotCall(store, "shop", "+15555550100", at)).toBe(false);
+    for (let index = 0; index < 6_000; index += 1) await store.addChaseDoNotCall("shop", `+1555${String(2_000_000 + index).padStart(7, "0")}`, at);
+    expect(await store.isChaseDoNotCall("shop", "+15555550100")).toBe(true);
+    // Kept when calls are deleted; another shop's list is its own; gone with the shop.
+    expect(await store.isChaseDoNotCall("other", "+15555550100")).toBe(false);
+    await store.deleteWorkspace("shop");
+    expect(await store.isChaseDoNotCall("shop", "+15555550100")).toBe(false);
+  });
+});

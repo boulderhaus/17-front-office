@@ -22,6 +22,16 @@ export interface StripePrices {
   unlimited?: Partial<Record<PlanId, string>>;
   /** The call recordings add-on, one price per plan tier (Solo, Team, Fleet): its own subscription item. */
   recordings?: Partial<Record<PlanId, string>>;
+  /** The Chase add-on (Otto calls missed callers back), one price per plan: its own subscription item. */
+  chase?: Partial<Record<PlanId, string>>;
+}
+
+/** Stripe metadata key on our Chase subscription item (value "chase"). */
+export const CHASE_ITEM_TAG = "otto_addon";
+
+/** The one body every Chase add (and its replay) sends: a replay must match it exactly. */
+function chaseCreateBody(subscriptionId: string, price: string): URLSearchParams {
+  return new URLSearchParams({ subscription: subscriptionId, price, quantity: "1", proration_behavior: "create_prorations", [`metadata[${CHASE_ITEM_TAG}]`]: "chase" });
 }
 
 /** A refund made under the lead guarantee. */
@@ -219,6 +229,81 @@ export class StripeBillingClient {
     }
   }
 
+  /** The Chase add-on price for a plan, or undefined when that plan doesn't offer it here. */
+  chasePrice(plan: PlanId): string | undefined {
+    return this.prices.chase?.[plan];
+  }
+
+  /** Every plan's Chase price (any of them on a subscription means Chase is billed). */
+  chasePrices(): string[] {
+    return Object.values(this.prices.chase ?? {}).filter((value): value is string => Boolean(value));
+  }
+
+  /**
+   * A subscription item that is the Chase add-on: tagged as ours when it was added (metadata otto_addon "chase"), or
+   * at any plan's Chase price (an item added by hand, or before the tag), so a changed price id never hides one.
+   */
+  isChaseItem(item: { price?: { id?: string } | null; metadata?: Record<string, unknown> | null }): boolean {
+    return item.metadata?.[CHASE_ITEM_TAG] === "chase" || Boolean(item.price?.id && this.chasePrices().includes(item.price.id));
+  }
+
+  /**
+   * Turn the Chase add-on on or off on a subscription: its own item at the plan's Chase price, added (billed from
+   * today, prorated) or removed (at once, prorated credit). The plan item and any other add-on are never touched.
+   * Idempotent: on when the plan's Chase price is already there, or off when no Chase item is, changes nothing. Off
+   * removes every Chase item it finds, so a retry after a failed removal still finishes it. On keeps exactly one: a
+   * duplicate (an earlier add whose answer was lost) is removed, and a new item is created with `idempotencyKey`, so a
+   * retry with the same key never adds a second one.
+   */
+  async setChaseAddOn(subscriptionId: string, plan: PlanId, on: boolean, options: { idempotencyKey?: string; beforeCreate?: (create: { key: string; price: string }) => Promise<void> } = {}): Promise<{ changed: boolean }> {
+    const price = on ? requiredPrice(this.chasePrice(plan), `${plan} Chase add-on`) : null;
+    const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string }; metadata?: Record<string, unknown> }> } };
+    const items = (subscription.items?.data ?? []).filter((entry) => entry.id && this.isChaseItem(entry));
+    if (!on) {
+      if (items.length === 0) return { changed: false };
+      for (const entry of items) await this.removeItem(entry.id!, "Chase add-on removal");
+      return { changed: true };
+    }
+    // One Chase item at most: the one already at this plan's price if there is one, else the first; the rest go.
+    const kept = items.find((entry) => entry.price?.id === price) ?? items[0];
+    const extras = items.filter((entry) => entry !== kept);
+    for (const entry of extras) await this.removeItem(entry.id!, "duplicate Chase add-on removal");
+    if (kept?.price?.id === price) return { changed: extras.length > 0 };
+    if (!kept) {
+      // The add is recorded (key and price) before Stripe is asked, so an answer that never comes can be settled.
+      if (options.idempotencyKey) await options.beforeCreate?.({ key: options.idempotencyKey, price: price! });
+      const created = await this.post("subscription_items", chaseCreateBody(subscriptionId, price!), options.idempotencyKey);
+      if (!created.ok) throw new Error(`Stripe Chase add-on failed with HTTP ${created.status}${created.payload.error?.message ? `: ${created.payload.error.message}` : ""}`);
+      return { changed: true };
+    }
+    // Another plan's Chase price (the plan changed): moved to this plan's, tagged.
+    const moved = await this.post(`subscription_items/${encodeURIComponent(kept.id!)}`, new URLSearchParams({ price: price!, proration_behavior: "create_prorations", [`metadata[${CHASE_ITEM_TAG}]`]: "chase" }));
+    if (!moved.ok) throw new Error(`Stripe Chase add-on change failed with HTTP ${moved.status}`);
+    return { changed: true };
+  }
+
+  /**
+   * Settle an add whose answer never came: the same request again, with its key. Stripe then returns what the first
+   * one did (or does it now, if it never arrived), so afterwards the add has happened exactly once. Throws while the
+   * first is still in flight (409) or Stripe can't answer (5xx); a refusal (another 4xx: the subscription is gone)
+   * means nothing was added.
+   */
+  async settleChaseCreate(subscriptionId: string, create: { key: string; price: string }): Promise<{ added: boolean }> {
+    const replay = await this.post("subscription_items", chaseCreateBody(subscriptionId, create.price), create.key);
+    if (replay.ok) return { added: true };
+    if (replay.status === 409 || replay.status >= 500) throw new Error(`Stripe Chase add-on still unsettled (HTTP ${replay.status})`);
+    return { added: false };
+  }
+
+  private async removeItem(itemId: string, label: string): Promise<void> {
+    const response = await withTimeout(this.fetcher(`https://api.stripe.com/v1/subscription_items/${encodeURIComponent(itemId)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${this.secretKey}`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ proration_behavior: "create_prorations" }),
+    }), 8_000);
+    if (!response.ok && response.status !== 404) throw new Error(`Stripe ${label} failed with HTTP ${response.status}`);
+  }
+
   /** True when a subscription's prices include one of our plans (not just an add-on or a stranger's price). */
   hasPlanPrice(priceIds: string[]): boolean {
     return this.planPrices().some((price) => priceIds.includes(price));
@@ -267,6 +352,14 @@ export class StripeBillingClient {
     const recordingsPrice = this.recordingsPriceFor(plan);
     for (const entry of items as Array<{ id?: string; price?: { id?: string }; metadata?: Record<string, unknown> }>) {
       if (entry.id && recordingsPrice && this.isRecordingsItem(entry) && entry.price?.id !== recordingsPrice) changes.push({ id: entry.id, price: recordingsPrice });
+    }
+    // Chase follows the plan: its item moves to the new plan's Chase price, or comes off when that plan has none.
+    // Only while Chase is sold here (CHASE_ENABLED with its prices): otherwise a plan change is exactly as before.
+    const chaseItem = this.chasePrices().length > 0 ? items.find((entry) => entry.id !== item.id && this.isChaseItem(entry as { price?: { id?: string }; metadata?: Record<string, unknown> })) : undefined;
+    if (chaseItem?.id) {
+      const chasePrice = this.chasePrice(plan);
+      if (!chasePrice) changes.push({ id: chaseItem.id, deleted: true });
+      else if (chaseItem.price?.id !== chasePrice) changes.push({ id: chaseItem.id, price: chasePrice });
     }
     return { changes, items: items as Array<Record<string, unknown>> };
   }

@@ -4,7 +4,9 @@ import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type CallRecordingTrack
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
+import type { ChaseItem } from "../domain/chase.js";
 
+const CHASE_COLUMNS = "call_id,tenant_id,phone_hash,status,reason,mode,max_attempts,attempts,due_at,chase_call_id,detail_ciphertext,created_at,updated_at";
 const FOLLOWUP_COLUMNS = "call_id,tenant_id,status,due_at,wait_minutes,backup_stamp,backup_attempts,backup_call,handled_by,detail_ciphertext,created_at,updated_at";
 import { SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 import { normalizeBusinessConfig } from "../domain/config.js";
@@ -531,6 +533,94 @@ export class PostgresStore implements Store {
       dial: detail.dial && typeof detail.dial === "object" ? detail.dial as EmergencyFollowup["dial"] : null,
       ownerCallAnswered: detail.ownerCallAnswered === true,
       nobodyEmailed: detail.nobodyEmailed === true,
+      createdAt: iso(row.created_at)!, updatedAt: iso(row.updated_at)!,
+    };
+  }
+
+  async insertChase(item: ChaseItem): Promise<boolean> {
+    const result = await this.#pool.query(
+      `INSERT INTO chase_queue(${CHASE_COLUMNS}) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (call_id) DO NOTHING RETURNING call_id`,
+      this.#chaseValues(item),
+    );
+    return result.rowCount === 1;
+  }
+
+  async saveChase(item: ChaseItem): Promise<void> {
+    await this.#pool.query(
+      `INSERT INTO chase_queue(${CHASE_COLUMNS})
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13 WHERE EXISTS (SELECT 1 FROM calls WHERE id=$1 AND tenant_id=$2)
+       ON CONFLICT (call_id) DO UPDATE SET status=EXCLUDED.status,mode=EXCLUDED.mode,max_attempts=EXCLUDED.max_attempts,attempts=EXCLUDED.attempts,
+         due_at=EXCLUDED.due_at,chase_call_id=EXCLUDED.chase_call_id,detail_ciphertext=EXCLUDED.detail_ciphertext,updated_at=EXCLUDED.updated_at
+       WHERE chase_queue.tenant_id=EXCLUDED.tenant_id`,
+      this.#chaseValues(item),
+    );
+  }
+
+  async getChase(callId: string): Promise<ChaseItem | null> {
+    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE call_id=$1`, [callId]);
+    return result.rows[0] ? this.#chaseRow(result.rows[0]) : null;
+  }
+
+  async getChaseByChaseCall(chaseCallId: string): Promise<ChaseItem | null> {
+    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE chase_call_id=$1`, [chaseCallId]);
+    return result.rows[0] ? this.#chaseRow(result.rows[0]) : null;
+  }
+
+  async listDueChases(now: string, limit: number): Promise<ChaseItem[]> {
+    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE due_at IS NOT NULL AND due_at <= $1 ORDER BY due_at LIMIT $2`, [now, limit]);
+    return result.rows.map((row) => this.#chaseRow(row));
+  }
+
+  async countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number> {
+    const result = await this.#pool.query("SELECT count(*)::int AS n FROM chase_queue WHERE tenant_id=$1 AND phone_hash=$2 AND created_at >= $3", [tenantId, this.cryptoBox.hashLookup(phone), since]);
+    return Number(result.rows[0]?.n ?? 0);
+  }
+
+  async listCallingChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
+    const result = await this.#pool.query(
+      `SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE status='calling' AND ($1::text IS NULL OR tenant_id=$1) AND ($2::text IS NULL OR phone_hash=$2) LIMIT 500`,
+      [filter.tenantId ?? null, filter.phone ? this.cryptoBox.hashLookup(filter.phone) : null],
+    );
+    return result.rows.map((row) => this.#chaseRow(row));
+  }
+
+  async addChaseDoNotCall(tenantId: string, phone: string, at: string): Promise<boolean> {
+    const result = await this.#pool.query(
+      "INSERT INTO chase_do_not_call(tenant_id,phone_hash,created_at) VALUES($1,$2,$3) ON CONFLICT (tenant_id,phone_hash) DO NOTHING RETURNING phone_hash",
+      [tenantId, this.cryptoBox.hashLookup(phone), at],
+    );
+    return result.rowCount === 1;
+  }
+
+  async isChaseDoNotCall(tenantId: string, phone: string): Promise<boolean> {
+    const result = await this.#pool.query("SELECT 1 FROM chase_do_not_call WHERE tenant_id=$1 AND phone_hash=$2", [tenantId, this.cryptoBox.hashLookup(phone)]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  #chaseValues(item: ChaseItem): unknown[] {
+    return [
+      item.callId, item.tenantId, this.cryptoBox.hashLookup(item.phone), item.status, item.reason, item.mode, item.maxAttempts, item.attempts,
+      item.dueAt, item.chaseCallId,
+      this.cryptoBox.encrypt(JSON.stringify({ phone: item.phone, outcome: item.outcome, dial: item.dial, dials: item.dials, answered: item.answered, redial: item.redial, timeline: item.timeline })),
+      item.createdAt, item.updatedAt,
+    ];
+  }
+
+  #chaseRow(row: Record<string, unknown>): ChaseItem {
+    let detail: { phone?: unknown; outcome?: unknown; dial?: unknown; dials?: unknown; answered?: unknown; redial?: unknown; timeline?: unknown } = {};
+    try { detail = JSON.parse(this.cryptoBox.decrypt(String(row.detail_ciphertext)) ?? "{}") as typeof detail; } catch { detail = {}; }
+    const iso = (value: unknown): string | null => (value === null || value === undefined ? null : new Date(value as string).toISOString());
+    return {
+      callId: String(row.call_id), tenantId: String(row.tenant_id), phone: typeof detail.phone === "string" ? detail.phone : "",
+      status: String(row.status) as ChaseItem["status"], reason: String(row.reason) as ChaseItem["reason"], mode: String(row.mode) as ChaseItem["mode"],
+      maxAttempts: ([1, 2, 3] as const).find((value) => value === Number(row.max_attempts)) ?? 1, attempts: Number(row.attempts), dueAt: iso(row.due_at),
+      chaseCallId: row.chase_call_id === null || row.chase_call_id === undefined ? null : String(row.chase_call_id),
+      outcome: typeof detail.outcome === "string" ? detail.outcome as ChaseItem["outcome"] : null,
+      dial: detail.dial && typeof detail.dial === "object" ? detail.dial as ChaseItem["dial"] : null,
+      answered: detail.answered === true,
+      dials: typeof detail.dials === "number" ? detail.dials : 0,
+      redial: detail.redial && typeof detail.redial === "object" ? detail.redial as ChaseItem["redial"] : null,
+      timeline: Array.isArray(detail.timeline) ? detail.timeline as ChaseItem["timeline"] : [],
       createdAt: iso(row.created_at)!, updatedAt: iso(row.updated_at)!,
     };
   }

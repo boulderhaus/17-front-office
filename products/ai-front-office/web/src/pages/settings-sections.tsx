@@ -36,6 +36,7 @@ import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
 import { backupSaveCalls, backupSaveLabel } from "@/lib/backup"
 import { recordingsCardShown, recordingsSwitchDisabled } from "@/lib/recordings"
+import type { ApiChase, ChaseMode, ChaseReach } from "@/lib/types"
 
 const ZONES: Array<[string, string]> = [["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"], ["America/Phoenix", "Arizona"], ["America/Los_Angeles", "Pacific"], ["America/Anchorage", "Alaska"], ["Pacific/Honolulu", "Hawaii"]]
 /** Fields read easily (DESIGN): 17px, weight 500, dark ink on white, 48px tall, a solid ink focus edge. The arrow sits inside (see NativeSelect). */
@@ -324,7 +325,7 @@ const URGENCY: Array<[number, string, string]> = [
 const urgencyChoice = (value: number) => (value < 0.6 ? 0.5 : value <= 0.8 ? 0.7 : 0.9)
 
 export function AnsweringSection() {
-  const { text, set, settings } = useSettings()
+  const { text, set, settings, patchSettings } = useSettings()
   const { dashboard } = useMode()
   // Links from Alerts and Your offerings land on their part of this page (after the page's own scroll to the top).
   const { hash } = useLocation()
@@ -388,8 +389,88 @@ export function AnsweringSection() {
         )}
       </SettingsCard>
       <CallStepsCard />
+      {settings.chase && <ChaseCard chase={settings.chase} onChange={(chase) => patchSettings((current) => ({ ...current, chase }))} />}
       <EmergenciesSection />
     </>
+  )
+}
+
+const CHASE_REACH: Array<[ChaseReach, string]> = [["call", "Call them back"], ["text_then_call", "Text first, then call if no reply"], ["text", "Text only"]]
+const CHASE_MODES: Array<[ChaseMode, string]> = [["intake", "Get their details for me"], ["book", "Book a time if the calendar’s open"], ["notify", "Just let them know I’ll call back"]]
+
+/**
+ * Chase, a paid add-on: when a caller hangs up or the call drops before Otto helps them, Otto calls them back for
+ * the shop. One switch with the plan's price in plain words, then how, how many tries (Otto picks when, and says it
+ * here) and what Otto does on the call. Every change saves at once. The text options show switched off: texting
+ * callers isn't approved yet.
+ */
+function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: ApiChase) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, flashSaved] = useSavedMark()
+  const save = async (next: Partial<Pick<ApiChase, "on" | "reach" | "attempts" | "mode">>) => {
+    setBusy(true)
+    setError(null)
+    const body = { on: chase.on, reach: chase.reach, attempts: chase.attempts, mode: chase.mode, ...next }
+    try {
+      const result = await api<{ chase: ApiChase }>("/api/app/chase", { method: "POST", body })
+      onChange(result.chase)
+      flashSaved()
+      if (next.on !== undefined) toast.success(next.on ? "Chase is on." : "Chase is off.")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "That didn’t save. Try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <SettingsCard id="chase" title="Chase" description={chase.available && chase.priceLine ? chase.priceLine : "Otto calls back callers who hang up before they’re helped."} action={saved}>
+      {!chase.available ? <p className="text-[15px] text-muted-foreground">Not available on your plan yet.</p> : (
+        <>
+          <ToggleRow id="chaseOn" label="Call back callers Otto didn’t help" checked={chase.on} disabled={busy} onChange={(on) => void save({ on })}
+            hint={chase.on ? "Hung up early, dropped, or under 15 seconds. Never emergencies or spam." : "Off: Otto doesn’t call anyone back."} />
+          {chase.on && (
+            <div className="grid gap-5 border-t pt-4">
+              <fieldset className="grid gap-2">
+                <legend className="mb-1.5 text-[15px] font-medium">How to reach them</legend>
+                <RadioGroup value={chase.reach} onValueChange={(value) => void save({ reach: value as ChaseReach })} className="gap-1" disabled={busy}>
+                  {CHASE_REACH.map(([value, label]) => {
+                    const allowed = chase.reachAllowed.includes(value)
+                    return (
+                      <label key={value} className={cn("flex min-h-11 items-start gap-3 py-1.5", allowed ? "cursor-pointer" : "cursor-not-allowed text-muted-foreground")}>
+                        <RadioGroupItem value={value} disabled={!allowed} className="mt-0.5 size-5 bg-card" aria-describedby={allowed ? undefined : "chase-text-note"} />
+                        <span className="text-[15px] font-medium">{label}</span>
+                      </label>
+                    )
+                  })}
+                </RadioGroup>
+                <p id="chase-text-note" className="text-sm text-muted-foreground text-pretty">{chase.textNote}</p>
+              </fieldset>
+              <Field label="How many times should Otto try?" hint={chase.schedule}>
+                <span className="block sm:max-w-60">
+                  <NativeSelect value={String(chase.attempts)} disabled={busy} onChange={(event) => void save({ attempts: (chase.attemptChoices.find((value) => value === Number(event.target.value)) ?? 1) })}>
+                    {chase.attemptChoices.map((value) => <option key={value} value={value}>{value === 1 ? "1 time" : `${value} times`}</option>)}
+                  </NativeSelect>
+                </span>
+              </Field>
+              <fieldset className="grid gap-2">
+                <legend className="mb-1.5 text-[15px] font-medium">What Otto does on the call</legend>
+                <RadioGroup value={chase.mode} onValueChange={(value) => void save({ mode: value as ChaseMode })} className="gap-1" disabled={busy}>
+                  {CHASE_MODES.map(([value, label]) => (
+                    <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 py-1.5">
+                      <RadioGroupItem value={value} className="mt-0.5 size-5 bg-card" />
+                      <span className="text-[15px] font-medium">{label}</span>
+                    </label>
+                  ))}
+                </RadioGroup>
+              </fieldset>
+            </div>
+          )}
+          {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
+          {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}
+        </>
+      )}
+    </SettingsCard>
   )
 }
 
