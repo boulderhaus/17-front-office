@@ -60,6 +60,8 @@ export interface ForwardingPlan {
    * calls to Otto, dialed one at a time and only after a timed test proved ring first. Empty elsewhere.
    */
   extras?: string[];
+  /** A Google Fi line (isGoogleFi): sent to the owner app so nothing there matches the carrier's name again. */
+  googleFi?: boolean;
   /** This line has no ring first at all (Google Fi): `what` says so, and no screen may replace it with steps. */
   ringFirstUnsupported?: boolean;
   /** GSM: the off code for each rule on its own (##21# every call; ##61# ##62# ##67# ring first). */
@@ -340,12 +342,12 @@ export function ringFirstMissesKept(_network: GsmNetwork, misses: number): numbe
 }
 
 /**
- * Only for the old combined code (**004, no longer shown): a test of it that went to voicemail on a T-Mobile-family
- * line meant the network never took it, so the next try skipped ahead. Today's ring-first code (**61) never skips:
- * a voicemail miss is a miss like any other, clear and retry first, then the other form (ringFirstTry).
+ * A ring-first test that ended in the owner's voicemail is a miss: the code never took (the forward would have fired
+ * at the ring time, long before voicemail). It counts like a test that never rang, so the sequence moves one step
+ * on each time (ringFirstTry): first clear and retry, then the other form, then help. Never a skip ahead.
  */
-export function combinedCodeMissed(input: { network: GsmNetwork; code: string | null | undefined; status: string }): boolean {
-  return input.network === "tmobile" && typeof input.code === "string" && input.code.startsWith("**004*") && input.status === "voicemail";
+export function voicemailMiss(input: { choice: ForwardingChoice | null | undefined; status: string }): boolean {
+  return input.choice === "ring-first" && input.status === "voicemail";
 }
 
 /** Misses saved, read back: a whole number, 0 when unset or unreadable. */
@@ -371,7 +373,7 @@ export function carrierFamily(name: string | null | undefined, lineType: string 
   const type = (lineType ?? "").toLowerCase();
   const mobile = type.includes("mobile");
   if (type === "fixed line" || type === "voip") return "office";
-  if (GOOGLE_FI.test(carrier)) return "office";
+  if (isGoogleFi(carrier)) return "office";
   if (VERIZON.test(carrier)) return "verizon";
   if (GSM.test(carrier)) return "gsm";
   if (mobile) return "unknown";
@@ -435,6 +437,7 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
         : "Google Fi can’t ring your phone first and then send a missed call on. Its only choices are Always forward and Ring all numbers. Pick Otto answers every call above.",
       tips: [],
       confirm: null,
+      googleFi: true,
       ...(always ? {} : { ringFirstUnsupported: true }),
     };
   }

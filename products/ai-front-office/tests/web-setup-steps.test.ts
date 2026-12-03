@@ -84,7 +84,7 @@ describe("the dial step after the owner comes back from the Phone app (walk 11-3
 
   it("the card marks it on visibilitychange or a restored pageshow, never for a clear code, and focuses Test it", () => {
     const card = source("components/app/forwarding-card.tsx");
-    expect(card).toContain("const markKey = clearing || seqMore ? null : dialKey(");
+    expect(card).toContain("const markKey = clearing || (ringCodes && !progress.allTyped) ? null : dialKey(");
     expect(card).toContain('document.addEventListener("visibilitychange", back)');
     expect(card).toContain('window.addEventListener("pageshow", back)');
     expect(card).toContain("testRef.current?.focus({ preventScroll: true })");

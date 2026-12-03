@@ -45,9 +45,13 @@ jobs:
       # Twice: the second run must be a clean no-op.
       - run: npm run migrate
       - run: npm run migrate
+      # The check renders the owner app's forwarding card (tests/web-forwarding-card.test.ts) with the app's own React.
+      - name: Install the owner app's packages
+        working-directory: products/ai-front-office/web
+        run: npm ci
       - run: npm run check
       - run: npm run build
       - run: npm run simulate:launch
       - name: Build the owner app (React)
         working-directory: products/ai-front-office/web
-        run: npm ci && npm audit --audit-level=high && npm run build
+        run: npm audit --audit-level=high && npm run build

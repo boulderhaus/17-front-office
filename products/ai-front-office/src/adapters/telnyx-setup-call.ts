@@ -1,4 +1,5 @@
 import { withTimeout } from "../application/retry.js";
+import { isGoogleFi } from "../domain/forwarding.js";
 import { DEFAULT_TELNYX_VOICE, ottoSpeechSettings, TOOL_CALL_AUDIO } from "../voice/system-prompt.js";
 import { forwardingClear, forwardingSteps, forwardToDigits } from "../domain/forwarding-steps.js";
 import { PLATFORM_TENANT_ID } from "../ports.js";
@@ -147,7 +148,7 @@ export function setupSteps(facts: SetupCallFacts): string[] {
     steps.push(`${facts.phoneAnswersTest ? "Their last test: their phone answered our test call by itself. Start with this. " : ""}Only if a test says their phone answered the call itself (their last test, or one you run on this call): the phone's own answering (Live Voicemail or call screening) took the call, so it never reached Otto. Never call it someone picking up, and don't push every call as the fix. The fix: on iPhone, turn off Live Voicemail (Settings, then Apps, then Phone, then Live Voicemail) and set Screen Unknown Callers to Never. On Android, turn off call screening in the Phone app's settings. Then test again.`);
     if (switchFallback && everyCallCode) steps.push(`For every call, this iPhone has another way if they'd rather not type the code, or the code fails: its own Call Forwarding switch (on their screen it's the button Or use iPhone Settings instead, where they can copy Otto's number). Offer the typed code first. They can change the switch while on this call: open Settings, then Apps, then Phone. Tap Call Forwarding and turn it on. Tap Forward To and enter Otto's number, ${digits}. Older iPhones: Settings, then Phone. Turning the same switch off turns every call off.`);
     if (facts.offCode) steps.push(`To turn forwarding off later, they dial ${say(facts.offCode)} on the business phone. With every call, they do that before they ever pause Call Otto, or calls to this number won't go through.`);
-  } else if (facts.family === "office" && /google fi|project fi/i.test(facts.carrierName ?? "")) {
+  } else if (facts.family === "office" && isGoogleFi(facts.carrierName)) {
     // Google Fi: forwarding lives in the Google Fi app or on fi.google.com, and it has no ring first at all.
     steps.push("Their business number is on Google Fi. Fi sets forwarding in its own app, never with a code or iPhone Settings. Otto answers every call is the only choice that works on Fi: in the Google Fi app or on fi.google.com they open Home, then Phone settings, then Call forwarding, choose Always forward, add their Call Otto number and save. Fi then asks to verify that number with a code; if they get stuck there, " + TEAM_FALLBACK + ". Google Fi has no Ring my phone first: it can't ring their phone and then send a missed call on. Its only other choice, Ring all numbers, rings both at once. Never tell them to look for a calls-not-answered option; Fi doesn't have one.");
   } else if (facts.family === "office") {

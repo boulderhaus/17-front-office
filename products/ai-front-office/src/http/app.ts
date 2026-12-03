@@ -104,10 +104,10 @@ import { founderBookingToken, founderCallIcs, founderConnectTokenValid, ownerFir
 import { renderFounderBooking, renderFounderCalendars, type FounderBookingView } from "../admin/founder.js";
 import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError, reviewAccountTokenValid } from "../application/review-account.js";
 import { renderReviewAccount } from "../admin/review-account.js";
-import { urgentCallLoops } from "../application/forwarding-loop.js";
+import { dialsBackToOtto } from "../application/forwarding-loop.js";
 import { forwardingHeaderLog, maskPhones } from "../domain/forwarding-headers.js";
 import { liveSinceLock } from "../application/owner-summary-service.js";
-import { carrierFamily, combinedCodeMissed, everyCallLikelyOn, mayForwardAll, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
+import { carrierFamily, voicemailMiss, everyCallLikelyOn, mayForwardAll, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
 import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from "../domain/forwarding-steps.js";
 import { currentTestedFor, FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdateNow, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
 import {
@@ -796,7 +796,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       disclosure: OWNER_CALL_CONSENT_SETTINGS_DETAIL,
       // The urgent number is the business number and it may send every call to Otto: urgent calls are held (the
       // owner-call sender skips them), so Settings says so instead of a switch that looks on and does nothing.
-      held: await urgentCallLoops(dependencies.store, dependencies.clock, tenantId, phone),
+      held: await dialsBackToOtto(dependencies.store, tenantId, phone),
     };
   };
   /** Settings › Call recordings: offered only while the add-on's Stripe price is set; on only after the owner turned it on. */
@@ -3223,13 +3223,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // call off, before any ring-first test once a test proved it on and after a test found every call still forwarded.
     // Otherwise ring first's own clear code for this try.
     const clear = forwardingClear({ neverRang: forwardsAll, leavingEveryCall: Boolean(update?.leavingEveryCall), plan });
-    const clearFirst = (forwardsAll || steps.clearFirst) && clear && next.mayClear && url.searchParams.get("step") !== "code" ? clear : null;
-    const settings = (clearFirst ? !next.clearByCode && steps.iphoneSwitch.clear : steps.iphoneSwitch.on) ? { ottoNumber: prettyPhone(lineNumber) ?? lineNumber, digits: forwardToDigits(lineNumber) } : null;
+    // A voicemail miss clears and retries like one that never rang.
+    const voicemailClear = status === "voicemail" && retry === "clear";
+    const clearFirst = (forwardsAll || voicemailClear || steps.clearFirst) && clear && next.mayClear && url.searchParams.get("step") !== "code" ? clear : null;
+    const settings = (clearFirst ? !next.clearByCode && !voicemailClear && steps.iphoneSwitch.clear : steps.iphoneSwitch.on) ? { ottoNumber: prettyPhone(lineNumber) ?? lineNumber, digits: forwardToDigits(lineNumber) } : null;
     // Never for a line with no ring first at all (Google Fi): its plain refusal stays, whatever was on before.
     const what = (forwardsAll || update?.leavingEveryCall) && !plan.on && plan.family === "office" && !plan.ringFirstUnsupported
       ? `In your phone company’s website or app, turn off forward all calls. Then forward calls you don’t answer to ${prettyPhone(lineNumber) ?? lineNumber}.`
       : plan.what;
-    return sendHtml(response, 200, renderDialHandoff({ businessNumber: prettyPhone(state.businessNumber) ?? state.businessNumber, code: plan.on, what, dialLink: plan.dialLink, device, family: plan.family, clearFirst, nextHref: clearFirst ? `${url.pathname}?step=code` : null, settings, retry, moreCodes: plan.forwardsAll ? [] : plan.extras ?? [] }));
+    return sendHtml(response, 200, renderDialHandoff({ businessNumber: prettyPhone(state.businessNumber) ?? state.businessNumber, code: plan.on, what, dialLink: plan.dialLink, device, family: plan.family, clearFirst, nextHref: clearFirst ? `${url.pathname}?step=code` : null, settings, retry, voicemail: voicemailClear, moreCodes: plan.forwardsAll ? [] : plan.extras ?? [] }));
   }
 
   /** This shop's forwarding plan for the phone page and the emailed steps (null until the carrier is known). */
@@ -5351,7 +5353,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!check.endedAt) {
         const ended = { ...check, endedAt: at, hangupCause: cause, hangupSource: source };
         await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify(ended));
-        await moveOffMissedCombinedCode(tenantId, ended);
+        await countVoicemailMiss(tenantId, ended);
       }
       log({ level: "info", event: "forwarding_check_ended", tenantId, answered: Boolean(check.answeredAt), cause });
     }
@@ -5367,8 +5369,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * call record, so Otto never talks to Otto. A pass while a test is open records what the owner was set up for when
    * they started it; how long it took never decides which code is on.
    */
-  /** One of our own outbound calls (an urgent alert) reaching the shop's line this soon after it was dialed is that call. */
-  const OWN_CALL_LOOP_MS = 90_000;
   async function noteForwardedCall(tenantId: string, callerPhone: string, callControlId: string, occurredAt?: string | null): Promise<"check" | "customer"> {
     const now = dependencies.clock.now();
     const [checkJson, businessNumber] = await Promise.all([
@@ -5383,17 +5383,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!fromCheck && businessNumber !== null && callerPhone === businessNumber) return "customer";
     // The setup helper ringing the business number, forwarded back here: end its leg before the helper can start.
     if (ours) await endLoopedSetupCall(tenantId, businessNumber, now, open && check ? check.startedAt : null);
-    // One of our own calls with no test open (the setup helper or an urgent alert, forwarded back here), or right
-    // after an urgent alert went out: it is that call looped back. Ended like any of ours, but it proves nothing
-    // and is never a test's leg: no confirmed_at, no pass (review 12-03: an emergency could pass an open test).
-    if (ours) {
-      const urgentAt = await dependencies.store.getIntegrationSecret(tenantId, "forwarding", "urgent_call_at");
-      const urgentLive = Boolean(urgentAt) && now.getTime() - Date.parse(urgentAt!) < OWN_CALL_LOOP_MS;
-      if (!open || urgentLive) {
-        log({ level: "info", event: "own_call_forwarded_back", tenantId, urgent: urgentLive, testOpen: open });
-        return "check";
-      }
-    }
     await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "confirmed_at", now.toISOString());
     // Only the test's own leg records what it was set up for (a manual test comes from any phone): a customer call
     // landing during the test proves forwarding works, never which choice is on.
@@ -5442,23 +5431,20 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /**
-   * A ring-first test of **004 on a T-Mobile-family line that ended in voicemail: the network never took the combined
-   * code (it can fail silently there while the iPhone says Succeeded), so the next try is **61 instead (ringFirstTry).
+   * A ring-first test of ours that ended in voicemail: the code never took (the forward would have fired at the ring
+   * time, long before voicemail). It is a miss like one that never rang, so the codes move one step on
+   * (ringFirstTry): clear and retry, then the other form, then help. Counted once, when the test's call ends.
    */
-  async function moveOffMissedCombinedCode(tenantId: string, check: ForwardingCheckRecord): Promise<void> {
+  async function countVoicemailMiss(tenantId: string, check: ForwardingCheckRecord): Promise<void> {
     if (check.choice !== "ring-first" || check.method !== "auto") return;
-    const [carrierJson, confirmedAt, missesValue] = await Promise.all([
-      dependencies.store.getIntegrationSecret(tenantId, "forwarding", "carrier"),
+    const [confirmedAt, missesValue] = await Promise.all([
       dependencies.store.getIntegrationSecret(tenantId, "forwarding", "confirmed_at"),
       dependencies.store.getIntegrationSecret(tenantId, "forwarding", "ring_first_misses"),
     ]);
-    let name: string | null = null;
-    try { name = carrierJson ? (JSON.parse(carrierJson) as CarrierInfo).name ?? null : null; } catch { name = null; }
     const status = forwardingCheckStatus({ ...check, method: "auto" }, confirmedAt, dependencies.clock.now().toISOString());
-    if (!combinedCodeMissed({ network: gsmNetwork(name), code: check.code ?? null, status })) return;
-    if (parseRingFirstMisses(missesValue) >= RING_FIRST_INSTEAD_MISSES) return;
-    await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "ring_first_misses", String(RING_FIRST_INSTEAD_MISSES));
-    log({ level: "info", event: "forwarding_check_combined_code_missed", tenantId });
+    if (!voicemailMiss({ choice: check.choice, status })) return;
+    await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "ring_first_misses", String(parseRingFirstMisses(missesValue) + 1));
+    log({ level: "info", event: "forwarding_check_voicemail_miss", tenantId });
   }
 
   /** After a ring-first pass or a change of choice: the ring-first codes start over (see ringFirstMissesKept). */

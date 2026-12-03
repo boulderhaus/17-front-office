@@ -4,7 +4,7 @@ import { setupSteps, type SetupCallFacts } from "../src/adapters/telnyx-setup-ca
 import { renderDialHandoff } from "../src/admin/error-page.js";
 import { ringFirstNext } from "../src/domain/forwarding-steps.js";
 import { staleCheck } from "../web/src/lib/line-status.js";
-import { carrierFamily, combinedCodeMissed, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, ringFirstTry, type GsmNetwork } from "../src/domain/forwarding.js";
+import { carrierFamily, voicemailMiss, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, ringFirstTry, type GsmNetwork } from "../src/domain/forwarding.js";
 
 const OTTO = "+13125550100";
 
@@ -115,11 +115,11 @@ describe("the forwarding plan per network", () => {
     expect(at(3)).toMatchObject({ on: "**61*3125550100**10#", off: "##002#", retry: "help" });
   });
 
-  it("a voicemail miss never skips ahead for today's **61 code (clear and retry first); only the old **004 did", () => {
-    expect(combinedCodeMissed({ network: "tmobile", code: "**61*13125550100**10#", status: "voicemail" })).toBe(false);
-    expect(combinedCodeMissed({ network: "att", code: "**61*13125550100**10#", status: "voicemail" })).toBe(false);
-    expect(combinedCodeMissed({ network: "tmobile", code: "**004*13125550100**10#", status: "voicemail" })).toBe(true);
-    expect(combinedCodeMissed({ network: "tmobile", code: null, status: "voicemail" })).toBe(false);
+  it("a ring-first test that ends in voicemail is a miss like any other: counted, never a skip ahead", () => {
+    expect(voicemailMiss({ choice: "ring-first", status: "voicemail" })).toBe(true);
+    for (const status of ["passed", "forwards_all", "phone_answers", "you_answered", "declined", "not_reached", "calling", "idle"]) expect(voicemailMiss({ choice: "ring-first", status })).toBe(false);
+    expect(voicemailMiss({ choice: "every-call", status: "voicemail" })).toBe(false);
+    expect(voicemailMiss({ choice: null, status: "voicemail" })).toBe(false);
   });
 
   it("every call is unchanged on every network: **21, clear ##002#, no retry, no extras", () => {
@@ -225,6 +225,14 @@ describe("the phone page follows the same steps", () => {
     expect(android).not.toContain("Call Forwarding Link Blocked");
   });
 
+  it("clearing after a voicemail miss says why, in its own words", () => {
+    const page = renderDialHandoff({ ...base, device: "iphone", code: "**61*13125550100**10#", clearFirst: { code: "##002#", dialLink: null }, nextHref: "/d/abc?step=code", retry: "clear", voicemail: true });
+    expect(page).toContain("Your voicemail answered the test, so the code didn’t take. Dial this first to clear it.");
+    expect(page).not.toContain("Every call is still being forwarded.");
+    expect(page).toContain("<span>##002#</span></div>");
+    expect(page).not.toContain('class="other"');
+  });
+
   it("clearing: the clear code and Next stay the page; turning the switch off is the other way under it", () => {
     const page = renderDialHandoff({ ...base, device: "iphone", code: "**61*13125550100**10#", clearFirst: { code: "##002#", dialLink: null }, nextHref: "/d/abc?step=code", settings: { ottoNumber: "(312) 555-0100", digits: "3125550100" } });
     const [code, other] = page.slice(page.indexOf("<main>")).split('<details class="other"><summary>Use iPhone Settings instead</summary>');
@@ -320,10 +328,13 @@ describe("the screen's next step after a ring-first test (owner app and phone pa
     expect(ringFirstNext({ retry: null, neverRang: true, everyCall: false })).toEqual({ retry: null, mayClear: true, clearByCode: false, noCodes: false });
   });
 
-  it("a combined code that went to voicemail shows Try this code instead, and only that step", () => {
+  it("a test that went to voicemail acts on the plan's retry like one that never rang: clear, the other form, help", () => {
+    expect(ringFirstNext({ retry: "clear", neverRang: false, everyCall: false, wentToVoicemail: true })).toEqual({ retry: "clear", mayClear: true, clearByCode: false, noCodes: false });
     expect(ringFirstNext({ retry: "instead", neverRang: false, everyCall: false, wentToVoicemail: true })).toEqual({ retry: "instead", mayClear: false, clearByCode: false, noCodes: false });
-    expect(ringFirstNext({ retry: "clear", neverRang: false, everyCall: false, wentToVoicemail: true }).retry).toBeNull();
+    expect(ringFirstNext({ retry: "help", neverRang: false, everyCall: false, wentToVoicemail: true })).toEqual({ retry: "help", mayClear: false, clearByCode: false, noCodes: true });
+    // Never while every call is picked, and nothing to act on before the first miss is counted.
     expect(ringFirstNext({ retry: "instead", neverRang: false, everyCall: true, wentToVoicemail: true }).retry).toBeNull();
+    expect(ringFirstNext({ retry: null, neverRang: false, everyCall: false, wentToVoicemail: true }).retry).toBeNull();
   });
 
   it("clear and clear again clear; clear again by code; instead and help clear nothing; help has no codes", () => {
@@ -345,7 +356,6 @@ describe("the screen's next step after a ring-first test (owner app and phone pa
     expect(card).toContain('"Try this code instead"');
     // The three ring-first codes show one at a time, with which one this is and what it covers.
     expect(card).toContain("Code {seqIndex + 1} of {ringCodes.length}: {RING_FIRST_CODE_LABELS[seqIndex]}");
-    expect(card).toContain("I typed it. Next: code {seqIndex + 2} of {ringCodes!.length}");
     expect(card).not.toContain("function ExtraCodes");
   });
 });

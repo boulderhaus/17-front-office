@@ -708,30 +708,52 @@ describe("owner one-tap go-live", () => {
           expect(passed.business.lastTest).toMatchObject({ mode: "ring-first", rangSeconds: 10, timed: true });
         });
 
-        // Review 12-03: a voicemail miss on today's **61 code never skips ahead on any network (clear and retry first).
-        it.each([["T-Mobile USA", false], ["AT&T Mobility", false]] as const)("a ring-first code that went to voicemail on %s: no skip to the other form (%s)", async (carrierName, moves) => {
-          {
-            const made = await ringFirstTest(carrierName);
-            expect((await made.line()).check.code).toMatch(/^\*\*61\*1/);
+        // Review 12-03, round 3: three ring-first tests in a row that end in the owner's voicemail. Each is a miss, so
+        // the codes move on each time: clear and retry, then the other form, then help. (They used to stay at 0.)
+        it.each(["T-Mobile USA", "AT&T Mobility"] as const)("three ring-first tests that end in voicemail on %s: clear and retry, the other form, then help", async (carrierName) => {
+          const made = await ringFirstTest(carrierName);
+          const misses = () => made.store.getIntegrationSecret(made.account.tenantId, "forwarding", "ring_first_misses");
+          const firstCode = (await made.line()).check.code!;
+          expect(firstCode).toMatch(/^\*\*61\*1\d{10}\*\*10#$/);
+          let run = 0;
+          const voicemailTest = async () => {
+            run += 1;
+            if (run > 1) {
+              made.clock.at = new Date(made.clock.at.getTime() + 120_000);
+              await made.api("/api/app/line/check");
+            }
             const clientState = (made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls")).at(-1)!.body as { client_state: string }).client_state;
             const send = async (event: string, secondsAfter: number, extra: Record<string, unknown> = {}) => {
               const at = new Date(made.clock.now().getTime() + secondsAfter * 1_000);
-              const body = JSON.stringify({ data: { record_type: "event", event_type: event, id: `evt-${event}-${secondsAfter}`, occurred_at: at.toISOString(), payload: { call_control_id: "v3:check-call", client_state: clientState, ...extra } } });
+              const body = JSON.stringify({ data: { record_type: "event", event_type: event, id: `evt-vm-${run}-${event}`, occurred_at: at.toISOString(), payload: { call_control_id: "v3:check-call", client_state: clientState, ...extra } } });
               return fetch(`${made.baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(body, made.privateKey, made.clock.now()), body });
             };
             // The carrier's voicemail picked up after 25 seconds: the 10-second forward never fired.
             await send("call.answered", 25);
             await send("call.hangup", 40, { hangup_cause: "normal_clearing" });
-            const line = await made.line();
-            expect(line.check.status).toBe("voicemail");
-            if (moves) {
-              expect(line.business.plan).toMatchObject({ retry: "instead" });
-              expect(line.business.plan!.on).toMatch(/^\*\*61\*\d{10}\*\*10#$/);
-            } else {
-              expect(line.business.plan).toMatchObject({ retry: null });
-              expect(line.business.plan!.on).toMatch(/^\*\*61\*1/);
-            }
-          }
+            made.clock.at = new Date(made.clock.at.getTime() + 41_000);
+            return made.line();
+          };
+          expect(await misses()).toBeNull();
+          const one = await voicemailTest();
+          expect(one.check.status).toBe("voicemail");
+          expect(await misses()).toBe("1");
+          expect(one.business.plan).toMatchObject({ retry: "clear", on: firstCode, off: "##002#" });
+          const two = await voicemailTest();
+          expect(two.check.status).toBe("voicemail");
+          expect(await misses()).toBe("2");
+          expect(two.business.plan).toMatchObject({ retry: "instead" });
+          expect(two.business.plan!.on).not.toBe(firstCode);
+          expect(two.business.plan!.on).toMatch(carrierName === "AT&T Mobility" ? /^\*\*61\*\d{10}#$/ : /^\*\*61\*\d{10}\*\*10#$/);
+          const three = await voicemailTest();
+          expect(three.check.status).toBe("voicemail");
+          expect(await misses()).toBe("3");
+          expect(three.business.plan).toMatchObject({ retry: "help" });
+          // A redelivered hangup for the same test never counts twice.
+          const clientState = (made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls")).at(-1)!.body as { client_state: string }).client_state;
+          const again = JSON.stringify({ data: { record_type: "event", event_type: "call.hangup", id: "evt-vm-again", occurred_at: made.clock.now().toISOString(), payload: { call_control_id: "v3:check-call", client_state: clientState, hangup_cause: "normal_clearing" } } });
+          await fetch(`${made.baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(again, made.privateKey, made.clock.now()), body: again });
+          expect(await misses()).toBe("3");
         }, 20_000);
 
         it("a legacy carrier name saved as unknown before these names were known is placed again; a picked carrier stays", async () => {
@@ -920,14 +942,14 @@ describe("owner one-tap go-live", () => {
       expect(startBody.assistant.tools.map((tool) => tool.webhook?.name ?? tool.type)).toEqual(["start_forwarding_test", "get_test_result", "email_steps", "get_open_times", "book_time", "hangup"]);
       expect(startBody.assistant.tools[0]!.webhook!.url).toMatch(/\/setup-help\/tools\/start_forwarding_test$/);
 
-      // Missed, it forwards into the shop's own line: Otto ends it at once. It is our own help call looped back, with
-      // no test open, so it proves nothing: never a test's leg, never a confirmed_at stamp (review 12-03).
+      // Missed, it forwards into the shop's own line: Otto ends it at once, and that proves forwarding works.
       const looped = JSON.stringify({ data: { record_type: "event", event_type: "assistant.initialization", id: "evt-loop", occurred_at: clock.now().toISOString(), payload: { telnyx_conversation_channel: "phone_call", telnyx_agent_target: "+19415550123", telnyx_end_user_target: "+15555550199", call_control_id: "v3:looped", assistant_id: "assistant-1" } } });
       const reply = await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(looped, privateKey, clock.now()), body: looped });
       expect(((await reply.json()) as { dynamic_variables: { call_access: string } }).dynamic_variables.call_access).toBe("forwarding_check");
       expect(await store.listCalls(account.tenantId, 10)).toHaveLength(0);
-      expect((await dashboard()).line.confirmedAt).toBeNull();
-      expect(await store.getIntegrationSecret(account.tenantId, "forwarding", "confirmed_at")).toBeNull();
+      expect((await dashboard()).line.confirmedAt).toBeTruthy();
+      // Not a test the owner started (and not a call to the business number): it proves forwarding works, but records
+      // no choice.
       expect(await store.getIntegrationSecret(account.tenantId, "forwarding", "tested_for")).toBeNull();
 
       // A second setup call reuses the one setup assistant.
@@ -1146,9 +1168,8 @@ describe("owner one-tap go-live", () => {
         const { api, store, account, baseUrl, cookie } = made;
         await api("/api/app/line/business-number", { number: "9415550199" });
         const urgent = async () => ((await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json()) as { urgentCalls: { held: boolean } }).urgentCalls;
-        // Every call is picked (the default) and never tested. The urgent call has its own, wider rule (review
-        // 12-03): every call may be on (the iPhone switch flipped, never tested), nobody watches that call loop, so
-        // it is held and Settings says so.
+        // Every call is picked (the default) and never tested. The urgent call keeps the rule it always had: held
+        // whenever every call may be forwarding (nobody watches that call loop), and Settings says so.
         expect(await urgent()).toMatchObject({ held: true });
         // The app saw the every-call code opened (iPhone walk 12-03: iOS had blocked it). Recorded as assumed, never
         // as a test: warm transfers and the urgent call stay off the number; Call me now is not held.

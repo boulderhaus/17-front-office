@@ -39,8 +39,6 @@ export interface OwnerCallOptions {
    * Otto. Skipped (held, with the reason); push, email and texts still reach the owner.
    */
   forwardsToOtto?: (tenantId: string, phone: string) => Promise<boolean>;
-  /** Right before the dial: noted so this call, if it loops back to the shop's line, is never read as a forwarding test. */
-  onDial?: (tenantId: string) => Promise<void>;
   /**
    * Backup for emergencies: this call's emergency is waiting on the owner (the shop has a backup), so the call also
    * offers "If you've got it, press 1". Shops without a backup hear exactly what they always did.
@@ -70,7 +68,6 @@ export class TelnyxOwnerCallSender implements NotificationPort {
     if (recent.length >= CALLS_PER_HOUR) throw new NotificationHeldError("Urgent owner call limit reached for this hour");
     if (!await this.options.claimDial(`owner-call-dial:${notification.idempotencyKey}`)) throw new NotificationHeldError("Urgent owner call already dialed once");
     this.#recent.set(notification.tenantId, [...recent, now]);
-    await this.options.onDial?.(notification.tenantId).catch(() => undefined);
     const callId = notification.callId;
     const offerAck = callId ? await this.options.offerAck?.(notification.tenantId, callId).catch(() => false) ?? false : false;
     const dialFailed = async (reason: string): Promise<never> => {

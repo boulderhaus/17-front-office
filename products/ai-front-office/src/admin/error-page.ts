@@ -31,7 +31,7 @@ a:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
  * Settings instead", elsewhere behind "Code didn't work?". An iPhone also gets what to do after "Call Forwarding Link
  * Blocked" (close the Phone app, open it again, type the code).
  */
-export function renderDialHandoff(input: { businessNumber: string; code: string | null; what: string; dialLink: string | null; device: "iphone" | "android" | "other"; family?: string | null; clearFirst?: { code: string; dialLink: string | null } | null; nextHref?: string | null; settings?: { ottoNumber: string; digits: string } | null; retry?: "clear" | "clear_again" | "instead" | "help" | null; moreCodes?: string[] }): string {
+export function renderDialHandoff(input: { businessNumber: string; code: string | null; what: string; dialLink: string | null; device: "iphone" | "android" | "other"; family?: string | null; clearFirst?: { code: string; dialLink: string | null } | null; nextHref?: string | null; settings?: { ottoNumber: string; digits: string } | null; retry?: "clear" | "clear_again" | "instead" | "help" | null; moreCodes?: string[]; voicemail?: boolean }): string {
   const clearing = Boolean(input.clearFirst);
   const iphone = input.device === "iphone";
   // Ring first that never rang, tried again: the all-forwarding clear code, another code, or no more codes.
@@ -48,7 +48,7 @@ export function renderDialHandoff(input: { businessNumber: string; code: string 
   const more = !clearing && retry !== "help" && input.moreCodes?.length ? `<p class="next">Then type these two the same way, one at a time. Code 2 of 3 (phone off or no signal):</p>${codeBox(input.moreCodes[0]!)}${input.moreCodes[1] ? `<p class="next">Code 3 of 3 (declined or on a call):</p>${codeBox(input.moreCodes[1])}` : ""}` : "";
   const next = clearing && input.nextHref ? `<a class="back alt" href="${e(input.nextHref)}">Next: your code</a>` : "";
   const lead = clearing
-    ? (retry === "clear_again" ? "Your phone still never rang. Dial this first to clear all forwarding." : "Every call is still being forwarded. Dial this first to clear it.")
+    ? (retry === "clear_again" ? "Your phone still never rang. Dial this first to clear all forwarding." : input.voicemail ? "Your voicemail answered the test, so the code didn’t take. Dial this first to clear it." : "Every call is still being forwarded. Dial this first to clear it.")
     : retry === "instead" ? "That code didn’t work on this phone. Try this code instead." : "";
   const codeFlow = retry === "help" && !clearing ? `<p class="next">Ring first didn’t work on this phone.</p><p>On the setup page, tap Call me now and our team helps you set it up. Or pick Otto answers every call.</p>`
     : !code ? `<p>${e(input.what)}</p>`

@@ -80,6 +80,7 @@ export interface ForwardingPlan {
   extras?: string[]
   offEach?: string[]
   ringFirstUnsupported?: boolean
+  googleFi?: boolean
 }
 
 /** Backup for emergencies: one emergency's follow-up (src/http/backup-routes.ts on the server). */

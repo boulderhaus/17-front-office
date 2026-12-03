@@ -17,6 +17,20 @@ export function maskPhones(text: string): string {
 }
 
 /**
+ * Caller-ID display names never reach a log: whatever sits in front of an address in angle brackets (From,
+ * P-Asserted-Identity, Remote-Party-ID, Diversion...) is a name, quoted or not: `"SMITH JOHN" <sip:...>` and
+ * `SMITH JOHN <sip:...>` both become `"***" <sip:...>`. A bare `<sip:...>` is left as it is.
+ */
+export function maskNames(text: string): string {
+  // Everything between the start (or the end of the address before it) and the next "<" is a name, commas and all
+  // ("SMITH, JOHN <sip:...>"); only the separator in front of a second address is kept.
+  return text.replace(/(^|>)([^<>]*)(?=<)/g, (all, lead: string, between: string) => {
+    const [, separator = "", name = ""] = /^(\s*[,;]?\s*)([\s\S]*)$/.exec(between) ?? [];
+    return name.trim() ? `${lead}${separator}"***" ` : all;
+  });
+}
+
+/**
  * The parts of an inbound call's webhook payload that look like SIP headers or forwarding fields, flattened to
  * "path": "value" with numbers masked. null when there is nothing of the kind.
  */
@@ -33,8 +47,7 @@ export function forwardingHeaderLog(payload: unknown): Record<string, string> | 
       return;
     }
     if (!inside) return;
-    // Caller-ID display names ("SMITH JOHN" <sip:...>) are masked too, never only the digits.
-    found[maskPhones(path)] = maskPhones(String(value)).replace(/"[^"]*"(?=\s*<)/g, '"***"').slice(0, MAX_VALUE);
+    found[maskPhones(path)] = maskNames(maskPhones(String(value))).slice(0, MAX_VALUE);
   };
   walk(payload, "", false, 0);
   return Object.keys(found).length > 0 ? found : null;

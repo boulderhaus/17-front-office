@@ -35,7 +35,7 @@ Skills to load for UI work, all installed in `~/.claude/skills`:
 - **Never show Brock's phone number or address** on the site or in emails, except where the law requires it on Terms and Privacy.
 - **Make one tap do the whole job where the platform allows it.** Where it doesn't (iPhone blocks forwarding codes that are pasted or linked), say exactly what to do in one line.
 - **Setup's forwarding step reads top to bottom:** the number customers call, how calls work, turn forwarding on, test. A finished part folds to one line with a green check and Change. "Call me now" stays reachable at every point, and so does "Skip for now".
-- **Only a real test is proof.** Never hold a call to the owner, or say "your phone sends every call to Otto", because of the choice they picked or a code they copied. Only a passed test (or a test that reached Otto with no ring) says forwarding is on.
+- **Only a real test is proof for "Call me now".** Never refuse the help call, or say "your phone sends every call to Otto", because of the choice they picked or a code they copied: only a passed test (or a test that reached Otto with no ring) says forwarding is on. The automated urgent call is different on purpose: it stays held whenever every call may be forwarding, since nobody is watching that call loop.
 
 ## Checklist (from the skills, measured)
 
