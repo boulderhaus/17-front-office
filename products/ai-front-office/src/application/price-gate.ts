@@ -12,15 +12,20 @@ export interface StripePriceFacts {
 /** One Stripe price the owner is shown, and what the page says it charges each month. */
 export interface ExpectedPrice { priceId: string; cents: number; label: string }
 
-/** Every price an owner can be sent to checkout or a plan change on, with the amount the pages show for it. */
+/** Every price an owner can be sent to checkout or a plan change on, with the amount the pages show for it (the boot log). */
 export function expectedPrices(plans: Plan[]): ExpectedPrice[] {
-  return plans.flatMap((plan) => [
-    ...(plan.priceId ? [{ priceId: plan.priceId, cents: plan.priceCents, label: plan.label }] : []),
-    ...(plan.unlimited?.priceId ? [{ priceId: plan.unlimited.priceId, cents: plan.unlimited.addOnCents, label: `${plan.label} add-on` }] : []),
-  ]);
+  return plans.flatMap((plan) => chargedPrices(plan, true));
 }
 
-/** Why a price can't be sold as shown (empty: it can). */
+/** The prices one checkout or plan change charges: the plan's, and its add-on's when the add-on is on. */
+export function chargedPrices(plan: Plan, unlimited: boolean): ExpectedPrice[] {
+  return [
+    ...(plan.priceId ? [{ priceId: plan.priceId, cents: plan.priceCents, label: plan.label }] : []),
+    ...(unlimited && plan.unlimited?.priceId ? [{ priceId: plan.unlimited.priceId, cents: plan.unlimited.addOnCents, label: `${plan.label} add-on` }] : []),
+  ];
+}
+
+/** Why a price can't be sold as shown (null: it can). */
 export function priceProblem(expected: ExpectedPrice, facts: StripePriceFacts | null): string | null {
   const name = `${expected.label} (${expected.priceId})`;
   if (!facts) return `${name}: Stripe did not return it`;
@@ -32,38 +37,41 @@ export function priceProblem(expected: ExpectedPrice, facts: StripePriceFacts | 
 }
 
 /**
- * Review #173 (P1): checkout and plan changes are allowed only once every price an owner can buy is, in Stripe,
- * exactly what the pages show. Fail closed: a mismatch, or Stripe not answering, refuses them. A pass holds for
- * okForMs; a failure is checked again after retryAfterMs (an env fix needs a redeploy anyway).
+ * Review #173 (P1): a checkout or plan change goes ahead only once every price it will charge is, in Stripe, exactly
+ * what the pages show. Fail closed: a mismatch, or Stripe not answering, refuses it. Only the prices the operation
+ * charges are checked (round 2: an unrelated archived add-on price blocked everything). Each price's answer holds for
+ * okForMs when it matches; a failure is read again after retryAfterMs (an env fix needs a redeploy anyway).
  */
 export function createPriceGate(input: {
-  prices: ExpectedPrice[];
   read: (priceId: string) => Promise<StripePriceFacts | null>;
   log: (entry: Record<string, unknown>) => void;
   now?: () => number;
   okForMs?: number;
   retryAfterMs?: number;
-}): { problems: () => Promise<string[]> } {
+}): { problems: (prices: ExpectedPrice[]) => Promise<string[]> } {
   const now = input.now ?? Date.now;
   const okFor = input.okForMs ?? 10 * 60_000;
   const retryAfter = input.retryAfterMs ?? 30_000;
-  let last: { at: number; problems: string[] } | null = null;
-  let running: Promise<string[]> | null = null;
-  const run = async (): Promise<string[]> => {
-    const problems = (await Promise.all(input.prices.map(async (expected) => {
+  const checked = new Map<string, { at: number; problem: string | null }>();
+  const running = new Map<string, Promise<string | null>>();
+  const check = (expected: ExpectedPrice): Promise<string | null> => {
+    const key = `${expected.priceId}:${expected.cents}`;
+    const last = checked.get(key);
+    if (last && now() - last.at < (last.problem ? retryAfter : okFor)) return Promise.resolve(last.problem);
+    const pending = running.get(key);
+    if (pending) return pending;
+    const run = (async () => {
       const facts = await input.read(expected.priceId).catch(() => null);
-      return priceProblem(expected, facts);
-    }))).filter((problem): problem is string => problem !== null);
-    last = { at: now(), problems };
-    if (problems.length) input.log({ level: "error", event: "stripe_price_mismatch", detail: "Checkout and plan changes are refused until every price matches what the pages show.", problems });
-    else input.log({ level: "info", event: "stripe_prices_verified", prices: input.prices.length });
-    return problems;
+      const problem = priceProblem(expected, facts);
+      checked.set(key, { at: now(), problem });
+      if (problem) input.log({ level: "error", event: "stripe_price_mismatch", detail: "Checkout and plan changes on this price are refused until it matches what the pages show.", problems: [problem] });
+      else input.log({ level: "info", event: "stripe_price_verified", priceId: expected.priceId });
+      return problem;
+    })().finally(() => running.delete(key));
+    running.set(key, run);
+    return run;
   };
   return {
-    problems: () => {
-      if (last && now() - last.at < (last.problems.length ? retryAfter : okFor)) return Promise.resolve(last.problems);
-      running ??= run().finally(() => { running = null; });
-      return running;
-    },
+    problems: async (prices) => (await Promise.all(prices.map(check))).filter((problem): problem is string => problem !== null),
   };
 }

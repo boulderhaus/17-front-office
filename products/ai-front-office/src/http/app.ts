@@ -71,7 +71,7 @@ import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-p
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
 import { buildLabS2sPrompt, labS2sToolNames, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
-import { createPriceGate, expectedPrices } from "../application/price-gate.js";
+import { chargedPrices, createPriceGate } from "../application/price-gate.js";
 import { isOttoVoice, ottoVoiceKeyFor } from "../voice/otto-voices.js";
 import { FIND_ADDRESS_NOT_FOUND, FIND_ADDRESS_OFF, FIND_ADDRESS_PATH, findAddressAnswer, placesQuery } from "../voice/find-address.js";
 import { searchPlacesText } from "../adapters/google-places.js";
@@ -899,10 +899,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   // Review #173 (P1): checkout and plan changes only once Stripe charges exactly what the pages show (fail closed),
   // checked before the first one (server.ts also checks at boot, for the log), so a wrong or old price id in env is
   // logged and refused, never charged.
-  const priceGate = stripeClient ? createPriceGate({ prices: expectedPrices(planCatalog(dependencies.env)), read: (priceId) => stripeClient.priceFacts(priceId), log: (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry) }) : null;
-  /** Throws (nothing charged) unless every price for sale matches Stripe. */
-  const requireMatchingPrices = async (): Promise<void> => {
-    if (priceGate && (await priceGate.problems()).length > 0) throw new HttpError(503, PRICES_PAUSED);
+  const priceGate = stripeClient ? createPriceGate({ read: (priceId) => stripeClient.priceFacts(priceId), log: (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry) }) : null;
+  /** Throws (nothing charged) unless every price this checkout or change will charge matches Stripe. */
+  const requireMatchingPrices = async (plan: Plan, unlimited: boolean): Promise<void> => {
+    if (priceGate && (await priceGate.problems(chargedPrices(plan, unlimited))).length > 0) throw new HttpError(503, PRICES_PAUSED);
   };
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
   // Chase (only while CHASE_ENABLED): deleting a call from any route first stops (and hangs up) its call back.
@@ -3359,7 +3359,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /** Stripe Checkout for this shop, or where to go instead (already paid, payment processing, fix billing). */
   async function startCheckout(account: OwnerAccount, returnTo: "start" | "app", planChoice?: PlanId, unlimitedChoice?: boolean): Promise<string> {
     if (!stripeClient) throw new HttpError(503, "Checkout is not configured yet");
-    await requireMatchingPrices();
     // Same lock as the billing webhook, so a payment cannot land between this read and a new session.
     return dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
       const subscription = await dependencies.store.getSubscription(account.tenantId);
@@ -3387,14 +3386,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           return next;
         });
       }
-      // The open session is reused only for the same plan and Unlimited choice.
+      // Review #173: a new purchase only once Stripe charges what the page shows (paying, past-due and processing
+      // shops were sent on above, ungated, so nobody is kept from paying a bill they already have).
+      await requireMatchingPrices(plan, unlimited);
+      // The open session is reused only for the same plan and Unlimited choice, at the same Stripe prices, coupon and
+      // trial (round 2: a session made before a price change was handed back after the new price was checked).
       const addOns = `${plan.id}${unlimited ? "+unlimited" : ""}`;
+      const charges = [plan.priceId ?? "", unlimited ? plan.unlimited?.priceId ?? "" : "", couponId ?? "", String(trialDays)].join("|");
       const now = dependencies.clock.now();
       const savedOpen = await dependencies.store.getIntegrationSecret(account.tenantId, "stripe", "open_checkout");
-      const open = savedOpen ? JSON.parse(savedOpen) as { id: string; url: string; expiresAt: string; addOns: string } : null;
+      const open = savedOpen ? JSON.parse(savedOpen) as { id: string; url: string; expiresAt: string; addOns: string; charges?: string } : null;
       if (open && Date.parse(open.expiresAt) > now.getTime() + 60_000) {
-        // One payable Checkout Session per shop: reuse it, or expire it if the add-ons changed.
-        if (open.addOns === addOns) return open.url;
+        // One payable Checkout Session per shop: reuse it, or expire it if the add-ons or its prices changed.
+        if (open.addOns === addOns && open.charges === charges) return open.url;
         const expired = await stripeClient.expireCheckout(open.id).catch(() => { throw new HttpError(502, "Checkout could not be updated. Please retry."); });
         if (expired === "complete") return `${app}?checkout=processing`;
       }
@@ -3407,7 +3411,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         successUrl: returnTo === "start" ? `${base}/app/start?checkout=success&session_id={CHECKOUT_SESSION_ID}` : `${base}/app?checkout=success`,
         cancelUrl: returnTo === "start" ? `${base}/app/start?checkout=cancelled` : `${base}/app?checkout=cancelled`,
         // A retry after a timeout in the same half hour gets the same session back from Stripe.
-        idempotencyKey: `checkout:${account.tenantId}:${addOns}:${Math.floor(now.getTime() / 1_800_000)}`,
+        idempotencyKey: `checkout:${account.tenantId}:${addOns}:${createHash("sha256").update(charges).digest("hex").slice(0, 16)}:${Math.floor(now.getTime() / 1_800_000)}`,
         now,
         trialDays,
         plan: plan.id,
@@ -3415,7 +3419,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         couponId,
         submitMessage: planCharge(plan, config.timezone, unlimited),
       });
-      await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "open_checkout", JSON.stringify({ ...created, addOns }));
+      await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "open_checkout", JSON.stringify({ ...created, addOns, charges }));
       return created.url;
     });
   }
@@ -3519,7 +3523,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (live) {
         if (!stripeClient) throw new HttpError(503, "Plan changes aren’t available yet");
         if (!confirm) throw new HttpError(409, "Check the price first. Nothing was charged.");
-        await requireMatchingPrices();
+        await requireMatchingPrices(plan, unlimited);
         const nowSeconds = Math.floor(dependencies.clock.now().getTime() / 1_000);
         if (confirm.prorationDate > nowSeconds + 60 || confirm.prorationDate < nowSeconds - 20 * 60) throw new HttpError(409, "That price is out of date. Check the new price. Nothing was charged.");
         const fresh = await quoteChange(account, plan, unlimitedAsked, confirm.prorationDate);
@@ -3675,7 +3679,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       unlimited = false;
       let removed = false;
       if (stripeClient && live.id) {
-        const result = await stripeClient.changePlan(live.id, plan.id, { unlimited: false }).catch((error: unknown) => {
+        // Only the add-on's own item is deleted: the plan item keeps whatever price it is on (round 2: a plan change
+        // here moved a legacy-price shop onto today's price, ungated).
+        const result = await stripeClient.removeAddOn(live.id).catch((error: unknown) => {
           log({ level: "error", event: "addon_drop_failed", tenantId, error: safeError(error) });
           return null;
         });

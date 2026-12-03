@@ -9,7 +9,9 @@ import type { StripeCall } from "../scripts/create-stripe-plans.js";
 import { createServer } from "node:http";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { createRequestHandler, PRICES_PAUSED } from "../src/http/app.js";
-import { createPriceGate, expectedPrices, priceProblem, type StripePriceFacts } from "../src/application/price-gate.js";
+import { chargedPrices, createPriceGate, expectedPrices, priceProblem, type StripePriceFacts } from "../src/application/price-gate.js";
+import { StripeBillingClient } from "../src/adapters/stripe.js";
+import { readFileSync } from "node:fs";
 
 const STRIPE = {
   STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz",
@@ -253,30 +255,79 @@ describe("review #173: checkout only when Stripe charges what the pages show (fa
     expect(expectedPrices(planCatalog(demoEnvironment(STRIPE))).map((price) => [price.priceId, price.cents])).toEqual([["price_solo_new", 4_900], ["price_team_new", 14_900], ["price_fleet_new", 29_900]]);
   });
 
-  it("refuses while any price differs or Stripe can't be read, logs why, and checks again later", async () => {
+  it("refuses while a price differs or Stripe can't be read, logs why, and checks again later", async () => {
     let clock = 0;
     const logs: Array<Record<string, unknown>> = [];
     let answer: StripePriceFacts | Error = monthly(4_999);
-    const gate = createPriceGate({ prices: [solo], read: async () => { if (answer instanceof Error) throw answer; return answer; }, log: (entry) => logs.push(entry), now: () => clock, okForMs: 1_000, retryAfterMs: 100 });
-    expect(await gate.problems()).toHaveLength(1);
+    const gate = createPriceGate({ read: async () => { if (answer instanceof Error) throw answer; return answer; }, log: (entry) => logs.push(entry), now: () => clock, okForMs: 1_000, retryAfterMs: 100 });
+    expect(await gate.problems([solo])).toHaveLength(1);
     expect(logs.at(-1)).toMatchObject({ level: "error", event: "stripe_price_mismatch" });
     answer = new Error("network down");
     clock = 200;
-    expect(await gate.problems()).toEqual([expect.stringMatching(/did not return/)]);
+    expect(await gate.problems([solo])).toEqual([expect.stringMatching(/did not return/)]);
     answer = monthly(4_900);
     clock = 400;
-    expect(await gate.problems()).toEqual([]);
-    expect(logs.at(-1)).toMatchObject({ event: "stripe_prices_verified" });
+    expect(await gate.problems([solo])).toEqual([]);
+    expect(logs.at(-1)).toMatchObject({ event: "stripe_price_verified" });
   });
 
-  /** Signs a shop up (which goes straight to the card step) against a Stripe whose Solo price charges soloCents. */
-  const signUpAgainst = async (soloCents: number) => {
+  it("round 2: checks only the prices the operation charges, so an archived add-on price never blocks a plain Solo checkout", async () => {
+    const env = demoEnvironment({ ...STRIPE, STRIPE_PRICE_ID_UNLIMITED_SOLO: "price_unl_solo_archived" });
+    const soloPlan = planCatalog(env).find((plan) => plan.id === "solo")!;
+    expect(chargedPrices(soloPlan, false).map((price) => price.priceId)).toEqual(["price_solo_new"]);
+    expect(chargedPrices(soloPlan, true).map((price) => price.priceId)).toEqual(["price_solo_new", "price_unl_solo_archived"]);
+    const reads: string[] = [];
+    const gate = createPriceGate({ read: async (priceId) => { reads.push(priceId); return priceId === "price_unl_solo_archived" ? { ...monthly(5_000), active: false } : monthly(4_900); }, log: () => undefined });
+    expect(await gate.problems(chargedPrices(soloPlan, false))).toEqual([]);
+    expect(reads).toEqual(["price_solo_new"]);
+    expect(await gate.problems(chargedPrices(soloPlan, true))).toEqual([expect.stringMatching(/archived/)]);
+  });
+
+  it("round 2: a Stripe read whose body stalls is aborted at the deadline, so the gate never hangs", async () => {
+    const stalled = (async () => new Response(new ReadableStream({ start() { /* never sends, never closes */ } }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    const client = new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo_new" }, stalled, 50);
+    const started = Date.now();
+    await expect(client.priceFacts("price_solo_new")).rejects.toThrow(/timed out after 50 ms/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    const gate = createPriceGate({ read: (priceId) => client.priceFacts(priceId), log: () => undefined });
+    expect(await gate.problems([solo])).toEqual([expect.stringMatching(/did not return/)]);
+  });
+
+  it("round 2: taking a dropped add-on off deletes only the add-on item, never the plan item or its older price", async () => {
+    const requests: Array<{ method: string; url: string; body: URLSearchParams }> = [];
+    const fetcher = (async (input: string | URL, init?: RequestInit) => {
+      requests.push({ method: init?.method ?? "GET", url: String(input), body: new URLSearchParams(typeof init?.body === "string" ? init.body : init?.body instanceof URLSearchParams ? init.body.toString() : "") });
+      if ((init?.method ?? "GET") === "GET") return Response.json({ id: "sub_1", items: { data: [{ id: "si_plan", price: { id: "price_solo_4999_legacy" } }, { id: "si_addon", price: { id: "price_unl_solo" }, created: 1 }] } });
+      return Response.json({ id: "sub_1", items: { data: [{ id: "si_plan", price: { id: "price_solo_4999_legacy" } }] } });
+    }) as typeof fetch;
+    const client = new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo_new", legacy: ["price_solo_4999_legacy"], unlimited: { solo: "price_unl_solo" } }, fetcher);
+    expect(await client.removeAddOn("sub_1")).toEqual({ addOnItems: [] });
+    const post = requests.find((request) => request.method === "POST")!.body;
+    expect([...post.keys()].filter((key) => key.startsWith("items["))).toEqual(["items[0][id]", "items[0][deleted]"]);
+    expect([post.get("items[0][id]"), post.get("items[0][deleted]")]).toEqual(["si_addon", "true"]);
+    expect(post.toString()).not.toContain("price_solo_new");
+    expect(post.has("metadata[plan]")).toBe(false);
+    // The webhook's clean-up uses it (not a plan change, which would move the plan item onto today's price, ungated).
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    const cleanup = app.slice(app.indexOf("async function syncPlan("), app.indexOf("addon_dropped_refund_due"));
+    expect(cleanup).toContain("stripeClient.removeAddOn(live.id)");
+    expect(cleanup).not.toContain("stripeClient.changePlan(");
+  });
+
+  /** A shop over HTTP against a fake Stripe whose Solo price charges soloCents (checkout, its expiry and the portal answered). */
+  const shopAgainst = async (soloCents: number) => {
     const logs: Array<Record<string, unknown>> = [];
     const stripeCalls: string[] = [];
+    let sessions = 0;
     const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
-      stripeCalls.push(`${init?.method ?? "GET"} ${url}`);
+      const method = init?.method ?? "GET";
+      stripeCalls.push(`${method} ${url}`);
       if (url.includes("/v1/prices/")) return Response.json({ id: "price_solo_old", unit_amount: soloCents, currency: "usd", recurring: { interval: "month", interval_count: 1 }, active: true });
+      if (method === "POST" && url.endsWith("/v1/checkout/sessions")) { sessions += 1; return Response.json({ id: `cs_${sessions}`, url: `https://checkout.stripe.com/c/pay/cs_${sessions}` }); }
+      if (method === "POST" && /\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(url)) return Response.json({ status: "expired" });
+      if (url.includes("/v1/billing_portal/configurations")) return method === "GET" ? Response.json({ data: [] }) : Response.json({ id: "bpc_1" });
+      if (method === "POST" && url.endsWith("/v1/billing_portal/sessions")) return Response.json({ url: "https://billing.stripe.com/p/session/synthetic" });
       return Response.json({ error: { message: "not in this fake" } }, { status: 500 });
     }) as typeof fetch;
     const store = new InMemoryStore();
@@ -284,27 +335,59 @@ describe("review #173: checkout only when Stripe charges what the pages show (fa
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "http://127.0.0.1:8787", STRIPE_SECRET_KEY: STRIPE.STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET: STRIPE.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID: "price_solo_old" });
     const server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => new Date("2026-12-02T15:00:00.000Z") }, integrations: {}, logger: (entry) => logs.push(entry), fetcher }));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    try {
-      const address = server.address() as { port: number };
-      const signup = await fetch(`http://127.0.0.1:${address.port}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Plumbing", email: `owner-${soloCents}@synthetic.example`, password: "long-password-for-tests", phone: "(941) 555-0142", trade: "plumbing" }) });
-      return { logs, stripeCalls, location: signup.headers.get("location") ?? "" };
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const email = `owner-${soloCents}-${Math.random().toString(36).slice(2, 8)}@synthetic.example`;
+    const signup = await fetch(`${base}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Synthetic Plumbing", email, password: "long-password-for-tests", phone: "(941) 555-0142", trade: "plumbing" }) });
+    const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
+    const tenantId = (await store.getOwnerAccountByEmail(email))!.tenantId;
+    const settings = await (await fetch(`${base}/app/settings`, { headers: { cookie } })).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(settings)?.[1] ?? "";
+    const tap = async () => (await fetch(`${base}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf }) }));
+    return { logs, stripeCalls, signupLocation: signup.headers.get("location") ?? "", store, tenantId, tap, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
   };
 
   it("over HTTP: an old Solo price left in env ($49.99 under a $49 page) refuses the card step with a clear log line; nothing reaches Checkout", async () => {
-    const result = await signUpAgainst(4_999);
-    expect(result.logs.some((entry) => entry.event === "stripe_price_mismatch" && JSON.stringify(entry.problems).includes("Stripe charges 4999, the pages show 4900"))).toBe(true);
-    expect(result.logs.some((entry) => entry.event === "signup_checkout_failed" && JSON.stringify(entry).includes("Checkout is paused"))).toBe(true);
-    expect(result.stripeCalls.some((call) => call.includes("/v1/checkout/sessions"))).toBe(false);
-    expect(result.location).toBe("/app/start");
-    expect(PRICES_PAUSED).not.toContain("—");
+    const shop = await shopAgainst(4_999);
+    try {
+      expect(shop.logs.some((entry) => entry.event === "stripe_price_mismatch" && JSON.stringify(entry.problems).includes("Stripe charges 4999, the pages show 4900"))).toBe(true);
+      expect(shop.logs.some((entry) => entry.event === "signup_checkout_failed" && JSON.stringify(entry).includes("Checkout is paused"))).toBe(true);
+      expect(shop.stripeCalls.some((call) => call.includes("/v1/checkout/sessions"))).toBe(false);
+      expect(shop.signupLocation).toBe("/app/start");
+      expect(PRICES_PAUSED).not.toContain("—");
+    } finally { await shop.close(); }
   });
 
   it("over HTTP: with Stripe charging what the page shows, the card step goes on to Checkout", async () => {
-    const result = await signUpAgainst(4_900);
-    expect(result.logs.some((entry) => entry.event === "stripe_prices_verified")).toBe(true);
-    expect(result.stripeCalls.some((call) => call.startsWith("POST") && call.includes("/v1/checkout/sessions"))).toBe(true);
+    const shop = await shopAgainst(4_900);
+    try {
+      expect(shop.logs.some((entry) => entry.event === "stripe_price_verified")).toBe(true);
+      expect(shop.signupLocation).toBe("https://checkout.stripe.com/c/pay/cs_1");
+    } finally { await shop.close(); }
+  });
+
+  it("round 2: a session opened before a price change is expired, never handed back; the new one is keyed by its prices", async () => {
+    const shop = await shopAgainst(4_900);
+    try {
+      // As if cs_1 were made before the deploy: its record has no prices (or other ones).
+      const open = JSON.parse((await shop.store.getIntegrationSecret(shop.tenantId, "stripe", "open_checkout"))!) as Record<string, unknown>;
+      expect(open.charges).toBe("price_solo_old|||0");
+      await shop.store.saveIntegrationSecret(shop.tenantId, "stripe", "open_checkout", JSON.stringify({ ...open, charges: undefined }));
+      expect((await shop.tap()).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_2");
+      expect(shop.stripeCalls).toContain("POST https://api.stripe.com/v1/checkout/sessions/cs_1/expire");
+      // The same prices again: the open session is reused.
+      expect((await shop.tap()).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_2");
+      expect(shop.stripeCalls.filter((call) => call === "POST https://api.stripe.com/v1/checkout/sessions")).toHaveLength(2);
+      const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+      expect(app).toContain('idempotencyKey: `checkout:${account.tenantId}:${addOns}:${createHash("sha256").update(charges).digest("hex").slice(0, 16)}:');
+    } finally { await shop.close(); }
+  });
+
+  it("round 2: a shop with an unpaid bill still reaches the billing portal while prices are paused", async () => {
+    const shop = await shopAgainst(4_999);
+    try {
+      const stamp = "2026-12-01T00:00:00.000Z";
+      await shop.store.saveSubscription({ tenantId: shop.tenantId, providerCustomerId: "cus_1", providerSubscriptionId: "sub_1", status: "unpaid", currentPeriodEnd: null, providerEventCreatedAt: stamp, createdAt: stamp, updatedAt: stamp } as never);
+      expect((await shop.tap()).headers.get("location")).toBe("https://billing.stripe.com/p/session/synthetic");
+    } finally { await shop.close(); }
   });
 });

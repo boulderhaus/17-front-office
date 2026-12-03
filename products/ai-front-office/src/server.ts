@@ -36,7 +36,7 @@ const handler = createRequestHandler({ env, store: runtime.store, calendar: runt
 // Review #173: say at boot whether every price for sale is what Stripe charges ("stripe_price_mismatch" or
 // "stripe_prices_verified"). Checkout and plan changes check again on their own and refuse on any mismatch.
 const bootStripe = createStripeClient(env, fetch);
-if (bootStripe) void createPriceGate({ prices: expectedPrices(planCatalog(env)), read: (priceId) => bootStripe.priceFacts(priceId), log: logger }).problems();
+if (bootStripe) void createPriceGate({ read: (priceId) => bootStripe.priceFacts(priceId), log: logger }).problems(expectedPrices(planCatalog(env)));
 const server = createServer(handler);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;

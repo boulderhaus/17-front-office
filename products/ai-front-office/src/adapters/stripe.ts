@@ -107,7 +107,8 @@ function linkFrom(value: unknown): CardOnFile | null {
 
 export class StripeBillingClient {
   private portalConfiguration: string | null = null;
-  constructor(private readonly secretKey: string, private readonly prices: StripePrices, private readonly fetcher: typeof fetch = fetch) {}
+  /** timeoutMs: the deadline for one read (get), the body included. */
+  constructor(private readonly secretKey: string, private readonly prices: StripePrices, private readonly fetcher: typeof fetch = fetch, private readonly timeoutMs = 8_000) {}
 
   get basePriceId(): string { return this.prices.base; }
 
@@ -332,11 +333,54 @@ export class StripeBillingClient {
     };
   }
 
+  /**
+   * One read. The deadline covers the whole request, the body included (review #173: a body that stalled held the
+   * price gate past the 8 s the fetch alone was given); at the deadline the request is aborted and this throws.
+   */
   private async get(path: string): Promise<Record<string, unknown>> {
-    const response = await withTimeout(this.fetcher(`https://api.stripe.com/v1/${path}`, { headers: { authorization: `Bearer ${this.secretKey}` } }), 8_000);
-    const payload = await response.json().catch(() => ({})) as Record<string, unknown> & { error?: { message?: string } };
-    if (!response.ok) throw new Error(`Stripe GET ${path.split("?")[0]} failed with HTTP ${response.status}${payload.error?.message ? `: ${payload.error.message}` : ""}`);
-    return payload;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`Stripe GET ${path.split("?")[0]} timed out after ${this.timeoutMs} ms`));
+      }, this.timeoutMs);
+    });
+    const read = (async () => {
+      const response = await this.fetcher(`https://api.stripe.com/v1/${path}`, { headers: { authorization: `Bearer ${this.secretKey}` }, signal: controller.signal });
+      const payload = await response.json().catch((error: unknown) => {
+        if (controller.signal.aborted) throw error;
+        return {};
+      }) as Record<string, unknown> & { error?: { message?: string } };
+      if (!response.ok) throw new Error(`Stripe GET ${path.split("?")[0]} failed with HTTP ${response.status}${payload.error?.message ? `: ${payload.error.message}` : ""}`);
+      return payload;
+    })();
+    try {
+      return await Promise.race([read, deadline]);
+    } finally {
+      clearTimeout(timer);
+      read.catch(() => undefined);
+    }
+  }
+
+  /**
+   * Takes the add-on off a subscription and nothing else (review #173): only the add-on's own items are deleted, so a
+   * shop on an older plan price keeps that price. Returns the add-on items left (none).
+   */
+  async removeAddOn(subscriptionId: string): Promise<{ addOnItems: Array<{ id: string; createdAt: string | null }> }> {
+    const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
+    const addOns = this.unlimitedPrices();
+    const items = (subscription.items?.data ?? []).filter((entry) => entry.id && entry.price?.id && addOns.includes(entry.price.id));
+    if (items.length === 0) return { addOnItems: [] };
+    const body = new URLSearchParams();
+    StripeBillingClient.itemParams(body, "items", items.map((item) => ({ id: item.id!, deleted: true })));
+    body.set("proration_behavior", "always_invoice");
+    body.set("payment_behavior", "error_if_incomplete");
+    body.set("metadata[unlimited]", "no");
+    const update = await this.post(`subscriptions/${encodeURIComponent(subscriptionId)}`, body);
+    if (!update.ok || update.payload.id !== subscriptionId) throw new Error(`Stripe add-on removal failed with HTTP ${update.status}${update.payload.error?.message ? `: ${update.payload.error.message}` : ""}`);
+    const updated = update.payload.items as { data?: unknown } | undefined;
+    return { addOnItems: Array.isArray(updated?.data) ? this.addOnItemsFrom(updated.data as Array<Record<string, unknown>>) : [] };
   }
 
   /**
