@@ -59,8 +59,8 @@ export const NO_SLOTS_MESSAGE = "Nothing open then. If you have not yet, call ch
 /** check_availability or book_slot for a shop that switched "Offer open times" off ("What Otto does on a call"). */
 /** book_slot once the call is closing (its goodbye seen, or the call over): nothing is booked. */
 export const CALL_CLOSING_MESSAGE = "Not booked, call is closing. Book nothing now: a corrected detail goes in save_intake. Say goodbye and hang up.";
-/** Where the closing mark for a call lives (CallService.markClosing). */
-const closingKey = (providerCallId: string): string => `closing:${providerCallId}`;
+/** The times book_slot refused on a call (already in, or closing): finalization never books them. */
+const refusedKey = (providerCallId: string): string => `refused-slots:${providerCallId}`;
 
 export const TIMES_OFF_MESSAGE = "This shop does not book over the phone. Never offer, suggest or confirm a time. Put when they'd like it in save_intake access_notes (\"Prefers: ...\") and say the owner will call back to set it up.";
 /** Why a picked time waits for the owner when the fee question is on and "Give your prices" is off. */
@@ -840,18 +840,21 @@ export class CallService {
     // The shop switched booking off: nothing is saved as a requested time and nothing reaches the calendar.
     if (!steps.offerTimes) return { status: "pending", message: TIMES_OFF_MESSAGE };
     const address = input.address?.trim() ? input.address : null;
-    // The call is closing (its goodbye was seen, or it is over): a late book_slot books nothing, whatever the model does.
-    if (call.endedAt || await this.store.getIntegrationSecret(input.tenantId, "voice", closingKey(input.providerCallId))) {
-      return { status: "pending", message: CALL_CLOSING_MESSAGE };
-    }
     // Already booked on this call (the model asking again, maybe for another time): one short, final line.
     const booked = await this.store.getBookingForCall(call.id);
     if (booked?.status === "confirmed" && booked.requestedStart) {
       return { status: "confirmed", message: `Already booked for ${formatLocalDateTime(booked.requestedStart, config.timezone)}. Do not book again.` };
     }
+    // The call is over (it ended): a late book_slot books nothing, whatever the model does. Checked under the call lock
+    // with the write below, so nothing slips in between.
+    if (call.endedAt) {
+      await this.refuseSlot(call, input.slotStart, config);
+      return { status: "pending", message: CALL_CLOSING_MESSAGE };
+    }
     // Once per call: a time already put in (waiting for the owner, or being checked) keeps its place; a different
     // time books nothing new. There is no on-call change: the owner sorts out any change on the callback.
     if (booked && booked.status !== "conflict" && booked.requestedStart && Date.parse(booked.requestedStart) !== Date.parse(input.slotStart)) {
+      await this.refuseSlot(call, input.slotStart, config);
       return { status: "pending", message: `That time is already in: ${formatLocalDateTime(booked.requestedStart, config.timezone)}. Do not book again; the owner will sort out any change when they call.` };
     }
     input.signal?.throwIfAborted();
@@ -990,11 +993,34 @@ export class CallService {
   }
 
   /**
-   * The call's goodbye was seen (the lean voice's save_intake goes with its goodbye): from now on book_slot books
-   * nothing. A corrected detail after it still goes in through save_intake.
+   * book_slot refused a time (already in, or the call is over): the time is remembered so finalization never books
+   * it, and the owner still hears it. With nothing in yet it stays the call's wanted time ("Wants ..." in the text);
+   * next to a time already in it goes in the notes as "Also asked for ...".
    */
-  async markClosing(tenantId: string, providerCallId: string): Promise<void> {
-    await this.store.saveIntegrationSecret(tenantId, "voice", closingKey(providerCallId), this.clock.now().toISOString());
+  private async refuseSlot(call: CallRecord, slotStart: string, config: BusinessConfig): Promise<void> {
+    const ms = Date.parse(slotStart);
+    if (!Number.isFinite(ms)) return;
+    const iso = new Date(ms).toISOString();
+    const refused = await this.refusedSlots(call.tenantId, call.providerCallId);
+    if (!refused.includes(iso)) await this.store.saveIntegrationSecret(call.tenantId, "voice", refusedKey(call.providerCallId), JSON.stringify([...refused, iso]));
+    const booked = await this.store.getBookingForCall(call.id);
+    const fields = { ...call.fields };
+    if (!booked && !fields.requestedStart) {
+      fields.requestedStart = iso;
+    } else if (!fields.requestedStart || Date.parse(fields.requestedStart) !== ms) {
+      const note = `Also asked for ${formatLocalDateTime(iso, config.timezone)}`;
+      if (!(fields.accessNotes ?? "").includes(note)) fields.accessNotes = fields.accessNotes?.trim() ? `${fields.accessNotes.trim()}. ${note}` : note;
+    }
+    await this.store.saveCall({ ...call, fields, updatedAt: this.clock.now().toISOString() });
+  }
+
+  private async refusedSlots(tenantId: string, providerCallId: string): Promise<string[]> {
+    try {
+      const parsed = JSON.parse(await this.store.getIntegrationSecret(tenantId, "voice", refusedKey(providerCallId)) ?? "[]") as unknown;
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+    } catch {
+      return [];
+    }
   }
 
   async queueHumanHandoff(input: {
@@ -1278,6 +1304,8 @@ export class CallService {
     }
 
     let booking = await this.store.getBookingForCall(call.id);
+    // A time book_slot refused (already in, or after the call ended) is never booked here: only accepted ones are.
+    const refused = call.fields.requestedStart && (await this.refusedSlots(call.tenantId, call.providerCallId)).some((iso) => Date.parse(iso) === Date.parse(call.fields.requestedStart!));
     const latestOffered = call.fields.requestedStart
       ? await this.wasLatestOffered(call.id, call.fields.requestedStart)
       : false;
@@ -1303,7 +1331,7 @@ export class CallService {
       && (!steps.checkServiceArea || isInServiceArea(call.fields.address, config))
       && isConfiguredServiceCategory(call.fields.serviceCategory, config)
       && Boolean(call.fields.problemDescription.trim());
-    if (!booking && canAttemptDirectBooking && !repair) {
+    if (!booking && canAttemptDirectBooking && !repair && !refused) {
       booking = await this.#booking.book({
         tenantId: input.tenantId,
         callId: call.id,

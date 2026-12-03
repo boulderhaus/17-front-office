@@ -72,30 +72,81 @@ describe("book_slot guard: once per call", () => {
   });
 });
 
-describe("book_slot guard: never once the call is closing", () => {
-  it("lean voice: after save_intake (its goodbye) book_slot books nothing and says the call is closing", async () => {
-    const { offer, book, intake, bookingsFor, calendar } = await app({ lean: true });
-    const slot = await offer("guard-closing", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
-    await intake("guard-closing", "100 Main St, Springfield IL 62701");
-    expect(await book("guard-closing", slot)).toMatchObject({ status: "pending", message: CALL_CLOSING_MESSAGE });
-    expect(await bookingsFor("guard-closing")).toHaveLength(0);
-    expect(calendar.events).toHaveLength(0);
+describe("book_slot guard: never once the call is over", () => {
+  it("a save_intake mid-call (lean voice too) never blocks the first booking", async () => {
+    const { offer, book, intake, calendar } = await app({ lean: true });
+    const slot = await offer("guard-midcall", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
+    await intake("guard-midcall", "100 Main St, Springfield IL 62701");
+    expect(await book("guard-midcall", slot)).toMatchObject({ status: "confirmed" });
+    expect(calendar.events).toHaveLength(1);
   });
 
-  it("other voices save during the call: a save_intake there does not close it", async () => {
-    const { offer, book, intake } = await app();
-    const slot = await offer("guard-standard", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
-    await intake("guard-standard", "100 Main St, Springfield IL 62701");
-    expect(await book("guard-standard", slot)).toMatchObject({ status: "confirmed" });
-  });
-
-  it("any voice: once the call has ended, book_slot books nothing", async () => {
+  it("once the call has ended, book_slot books nothing", async () => {
     const { offer, book, store, bookingsFor } = await app();
     const slot = await offer("guard-ended", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
     const call = (await store.getCallByProviderId("guard-ended"))!;
     await store.saveCall({ ...call, endedAt: "2026-01-15T08:00:00.000Z" });
     expect(await book("guard-ended", slot)).toMatchObject({ status: "pending", message: CALL_CLOSING_MESSAGE });
     expect(await bookingsFor("guard-ended")).toHaveLength(0);
+  });
+
+  it("a confirmed call asked again for another time after it ended gets the existing booking, not 'call is closing'", async () => {
+    const { offer, book, store, calendar } = await app();
+    const first = await offer("guard-confirmed", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
+    expect(await book("guard-confirmed", first)).toMatchObject({ status: "confirmed" });
+    const call = (await store.getCallByProviderId("guard-confirmed"))!;
+    await store.saveCall({ ...call, endedAt: "2026-01-15T08:00:00.000Z" });
+    const again = await book("guard-confirmed", "2026-01-19T15:00:00.000Z");
+    expect(again).toMatchObject({ status: "confirmed" });
+    expect(String(again.message)).toMatch(/^Already booked for .+\. Do not book again\.$/);
+    expect(calendar.events).toHaveLength(1);
+  });
+});
+
+describe("a refused time is never booked at finalize, and the owner still hears it", () => {
+  const summaryFor = (id: string, requestedStart: string): CallSummaryInput => ({
+    webhookEventId: `end:${id}`, tenantId: "demo", providerCallId: id, fromNumber: CALLER, startedAt: clock.now().toISOString(), endedAt: clock.now().toISOString(),
+    durationSeconds: 120, transcript: "Caller: Synthetic.\nOtto: Thanks.", recordingUrl: null, consentState: "unknown",
+    fields: {
+      callerName: "Sam Carter", companyName: null, callbackNumber: CALLER, address: "100 Main St, Springfield IL 62701", serviceCategory: "HVAC maintenance",
+      serviceCategoryConfidence: 1, problemDescription: "Furnace check", equipmentDetails: null, accessNotes: null, requestedStart,
+      explicitSlotConfirmation: true, diagnosticFeeAccepted: true, humanRequested: false, confidence: 0.9,
+    },
+  });
+
+  it("a time refused after the call ended stays the wanted time, with no calendar event", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...createDemoConfig(), bookingMode: "direct", requireDiagnosticFeeAcceptance: false, ownerRealtimeSmsEnabled: true });
+    const calendar = new InMemoryCalendar();
+    const service = new CallService(store, calendar, clock, "https://front-office.example");
+    const id = "refused-finalize";
+    await service.recordStarted({ eventId: `start:${id}`, tenantId: "demo", providerCallId: id, fromNumber: CALLER, startedAt: clock.now().toISOString() });
+    const slots = await service.checkAvailability({ tenantId: "demo", providerCallId: id, windowStart: "2026-01-15T15:00:00Z", windowEnd: "2026-01-15T18:00:00Z" });
+    const slot = slots.slots[0]!.start;
+    const call = (await store.getCallByProviderId(id))!;
+    await store.saveCall({ ...call, endedAt: clock.now().toISOString() });
+    const refused = await service.bookConfirmedSlot({
+      tenantId: "demo", providerCallId: id, slotStart: slot, callerName: "Sam Carter", callbackNumber: CALLER, address: "100 Main St, Springfield IL 62701",
+      serviceCategory: "HVAC maintenance", problemDescription: "Furnace check", explicitConfirmation: true, diagnosticFeeAccepted: true,
+    });
+    expect(refused).toEqual({ status: "pending", message: CALL_CLOSING_MESSAGE });
+    // The call history still carries the refused book_slot: finalization must not book it.
+    const done = await service.finalize(summaryFor(id, slot));
+    expect(calendar.events).toHaveLength(0);
+    expect((await store.getBookingForCall(done.id))?.status ?? "none").not.toBe("confirmed");
+    const text = (await store.listNotifications(done.id)).find((item) => item.channel === "sms")!.body;
+    expect(text).toMatch(/Wants /);
+  });
+
+  it("a second time next to one already in goes in the notes as 'Also asked for', never as a booking", async () => {
+    const { offer, book, store, bookingsFor } = await app({ bookingMode: "confirm" });
+    const first = await offer("guard-also", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
+    await book("guard-also", first);
+    const second = await offer("guard-also", "2026-01-16T15:00:00Z", "2026-01-16T18:00:00Z");
+    await book("guard-also", second);
+    const call = (await store.getCallByProviderId("guard-also"))!;
+    expect(call.fields.accessNotes).toMatch(/^Also asked for /);
+    expect(await bookingsFor("guard-also")).toHaveLength(1);
   });
 });
 
@@ -113,7 +164,7 @@ describe("a corrected address after the goodbye", () => {
     const id = "late-correction";
     await service.recordStarted({ eventId: `start:${id}`, tenantId: "demo", providerCallId: id, fromNumber: CALLER, startedAt: clock.now().toISOString() });
     await service.saveIntake({ tenantId: "demo", providerCallId: id, fromNumber: CALLER, fields: { callerName: "Sam Carter", problemDescription: "Slow drip at the kitchen faucet", address: "318 Clark Street, Springfield IL" } });
-    await service.markClosing("demo", id);
+    await store.saveCall({ ...(await store.getCallByProviderId(id))!, endedAt: clock.now().toISOString() });
     // After the goodbye: "Wait, it's 381 Clark Street, not 318."
     await service.saveIntake({ tenantId: "demo", providerCallId: id, fromNumber: CALLER, fields: { address: "381 Clark Street, Springfield IL" } });
     const late = await service.bookConfirmedSlot({
