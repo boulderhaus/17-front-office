@@ -276,13 +276,15 @@ export function pickPlan(plans: Plan[], value: unknown): Plan {
 
 /**
  * Which plan a Stripe subscription is on, from its price ids; null when it is none of ours.
- * On a legacy price with its own amount (Team at $179.99, Solo at $49.99), the plan comes back at what that price charges.
+ * On a legacy price the plan comes back at what that price charges: Stripe's own amount for it when the subscription
+ * carried one (priceAmounts, review #173: a legacy STRIPE_PRICE_ID has no configured amount), else the configured
+ * amount (Team at $179.99, Solo at $49.99).
  */
-export function planForPriceIds(plans: Plan[], priceIds: string[]): Plan | null {
+export function planForPriceIds(plans: Plan[], priceIds: string[], priceAmounts: Record<string, number> = {}): Plan | null {
   const plan = plans.find((item) => (item.priceId !== null && priceIds.includes(item.priceId)) || item.legacyPriceIds.some((id) => priceIds.includes(id)));
   if (!plan) return null;
   const onToday = plan.priceId !== null && priceIds.includes(plan.priceId);
-  const legacyCents = plan.legacyPriceIds.map((id) => priceIds.includes(id) ? plan.legacyPriceCents[id] : undefined).find((cents) => cents !== undefined);
+  const legacyCents = plan.legacyPriceIds.map((id) => priceIds.includes(id) ? priceAmounts[id] ?? plan.legacyPriceCents[id] : undefined).find((cents) => cents !== undefined);
   return !onToday && legacyCents !== undefined ? atPrice(plan, legacyCents) : plan;
 }
 
@@ -300,10 +302,15 @@ function atPrice(plan: Plan, priceCents: number): Plan {
 /**
  * The plan a shop is billed on: currentPlan, but at the legacy amount when its saved price is that amount and
  * the plan has an older price at that amount on live subscriptions (Team still paying $179.99). Use it for what Stripe charges.
+ * live: the shop has a paying subscription, so its saved price is what reconciliation read from Stripe; on a plan with a
+ * legacy price of unknown amount (a separate legacy STRIPE_PRICE_ID) that saved price is kept too.
  */
-export function billedPlan(known: Plan[], config: { planId?: PlanId | undefined; flatMonthlyPriceCents: number }): Plan {
+export function billedPlan(known: Plan[], config: { planId?: PlanId | undefined; flatMonthlyPriceCents: number }, options: { live?: boolean } = {}): Plan {
   const plan = currentPlan(known, config.planId);
-  return Object.values(plan.legacyPriceCents).includes(config.flatMonthlyPriceCents) ? atPrice(plan, config.flatMonthlyPriceCents) : plan;
+  const flat = config.flatMonthlyPriceCents;
+  if (Object.values(plan.legacyPriceCents).includes(flat)) return atPrice(plan, flat);
+  const unknownLegacy = plan.legacyPriceIds.some((id) => !(id in plan.legacyPriceCents));
+  return options.live === true && unknownLegacy && Number.isInteger(flat) && flat > 0 ? atPrice(plan, flat) : plan;
 }
 
 /** The first month with a percent-off coupon, discount rounded to the cent: $49.99 at 50% off → $24.99. */

@@ -17,12 +17,28 @@ export function expectedPrices(plans: Plan[]): ExpectedPrice[] {
   return plans.flatMap((plan) => chargedPrices(plan, true));
 }
 
-/** The prices one checkout or plan change charges: the plan's, and its add-on's when the add-on is on. */
+function planPrice(plan: Plan): ExpectedPrice[] {
+  return plan.priceId ? [{ priceId: plan.priceId, cents: plan.priceCents, label: plan.label }] : [];
+}
+
+function addOnPrice(plan: Plan): ExpectedPrice[] {
+  return plan.unlimited?.priceId ? [{ priceId: plan.unlimited.priceId, cents: plan.unlimited.addOnCents, label: `${plan.label} add-on` }] : [];
+}
+
+/** The prices a new checkout charges: the plan's, and its add-on's when the add-on is on. */
 export function chargedPrices(plan: Plan, unlimited: boolean): ExpectedPrice[] {
-  return [
-    ...(plan.priceId ? [{ priceId: plan.priceId, cents: plan.priceCents, label: plan.label }] : []),
-    ...(unlimited && plan.unlimited?.priceId ? [{ priceId: plan.unlimited.priceId, cents: plan.unlimited.addOnCents, label: `${plan.label} add-on` }] : []),
-  ];
+  return [...planPrice(plan), ...(unlimited ? addOnPrice(plan) : [])];
+}
+
+/**
+ * The prices a plan change puts on a paying subscription (review #173, round 3): only what is added or replaced. The
+ * plan's price when the plan or its saved amount changes (a legacy-price shop is moved onto today's price), the add-on's
+ * when it is turned on or moves to another plan's add-on. Taking the add-on off adds nothing, so it is never gated.
+ */
+export function changedPrices(saved: { planId?: string | undefined; flatMonthlyPriceCents: number; unlimitedCalls?: boolean | undefined }, plan: Plan, unlimited: boolean): ExpectedPrice[] {
+  const replacesPlan = saved.planId !== plan.id || saved.flatMonthlyPriceCents !== plan.priceCents;
+  const addsAddOn = unlimited && (saved.unlimitedCalls !== true || saved.planId !== plan.id);
+  return [...(replacesPlan ? planPrice(plan) : []), ...(addsAddOn ? addOnPrice(plan) : [])];
 }
 
 /** Why a price can't be sold as shown (null: it can). */

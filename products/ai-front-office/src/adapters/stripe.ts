@@ -43,6 +43,8 @@ export interface StripeSubscriptionSnapshot {
   customer: string | null;
   tenantId: string | null;
   priceIds: string[];
+  /** What each of those prices charges a month, as Stripe has it (review #173: a legacy price keeps its real amount). */
+  priceAmounts?: Record<string, number>;
   /** The Unlimited add-on items on the subscription right now (empty: the add-on is off). */
   addOnItems: Array<{ id: string; createdAt: string | null }>;
   currentPeriodEnd: string | null;
@@ -902,11 +904,12 @@ export class StripeBillingClient {
     const payload = await response.json().catch(() => ({})) as {
       id?: string; status?: string; customer?: string | { id?: string }; current_period_end?: number;
       metadata?: Record<string, unknown>;
-      items?: { data?: Array<{ id?: string; created?: number; price?: { id?: string }; current_period_end?: number }> };
+      items?: { data?: Array<{ id?: string; created?: number; price?: { id?: string; unit_amount?: number | null }; current_period_end?: number }> };
       error?: { message?: string };
     };
     if (!response.ok || payload.id !== subscriptionId) throw new Error(`Stripe subscription lookup failed with HTTP ${response.status}`);
     const items = payload.items?.data ?? [];
+    const priceAmounts = Object.fromEntries(items.flatMap((item) => typeof item.price?.id === "string" && typeof item.price.unit_amount === "number" ? [[item.price.id, item.price.unit_amount]] : []));
     // Newer API versions report the period on each item instead of the subscription.
     const periodEnds = [payload.current_period_end, ...items.map((item) => item.current_period_end)].filter((value): value is number => typeof value === "number");
     const customer = typeof payload.customer === "string" ? payload.customer : payload.customer?.id ?? null;
@@ -916,6 +919,7 @@ export class StripeBillingClient {
       customer,
       tenantId: typeof payload.metadata?.tenant_id === "string" ? payload.metadata.tenant_id : null,
       priceIds: items.map((item) => item.price?.id).filter((value): value is string => typeof value === "string"),
+      priceAmounts,
       addOnItems: this.addOnItemsFrom(items),
       currentPeriodEnd: periodEnds.length ? new Date(Math.max(...periodEnds) * 1_000).toISOString() : null,
     };

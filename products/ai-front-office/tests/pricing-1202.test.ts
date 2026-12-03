@@ -9,7 +9,7 @@ import type { StripeCall } from "../scripts/create-stripe-plans.js";
 import { createServer } from "node:http";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { createRequestHandler, PRICES_PAUSED } from "../src/http/app.js";
-import { chargedPrices, createPriceGate, expectedPrices, priceProblem, type StripePriceFacts } from "../src/application/price-gate.js";
+import { changedPrices, chargedPrices, createPriceGate, expectedPrices, priceProblem, type StripePriceFacts } from "../src/application/price-gate.js";
 import { StripeBillingClient } from "../src/adapters/stripe.js";
 import { readFileSync } from "node:fs";
 
@@ -389,5 +389,72 @@ describe("review #173: checkout only when Stripe charges what the pages show (fa
       await shop.store.saveSubscription({ tenantId: shop.tenantId, providerCustomerId: "cus_1", providerSubscriptionId: "sub_1", status: "unpaid", currentPeriodEnd: null, providerEventCreatedAt: stamp, createdAt: stamp, updatedAt: stamp } as never);
       expect((await shop.tap()).headers.get("location")).toBe("https://billing.stripe.com/p/session/synthetic");
     } finally { await shop.close(); }
+  });
+
+  it("round 3: an earlier session with under a minute left is expired before a new one opens; a matching one that close to the end is not reused", async () => {
+    const shop = await shopAgainst(4_900);
+    try {
+      const now = Date.parse("2026-12-02T15:00:00.000Z");
+      const open = JSON.parse((await shop.store.getIntegrationSecret(shop.tenantId, "stripe", "open_checkout"))!) as Record<string, unknown>;
+      // Old prices, 30 seconds left: still payable, so it is expired first.
+      await shop.store.saveIntegrationSecret(shop.tenantId, "stripe", "open_checkout", JSON.stringify({ ...open, charges: "price_solo_4999|||0", expiresAt: new Date(now + 30_000).toISOString() }));
+      expect((await shop.tap()).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_2");
+      expect(shop.stripeCalls).toContain("POST https://api.stripe.com/v1/checkout/sessions/cs_1/expire");
+      // Same prices but 30 seconds left: not reused (it could lapse mid-payment), and expired before the next one.
+      const second = JSON.parse((await shop.store.getIntegrationSecret(shop.tenantId, "stripe", "open_checkout"))!) as Record<string, unknown>;
+      await shop.store.saveIntegrationSecret(shop.tenantId, "stripe", "open_checkout", JSON.stringify({ ...second, expiresAt: new Date(now + 30_000).toISOString() }));
+      expect((await shop.tap()).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_3");
+      expect(shop.stripeCalls).toContain("POST https://api.stripe.com/v1/checkout/sessions/cs_2/expire");
+      // Each new session came only after the earlier one was expired.
+      const order = shop.stripeCalls.filter((call) => call.startsWith("POST") && call.includes("/v1/checkout/sessions"));
+      expect(order).toEqual([
+        "POST https://api.stripe.com/v1/checkout/sessions",
+        "POST https://api.stripe.com/v1/checkout/sessions/cs_1/expire",
+        "POST https://api.stripe.com/v1/checkout/sessions",
+        "POST https://api.stripe.com/v1/checkout/sessions/cs_2/expire",
+        "POST https://api.stripe.com/v1/checkout/sessions",
+      ]);
+    } finally { await shop.close(); }
+  });
+});
+
+describe("review #173 round 3: legacy amounts from Stripe, and changes gate only what they add", () => {
+  const env = demoEnvironment({ ...STRIPE, STRIPE_PRICE_ID: "price_solo_pr16" });
+
+  it("a subscription on a legacy price with no configured amount is saved at what Stripe charges for it", async () => {
+    const plans = knownPlans(env);
+    expect(plans.find((plan) => plan.id === "solo")!.legacyPriceIds).toEqual(["price_solo_pr16"]);
+    expect(planForPriceIds(plans, ["price_solo_pr16"], { price_solo_pr16: 4_999 })).toMatchObject({ id: "solo", priceCents: 4_999 });
+    // Stripe's amount wins over a configured one; without either, today's price (as before).
+    expect(planForPriceIds(knownPlans(demoEnvironment({ ...STRIPE, STRIPE_PRICE_ID_TEAM_LEGACY: "price_team_older" })), ["price_team_older"], { price_team_older: 18_999 })).toMatchObject({ id: "team", priceCents: 18_999 });
+    expect(planForPriceIds(plans, ["price_solo_pr16"])).toMatchObject({ priceCents: 4_900 });
+    // The subscription read carries each item's amount.
+    const fetcher = (async () => Response.json({ id: "sub_1", status: "active", customer: "cus_1", items: { data: [{ id: "si_1", price: { id: "price_solo_pr16", unit_amount: 4_999 } }] } })) as unknown as typeof fetch;
+    const live = await new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo_new", legacy: ["price_solo_pr16"] }, fetcher).retrieveSubscription("sub_1");
+    expect(live.priceAmounts).toEqual({ price_solo_pr16: 4_999 });
+    expect(planForPriceIds(plans, live.priceIds, live.priceAmounts)).toMatchObject({ priceCents: 4_999 });
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain("const plan = planForPriceIds(known, priceIds, live.priceAmounts);");
+    // And what the paying shop is shown follows that saved amount; a shop not paying yet sees today's price.
+    expect(billedPlan(plans, { planId: "solo", flatMonthlyPriceCents: 4_999 }, { live: true }).priceCents).toBe(4_999);
+    expect(billedPlan(plans, { planId: "solo", flatMonthlyPriceCents: 4_999 }).priceCents).toBe(4_900);
+  });
+
+  it("a plan change gates only the prices it adds or replaces; taking the add-on off gates nothing", () => {
+    const withAddOn = demoEnvironment({ ...STRIPE, STRIPE_PRICE_ID_UNLIMITED_SOLO: "price_unl_solo", STRIPE_PRICE_ID_UNLIMITED_TEAM: "price_unl_team" });
+    const catalog = planCatalog(withAddOn);
+    const solo = catalog.find((plan) => plan.id === "solo")!;
+    const team = catalog.find((plan) => plan.id === "team")!;
+    const ids = (prices: Array<{ priceId: string }>) => prices.map((price) => price.priceId);
+    // Solo with the add-on, turning it off: nothing is added, so an archived Solo price can't block it.
+    expect(changedPrices({ planId: "solo", flatMonthlyPriceCents: 4_900, unlimitedCalls: true }, solo, false)).toEqual([]);
+    // A move to Team: Team's price; with the add-on kept, Team's add-on too.
+    expect(ids(changedPrices({ planId: "solo", flatMonthlyPriceCents: 4_900, unlimitedCalls: false }, team, false))).toEqual(["price_team_new"]);
+    expect(ids(changedPrices({ planId: "solo", flatMonthlyPriceCents: 4_900, unlimitedCalls: true }, team, true))).toEqual(["price_team_new", "price_unl_team"]);
+    // A $49.99 Solo shop taking the add-on off is moved onto today's Solo price by the change, so that price is checked.
+    expect(ids(changedPrices({ planId: "solo", flatMonthlyPriceCents: 4_999, unlimitedCalls: true }, solo, false))).toEqual(["price_solo_new"]);
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain("await requireMatchingPrices(changedPrices(config, plan, unlimited));");
+    expect(app).toContain("if (priceGate && prices.length > 0 &&");
   });
 });

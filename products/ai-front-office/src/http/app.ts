@@ -71,7 +71,7 @@ import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-p
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
 import { buildLabS2sPrompt, labS2sToolNames, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
-import { chargedPrices, createPriceGate } from "../application/price-gate.js";
+import { changedPrices, chargedPrices, createPriceGate, type ExpectedPrice } from "../application/price-gate.js";
 import { isOttoVoice, ottoVoiceKeyFor } from "../voice/otto-voices.js";
 import { FIND_ADDRESS_NOT_FOUND, FIND_ADDRESS_OFF, FIND_ADDRESS_PATH, findAddressAnswer, placesQuery } from "../voice/find-address.js";
 import { searchPlacesText } from "../adapters/google-places.js";
@@ -900,9 +900,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   // checked before the first one (server.ts also checks at boot, for the log), so a wrong or old price id in env is
   // logged and refused, never charged.
   const priceGate = stripeClient ? createPriceGate({ read: (priceId) => stripeClient.priceFacts(priceId), log: (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry) }) : null;
-  /** Throws (nothing charged) unless every price this checkout or change will charge matches Stripe. */
-  const requireMatchingPrices = async (plan: Plan, unlimited: boolean): Promise<void> => {
-    if (priceGate && (await priceGate.problems(chargedPrices(plan, unlimited))).length > 0) throw new HttpError(503, PRICES_PAUSED);
+  /** Throws (nothing charged) unless every price this checkout or change adds matches Stripe. None: nothing to check. */
+  const requireMatchingPrices = async (prices: ExpectedPrice[]): Promise<void> => {
+    if (priceGate && prices.length > 0 && (await priceGate.problems(prices)).length > 0) throw new HttpError(503, PRICES_PAUSED);
   };
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
   // Chase (only while CHASE_ENABLED): deleting a call from any route first stops (and hangs up) its call back.
@@ -2610,7 +2610,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         plan: (() => {
           const current = currentPlan(known, config.planId);
           // Already on Unlimited at a legacy price (Team at $179.99): its total is what Stripe charges, not today's.
-          const offer = config.unlimitedCalls === true ? billedPlan(known, config) : current;
+          const offer = config.unlimitedCalls === true ? billedPlan(known, config, { live: liveSubscription(subscription) }) : current;
           return {
             id: current.id, label: current.label, flatMonthlyPriceCents: config.flatMonthlyPriceCents, includedCalls: config.includedCalls, overageCentsPerCall: config.overageCentsPerCall,
             paid: hasPlanAccess(subscription?.status), plans: apiPlans(config.timezone, config.unlimitedCalls === true),
@@ -3388,7 +3388,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       // Review #173: a new purchase only once Stripe charges what the page shows (paying, past-due and processing
       // shops were sent on above, ungated, so nobody is kept from paying a bill they already have).
-      await requireMatchingPrices(plan, unlimited);
+      await requireMatchingPrices(chargedPrices(plan, unlimited));
       // The open session is reused only for the same plan and Unlimited choice, at the same Stripe prices, coupon and
       // trial (round 2: a session made before a price change was handed back after the new price was checked).
       const addOns = `${plan.id}${unlimited ? "+unlimited" : ""}`;
@@ -3396,9 +3396,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const now = dependencies.clock.now();
       const savedOpen = await dependencies.store.getIntegrationSecret(account.tenantId, "stripe", "open_checkout");
       const open = savedOpen ? JSON.parse(savedOpen) as { id: string; url: string; expiresAt: string; addOns: string; charges?: string } : null;
-      if (open && Date.parse(open.expiresAt) > now.getTime() + 60_000) {
-        // One payable Checkout Session per shop: reuse it, or expire it if the add-ons or its prices changed.
-        if (open.addOns === addOns && open.charges === charges) return open.url;
+      if (open) {
+        // One payable Checkout Session per shop. The 60 s margin only decides whether a matching one is reused; any
+        // other earlier session is expired before a new one is made, however little time it has left (round 3: one
+        // with under a minute to go could still be paid at its old price while the new one was open).
+        if (open.addOns === addOns && open.charges === charges && Date.parse(open.expiresAt) > now.getTime() + 60_000) return open.url;
         const expired = await stripeClient.expireCheckout(open.id).catch(() => { throw new HttpError(502, "Checkout could not be updated. Please retry."); });
         if (expired === "complete") return `${app}?checkout=processing`;
       }
@@ -3484,7 +3486,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (unlimitedAsked && config.unlimitedCalls !== true) throw new HttpError(409, ADDON_RETIRED);
     if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
     const unlimited = wantsUnlimited(plan, unlimitedAsked);
-    const current = billedPlan(known, config);
+    const current = billedPlan(known, config, { live: liveSubscription(subscription) });
     const base = { plan: plan.id, unlimited, monthlyCents: monthlyCents(plan, unlimited), renewsAt: subscription?.currentPeriodEnd ?? null };
     const noChange = isOnPlan(config, plan, unlimited);
     if (noChange || !liveSubscription(subscription) || !stripeClient) return { ...base, live: liveSubscription(subscription), noChange, todayCents: 0, creditCents: 0, estimated: false, prorationDate: null };
@@ -3523,7 +3525,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (live) {
         if (!stripeClient) throw new HttpError(503, "Plan changes aren’t available yet");
         if (!confirm) throw new HttpError(409, "Check the price first. Nothing was charged.");
-        await requireMatchingPrices(plan, unlimited);
+        // Only the prices this change adds or replaces (round 3): taking the add-on off checks nothing.
+        await requireMatchingPrices(changedPrices(config, plan, unlimited));
         const nowSeconds = Math.floor(dependencies.clock.now().getTime() / 1_000);
         if (confirm.prorationDate > nowSeconds + 60 || confirm.prorationDate < nowSeconds - 20 * 60) throw new HttpError(409, "That price is out of date. Check the new price. Nothing was charged.");
         const fresh = await quoteChange(account, plan, unlimitedAsked, confirm.prorationDate);
@@ -3549,7 +3552,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /** The top line of Plan and billing: what was last paid and what the next bill is, from Stripe. Read only. */
   async function billingSummary(account: OwnerAccount): Promise<{ lastPaid: { amountCents: number; paidAt: string } | null; next: { amountCents: number; at: string } | null; endsAt: string | null; monthlyCents: number }> {
     const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
-    const monthly = monthlyCents(billedPlan(known, config), config.unlimitedCalls === true);
+    const monthly = monthlyCents(billedPlan(known, config, { live: liveSubscription(subscription) }), config.unlimitedCalls === true);
     if (!stripeClient || !liveSubscription(subscription) || isCompStatus(subscription.status)) return { lastPaid: null, next: null, endsAt: null, monthlyCents: monthly };
     const read = await stripeClient.billingSummary(subscription.providerSubscriptionId).catch((error) => {
       log({ level: "warn", event: "billing_summary_failed", tenantId: account.tenantId, error: safeError(error) });
@@ -3663,9 +3666,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /** Keep the shop's plan and price in step with what Stripe says it is paying for (e.g. a switch in the billing portal). */
-  async function syncPlan(tenantId: string, live: { id?: string; priceIds: string[]; addOnItems: UnlimitedItem[] }): Promise<void> {
+  async function syncPlan(tenantId: string, live: { id?: string; priceIds: string[]; priceAmounts?: Record<string, number>; addOnItems: UnlimitedItem[] }): Promise<void> {
     const { priceIds } = live;
-    const plan = planForPriceIds(known, priceIds);
+    // On a legacy price, the amount Stripe charges for it is saved (round 3: a separate legacy STRIPE_PRICE_ID has none
+    // configured, so a $49.99 subscriber was recorded at $49).
+    const plan = planForPriceIds(known, priceIds, live.priceAmounts);
     if (!plan) return;
     // Stripe is the truth for the add-on too: its item on the subscription means Unlimited is on...
     let unlimited = hasUnlimitedPrice(known, priceIds);
