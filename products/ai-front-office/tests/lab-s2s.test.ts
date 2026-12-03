@@ -72,10 +72,10 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
     const prompt = String(lab.json.dynamic_variables?.otto_prompt);
     expect(prompt).toContain("# The shop's towns\nLakeview IL; 62701.");
     expect(prompt).toContain("# Open times");
-    expect(prompt).toContain("# Every reply, no exceptions");
+    expect(prompt).toContain("# Rules (hardest first)");
     expect(prompt).not.toMatch(/STATE note|check_service_area|check_availability|The office checks|get_approved_answer/);
     // The lab shop asks for an address: the lab assistant's find_address is in its rules.
-    expect(prompt).toContain("call find_address, then confirm once from its say line");
+    expect(prompt).toContain("find_address with their words and town, then confirm its say line");
   });
 
   it("the prompt states the prefetched times and their exact starts for book_slot", () => {
@@ -83,9 +83,9 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
       openTimes: { spoken: "tomorrow at 9 AM or 1 PM", starts: ["2026-12-02T15:00:00.000Z", "2026-12-02T19:00:00.000Z"] },
       towns: ["Lakeview IL"],
     });
-    expect(prompt).toContain("tomorrow at 9 AM or 1 PM\nslot_start values for book_slot only (never say these): 2026-12-02T15:00:00.000Z; 2026-12-02T19:00:00.000Z");
+    expect(prompt).toContain("tomorrow at 9 AM or 1 PM\nslot_start for book_slot only, never said: 2026-12-02T15:00:00.000Z; 2026-12-02T19:00:00.000Z");
     expect(prompt).toContain("Dale will check whether they can get out there");
-    expect(prompt.indexOf("# Every reply, no exceptions")).toBeLessThan(prompt.indexOf("# Facts"));
+    expect(prompt.indexOf("# Rules (hardest first)")).toBeLessThan(prompt.indexOf("# Facts"));
   });
 
   it("takes only an assistant id", () => {
@@ -146,9 +146,9 @@ describe("lab speech-to-speech assistant (LAB_S2S_ASSISTANT)", () => {
   it("lean voice rollout: a listed shop's own assistant gets the call-start prompt; with it unset, nobody does", async () => {
     const on = await start(undefined, { lean: "shop" });
     const shop = await on.init("shop-assistant");
-    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("# Every reply, no exceptions");
+    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("# Rules (hardest first)");
     expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("book_slot");
-    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("- find_address only when the caller gives a place");
+    expect(String(shop.json.dynamic_variables?.otto_prompt)).toContain("find_address with their words and town, then confirm its say line");
     const off = await start(undefined, { lean: "someone-else" });
     expect((await off.init("shop-assistant")).json.dynamic_variables).not.toHaveProperty("otto_prompt");
   });
