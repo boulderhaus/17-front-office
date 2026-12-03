@@ -89,6 +89,17 @@ describe("2. a caller who hung up early reads \"Hung up early\" everywhere (walk
   });
 });
 
+describe("4. a dropped call's badge says Call dropped, as its page does (walk 12-02: the list said Call back)", () => {
+  it("reads Call dropped on Calls and in Jobs, while it waits for a call back and after", async () => {
+    const { urgency } = await deriveLib();
+    const dropped = call("drop", 300, { duration: 40, outcome: "failed" });
+    expect(urgency(task("drop", 300), dropped, NOW).label).toBe("Call dropped");
+    expect(urgency(undefined, dropped, NOW).label).toBe("Call dropped");
+    const reply = jobColumns({ callsById: new Map([["drop", dropped]]), actionable: [task("drop", 300)], snoozed: [], handled: [], nowMs: NOW, date: (iso) => iso })[0]!;
+    expect(reply.cards[0]!.label).toBe("Call dropped");
+  });
+});
+
 describe("3. when Call Otto can't be reached, it says so plainly (walk 12-02: \"Failed to fetch\", and stale calls shown as live)", () => {
   const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
 

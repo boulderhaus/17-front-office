@@ -82,7 +82,7 @@ export function jobColumns<C extends JobCall, T extends JobTask>(input: {
     const urgent = rank <= 1
     const lifeSafety = rank === 0
     // Always how long the caller has waited (walk 11-26 sim): a due time beside "6h ago" read like a call time.
-    return { call, label: lifeSafety ? "Emergency" : urgent ? "Urgent" : shortCall(call) ? "Hung up early" : call.fields.requestedStart ? "Confirm time" : "Call back", tone: urgent ? "danger" : call.fields.requestedStart ? "warn" : "neutral", whenLabel: "Called", when: agoLabel(call.startedAt, input.nowMs), action: "call", sortAt: call.startedAt } as JobCard<C>
+    return { call, label: lifeSafety ? "Emergency" : urgent ? "Urgent" : shortCall(call) ? "Hung up early" : call.outcome === "failed" ? "Call dropped" : call.fields.requestedStart ? "Confirm time" : "Call back", tone: urgent ? "danger" : call.fields.requestedStart ? "warn" : "neutral", whenLabel: "Called", when: agoLabel(call.startedAt, input.nowMs), action: "call", sortAt: call.startedAt } as JobCard<C>
   }).sort((left, right) => replyRank(rankTask(left), left.call as RankCall) - replyRank(rankTask(right), right.call as RankCall) || right.sortAt.localeCompare(left.sortAt))
   // Walk 12: a bare date on a Waiting card didn't say it comes back then.
   const waiting = cards(input.snoozed, (task, call) => ({ call, label: "Waiting", tone: "neutral", whenLabel: "Back", when: input.back ? input.back(task.dueAt) : `Back ${input.date(task.dueAt)}`, action: "call", sortAt: task.dueAt }))
