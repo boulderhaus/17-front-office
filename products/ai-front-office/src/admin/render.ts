@@ -138,8 +138,15 @@ ${planCss}
     // Walk 12-02: a plan picked on the pricing page (?plan=team) says so here, with its price, and a way back to pick
     // another. The shop screen shows all the plans with this one checked.
     const chosen = values.plan ? plans.find((plan) => plan.id === values.plan) : undefined;
-    const chosenQuote = chosen ? chosen.quote ?? priceQuote({ plan: { priceCents: chosen.priceCents, firstMonthCents: chosen.firstMonthCents, unlimited: null }, unlimited: false, now: new Date() }) : null;
-    const chosenLine = chosen && chosenQuote ? `<p class="pickedplan">Your plan: <b>${escapeHtml(chosen.label)}</b>, ${chosenQuote.todayCents < chosenQuote.monthlyCents ? `${dollars(chosenQuote.todayCents)} first month, then ${dollars(chosenQuote.monthlyCents)}/mo` : `${dollars(chosenQuote.monthlyCents)}/mo`}. <a href="/#pricing">Change plan</a></p>` : "";
+    // The price comes only from the quote checkout charges (priceQuote with the trial and the intro offer, set by the
+    // server). A free trial says so ("7 days free, then $49/mo"), never "$0 first month" (review on #187); no quote:
+    // the plan's name alone, never a guessed price.
+    const chosenQuote = chosen?.quote ?? null;
+    const chosenPrice = !chosenQuote ? ""
+      : chosenQuote.trialDays ? `, ${chosenQuote.trialDays} ${chosenQuote.trialDays === 1 ? "day" : "days"} free, then ${dollars(chosenQuote.monthlyCents)}/mo`
+      : chosenQuote.todayCents > 0 && chosenQuote.todayCents < chosenQuote.monthlyCents ? `, ${dollars(chosenQuote.todayCents)} first month, then ${dollars(chosenQuote.monthlyCents)}/mo`
+      : chosenQuote.todayCents === chosenQuote.monthlyCents ? `, ${dollars(chosenQuote.monthlyCents)}/mo` : "";
+    const chosenLine = chosen ? `<p class="pickedplan">Your plan: <b>${escapeHtml(chosen.label)}</b>${chosenPrice}. <a href="/#pricing">Change plan</a></p>` : "";
     return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro"><h1>Get your calls covered.</h1><p>Start with Google or your email.</p></section>${chosenLine}${summary}${SIGNUP_PROMISE}<div class="publicform signupstart">${providers}${providers ? `<p class="ordivider">or</p>` : ""}${email}</div>${agree}<p class="authnote">Already have an account? <a class="textlink" href="/login">Sign in</a></p></main>`, SIGNUP_HEAD);
   }
 

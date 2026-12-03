@@ -32,7 +32,7 @@ describe("priceQuote: one price for every summary", () => {
 
   it("charges nothing today during a free trial and renews when it ends", () => {
     const plan = noOffer[0]!;
-    expect(priceQuote({ plan, unlimited: true, now, trialDays: 7 })).toEqual({ todayCents: 0, monthlyCents: 9_900, strikeCents: null, renewsAt: "2026-12-03T15:00:00.000Z" });
+    expect(priceQuote({ plan, unlimited: true, now, trialDays: 7 })).toEqual({ todayCents: 0, monthlyCents: 9_900, strikeCents: null, renewsAt: "2026-12-03T15:00:00.000Z", trialDays: 7 });
   });
 
   it("ignores Unlimited where the plan has no add-on", () => {

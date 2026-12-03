@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { latestOnly } from "@/lib/latest"
 import { loginReturningHere } from "@/lib/login-next"
-import { connection, isNetworkFailure, OFFLINE_MESSAGE } from "@/lib/connection"
+import { createConnection, isNetworkFailure, OFFLINE_MESSAGE } from "@/lib/connection"
 
 export class ApiError extends Error {
   readonly status: number
@@ -10,6 +10,25 @@ export class ApiError extends Error {
     this.status = status
   }
 }
+
+/** The app's one connection state. While offline it asks /healthz (no sign-in, no data) whether we're back. */
+export const connection = createConnection({
+  probe: async () => {
+    try {
+      return (await fetch("/healthz", { cache: "no-store", credentials: "omit" })).ok
+    } catch {
+      return false
+    }
+  },
+  every: (run, ms) => {
+    const id = window.setInterval(run, ms)
+    return () => window.clearInterval(id)
+  },
+  onOnline: (run) => {
+    window.addEventListener("online", run)
+    return () => window.removeEventListener("online", run)
+  },
+})
 
 let csrfToken = ""
 export function setCsrf(token: string) {

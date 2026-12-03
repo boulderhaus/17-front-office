@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { buildAlerts, hungUpEarly } from "../web/src/lib/alerts.js";
-import { createConnection, isNetworkFailure, OFFLINE_BANNER, OFFLINE_MESSAGE } from "../web/src/lib/connection.js";
+import { createConnection, isNetworkFailure, OFFLINE_BANNER, OFFLINE_MESSAGE, PROBE_EVERY_MS } from "../web/src/lib/connection.js";
 import { jobColumns, replyRank } from "../web/src/lib/jobs.js";
 import type { ApiCall, ApiDashboard, ApiTask } from "../web/src/lib/types.js";
 import { createServer } from "node:http";
@@ -14,7 +14,7 @@ import { renderForgotPassword, renderOwnerLogin, renderOwnerSignup, renderPrivac
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { demoEnvironment } from "../src/config/environment.js";
-import { planCatalog } from "../src/domain/plans.js";
+import { planCatalog, priceQuote } from "../src/domain/plans.js";
 
 // derive.ts uses the web app's own import style, so it is loaded at run time (as tests/support/live-shop.ts does).
 interface Derived { nowMs: number; actionable: ApiTask[]; snoozed: ApiTask[]; handled: ApiTask[]; callsById: Map<string, ApiCall> }
@@ -68,11 +68,19 @@ describe("1. emergencies sit at the top of Needs reply (walk 12-02: a gas smell 
 });
 
 describe("2. a caller who hung up early reads \"Hung up early\" everywhere (walk 12-02: Answered, Took a message and Hung up early for one 9-second call)", () => {
-  const short = call("hang", 30, { duration: 9, problem: "" });
+  // Nothing captured: no name, no problem, no address.
+  const short = { ...call("hang", 30, { duration: 9, problem: "" }), fields: { ...call("hang", 30).fields, callerName: null, problemDescription: "", address: null } } as ApiCall;
+  // Short, but Otto got something: it keeps its normal label (review on #187).
+  const brief = (fields: Partial<ApiCall["fields"]>) => ({ ...short, id: "brief", fields: { ...short.fields, ...fields } }) as ApiCall;
   const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
 
-  it("is a call that ended under 20 seconds, never a booking, spam, a live call or an urgent one", () => {
+  it("is a call that ended under 20 seconds with nothing captured, never a booking, spam, a live call or an urgent one", () => {
     expect(hungUpEarly(short)).toBe(true);
+    // A 15-second call that got a problem, an address or a name is not "hung up early".
+    expect(hungUpEarly({ ...brief({ problemDescription: "Water heater leaking" }), durationSeconds: 15 })).toBe(false);
+    expect(hungUpEarly(brief({ address: "12 Elm St" }))).toBe(false);
+    expect(hungUpEarly(brief({ callerName: "Pat" }))).toBe(false);
+    expect(hungUpEarly(brief({ problemDescription: "   " }))).toBe(true);
     expect(hungUpEarly(call("long", 30, { duration: 20 }))).toBe(false);
     expect(hungUpEarly(call("spam", 30, { duration: 9, outcome: "ignored_spam" }))).toBe(false);
     expect(hungUpEarly(call("book", 30, { duration: 9, outcome: "booked" }))).toBe(false);
@@ -88,7 +96,21 @@ describe("2. a caller who hung up early reads \"Hung up early\" everywhere (walk
     expect(urgency(undefined, call("ok", 30), NOW).label).toBe("Answered");
     const reply = jobColumns({ callsById: new Map([["hang", short]]), actionable: [task("hang", 30)], snoozed: [], handled: [], nowMs: NOW, date: (iso) => iso })[0]!;
     expect(reply.cards[0]!.label).toBe("Hung up early");
-    expect(buildAlerts({ calls: [short], tasks: [], nowMs: NOW })[0]).toMatchObject({ kind: "short", title: "Hung up early: Sample hang", detail: "Ended before Otto got the details" });
+    expect(buildAlerts({ calls: [short], tasks: [], nowMs: NOW })[0]).toMatchObject({ kind: "short", title: "Hung up early: Unknown caller", detail: "Ended before Otto got the details" });
+  });
+
+  it("keeps a short call that captured details on its normal label and job type in Calls, Jobs, the call page and the bell", async () => {
+    const { urgency } = await deriveLib();
+    const got = { ...brief({ callerName: "Pat", problemDescription: "Water heater leaking" }), durationSeconds: 15 } as ApiCall;
+    expect(urgency(task("brief", 30), got, NOW).label).toBe("Call back");
+    expect(urgency(undefined, got, NOW).label).toBe("Answered");
+    const reply = jobColumns({ callsById: new Map([["brief", got]]), actionable: [task("brief", 30)], snoozed: [], handled: [], nowMs: NOW, date: (iso) => iso })[0]!;
+    expect(reply.cards[0]!.label).toBe("Call back");
+    expect(buildAlerts({ calls: [got], tasks: [task("brief", 30)], nowMs: NOW })[0]).toMatchObject({ kind: "callback", title: "Call back Pat" });
+    // One rule: Jobs and the call page use lib/alerts' hungUpEarly (job type hidden only when it is true), not a copy.
+    expect(web("lib/jobs.ts")).toContain('import { HUNG_UP_EARLY, hungUpEarly } from "./alerts.js"');
+    expect(web("lib/jobs.ts")).not.toContain("function shortCall");
+    expect(web("pages/call.tsx")).toContain("const hungUp = hungUpEarly(call)");
   });
 
   it("on the call page: Outcome Hung up early, no made-up job type, and the bell's line under the name", () => {
@@ -130,6 +152,33 @@ describe("3. when Call Otto can't be reached, it says so plainly (walk 12-02: \"
     expect(seen).toEqual([true, false]);
   });
 
+  it("asks again every 12 seconds and on the browser's online event while offline, clears on the first answer, then stops", async () => {
+    const timers: { tick: (() => void) | null; online: (() => void) | null } = { tick: null, online: null };
+    const answers = [false, false, true];
+    let asked = 0;
+    const state = createConnection({
+      probe: async () => { asked += 1; return answers.shift() ?? true; },
+      every: (run, ms) => { expect(ms).toBe(PROBE_EVERY_MS); timers.tick = run; return () => { timers.tick = null; }; },
+      onOnline: (run) => { timers.online = run; return () => { timers.online = null; }; },
+    });
+    expect(PROBE_EVERY_MS).toBeGreaterThanOrEqual(10_000);
+    expect(PROBE_EVERY_MS).toBeLessThanOrEqual(15_000);
+    expect(timers).toEqual({ tick: null, online: null });
+    state.failed();
+    expect(timers.tick).not.toBeNull();
+    expect(timers.online).not.toBeNull();
+    await state.check();
+    timers.online!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state.isOffline()).toBe(true);
+    timers.tick!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state.isOffline()).toBe(false);
+    expect([timers.tick, timers.online, asked]).toEqual([null, null, 3]);
+    await state.check();
+    expect(asked).toBe(3);
+  });
+
   it("tells a network failure from any other error", () => {
     expect(isNetworkFailure(new TypeError("Failed to fetch"))).toBe(true);
     expect(isNetworkFailure(new TypeError("Load failed"))).toBe(true);
@@ -145,12 +194,15 @@ describe("3. when Call Otto can't be reached, it says so plainly (walk 12-02: \"
     expect(api).toContain("connection.reached()");
     expect(web("App.tsx")).toContain("<OfflineBanner />");
     expect(web("components/app/offline-banner.tsx")).toContain('role="status"');
+    expect(web("lib/api.ts")).toContain('fetch("/healthz", { cache: "no-store", credentials: "omit" })');
   });
 });
 
 describe("6. /signup?plan=team says which plan is picked, and how to change it (walk 12-02)", () => {
   const STRIPE = { STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_PRICE_ID_SOLO: "price_solo", STRIPE_PRICE_ID_TEAM: "price_team", STRIPE_PRICE_ID_FLEET: "price_fleet", STRIPE_FIRST_MONTH_COUPON_ID: "first_month_50" };
-  const plans = planCatalog(demoEnvironment(STRIPE)).map((plan) => ({ id: plan.id, label: plan.label, priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, includedCalls: plan.includedCalls, blurb: plan.blurb, who: plan.who, chargeNote: "" }));
+  // As the server builds them: each plan's quote is priceQuote's, the same one checkout charges.
+  const signupPlans = (trialDays = 0) => planCatalog(demoEnvironment(STRIPE)).map((plan) => ({ id: plan.id, label: plan.label, priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, includedCalls: plan.includedCalls, blurb: plan.blurb, who: plan.who, chargeNote: "", quote: priceQuote({ plan, unlimited: false, now: new Date(NOW), trialDays }) }));
+  const plans = signupPlans();
   const text = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
   it("names the plan and its catalog price on the first screen, with a link back to the plans", () => {
@@ -158,6 +210,15 @@ describe("6. /signup?plan=team says which plan is picked, and how to change it (
     expect(text(page)).toContain("Your plan: Team , $74.50 first month, then $149/mo. Change plan");
     expect(page).toContain('<a href="/#pricing">Change plan</a>');
     expect(text(renderOwnerSignup("", { plan: "fleet" }, { plans }))).toContain("Your plan: Fleet , $149.50 first month, then $299/mo.");
+  });
+
+  it("with a free trial says the trial, never \"$0 first month\", and with no quote names the plan without a price", () => {
+    const trial = text(renderOwnerSignup("", { plan: "solo" }, { plans: signupPlans(7) }));
+    expect(trial).toContain("Your plan: Solo , 7 days free, then $49/mo. Change plan");
+    expect(trial).not.toContain("$0");
+    expect(trial).not.toContain("first month");
+    const bare = plans.map(({ quote: _quote, ...plan }) => plan);
+    expect(text(renderOwnerSignup("", { plan: "team" }, { plans: bare }))).toContain("Your plan: Team . Change plan");
   });
 
   it("says nothing about a plan when none was picked, or the pick isn't sold", () => {
@@ -201,6 +262,8 @@ describe("7. every page has Call Otto's icon in the tab (walk 12-02: no icon lin
         expect([path, response.status, response.headers.get("content-type")]).toEqual([path, 200, type]);
         expect((await response.arrayBuffer()).byteLength, path).toBeGreaterThan(1_000);
       }
+      // The offline probe's GET answers without a sign-in.
+      expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

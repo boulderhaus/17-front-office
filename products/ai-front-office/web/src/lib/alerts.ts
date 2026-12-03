@@ -41,13 +41,16 @@ export const HUNG_UP_EARLY_LINE = "Ended before Otto got the details"
 
 /**
  * A caller who hung up early (walk 12-02: the list said "Answered", the page "Took a message" and the bell "Hung up
- * early" for the same 9-second call): ended under 20 seconds, not booked, spam or still on the line, not urgent.
- * One rule for the Calls list, the call page, Jobs and the bell.
+ * early" for the same 9-second call): ended under 20 seconds with nothing useful captured (no name, no problem, no
+ * address), and not booked, spam, still on the line or urgent. A short call that did get a name, a problem or an
+ * address keeps its normal label and job type. One rule for the Calls list, the call page, Jobs and the bell.
  */
-export function hungUpEarly(call: { endedAt: string | null; durationSeconds: number | null; outcome: string; emergency?: { emergency?: boolean } | null } | undefined): boolean {
+export function hungUpEarly(call: { endedAt?: string | null; durationSeconds?: number | null; outcome: string; emergency?: { emergency?: boolean } | null; fields?: { callerName?: string | null; problemDescription?: string | null; address?: string | null } } | undefined): boolean {
   if (!call || call.endedAt == null || call.durationSeconds == null || call.durationSeconds >= SHORT_SECONDS) return false
   if (call.outcome === "booked" || call.outcome === "ignored_spam" || call.outcome === "in_progress") return false
-  return !call.emergency?.emergency
+  if (call.emergency?.emergency) return false
+  const said = (value: string | null | undefined) => Boolean(value?.trim())
+  return !said(call.fields?.callerName) && !said(call.fields?.problemDescription) && !said(call.fields?.address)
 }
 
 /**
