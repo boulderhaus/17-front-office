@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { StripeBillingClient } from "../adapters/stripe.js";
 import { Chase, readChaseSettings, saveChaseSettings } from "../application/chase.js";
-import { isPaidStatus } from "../domain/billing.js";
+import { CREATOR_ADDON_NOTE, isCreatorStatus, isPaidStatus } from "../domain/billing.js";
 import {
   CHASE_ATTEMPT_CHOICES, CHASE_BILLING_KEY, CHASE_REACH_ALLOWED, parseChaseBillingIntent, type ChaseBillingIntent, chasePriceLine, chaseScheduleLine, chaseSettingsFromInput, chaseStateLine,
   type ChaseAttempts, type ChaseItem, type ChaseMode, type ChaseReach,
@@ -134,6 +134,8 @@ export async function chaseApi(request: IncomingMessage, response: ServerRespons
     const subscriptionId = subscription?.providerSubscriptionId ?? null;
     const plan = await context.planOf(tenantId);
     if (settings.on && !previous.on) {
+      // Free creator access has no Stripe subscription to add it to: it isn't included (no Stripe call).
+      if (isCreatorStatus(subscription?.status)) throw new HttpError(409, CREATOR_ADDON_NOTE);
       if (!await chaseOffered(context, tenantId) || !context.stripe) throw new HttpError(409, "Chase isn’t available on your plan yet.");
       if (!subscriptionId || !isPaidStatus(subscription?.status)) throw new HttpError(402, "Add your card in Plan and billing first, then turn this on.");
       await chaseBilling(context, tenantId, subscriptionId, plan, "on").catch((error: unknown) => {

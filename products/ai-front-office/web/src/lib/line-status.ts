@@ -9,6 +9,7 @@ export interface LineStatusInput {
   preview: boolean
   viewer: { status: string }
   shop: { paused: boolean; pausedForBilling: boolean }
+  billing?: { status: string }
   onboarding?: { completed: boolean }
   line?: LineInput
 }
@@ -105,7 +106,8 @@ export function setupProven(line: LineInput | undefined): boolean {
 export function lineStatus(data: LineStatusInput): LineStatus {
   const forward = "/app/start?step=forward"
   if (data.preview) return { tone: "on", label: "Answering every call", detail: "Call Otto answers every call to your business number.", to: "/demo" }
-  if (data.viewer.status !== "active") return { tone: "pending", label: "Setting up your line", detail: "Add your card and your line turns on right away.", to: "/app/start" }
+  // Free creator access has no card to add: just the setup steps.
+  if (data.viewer.status !== "active") return { tone: "pending", label: "Setting up your line", detail: data.billing?.status === "creator" ? "Finish setup and your line turns on." : "Add your card and your line turns on right away.", to: "/app/start" }
   if (data.shop.pausedForBilling) return { tone: "warning", label: "Paused for billing", detail: "Update your card in Plan and billing to turn answering back on.", to: "/app/settings/plan" }
   if (data.shop.paused) return { tone: "paused", label: "Answering paused", detail: "Call Otto isn’t answering. Turn it back on in How calls are answered.", to: "/app/settings/answering" }
   const line = data.line

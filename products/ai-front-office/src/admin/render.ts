@@ -1,7 +1,8 @@
 import { ICON_LINKS } from "./icons.js";
 import { renderOwnerApp } from "./owner-app.js";
 import { USAGE_EXCLUSION_NOTE, usageClass } from "../domain/usage.js";
-import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, OutboxNotification, OwnerAccount, PilotSignup, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
+import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CreatorGrant, OutboxNotification, OwnerAccount, PilotSignup, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
+import { creatorUntil, type CreatorGrantState } from "../domain/creator-access.js";
 import type { ActivationReport } from "../application/readiness.js";
 import { SIMULATION_SCENARIOS, type SimulationResult } from "../application/simulator.js";
 import { buildTelnyxAssistantUpdate } from "../voice/system-prompt.js";
@@ -371,6 +372,11 @@ export function renderOwnerLogin(error = "", options: LoginPageOptions = {}): st
 
 /** After "Email me a sign-in link": the same answer whether or not the email has an account. */
 /** `note`: one line on why a link went out instead (Google or Microsoft couldn't vouch for the address). */
+/** After a password sign-up whose email has free creator access: the access starts once the email is confirmed. */
+export function renderCreatorConfirmSent(email: string): string {
+  return authPage("Confirm your email", { header: "signup", style: SIGN_IN_STYLE, eyebrow: "Free creator access", heading: "Confirm your email", lede: `<p>Your free creator access starts when you confirm your email. No card needed.</p><p>We sent a link to <strong>${escapeHtml(email)}</strong>. Open it on this device within 30 minutes.</p>`, body: `<p class="authnote">Nothing yet? Check spam, or <a class="textlink" href="/login">sign in with Google or Microsoft</a> using this email.</p>` });
+}
+
 export function renderSignInLinkSent(email: string, note?: string): string {
   return authPage("Check your email", { header: "signup", style: SIGN_IN_STYLE, eyebrow: "Your calls. Your rules.", heading: "Check your email", lede: `${note ? `<p>${escapeHtml(note)}</p>` : ""}<p>We sent a sign-in link to <strong>${escapeHtml(email)}</strong>. It works once, for 15 minutes.</p>`, body: `<p class="authnote">Nothing yet? Check spam, or <a class="textlink" href="/login">send a new link</a>.</p>` });
 }
@@ -431,9 +437,30 @@ export function renderPilotSignups(signups: PilotSignup[]): string {
   return layout("Pilot applications", `<header><div><p class="eyebrow">Founding pilot</p><h1>Applications</h1></div><nav><a href="/admin">Calls</a><a href="/admin/config">Configuration</a></nav></header><main><section><div class="table"><table><thead><tr><th>Received</th><th>Shop</th><th>Trade</th><th>Service area</th><th>Contact</th><th>Mode</th><th>Missed/week</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></section></main>`);
 }
 
-export function renderOwnerAccounts(accounts: OwnerAccount[], csrf: string): string {
+/** The founder admin's "Creator access" section on /admin/owners (only while CREATOR_ACCESS_ENABLED). */
+export interface CreatorAccessSection {
+  grants: Array<{ grant: CreatorGrant; state: CreatorGrantState; shop: string | null; billingHistory: boolean }>;
+  defaultEnds: string;
+  notice: string | null;
+}
+
+function renderCreatorAccess(section: CreatorAccessSection, csrf: string): string {
+  const csrfField = `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">`;
+  const plan = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
+  const status = (row: CreatorAccessSection["grants"][number]): string => row.state === "active"
+    ? `active on ${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`
+    : row.state === "paid" ? `paying (converted) on ${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`
+    : row.state === "pending" && row.billingHistory ? "pending: has billing history (never applies)"
+    : row.state;
+  const rows = section.grants.length === 0
+    ? `<tr><td colspan="5">No creators yet.</td></tr>`
+    : section.grants.map((row) => `<tr><td>${escapeHtml(row.grant.email)}${row.grant.note ? `<br><small>${escapeHtml(row.grant.note)}</small>` : ""}</td><td>${escapeHtml(plan(row.grant.plan))}</td><td>${escapeHtml(creatorUntil(row.grant.endsAt))}</td><td>${status(row)}</td><td>${row.state === "removed" ? "" : `<form method="post" action="/admin/creators/${encodeURIComponent(row.grant.id)}/remove">${csrfField}<button>Remove</button></form>`}</td></tr>`).join("");
+  return `<section id="creator-access"><h2>Creator access</h2><p>Free plans for UGC creators: no card and no Stripe. It starts when the creator proves the email by signing up or in with Google, Microsoft or an email link (or our confirmation email). Only for an account with no billing history. Remove cuts it off now; the shop gets the normal paywall.</p>${section.notice ? `<p class="status" role="status">${escapeHtml(section.notice)}</p>` : ""}<form method="post" action="/admin/creators">${csrfField}<label>Emails (one per line, or separated by commas)<textarea name="emails" rows="4" required></textarea></label><label>Plan<select name="plan"><option value="solo" selected>Solo</option><option value="team">Team</option><option value="fleet">Fleet</option></select></label><label>Free through<input type="date" name="ends" value="${escapeHtml(section.defaultEnds)}" required></label><label>Note (optional)<input name="note" maxlength="200"></label><button>Add</button></form><div class="table"><table><thead><tr><th>Email</th><th>Plan</th><th>Free through</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+
+export function renderOwnerAccounts(accounts: OwnerAccount[], csrf: string, creators: CreatorAccessSection | null = null): string {
   const rows = accounts.length === 0 ? `<tr><td colspan="5">No owner accounts yet.</td></tr>` : accounts.map((account) => `<tr><td><strong>${escapeHtml(account.displayName)}</strong><br>${escapeHtml(account.email)}</td><td><code>${escapeHtml(account.tenantId)}</code></td><td>${escapeHtml(account.status.replace("_", " "))}</td><td>${escapeHtml(formatDate(account.createdAt, "America/New_York"))}</td><td><form method="post" action="/admin/owners/${encodeURIComponent(account.id)}/reset-link"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button>Create reset link</button></form><form method="post" action="/admin/owners/${encodeURIComponent(account.id)}/status"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label>Status<select name="status"><option value="pending_activation" ${account.status === "pending_activation" ? "selected" : ""}>pending activation</option><option value="active" ${account.status === "active" ? "selected" : ""}>active</option><option value="suspended" ${account.status === "suspended" ? "selected" : ""}>suspended</option></select></label><label>Dedicated Telnyx number<input name="inboundNumber" type="tel" placeholder="+15555550100"></label><label>Existing Telnyx assistant ID<input name="assistantId" placeholder="Required to activate"></label><button>Save</button></form></td></tr>`).join("");
-  return layout("Owner accounts", `<header><div><p class="eyebrow">Customer operations</p><h1>Owner accounts</h1></div><nav><a href="/admin">Calls</a><a href="/admin/signups">Pilot applications</a></nav></header><main><section><p>Activation is fail-closed. An account cannot be activated until its Telnyx assistant route, Google Calendar, owner alert phone, and service area are configured.</p><div class="table"><table><thead><tr><th>Owner</th><th>Tenant</th><th>Status</th><th>Created</th><th>Activation</th></tr></thead><tbody>${rows}</tbody></table></div></section></main>`);
+  return layout("Owner accounts", `<header><div><p class="eyebrow">Customer operations</p><h1>Owner accounts</h1></div><nav><a href="/admin">Calls</a><a href="/admin/signups">Pilot applications</a></nav></header><main><section><p>Activation is fail-closed. An account cannot be activated until its Telnyx assistant route, Google Calendar, owner alert phone, and service area are configured.</p><div class="table"><table><thead><tr><th>Owner</th><th>Tenant</th><th>Status</th><th>Created</th><th>Activation</th></tr></thead><tbody>${rows}</tbody></table></div></section>${creators ? renderCreatorAccess(creators, csrf) : ""}</main>`);
 }
 
 export function renderLogin(error = ""): string {

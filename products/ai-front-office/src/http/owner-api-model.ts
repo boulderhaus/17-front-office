@@ -2,7 +2,7 @@ import type { CallPath } from "../domain/call-path.js";
 import { ownerTaskReason } from "../domain/task-reason.js";
 import { forwardingInstructions } from "../adapters/telnyx-provisioning.js";
 import { CARRIER_CHOICES, everyCallProven, forwardingChoice, forwardingPlan, mayForwardAll, NOT_FORWARDING_AFTER_MS, passSuperseded, ringFirstSeconds, type CarrierInfo, type ForwardingChoice, type ForwardingMode, type ForwardingPlan, type TestedFor } from "../domain/forwarding.js";
-import { hasPlanAccess, isUnpaidSignup } from "../domain/billing.js";
+import { hasPlanAccess, isCreatorStatus, isUnpaidSignup } from "../domain/billing.js";
 import { describeHours } from "../domain/hours.js";
 import { evaluateServiceArea } from "../domain/config.js";
 import { formatDaysOff, localDate, upcomingDaysOff, type DayOff } from "../domain/days-off.js";
@@ -172,7 +172,7 @@ export interface ApiDashboard {
   /** A brand-new signup that has not paid: the app sends only this owner to the card step. */
   needsCard: boolean;
   /** Card status in plain terms: a trial counts as paid; trialEndsAt is when the first charge happens. */
-  billing: { status: SubscriptionRecord["status"] | "none"; trialEndsAt: string | null; chargeNote: string | null; planId: PlanId; plans: ApiPlan[]; unlimited: boolean };
+  billing: { status: SubscriptionRecord["status"] | "none"; trialEndsAt: string | null; creatorUntil: string | null; chargeNote: string | null; planId: PlanId; plans: ApiPlan[]; unlimited: boolean };
   /** The lead guarantee for this shop: watching the first 30 days, eligible for the refund (days 30–37), refunded, or closed. */
   guarantee: GuaranteeStatus;
   /** The new-owner flow: sign up → card → forward calls → hours → done. */
@@ -332,6 +332,8 @@ export function apiDashboard(input: {
     billing: {
       status: input.subscription?.status ?? "none",
       trialEndsAt: input.subscription?.status === "trialing" ? input.subscription.currentPeriodEnd : null,
+      // Free creator access: when it ends ("Free creator access until ..."). Null for everyone else.
+      creatorUntil: isCreatorStatus(input.subscription?.status) && input.subscription?.currentPeriodEnd ? input.subscription.currentPeriodEnd : null,
       chargeNote: input.chargeNote ?? null,
       planId: c.planId ?? "solo",
       plans: input.plans ?? [],
@@ -342,9 +344,10 @@ export function apiDashboard(input: {
     usage: {
       countedCalls: input.usage.billableCalls,
       includedCalls: c.includedCalls,
-      // With Unlimited, nothing is extra until fair use (3× the plan's calls).
-      extraCalls: extraCalls(input.usage.billableCalls, c.unlimitedCalls ? fairUseCalls(c.includedCalls) : c.includedCalls),
-      extraCents: extraCalls(input.usage.billableCalls, c.unlimitedCalls ? fairUseCalls(c.includedCalls) : c.includedCalls) * c.overageCentsPerCall,
+      // With Unlimited, nothing is extra until fair use (3× the plan's calls). Free creator access: never billed, so no
+      // extra calls to show (Otto keeps answering past the plan's calls).
+      extraCalls: isCreatorStatus(input.subscription?.status) ? 0 : extraCalls(input.usage.billableCalls, c.unlimitedCalls ? fairUseCalls(c.includedCalls) : c.includedCalls),
+      extraCents: isCreatorStatus(input.subscription?.status) ? 0 : extraCalls(input.usage.billableCalls, c.unlimitedCalls ? fairUseCalls(c.includedCalls) : c.includedCalls) * c.overageCentsPerCall,
       overageCentsPerCall: c.overageCentsPerCall,
       excludedSpamCalls: input.usage.excludedSpamCalls,
       excludedShortCalls: input.usage.excludedShortCalls,

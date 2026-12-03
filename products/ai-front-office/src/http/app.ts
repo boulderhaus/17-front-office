@@ -19,15 +19,15 @@ import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type SignupFieldErrors } from "../admin/render.js";
+import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderCreatorConfirmSent, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type CreatorAccessSection, type SignupFieldErrors } from "../admin/render.js";
 import { buildActivationReport, shopActivationBlockers, type ActivationReport } from "../application/readiness.js";
 import { runAllSimulations, runSimulation, SIMULATION_SCENARIOS, type SimulationScenarioId } from "../application/simulator.js";
 import { CallService, ToolWriteInProgressError } from "../application/call-service.js";
 import { approvedTransferTargets } from "../application/transfer-policy.js";
-import { joinTeam, teamApi } from "./team-routes.js";
+import { joinTeam, queueEmailConfirmation, teamApi } from "./team-routes.js";
 import { CALL_PATH_SCRIPT, renderCallPath, renderOwnerCallRecord, renderOwnerSettings } from "../admin/owner-app.js";
 import { buildCallPath, type CallPath } from "../domain/call-path.js";
-import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
+import { chargeSentence, CREATOR_ADDON_NOTE, hasPlanAccess, isCompStatus, isCreatorStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
 import { ADDON_NAME, ADDON_RETIRED, ADDON_RETIRED_AT, addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, withoutAddOn, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
 import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
@@ -139,7 +139,7 @@ import {
   toTelnyxTexmlCallSummary,
   verifyTelnyxWebhook,
 } from "../adapters/telnyx.js";
-import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptionFromStripeEvent, verifyStripeWebhook, type BillLine, type CardOnFile } from "../adapters/stripe.js";
+import { CARD_UPDATE_TAG, firstChargeFromEvent, StripeBillingClient, subscriptionFromStripeEvent, verifyStripeWebhook, type BillLine, type CardOnFile, type StripeEvent } from "../adapters/stripe.js";
 import { noopTelemetry, type Telemetry } from "../adapters/posthog.js";
 import { TelnyxTranscriber, type Transcriber } from "../adapters/telnyx-transcribe.js";
 import { telnyxCallSummarizer } from "../adapters/telnyx-call-summary.js";
@@ -174,6 +174,8 @@ import {
 import { ROBOTS_TXT, SITE_URL, sitemapXml } from "../admin/seo.js";
 import { chaseCallClientState, chaseCallState, TelnyxChaseCaller, type ChaseCallState } from "../adapters/telnyx-chase-call.js";
 import { Chase } from "../application/chase.js";
+import { CreatorAccess, type CreatorProof } from "../application/creator-access.js";
+import { creatorEndsAt, creatorGrantState, defaultCreatorEndDate, parseCreatorPlan } from "../domain/creator-access.js";
 import { CHASE_CALL_FLAG, chaseOpening } from "../domain/chase.js";
 import { buildChasePrompt, chaseToolNames, chaseTools } from "../voice/chase-prompt.js";
 import { chaseActive, chaseApi, chaseCard, chaseOnCall, syncChaseFromStripe, type ChaseContext } from "./chase-routes.js";
@@ -699,6 +701,8 @@ export type FrontOfficeHandler = RequestListener & {
   runChase(): Promise<{ dialed: number; stopped: number }>;
   /** Chase's hook for a call finished elsewhere (the worker's recovery); null while CHASE_ENABLED is off. */
   chaseAfterCall: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | null;
+  /** Free creator access, hourly: shops whose grant ended or was removed go to the paywall (a no-op with no grants). */
+  runCreatorAccess(): Promise<{ ended: number; failed: number }>;
   /** Call recordings: pending assistant changes and the Stripe add-on kept in step with the switch. */
 
 };
@@ -736,6 +740,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     summarizeCall: dependencies.callSummarizer !== undefined ? dependencies.callSummarizer : defaultCallSummarizer(dependencies),
     // Chase (off unless CHASE_ENABLED): a finished call may be called back. Off: no hook at all.
     ...(dependencies.env.CHASE_ENABLED ? { afterCall: (call: CallRecord, how: "finished" | "repaired") => chase ? chase.afterCall(call, how) : Promise.resolve() } : {}),
+    log: (entry) => log(entry),
   });
   /** Backup for emergencies: each emergency's wait, the backup's calls and who has it (application/emergency-backup.ts). */
   const emergencyBackup = new EmergencyBackup(dependencies.store, dependencies.clock, {
@@ -946,7 +951,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     : dependencies.env.TELNYX_API_KEY && dependencies.env.TELNYX_STT_MODEL && !dependencies.env.PROVIDER_TEST_MODE && !dependencies.env.DEMO_MODE
       ? new TelnyxTranscriber(dependencies.env.TELNYX_API_KEY, dependencies.env.TELNYX_STT_MODEL, dependencies.fetcher ?? fetch) : null;
   const log = dependencies.logger ?? ((entry) => console.log(JSON.stringify(entry)));
-  const signIn = createOwnerSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, fetcher: (input, init) => (dependencies.fetcher ?? globalThis.fetch)(input, init), limiter, log });
+  const signIn = createOwnerSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, fetcher: (input, init) => (dependencies.fetcher ?? globalThis.fetch)(input, init), limiter, log,
+    afterSignIn: async (account, method) => { await applyCreatorAccess(account, { method: proofMethod(method), at: "sign_in" }); } });
   /** A passwordless account re-confirms risky changes by having signed in within this long. */
   const RECENT_SIGN_IN_MS = 10 * 60_000;
   const signedInRecently = (session: OwnerSession): boolean => {
@@ -967,6 +973,70 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const plans = planCatalog(dependencies.env);
   /** Plans for sale plus legacy Pro: what an existing subscription can be on. Never offered. */
   const known = knownPlans(dependencies.env);
+  /**
+   * Free creator access (off unless CREATOR_ACCESS_ENABLED): emails added on /admin/owners get a plan with no card until
+   * an end date, claimed at sign-up or sign-in by the shop whose owner proves the email. Ending it is the normal lapse.
+   */
+  const creatorAccess = new CreatorAccess(dependencies.store, dependencies.clock, {
+    enabled: dependencies.env.CREATOR_ACCESS_ENABLED, plans,
+    lapse: (tenantId, status, eventId) => handleBillingLapse(tenantId, status, eventId),
+    restore: (tenantId, eventId) => handleBillingRestored(tenantId, eventId),
+    expireCheckout: async (tenantId) => {
+      const saved = await dependencies.store.getIntegrationSecret(tenantId, "stripe", "open_checkout");
+      if (!saved) return "none";
+      const open = JSON.parse(saved) as { id?: string };
+      // Expired at Stripe before it is forgotten, so it can't be paid later next to a new one.
+      const state = open.id && stripeClient ? await stripeClient.expireCheckout(open.id) : "expired";
+      if (state === "expired") await dependencies.store.deleteIntegrationSecret(tenantId, "stripe", "open_checkout");
+      return state;
+    },
+    log,
+  });
+  /** The admin's Creator access section: every grant, where it stands, and the shop that has it. */
+  async function creatorSection(result: string | null): Promise<CreatorAccessSection> {
+    const now = dependencies.clock.now();
+    const grants = await dependencies.store.listCreatorGrants(500);
+    const shops = new Map<string, string | null>();
+    for (const grant of grants) {
+      if (grant.claimedTenantId && !shops.has(grant.claimedTenantId)) {
+        shops.set(grant.claimedTenantId, await dependencies.store.getConfig(grant.claimedTenantId).then((config) => config.businessName, () => null));
+      }
+    }
+    // A pending email whose account already has billing history never gets it: said on its row.
+    const history = new Set<string>();
+    for (const grant of grants) {
+      if (grant.claimedTenantId || creatorGrantState(grant, now) !== "pending") continue;
+      const account = await dependencies.store.getOwnerAccountByEmail(grant.email);
+      if (account && await creatorAccess.billingHistory(account.tenantId)) history.add(grant.id);
+    }
+    const added = /^added_(\d+)_(\d+)$/.exec(result ?? "");
+    const notice = added
+      ? `Added ${added[1]}${Number(added[2]) > 0 ? `; ${added[2]} skipped (not an email)` : ""}. Each creator signs in with Google, Microsoft or an email link to start.`
+      : result === "removed" ? "Removed. Its shop, if any, is on the normal paywall now."
+      : result === "removed_pending" ? "Removed. The shop's line couldn't be moved just now; the hourly pass will finish it."
+      : result === "not_a_date" ? "That date doesn't exist. Pick a real date."
+      : result === "not_after_today" ? "Pick an end date after today." : null;
+    return {
+      grants: grants.map((grant) => ({ grant, state: creatorGrantState(grant, now), shop: grant.claimedTenantId ? shops.get(grant.claimedTenantId) ?? null : null, billingHistory: history.has(grant.id) })),
+      defaultEnds: defaultCreatorEndDate(now),
+      notice,
+    };
+  }
+  /**
+   * Apply a grant at a proof of the owner's email made right now (Google, Microsoft, an email link, our confirmation
+   * link); never in the way of the sign-up or sign-in (a failure is logged, and the next proof retries).
+   */
+  async function applyCreatorAccess(account: OwnerAccount, proof: CreatorProof): Promise<boolean> {
+    if (!creatorAccess.enabled) return false;
+    try {
+      return Boolean(await creatorAccess.apply(account, proof));
+    } catch (error) {
+      log({ level: "error", event: "creator_access_apply_failed", tenantId: account.tenantId, via: `${proof.at}:${proof.method}`, error: safeError(error) });
+      return false;
+    }
+  }
+  /** The proof a verified identity carries: Google, Microsoft, or the emailed link. */
+  const proofMethod = (provider: "google" | "microsoft" | "email"): CreatorProof["method"] => provider === "email" ? "email_link" : provider;
   /** The plans as a shop without the add-on sees them: the public site, sign-up, and that shop's own app. */
   const plansForSale = withoutAddOn(plans);
   const couponId = introCouponId(dependencies.env);
@@ -1036,7 +1106,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     });
   };
   return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce(), runChase: () => chase ? chase.runOnce() : Promise.resolve({ dialed: 0, stopped: 0 }),
-    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chase.afterCall(call, how) : null });
+    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chase.afterCall(call, how) : null,
+    runCreatorAccess: () => creatorAccess.runOnce() });
 
   /**
    * The provider only hands a tool's body to the model on 2xx, so every voice tool failure answers 200 with
@@ -1593,6 +1664,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.setHeader("set-cookie", identity ? [sessionCookie, signIn.clearPendingIdentity()] : sessionCookie);
       log({ level: "info", event: "owner_workspace_created", accountId: account.id, tenantId, ...(identity ? { signInMethod: identity.provider } : {}) });
       telemetry.capture("owner_signed_up", account.id, tenantId, { operation_mode: config.operationMode });
+      // Free creator access (off unless CREATOR_ACCESS_ENABLED): a proven email with a grant skips the card entirely,
+      // no Checkout and no Stripe customer, straight to setup. A password sign-up proves nothing about the email, so its
+      // grant waits for the emailed confirmation link (opened signed in, it claims it).
+      if (creatorAccess.enabled) {
+        // The identity proven on sign-up's first screen (Google, Microsoft or the emailed link) is this sign-up's proof.
+        const proven = identity && identity.provider !== "password" ? identity.provider : null;
+        if (proven && await applyCreatorAccess(account, { method: proofMethod(proven), at: "sign_up" })) return redirect(response, "/app/start");
+        if (!proven && dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL && await creatorAccess.hasUsableGrant(account.email, tenantId)) {
+          await queueEmailConfirmation(dependencies.store, dependencies.env, dependencies.clock, account);
+          log({ level: "info", event: "creator_access_confirm_sent", tenantId });
+          return sendHtml(response, 200, renderCreatorConfirmSent(account.email));
+        }
+      }
       // Straight to the card: one tap from "Continue" to Stripe. If Stripe is slow, the next screen has the button.
       if (stripeClient) {
         const target = await startCheckout(account, "start", plan.id).catch((error) => {
@@ -2225,6 +2309,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const body = await readApiJson(request, session, 1_000) as { on?: unknown };
       if (typeof body.on !== "boolean") throw new HttpError(400, "Say on or off");
       const on = body.on;
+      // Free creator access has no Stripe subscription to add it to: it isn't included (nothing written, no Stripe call).
+      if (on && isCreatorStatus((await dependencies.store.getSubscription(account.tenantId))?.status)) throw new HttpError(409, CREATOR_ADDON_NOTE);
       const tier = await shopTier(account.tenantId);
       // Only On needs a price for the shop's tier; Off always works (it removes any recordings item Stripe has).
       if (on && !stripeClient?.recordingsPriceFor(tier)) throw new HttpError(409, "Call recordings aren’t available yet.");
@@ -2646,6 +2732,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "POST" && (url.pathname === "/api/app/billing/change" || url.pathname === "/api/app/billing/plan" || url.pathname === "/api/app/billing/unlimited")) {
       if (!owner) throw new HttpError(403, url.pathname.endsWith("/unlimited") ? `Only the owner can change ${ADDON_NAME}` : "Only the owner can change the plan");
       const body = await readApiJson(request, session, 2_000) as { plan?: unknown; unlimited?: unknown; on?: unknown; confirm?: unknown };
+      // Free creator access is on the plan its grant names; it changes only on the admin page.
+      if (isCreatorStatus((await dependencies.store.getSubscription(account.tenantId))?.status)) throw new HttpError(409, "You’re on free creator access. Your plan stays as it is until it ends.");
       const config = await dependencies.store.getConfig(account.tenantId);
       // /plan and /unlimited are the older one-field forms; /change names both. All three need the confirmed quote once paying.
       // Left out, the add-on stays as it is; only an explicit off removes it.
@@ -3153,6 +3241,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       await dependencies.store.markOwnerEmailVerified(account.id, dependencies.clock.now().toISOString(), null);
       log({ level: "info", event: "owner_email_confirmed", accountId });
+      // A creator's password sign-up: the proven email claims its free access, and setup opens with no card step.
+      if (creatorAccess.enabled && await applyCreatorAccess(account, { method: "confirmation", at: "sign_in" })) return redirect(response, "/app/start");
       return redirect(response, "/app/team?confirm=done");
     }
     // /app/team is the owner app's Team screen (below); its data and changes are /api/app/team.
@@ -3221,6 +3311,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (isCompStatus(subscription?.status)) {
         if (wantsPage(request)) return redirect(response, "/app/settings/plan?billing=comp");
         throw new HttpError(409, "This is a complimentary review account. There’s no billing to manage.");
+      }
+      if (isCreatorStatus(subscription?.status)) {
+        if (wantsPage(request)) return redirect(response, "/app/settings/plan");
+        throw new HttpError(409, "You’re on free creator access. There’s no billing to manage.");
       }
       if (!stripeClient || !subscription?.providerCustomerId) {
         if (wantsPage(request)) return redirect(response, "/app/settings/plan?billing=none");
@@ -5243,6 +5337,78 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     log({ level: "info", event: "billing_restored_resumed", tenantId });
   }
 
+  /**
+   * A successful charge (a paid invoice, or a checkout paid) for a shop on free creator access, or past it: it is a
+   * paying shop now. Its Stripe subscription is read and applied like any payment (plan, status, line), and its grant
+   * is done, so the expiry pass never ends a paying shop. Called under the billing lock.
+   */
+  async function creatorPaid(tenantId: string, event: StripeEvent): Promise<void> {
+    const existing = await dependencies.store.getSubscription(tenantId);
+    if (isCreatorStatus(existing?.status) || existing?.status === "creator_ended") {
+      const subscriptionId = chargeSubscriptionId(event);
+      if (!stripeClient || !subscriptionId) {
+        log({ level: "error", event: "creator_payment_unreconciled", tenantId, stripeEventType: event.type });
+        return;
+      }
+      const live = await stripeClient.retrieveSubscription(subscriptionId)
+        .catch(() => { throw new HttpError(502, "Stripe subscription lookup failed; Stripe will retry"); });
+      if ((live.tenantId && live.tenantId !== tenantId) || !stripeClient.hasPlanPrice(live.priceIds)) {
+        log({ level: "error", event: "creator_payment_unreconciled", tenantId, stripeEventType: event.type, reason: "subscription" });
+        return;
+      }
+      await syncPlan(tenantId, live);
+      const now = dependencies.clock.now().toISOString();
+      const record: SubscriptionRecord = {
+        tenantId, providerCustomerId: live.customer ?? null, providerSubscriptionId: live.id, status: live.status,
+        currentPeriodEnd: live.currentPeriodEnd ?? null,
+        providerEventCreatedAt: typeof event.created === "number" ? new Date(event.created * 1_000).toISOString() : now,
+        createdAt: existing?.createdAt ?? now, updatedAt: now,
+      };
+      // As any billing event: the line first, then the record.
+      if (!isPaidStatus(record.status)) await handleBillingLapse(tenantId, record.status, event.id);
+      else await handleBillingRestored(tenantId, event.id);
+      await dependencies.store.saveSubscription(record);
+      if (isPaidStatus(record.status)) await dependencies.store.deleteIntegrationSecret(tenantId, "stripe", "open_checkout");
+      log({ level: "info", event: "creator_access_converted_to_paid", tenantId, status: record.status });
+    }
+    // Paying now (here, or by the checkout just applied): its grant is done.
+    if (!isCreatorStatus((await dependencies.store.getSubscription(tenantId))?.status)) await creatorAccess.paid(tenantId);
+  }
+
+  /**
+   * A completed Checkout session that we made for this shop: the card step's subscription Checkout (client reference
+   * is the shop, or it is the session we stored), finished by the owner (paid, or the card taken for a trial).
+   */
+  async function ourCompletedCheckout(tenantId: string, event: StripeEvent): Promise<boolean> {
+    if (event.type !== "checkout.session.completed") return false;
+    const session = event.data.object as { id?: unknown; mode?: unknown; status?: unknown; client_reference_id?: unknown };
+    if (session.mode !== "subscription" || session.status !== "complete") return false;
+    if (session.client_reference_id === tenantId) return true;
+    const stored = await dependencies.store.getIntegrationSecret(tenantId, "stripe", "open_checkout");
+    return Boolean(stored && typeof session.id === "string" && (JSON.parse(stored) as { id?: string }).id === session.id);
+  }
+
+  /** The Stripe subscription a charge (a paid invoice, or a completed Checkout) is for, or null. */
+  function chargeSubscriptionId(event: StripeEvent): string | null {
+    const object = event.data.object as { subscription?: unknown; parent?: { subscription_details?: { subscription?: unknown } } };
+    return typeof object.subscription === "string" ? object.subscription
+      : typeof object.parent?.subscription_details?.subscription === "string" ? object.parent.subscription_details.subscription : null;
+  }
+
+  /**
+   * Whether a charge may change a shop on free creator access, or past it: a paid invoice for a subscription Stripe
+   * says is this shop's (on one of our plan prices), or a completed subscription Checkout we made for it.
+   */
+  async function creatorChargeAllowed(tenantId: string, event: StripeEvent): Promise<boolean> {
+    if (event.type === "checkout.session.completed") return ourCompletedCheckout(tenantId, event);
+    if (event.type !== "invoice.paid" && event.type !== "invoice.payment_succeeded") return false;
+    const subscriptionId = chargeSubscriptionId(event);
+    if (!stripeClient || !subscriptionId) return false;
+    const live = await stripeClient.retrieveSubscription(subscriptionId)
+      .catch(() => { throw new HttpError(502, "Stripe subscription lookup failed; Stripe will retry"); });
+    return live.tenantId === tenantId && stripeClient.hasPlanPrice(live.priceIds);
+  }
+
   async function handleStripe(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!dependencies.env.STRIPE_WEBHOOK_SECRET) throw new HttpError(503, "Stripe webhooks are not configured");
     const rawBody = await readBody(request, 256_000);
@@ -5266,6 +5432,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           log({ level: "error", event: "stripe_event_for_comp_shop_ignored", tenantId, stripeEventType: event.type });
           return;
         }
+        if ((isCreatorStatus(existing?.status) || existing?.status === "creator_ended") && !await ourCompletedCheckout(tenantId, event)) {
+          // A shop on free creator access, or past it, becomes a normal shop only on a paid invoice (creatorPaid,
+          // below) or a Checkout we made for it that completed (paid, or a card taken for a trial). A subscription
+          // event on its own (trialing or active, nothing charged) changes nothing: no status, plan, add-on or line.
+          log({ level: "warn", event: "stripe_event_for_creator_shop_ignored", tenantId, stripeEventType: event.type });
+          return;
+        }
         const now = dependencies.clock.now().toISOString();
         const subscriptionId = event.type.startsWith("customer.subscription.")
           ? (typeof object.id === "string" ? object.id : null)
@@ -5275,6 +5448,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const live = await stripeClient.retrieveSubscription(subscriptionId)
             .catch(() => { throw new HttpError(502, "Stripe subscription lookup failed; Stripe will retry"); });
           if (live.tenantId && live.tenantId !== tenantId) throw new HttpError(400, "Stripe subscription belongs to a different workspace");
+          if (isCreatorStatus(existing?.status) && live.status !== "active" && live.status !== "trialing") {
+            // Free creator access is ended by its grant, never by Stripe: a subscription that isn't paying changes
+            // nothing for this shop (no status, plan or add-on), and is said so. A real payment makes it a paying shop.
+            log({ level: "warn", event: "stripe_event_for_creator_shop_ignored", tenantId, stripeEventType: event.type, status: live.status });
+            return;
+          }
           const otherSubscription = existing?.providerSubscriptionId && existing.providerSubscriptionId !== live.id;
           if (!stripeClient.hasPlanPrice(live.priceIds)) {
             log({ level: "warn", event: "stripe_subscription_ignored_wrong_price", tenantId });
@@ -5301,6 +5480,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           }
         } else {
           record = subscriptionFromStripeEvent(event, existing, now);
+        }
+        if (record && isCreatorStatus(existing?.status) && record.status !== "active" && record.status !== "trialing") {
+          // Free creator access is ended by its grant, never by Stripe: an old checkout or subscription for this shop
+          // (expired, cancelled) is ignored. A payment that does go through makes it a paying shop, as it should.
+          log({ level: "warn", event: "stripe_event_for_creator_shop_ignored", tenantId, stripeEventType: event.type, status: record.status });
+          record = null;
         }
         if (record) {
           if (record.status !== existing?.status) telemetry.capture("subscription_status_changed", tenantId, tenantId, { status: record.status, stripe_event_type: event.type });
@@ -5332,7 +5517,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // a paid invoice (paid_at), or a checkout completed with payment. Idempotent (keeps the earliest).
     const firstCharge = firstChargeFromEvent(event);
     if (firstCharge && await dependencies.store.getOwnerAccountByTenant(firstCharge.tenantId)) {
-      await recordFirstPaid(dependencies.store, firstCharge.tenantId, firstCharge.at);
+      // Under the billing lock, as a creator-access claim is: a payment and a claim never interleave.
+      await dependencies.store.withLock(`billing:${firstCharge.tenantId}`, async () => {
+        // Decided once, here, and both steps below depend on it: for a shop on free creator access (or past it), only
+        // a paid invoice for its own subscription or a completed subscription Checkout we made for it counts. Anything
+        // else records nothing: no first payment (billing history), no conversion.
+        const existing = await dependencies.store.getSubscription(firstCharge.tenantId);
+        if ((isCreatorStatus(existing?.status) || existing?.status === "creator_ended") && !await creatorChargeAllowed(firstCharge.tenantId, event)) {
+          log({ level: "warn", event: "stripe_charge_for_creator_shop_ignored", tenantId: firstCharge.tenantId, stripeEventType: event.type });
+          return;
+        }
+        await recordFirstPaid(dependencies.store, firstCharge.tenantId, firstCharge.at);
+        await creatorPaid(firstCharge.tenantId, event);
+      });
     }
     const firstReceipt = await dependencies.store.claimWebhook(`stripe:${event.id}`);
     if (!firstReceipt) return sendJson(response, 200, { received: true, duplicate: true });
@@ -6189,7 +6386,30 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return sendHtml(response, 200, renderPilotSignups(await dependencies.store.listPilotSignups(200)));
     }
     if (method === "GET" && url.pathname === "/admin/owners") {
-      return sendHtml(response, 200, renderOwnerAccounts(await dependencies.store.listOwnerAccounts(200), csrf));
+      return sendHtml(response, 200, renderOwnerAccounts(await dependencies.store.listOwnerAccounts(200), csrf, creatorAccess.enabled ? await creatorSection(url.searchParams.get("creators")) : null));
+    }
+    // Free creator access (only while CREATOR_ACCESS_ENABLED): add emails, or remove one, on /admin/owners. Same admin
+    // session and CSRF as the rest; emails never go into logs.
+    const creatorRemove = /^\/admin\/creators\/([0-9a-f-]{36})\/remove$/i.exec(url.pathname);
+    if (method === "POST" && creatorAccess.enabled && (url.pathname === "/admin/creators" || creatorRemove)) {
+      const form = parseForm(await readBody(request, 64_000));
+      if (!bearer && (!session || !verifyCsrf(session, form.get("csrf"), dependencies.env.SESSION_SIGNING_KEY!))) throw new HttpError(403, "Invalid CSRF token");
+      if (creatorRemove?.[1]) {
+        let notice = "removed";
+        try {
+          if (!await creatorAccess.remove(creatorRemove[1])) throw new HttpError(404, "Creator access not found");
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 404) throw error;
+          // Removed: the hourly pass moves the shop's line once the provider answers.
+          log({ level: "error", event: "creator_access_remove_failed", error: safeError(error) });
+          notice = "removed_pending";
+        }
+        return redirect(response, `/admin/owners?creators=${notice}#creator-access`);
+      }
+      const ends = creatorEndsAt(form.get("ends"), dependencies.clock.now());
+      if ("error" in ends) return redirect(response, `/admin/owners?creators=${ends.error}#creator-access`);
+      const result = await creatorAccess.add({ text: form.get("emails") ?? "", plan: parseCreatorPlan(form.get("plan")), endsAt: ends.endsAt, note: form.get("note") ?? "" });
+      return redirect(response, `/admin/owners?creators=added_${result.added}_${result.invalid}#creator-access`);
     }
     const resetLinkMatch = /^\/admin\/owners\/([0-9a-f-]+)\/reset-link$/i.exec(url.pathname);
     if (method === "POST" && resetLinkMatch?.[1]) {

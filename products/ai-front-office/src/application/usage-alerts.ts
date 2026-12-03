@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { formatBrandedEmailBody } from "../adapters/resend.js";
 import type { BusinessConfig, OutboxNotification, UsageSummary } from "../domain/models.js";
 import { fairUseCalls } from "../domain/plans.js";
-import { isCompStatus } from "../domain/billing.js";
+import { isCompStatus, isCreatorStatus } from "../domain/billing.js";
 import { currentBillingPeriod, dueUsageAlerts, USAGE_EXCLUSION_NOTE, USAGE_EXCLUSION_NOTE_SMS } from "../domain/usage.js";
 import type { Clock, Store } from "../ports.js";
 
@@ -17,6 +17,7 @@ export class UsageAlertService {
     private readonly clock: Clock,
     private readonly publicBaseUrl: string,
     private readonly ownerEmailAvailable: boolean,
+    private readonly log: (entry: Record<string, unknown>) => void = () => undefined,
   ) {}
 
   async check(tenantId: string): Promise<number> {
@@ -30,6 +31,12 @@ export class UsageAlertService {
     const now = this.clock.now();
     const [periodStart, periodEnd] = currentBillingPeriod(now, subscription?.currentPeriodEnd);
     const usage = await this.store.getUsageSummary(tenantId, periodStart, periodEnd);
+    if (isCreatorStatus(subscription?.status)) {
+      // Free creator access: Otto keeps answering past the plan's calls and nothing is ever billed, so there's no
+      // alert about extra calls to send. Each call past the plan is noted for us instead.
+      if (usage.billableCalls > config.includedCalls) this.log({ level: "info", event: "creator_access_over_included", tenantId, counted: usage.billableCalls, included: config.includedCalls });
+      return 0;
+    }
     const due = dueUsageAlerts(usage.billableCalls, callAllowance(config), config.usageAlertPercent);
     if (due.length === 0) return 0;
 

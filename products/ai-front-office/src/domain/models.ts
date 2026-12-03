@@ -342,12 +342,34 @@ export interface SubscriptionRecord {
    * Stripe's status, except "comp": a complimentary account we made ourselves (the Google OAuth review account),
    * written only by the signed admin link and never by Stripe or an owner. It opens the owner app as if paid,
    * but is never billed, never gets a phone line and never sends anything (see domain/billing.ts).
+   * And "creator": free creator access (application/creator-access.ts), written only when a shop with no billing
+   * history claims a grant from the founder admin page by proving its owner's email. It works like a paid plan (line,
+   * calls, alerts) with no Stripe customer or subscription, never billed, until currentPeriodEnd (the grant's end) or
+   * the grant is removed. Then "creator_ended": the plan isn't active (the paywall), and unlike "canceled" it never
+   * starts the cancelled-shop data deletion (application/retention.ts).
    */
-  status: "not_started" | "incomplete" | "trialing" | "active" | "past_due" | "canceled" | "unpaid" | "comp";
+  status: "not_started" | "incomplete" | "trialing" | "active" | "past_due" | "canceled" | "unpaid" | "comp" | "creator" | "creator_ended";
   currentPeriodEnd: string | null;
   providerEventCreatedAt: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Free creator access (migration 031): one pre-approved email, its plan and end date, and the one shop that claimed it. */
+export interface CreatorGrant {
+  id: string;
+  /** Trimmed and lowercased. Never logged. */
+  email: string;
+  plan: "solo" | "team" | "fleet";
+  endsAt: string;
+  note: string;
+  createdAt: string;
+  revokedAt: string | null;
+  claimedTenantId: string | null;
+  claimedAt: string | null;
+  /** When, and why, the grant was done with its shop. Cleared when the grant is added again or claimed again. */
+  endedAt: string | null;
+  endedReason: "ended" | "removed" | "converted_to_paid" | null;
 }
 
 export interface PilotSignup {

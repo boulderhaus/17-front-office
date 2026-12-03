@@ -200,17 +200,25 @@ export async function teamApi(request: IncomingMessage, response: ServerResponse
     await readJson(200);
     if (account.emailVerifiedAt) return sendJson(response, 200, { sent: false, confirmed: true });
     if (!context.env.RESEND_API_KEY || !context.env.RESEND_FROM_EMAIL) throw new HttpError(503, "Email isn’t switched on yet. Please try again later.");
-    const { token, tokenHash } = createPasswordResetToken();
-    const now = context.clock.now();
-    await store.createPasswordReset(account.id, tokenHash, new Date(now.getTime() + 30 * 60_000).toISOString());
-    const link = `${context.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app/confirm-email?token=${encodeURIComponent(token)}`;
-    await store.enqueueNotification({
-      id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${account.email}`,
-      body: formatBrandedEmailBody("confirm_email", "Confirm your Call Otto email", `Tap this link within 30 minutes to confirm your email:\n\n${link}\n\nIf you didn't ask for this, ignore this email.`, { baseUrl: context.env.PUBLIC_BASE_URL }),
-      priority: "high", state: "pending", attempts: 0, nextAttemptAt: now.toISOString(),
-      idempotencyKey: `email-confirm:${tokenHash}`, providerReceipt: null, lastError: null, createdAt: now.toISOString(), sentAt: null,
-    });
+    await queueEmailConfirmation(store, context.env, context.clock, account);
     return sendJson(response, 200, { sent: true });
   }
   throw new HttpError(404, "Not found");
+}
+
+/**
+ * The "Confirm your Call Otto email" message: a one-time /app/confirm-email link, 30 minutes. Opening it signed in as
+ * this account proves the address and changes nothing else (the Team page's button, and a creator's password sign-up).
+ */
+export async function queueEmailConfirmation(store: Store, env: Pick<Environment, "PUBLIC_BASE_URL">, clock: Clock, account: OwnerAccount): Promise<void> {
+  const { token, tokenHash } = createPasswordResetToken();
+  const now = clock.now();
+  await store.createPasswordReset(account.id, tokenHash, new Date(now.getTime() + 30 * 60_000).toISOString());
+  const link = `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/app/confirm-email?token=${encodeURIComponent(token)}`;
+  await store.enqueueNotification({
+    id: randomUUID(), tenantId: account.tenantId, callId: null, channel: "email", destinationRef: `email:${account.email}`,
+    body: formatBrandedEmailBody("confirm_email", "Confirm your Call Otto email", `Tap this link within 30 minutes to confirm your email:\n\n${link}\n\nIf you didn't ask for this, ignore this email.`, { baseUrl: env.PUBLIC_BASE_URL }),
+    priority: "high", state: "pending", attempts: 0, nextAttemptAt: now.toISOString(),
+    idempotencyKey: `email-confirm:${tokenHash}`, providerReceipt: null, lastError: null, createdAt: now.toISOString(), sentAt: null,
+  });
 }

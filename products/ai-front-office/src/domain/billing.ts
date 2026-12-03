@@ -1,9 +1,21 @@
 import type { OwnerAccount, SubscriptionRecord } from "./models.js";
 import { money, offerWords } from "./plans.js";
 
-/** A free trial started with a card on file is paid access: the line may run. */
+/**
+ * A free trial started with a card on file is paid access: the line may run. So is free creator access (a grant from
+ * the founder admin page, claimed by the shop's proven owner email): a plan with no Stripe behind it, ended by the
+ * hourly creator-access pass, never by Stripe.
+ */
 export function isPaidStatus(status: SubscriptionRecord["status"] | null | undefined): boolean {
-  return status === "active" || status === "trialing";
+  return status === "active" || status === "trialing" || status === "creator";
+}
+
+/** What a paid add-on (call recordings, Chase) says to a shop on free creator access, word for word (web too). */
+export const CREATOR_ADDON_NOTE = "Not included with creator access.";
+
+/** Free creator access: on a plan, never billed, no Stripe customer or subscription, no card to add or manage. */
+export function isCreatorStatus(status: SubscriptionRecord["status"] | null | undefined): boolean {
+  return status === "creator";
 }
 
 /** A complimentary account (the Google OAuth review account): no Stripe, no line, nothing sent. */
@@ -25,7 +37,8 @@ export function hasPlanAccess(status: SubscriptionRecord["status"] | null | unde
  * subscription row), and a lapsed one (past due, unpaid, canceled), who must see "Paused for billing" and their calls.
  */
 export function isUnpaidSignup(accountStatus: OwnerAccount["status"] | null | undefined, status: SubscriptionRecord["status"] | null | undefined): boolean {
-  return accountStatus === "pending_activation" && (status === null || status === undefined || status === "not_started" || status === "incomplete");
+  // Free creator access that ended before the line was ever switched on: the same card step as any new sign-up.
+  return accountStatus === "pending_activation" && (status === null || status === undefined || status === "not_started" || status === "incomplete" || status === "creator_ended");
 }
 
 /**
