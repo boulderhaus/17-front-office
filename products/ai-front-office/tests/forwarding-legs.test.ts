@@ -329,7 +329,7 @@ describe("the screen's next step after a ring-first test (owner app and phone pa
   it("the card uses this decision and shows the help that exists, never another code", () => {
     const card = readFileSync(new URL("../web/src/components/app/forwarding-card.tsx", import.meta.url), "utf8");
     expect(card).toContain('ringFirstNext({ retry: plan?.retry, neverRang: forwardsAll, everyCall: Boolean(plan?.forwardsAll), wentToVoicemail: status === "voicemail" })');
-    const help = card.slice(card.indexOf("function NoMoreCodes"), card.indexOf("const SEQ_KEY"));
+    const help = card.slice(card.indexOf("function NoMoreCodes"), card.indexOf("function FailLadder") - 250);
     expect(help).toContain("Call me now");
     expect(help).toContain("Book a time with our team");
     expect(help).not.toContain("DialCode");

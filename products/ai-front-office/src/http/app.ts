@@ -104,6 +104,7 @@ import { renderFounderBooking, renderFounderCalendars, type FounderBookingView }
 import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError, reviewAccountTokenValid } from "../application/review-account.js";
 import { renderReviewAccount } from "../admin/review-account.js";
 import { confirmedDialsBackToOtto } from "../application/forwarding-loop.js";
+import { forwardingHeaderLog, maskPhones } from "../domain/forwarding-headers.js";
 import { carrierFamily, combinedCodeMissed, everyCallLikelyOn, mayForwardAll, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
 import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from "../domain/forwarding-steps.js";
 import { currentTestedFor, FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdateNow, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
@@ -2383,6 +2384,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const owner = account.role !== "member";
     // A billing session reaches its page's routes and nothing else (billingAllowsApi).
     if (billing && !billingAllowsApi(billing, method, url.pathname)) throw new HttpError(403, "This page can only change billing.");
+    if (method === "GET" && url.pathname === "/api/app/line/call-otto.vcf") {
+      // "Save Call Otto as a contact": the number our test call comes from, as a contact card, so an iPhone that
+      // screens unknown callers lets the test ring (saved contacts always ring). Only that one number of ours.
+      const from = dependencies.env.TELNYX_FROM_NUMBER;
+      if (!from || !/^\+1[2-9]\d{9}$/.test(from)) throw new HttpError(404, "No test call number yet");
+      response.writeHead(200, { "content-type": "text/vcard; charset=utf-8", "content-disposition": 'attachment; filename="Call Otto.vcf"', "cache-control": "no-store" });
+      response.end(["BEGIN:VCARD", "VERSION:3.0", "N:;Call Otto;;;", "FN:Call Otto", "ORG:Call Otto", `TEL;TYPE=WORK,VOICE:${from}`, "NOTE:Call Otto test calls and help calls come from this number.", "END:VCARD", ""].join("\r\n"));
+      return;
+    }
     if (method === "GET" && url.pathname === "/api/app/dashboard") {
       // The phone app keeps the owner signed in while they use it (see renewedAppSession); the web is unchanged.
       const renewed = isOwnerAppRequest(request.headers["user-agent"]) ? renewedAppSession(session, account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime()) : null;
@@ -2653,7 +2663,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (method === "POST" && url.pathname === "/api/app/line/business-number") {
       if (!owner) throw new HttpError(403, "Only the owner can set up call forwarding");
-      const body = await readApiJson(request, session, 1_000) as { number?: unknown; family?: unknown };
+      const body = await readApiJson(request, session, 1_000) as { number?: unknown; family?: unknown; network?: unknown };
       if (!limiter.allow(`business-number:${account.tenantId}`, 30, 60 * 60_000)) throw new HttpError(429, "Too many tries. Please try again in a bit.");
       const number = typeof body.number === "string" ? normalizeUsPhone(body.number) : null;
       if (!number) throw new HttpError(400, "Enter your business phone number, like (941) 555-0123");
@@ -2663,7 +2673,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const previous = await readForwarding(account.tenantId);
       let carrier: CarrierInfo;
       if (chosen) {
-        carrier = { name: previous.businessNumber === number ? previous.carrier?.name ?? null : null, lineType: previous.businessNumber === number ? previous.carrier?.lineType ?? null : null, family: chosen, chosen: true };
+        // AT&T or T-Mobile picked by hand: kept as the carrier's name, so the plan knows the network (gsmNetwork).
+        const picked = chosen === "gsm" && body.network === "att" ? "AT&T" : chosen === "gsm" && body.network === "tmobile" ? "T-Mobile" : null;
+        carrier = { name: picked ?? (previous.businessNumber === number ? previous.carrier?.name ?? null : null), lineType: previous.businessNumber === number ? previous.carrier?.lineType ?? null : null, family: chosen, chosen: true };
       } else if (previous.businessNumber === number && previous.carrier) {
         carrier = previous.carrier;
       } else {
@@ -5990,6 +6002,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         }
       }
       const callerPhone = initialization.data.payload.telnyx_end_user_target ?? "unknown";
+      // Logging only: whatever in this webhook looks like a SIP header or a forwarding field (numbers masked to the
+      // last four), so we can later tell whether Telnyx shows that a carrier forwarded the call. Nothing reads it.
+      try {
+        const headers = forwardingHeaderLog((JSON.parse(rawBody) as { data?: { payload?: unknown } }).data?.payload);
+        if (headers) log({ level: "info", event: "inbound_call_headers", tenantId, caller: maskPhones(callerPhone), headers });
+      } catch { /* A body we can't read again is not worth failing a call for. */ }
       // LAB ONLY: a call the lab assistant takes for the voice lab shop (null when LAB_S2S_ASSISTANT is unset).
       const labCall = await labTenantFor(initialization.data.payload.assistant_id) === tenantId;
       const admitted = await admitCall({

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
-import { afterDialLine, BACK_TO_CODE_LINK, BACK_TO_TYPING_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeChunks, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, everyCallNotOnLines, forwardingClear, forwardingSteps, IPHONE_BLOCKED_LINE, IPHONE_PASTE_LINE, IPHONE_PASTE_LINK, IPHONE_RING_FIRST_LINE, IPHONE_RING_FIRST_STEP, IPHONE_SETTINGS_LINK, IPHONE_SETTINGS_TITLE, IPHONE_TYPE_NOTE, IPHONE_TYPE_TITLE, SETTINGS_ARROW_LINE, VERIZON_APP_LINE, phoneAnsweredLines, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, RING_FIRST_CODE_LABELS, ringFirstLine, sameLineLine, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, testCallingLine } from "@/lib/dial"
+import { afterDialLine, BACK_TO_CODE_LINK, BACK_TO_TYPING_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeChunks, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, everyCallNotOnLines, forwardingClear, forwardingSteps, IPHONE_BLOCKED_LINE, IPHONE_PASTE_LINE, IPHONE_PHONE_SETTINGS, IPHONE_PASTE_LINK, IPHONE_RING_FIRST_LINE, IPHONE_RING_FIRST_STEP, IPHONE_SETTINGS_LINK, IPHONE_SETTINGS_TITLE, IPHONE_TYPE_NOTE, IPHONE_TYPE_TITLE, SETTINGS_ARROW_LINE, VERIZON_APP_LINE, phoneAnsweredLines, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, RING_FIRST_CODE_LABELS, ringFirstLine, sameLineLine, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, testCallingLine } from "@/lib/dial"
 import { formatPhone } from "@/lib/format"
 import { checkStatus, doneLine, untestedChoice, untestedLine } from "@/lib/line-status"
 import { dialKey, dialStepDone, readDialedMark, testProven, writeDialedMark, type DialedMark } from "@/lib/dial-done"
@@ -265,6 +265,8 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
     : plan?.what ?? ""
   const showSteps = Boolean(plan && plan.family !== "unknown" && !current)
   // The number step reads done once a number is saved and its phone company is known.
+  // The last test finished without a pass: the ladder of things to try shows under the result.
+  const failedTest = !["idle", "passed", "calling"].includes(status) && !passed
   const numberDone = !asking && !editing && Boolean(business.number) && (!line.number || Boolean(plan && plan.family !== "unknown"))
   const modeDone = picked || Boolean(copied) || status !== "idle" || Boolean(line.confirmedAt) || dialDone
   const modeFolded = modeDone && !modeOpen && busy !== "mode"
@@ -321,8 +323,8 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
               <div className="grid gap-2">
                 <p className="text-[15px] font-semibold">Who’s the phone company for this number?</p>
                 {business.choices.map((item) => (
-                  <Button key={item.family} type="button" size="tap" variant="outline" className="h-auto min-h-12 w-full justify-start py-3 text-left whitespace-normal" disabled={busy === "save"}
-                    onClick={() => void post("save", "/api/app/line/business-number", { number: business.number, family: item.family satisfies CarrierFamily })}>
+                  <Button key={`${item.family}:${item.network ?? ""}`} type="button" size="tap" variant="outline" className="h-auto min-h-12 w-full justify-start py-3 text-left whitespace-normal" disabled={busy === "save"}
+                    onClick={() => void post("save", "/api/app/line/business-number", { number: business.number, family: item.family satisfies CarrierFamily, ...(item.network ? { network: item.network } : {}) })}>
                     {item.label}
                   </Button>
                 ))}
@@ -438,6 +440,9 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                         {busy === "check" ? <><Loader2 className="motion-safe:animate-spin" />Starting…</> : testLabel}
                       </Button>
                       {callerId && <span className="text-center text-[13px] text-muted-foreground">Our test call comes from <span className="tabular whitespace-nowrap">{callerId}</span></span>}
+                      {/* An iPhone screens unknown callers; a saved contact always rings. Offered, never required. */}
+                      {callerId && isIphone && <p className="text-sm text-pretty text-muted-foreground"><a className="font-semibold text-brand-ink underline underline-offset-4" href="/api/app/line/call-otto.vcf">Save Call Otto as a contact</a> so your iPhone lets our test call through. You don’t need to answer it.</p>}
+                      {failedTest && <FailLadder everyCall={plan.forwardsAll} hasSwitch={Boolean(steps?.iphoneSwitch.on) && isIphone} hasCode={Boolean(plan.on)} att={plan.network === "att"} ottoNumber={line.number ? formatPhone(line.number) : null} onShowCode={dialAgain} />}
                     </>
                   )}
                 </Step>
@@ -654,7 +659,7 @@ function ModeChoice({ choice, busy, locked, family, network = null, ringFirstSec
   const ringLine = ringFirstLine({ family, network, seconds: ringFirstSeconds })
   // Walk 13: every call is the recommended choice, the one with nothing to set on the phone.
   const options: Array<{ id: Choice; title: string; line: string; note?: string }> = [
-    { id: "always", title: "Otto answers every call", line: family === "office" ? "Otto picks up right away." : "Your phone won’t ring for this number.", note: family === "office" ? "Easiest." : isAndroid ? "Easiest. No phone settings." : "Easiest. No iPhone settings." },
+    { id: "always", title: "Otto answers every call", line: family === "office" ? "Otto picks up right away." : "Your phone won’t ring for this number.", note: family === "office" || !isAndroid ? "Easiest." : "Easiest. No phone settings." },
     { id: "ring", title: "Ring my phone first", line: ringLine },
   ]
   return (
@@ -932,6 +937,25 @@ function NoMoreCodes({ bookLink }: { bookLink: string | null }) {
         </Button>
       )}
     </div>
+  )
+}
+
+/**
+ * After a failed test, what to try, in order (2026-12-03): the code again, the other way to write it, the Settings
+ * route (every call where the iPhone has the switch), a script to read to the phone company, then Call me now.
+ */
+function FailLadder({ everyCall, hasSwitch, hasCode, att, ottoNumber, onShowCode }: { everyCall: boolean; hasSwitch: boolean; hasCode: boolean; att: boolean; ottoNumber: string | null; onShowCode: () => void }) {
+  return (
+    <details className="rounded-md border border-brand-ink/15 px-3 py-1">
+      <summary className="inline-flex min-h-11 cursor-pointer items-center text-sm font-semibold underline underline-offset-4">Still not working? Try these in order</summary>
+      <ol className="mb-2 grid list-decimal gap-2 pl-5 text-sm text-pretty">
+        {hasCode && <li>Type the code again and check every key. <button type="button" className="font-semibold underline underline-offset-4" onClick={onShowCode}>Show the code</button></li>}
+        {hasCode && !everyCall && <li>{att ? "On AT&T, try it without the 1 before the area code." : "Try it without the 1 before the area code."} After a failed test the screen shows that code for you.</li>}
+        {hasSwitch && everyCall && <li>Use iPhone Settings instead: {IPHONE_PHONE_SETTINGS}, Call Forwarding.</li>}
+        {ottoNumber && <li>Call your phone company and read this: “Please turn on {everyCall ? "forward all calls" : "conditional forwarding for no answer, busy and unreachable"} on my line to <span className="tabular whitespace-nowrap">{ottoNumber}</span>, voice calls.”</li>}
+        <li>{tapWord} <strong className="font-semibold">Call me now</strong> below and we walk you through it.</li>
+      </ol>
+    </details>
   )
 }
 

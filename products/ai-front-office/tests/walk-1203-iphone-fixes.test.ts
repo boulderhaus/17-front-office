@@ -4,6 +4,8 @@ import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { confirmedDialsBackToOtto, dialsBackToOtto } from "../src/application/forwarding-loop.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { codeChunks, IPHONE_BLOCKED_LINE, IPHONE_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_TYPE_LINE, IPHONE_TYPE_NOTE, IPHONE_TYPE_TITLE, SETTINGS_ARROW_LINE, SWITCH_CARRIERS_LINE, VERIZON_APP_LINE } from "../src/domain/forwarding-steps.js";
+import { forwardingHeaderLog, maskPhones } from "../src/domain/forwarding-headers.js";
+import { CARRIER_CHOICES, forwardingPlan, gsmNetwork } from "../src/domain/forwarding.js";
 import { handoffReturnWords, renderHandoffReturn } from "../src/http/app-handoff.js";
 import { renderOwnerLogin } from "../src/admin/render.js";
 import { everyCallNotOnLines, pasteLine, typesCode } from "../web/src/lib/dial.js";
@@ -176,5 +178,80 @@ describe("8. the forwarding step reads top to bottom, and finished parts fold to
     // Call me now sits under the steps whenever setup isn't proven yet, whatever step the owner is on.
     expect(card).toContain("{!current && line.number && (\n          <div className=\"grid gap-1.5 border-t pt-3\">");
     expect(web("pages/start.tsx")).toContain(">Skip for now</button>");
+  });
+});
+
+describe("carrier picker, per-carrier codes and off codes (from the iOS 27 research)", () => {
+  const OTTO = "+19415550123";
+
+  it("an unknown carrier picks Verizon, AT&T, T-Mobile or another, with resellers named under their network", () => {
+    expect(CARRIER_CHOICES.map((choice) => [choice.family, choice.network ?? null])).toEqual([["verizon", null], ["gsm", "att"], ["gsm", "tmobile"], ["gsm", null], ["office", null]]);
+    expect(CARRIER_CHOICES[0]!.label).toContain("Visible");
+    expect(CARRIER_CHOICES[1]!.label).toContain("Cricket");
+    for (const name of ["Mint", "Metro", "Google Fi"]) expect(CARRIER_CHOICES[2]!.label).toContain(name);
+    // A hand pick is kept as the carrier's name, which is what places the network.
+    expect(gsmNetwork("AT&T")).toBe("att");
+    expect(gsmNetwork("T-Mobile")).toBe("tmobile");
+    for (const name of ["Cricket Wireless", "Mint Mobile", "Metro by T-Mobile", "Google Fi"]) expect(gsmNetwork(name)).not.toBe("gsm");
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain('const picked = chosen === "gsm" && body.network === "att" ? "AT&T" : chosen === "gsm" && body.network === "tmobile" ? "T-Mobile" : null;');
+  });
+
+  it("every call: **21 on cell carriers, *72 on Verizon; ring first: three typed codes, or *71 on Verizon", () => {
+    expect(forwardingPlan("gsm", OTTO, "always", 2, { carrierName: "T-Mobile" })).toMatchObject({ on: "**21*19415550123#", extras: [] });
+    expect(forwardingPlan("verizon", OTTO, "always", 2).on).toBe("*729415550123");
+    expect(forwardingPlan("verizon", OTTO, "overflow", 2)).toMatchObject({ on: "*719415550123" });
+    expect(forwardingPlan("verizon", OTTO, "overflow", 2).extras).toBeUndefined();
+    for (const carrierName of ["T-Mobile", "AT&T", "Mint Mobile", null]) {
+      const plan = forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName });
+      expect([plan.on, ...plan.extras!]).toEqual(["**61*19415550123**10#", "**62*19415550123#", "**67*19415550123#"]);
+    }
+    // After a failed test and a clear: the other way to write the number. AT&T's has no 1 and no ring time.
+    expect(forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName: "AT&T", misses: 2 })).toMatchObject({ on: "**61*9415550123#", extras: ["**62*9415550123#", "**67*9415550123#"] });
+    expect(forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName: "T-Mobile", misses: 2 })).toMatchObject({ on: "**61*9415550123**10#" });
+  });
+
+  it("off codes: *73 on Verizon; ##002# for everything on cell carriers, and each rule's own code", () => {
+    expect(forwardingPlan("verizon", OTTO, "always", 2).off).toBe("*73");
+    expect(forwardingPlan("verizon", OTTO, "overflow", 2).off).toBe("*73");
+    expect(forwardingPlan("gsm", OTTO, "always", 2)).toMatchObject({ off: "##002#", offEach: ["##21#"] });
+    expect(forwardingPlan("gsm", OTTO, "overflow", 2)).toMatchObject({ off: "##002#", offEach: ["##61#", "##62#", "##67#"] });
+  });
+});
+
+describe("4. the test call: a contact card first, and a ladder after a failed test", () => {
+  it("serves only our test-call number as a Call Otto contact, and the card offers it on an iPhone", () => {
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain('if (method === "GET" && url.pathname === "/api/app/line/call-otto.vcf") {');
+    expect(app).toContain('"FN:Call Otto", "ORG:Call Otto", `TEL;TYPE=WORK,VOICE:${from}`');
+    const card = web("components/app/forwarding-card.tsx");
+    expect(card).toContain('href="/api/app/line/call-otto.vcf">Save Call Otto as a contact</a> so your iPhone lets our test call through. You don’t need to answer it.');
+  });
+
+  it("after a failed test: the code again, the other form, Settings where it exists, a carrier script, Call me now", () => {
+    const card = web("components/app/forwarding-card.tsx");
+    const ladder = card.slice(card.indexOf("function FailLadder"), card.indexOf("const SEQ_KEY"));
+    const order = ["Type the code again and check every key.", "without the 1 before the area code.", "Use iPhone Settings instead:", "Call your phone company and read this:", "Call me now"].map((text) => ladder.indexOf(text));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+    expect(ladder).toContain('{everyCall ? "forward all calls" : "conditional forwarding for no answer, busy and unreachable"} on my line to');
+    expect(card).toContain("{failedTest && <FailLadder");
+  });
+});
+
+describe("5. inbound calls log anything that looks like a forwarding header, numbers masked", () => {
+  it("masks every phone number to its last four", () => {
+    expect(maskPhones("<sip:+19415550123@carrier.example>;reason=unconditional")).toBe("<sip:***0123@carrier.example>;reason=unconditional");
+    expect(maskPhones("(941) 555-0177 then 9415550199")).toBe("(***0177 then ***0199");
+    expect(maskPhones("counter=3;privacy=off")).toBe("counter=3;privacy=off");
+  });
+
+  it("keeps only SIP headers and forwarding fields, flattened, and nothing when there are none", () => {
+    expect(forwardingHeaderLog({ call_control_id: "v3:abc", from: "+19415550177", to: "+19415550123" })).toBeNull();
+    const logged = forwardingHeaderLog({ from: "+19415550177", sip_headers: [{ name: "Diversion", value: "<sip:+19415550142@carrier.example>;reason=no-answer" }], custom_headers: { "History-Info": "<sip:9415550142@carrier.example>;index=1" }, forwarded_from: "+19415550142" });
+    expect(logged).toEqual({ "sip_headers[0].name": "Diversion", "sip_headers[0].value": "<sip:***0142@carrier.example>;reason=no-answer", "custom_headers.History-Info": "<sip:***0142@carrier.example>;index=1", forwarded_from: "***0142" });
+    expect(JSON.stringify(logged)).not.toMatch(/\d{7,}/);
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain('log({ level: "info", event: "inbound_call_headers", tenantId, caller: maskPhones(callerPhone), headers });');
   });
 });

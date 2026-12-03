@@ -265,9 +265,12 @@ export function forwardsBackToOtto(input: { mode: ForwardingMode; businessNumber
 }
 
 /** Families an owner can pick when the lookup is unsure, in the words they'd use. */
-export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">; label: string }> = [
-  { family: "verizon", label: "Verizon, Xfinity Mobile, Spectrum Mobile or Visible" },
-  { family: "gsm", label: "AT&T, T-Mobile, Cricket, Metro, Mint or another cell company" },
+export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile"; label: string }> = [
+  // 2026-12-03: Verizon / AT&T / T-Mobile / Other, with the resellers named under the network they run on.
+  { family: "verizon", label: "Verizon (also Visible, Xfinity Mobile, Spectrum Mobile)" },
+  { family: "gsm", network: "att", label: "AT&T (also Cricket)" },
+  { family: "gsm", network: "tmobile", label: "T-Mobile (also Metro, Mint, Google Fi)" },
+  { family: "gsm", label: "Another cell company" },
   { family: "office", label: "An office or landline phone (Comcast Business, Spectrum Business, RingCentral…)" },
 ];
 
