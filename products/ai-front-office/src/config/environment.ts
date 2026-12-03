@@ -188,6 +188,13 @@ const schema = z.object({
   STRIPE_PRICE_ID_RECORDINGS_SOLO: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   STRIPE_PRICE_ID_RECORDINGS_TEAM: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   STRIPE_PRICE_ID_RECORDINGS_FLEET: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
+  /**
+   * Chase (Otto calls missed callers back), one monthly price per plan: its own subscription item. Unset for a plan:
+   * that plan's Settings card shows no switch. Only read while CHASE_ENABLED is true.
+   */
+  STRIPE_PRICE_ID_CHASE_SOLO: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
+  STRIPE_PRICE_ID_CHASE_TEAM: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
+  STRIPE_PRICE_ID_CHASE_FLEET: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("price_").optional()),
   /** Coupon applied once at checkout (50% off, duration once): "first month half off". Created by scripts/create-stripe-plans.ts. */
   STRIPE_FIRST_MONTH_COUPON_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional()),
   /** Limited-time switch for the first-month offer. false: no coupon at checkout and no "half off" copy anywhere. */
@@ -213,6 +220,15 @@ const schema = z.object({
   PLAN_SOLO_UNLIMITED_CENTS: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(100).max(1_000_000).default(5_000)),
   PLAN_TEAM_UNLIMITED_CENTS: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(100).max(1_000_000).default(7_500)),
   PLAN_FLEET_UNLIMITED_CENTS: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(100).max(1_000_000).default(12_500)),
+  /** What Chase adds to each plan per month (Brock, Dec 2: $20, $40, $60). Must match the STRIPE_PRICE_ID_CHASE_* prices. */
+  PLAN_SOLO_CHASE_CENTS: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(100).max(1_000_000).default(2_000)),
+  PLAN_TEAM_CHASE_CENTS: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(100).max(1_000_000).default(4_000)),
+  PLAN_FLEET_CHASE_CENTS: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(100).max(1_000_000).default(6_000)),
+  /**
+   * Chase: Otto calls back callers who didn't get handled (src/application/chase.ts). "false" (the default): no
+   * Settings card, no call backs, nothing changes for any shop. Calls go out over TELNYX_CHECK_CONNECTION_ID.
+   */
+  CHASE_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
   /** Each answered call past the plan's included calls, billed at the end of the billing period. */
   OVERAGE_CENTS_PER_CALL: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(0).max(1_000).default(75)),
   /** Web push for owner call alerts (scripts/generate-vapid-keys.ts). Both or neither; unset hides "Turn on call alerts". */
@@ -290,7 +306,8 @@ export function loadEnvironment(values: NodeJS.ProcessEnv): Environment {
   }
   const stripeValues = [parsed.STRIPE_SECRET_KEY, parsed.STRIPE_WEBHOOK_SECRET, parsed.STRIPE_PRICE_ID_SOLO ?? parsed.STRIPE_PRICE_ID].filter(Boolean).length;
   if (stripeValues !== 0 && stripeValues !== 3) throw new Error("STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and STRIPE_PRICE_ID_SOLO (or STRIPE_PRICE_ID) must be configured together");
-  if ((parsed.STRIPE_PRICE_ID_PLUS || parsed.STRIPE_PRICE_ID_PRO || parsed.STRIPE_PRICE_ID_TEAM || parsed.STRIPE_PRICE_ID_TEAM_LEGACY || parsed.STRIPE_PRICE_ID_FLEET || parsed.STRIPE_PRICE_ID_UNLIMITED_SOLO || parsed.STRIPE_PRICE_ID_UNLIMITED_TEAM || parsed.STRIPE_PRICE_ID_UNLIMITED_FLEET || parsed.STRIPE_FIRST_MONTH_COUPON_ID) && stripeValues !== 3) {
+  if ((parsed.STRIPE_PRICE_ID_PLUS || parsed.STRIPE_PRICE_ID_PRO || parsed.STRIPE_PRICE_ID_TEAM || parsed.STRIPE_PRICE_ID_TEAM_LEGACY || parsed.STRIPE_PRICE_ID_FLEET || parsed.STRIPE_PRICE_ID_UNLIMITED_SOLO || parsed.STRIPE_PRICE_ID_UNLIMITED_TEAM || parsed.STRIPE_PRICE_ID_UNLIMITED_FLEET || parsed.STRIPE_FIRST_MONTH_COUPON_ID
+    || parsed.STRIPE_PRICE_ID_CHASE_SOLO || parsed.STRIPE_PRICE_ID_CHASE_TEAM || parsed.STRIPE_PRICE_ID_CHASE_FLEET) && stripeValues !== 3) {
     throw new Error("The Unlimited add-on prices, the bigger plans and the first-month coupon require the base Stripe configuration");
   }
   if (Boolean(parsed.VAPID_PUBLIC_KEY) !== Boolean(parsed.VAPID_PRIVATE_KEY)) throw new Error("VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be configured together");

@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ActionBar, addressFact, CallBackNote, CallHeader, ExtraAnswers, Facts, phoneFact, SafetyNote, SpamNote, ConfirmNote, confirmingTime, StatusBar, Transcript } from "@/components/app/call-parts"
 import { CallPathCard, useLiveCallPath } from "@/components/app/call-path"
 import { EmergencyTimeline } from "@/components/app/emergency-followup"
+import { AskChaseButton, ChaseEntry, ChaseOf } from "@/components/app/chase-entry"
 import { useTaskTiles } from "./today"
 import { outcomeLabel, withOwnerBookings, type OwnerOutcome } from "@/lib/outcome"
 import { api, useApi } from "@/lib/api"
@@ -138,6 +139,9 @@ export function CallPage() {
       <CallHeader page call={call} tone={badge.tone} label={badge.label} />
       <SafetyNote call={call} />
       {detail.data.emergency && <EmergencyTimeline emergency={detail.data.emergency} tz={tz} onChange={(emergency) => detail.setData((current) => (current ? { ...current, emergency } : current))} />}
+      {/* Chase: Otto's call back to this caller, or the missed call this call back was for. */}
+      {detail.data.chase && <ChaseEntry chase={detail.data.chase} />}
+      {detail.data.chaseOf && <ChaseOf callId={detail.data.chaseOf} />}
       {spam && <SpamNote />}
       {!spam && confirmingTime(call, task) && <ConfirmNote call={call} when={compactDate(call.fields.requestedStart!, tz)} />}
       {/* Reach out first (Call, Text, Map), then the call's details, then Done and Later: read it, then file it. The
@@ -147,6 +151,7 @@ export function CallPage() {
       <Facts rows={facts} />
       <ExtraAnswers call={call} />
       {!spam && <StatusBar actions={tiles(task, () => detail.reload(), undefined, call)} className="rounded-xl border bg-card p-4" />}
+      {detail.data.canAskChase && !detail.data.chase && <AskChaseButton callId={call.id} onDone={(chase) => detail.setData((current) => (current ? { ...current, chase, canAskChase: false } : current))} />}
       {detail.data.path && <CallPathCard path={detail.data.path} stale={pathStale} onRefresh={() => { setPathStale(false); void detail.reload() }} />}
       {call.outcome !== "in_progress" && <Recording url={detail.data.recordingUrl} />}
       <section className="grid gap-3 rounded-xl border bg-card p-4">

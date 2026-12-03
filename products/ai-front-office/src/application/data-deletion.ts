@@ -26,6 +26,8 @@ export class DataDeletionService {
     private readonly store: Store,
     private readonly recordings: RecordingDeletionPort | null,
     private readonly clock: { now(): Date } = { now: () => new Date() },
+    /** beforeCallDeleted: runs for every call deleted here, from any route, before it goes (Chase: stop its call back). */
+    private readonly options: { beforeCallDeleted?: (tenantId: string, callId: string) => Promise<void> } = {},
   ) {}
 
   /** Whether the provider may hold audio for this call (a link, recorded when it happened, or a tracking row). */
@@ -83,6 +85,7 @@ export class DataDeletionService {
   async deleteCall(tenantId: string, callId: string): Promise<boolean> {
     const call = await this.store.getCall(callId);
     if (!call || call.tenantId !== tenantId) return false;
+    await this.options.beforeCallDeleted?.(tenantId, callId);
     // A link, or a call that may have audio without one (call_recordings): the provider's copy goes first.
     // A link, a call that may have audio without one (call_recordings), or one recorded when it happened
     // (recording_expected): the provider's copy goes first, by the call's id.

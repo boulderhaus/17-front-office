@@ -96,6 +96,39 @@ export interface ApiRecordings {
   keepDays: number
 }
 
+export type ChaseReach = "call" | "text_then_call" | "text"
+export type ChaseMode = "intake" | "book" | "notify"
+
+/** Settings, "Chase": Otto calls back callers who didn't get handled. A paid add-on. */
+export interface ApiChase {
+  /** The switch shows: this plan has a Chase price. */
+  available: boolean
+  on: boolean
+  reach: ChaseReach
+  /** How many times Otto tries; Otto picks when, and `schedule` says it in plain words. */
+  attempts: 1 | 2 | 3
+  attemptChoices: Array<1 | 2 | 3>
+  schedule: string
+  mode: ChaseMode
+  priceCents: number | null
+  priceLine: string | null
+  /** The ways to reach a caller that may be picked (calls only today), and why the text ones can't. */
+  reachAllowed: ChaseReach[]
+  textNote: string
+}
+
+/** A call's Chase entry: where Otto's call back to this caller is. */
+export interface ApiChaseEntry {
+  state: "waiting" | "calling" | "done" | "stopped"
+  line: string
+  reason: "short" | "no_details" | "dropped" | "owner_asked"
+  outcome: "talked" | "no_answer" | "voicemail" | "unknown" | null
+  attempts: number
+  maxAttempts: number
+  dueAt: string | null
+  chaseCallId: string | null
+}
+
 /** Settings > Alerts, "Backup for emergencies". */
 export interface ApiBackup {
   available: boolean
@@ -273,6 +306,10 @@ export interface ApiCallDetail {
   path?: ApiCallPath | null
   /** Backup for emergencies: this emergency's follow-up, or null. */
   emergency?: ApiEmergency | null
+  /** Chase (only while the server has it on): this call's call back, the missed call a call back was for, and the button. */
+  chase?: ApiChaseEntry | null
+  chaseOf?: string | null
+  canAskChase?: boolean
 }
 
 export type ApiCallPathState = "done" | "waiting" | "flagged" | "partial" | "current" | "todo" | "skipped"
@@ -311,6 +348,8 @@ export interface ApiSettings {
   backup?: ApiBackup
   /** Owner text alerts: live (approved), on (consent on file), and the saved mobile, masked. */
   texts?: { live: boolean; on: boolean; mobile: string | null }
+  /** Chase (Otto calls missed callers back). Only while the server has it switched on; otherwise left out. */
+  chase?: ApiChase
   csrf: string
   /** Changes on every save, from anywhere (Settings, the forwarding card, a plan change): a draft kept for a reload is used only while it matches. */
   version: string
