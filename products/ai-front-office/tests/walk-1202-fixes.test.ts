@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildAlerts } from "../web/src/lib/alerts.js";
+import { readFileSync } from "node:fs";
+import { buildAlerts, hungUpEarly } from "../web/src/lib/alerts.js";
 import { jobColumns, replyRank } from "../web/src/lib/jobs.js";
 import type { ApiCall, ApiDashboard, ApiTask } from "../web/src/lib/types.js";
 
@@ -51,5 +52,38 @@ describe("1. emergencies sit at the top of Needs reply (walk 12-02: a gas smell 
     expect(d.actionable.map((one) => one.callId)).toEqual(["gas", "heat"]);
     expect(jobColumns({ callsById: d.callsById, actionable: d.actionable, snoozed: [], handled: [], nowMs: NOW, date: (iso) => iso })[0]!.cards.map((card) => card.call.id)).toEqual(["gas", "heat"]);
     expect(buildAlerts({ calls, tasks, nowMs: NOW })[0]!.title).toBe("Emergency: Sample gas");
+  });
+});
+
+describe("2. a caller who hung up early reads \"Hung up early\" everywhere (walk 12-02: Answered, Took a message and Hung up early for one 9-second call)", () => {
+  const short = call("hang", 30, { duration: 9, problem: "" });
+  const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
+
+  it("is a call that ended under 20 seconds, never a booking, spam, a live call or an urgent one", () => {
+    expect(hungUpEarly(short)).toBe(true);
+    expect(hungUpEarly(call("long", 30, { duration: 20 }))).toBe(false);
+    expect(hungUpEarly(call("spam", 30, { duration: 9, outcome: "ignored_spam" }))).toBe(false);
+    expect(hungUpEarly(call("book", 30, { duration: 9, outcome: "booked" }))).toBe(false);
+    expect(hungUpEarly(call("hot", 30, { duration: 9, severity: "urgent" }))).toBe(false);
+    expect(hungUpEarly({ ...short, endedAt: null } as ApiCall)).toBe(false);
+  });
+
+  it("says Hung up early on the Calls badge (with or without a follow-up), in Jobs and in the bell", async () => {
+    const { urgency } = await deriveLib();
+    expect(urgency(undefined, short, NOW).label).toBe("Hung up early");
+    expect(urgency(task("hang", 30), short, NOW).label).toBe("Hung up early");
+    expect(urgency(task("ok", 30), call("ok", 30), NOW).label).toBe("Call back");
+    expect(urgency(undefined, call("ok", 30), NOW).label).toBe("Answered");
+    const reply = jobColumns({ callsById: new Map([["hang", short]]), actionable: [task("hang", 30)], snoozed: [], handled: [], nowMs: NOW, date: (iso) => iso })[0]!;
+    expect(reply.cards[0]!.label).toBe("Hung up early");
+    expect(buildAlerts({ calls: [short], tasks: [], nowMs: NOW })[0]).toMatchObject({ kind: "short", title: "Hung up early: Sample hang", detail: "Ended before Otto got the details" });
+  });
+
+  it("on the call page: Outcome Hung up early, no made-up job type, and the bell's line under the name", () => {
+    const page = web("pages/call.tsx");
+    expect(page).toContain('if (hungUp && status.outcome[0] === "Outcome") status.outcome = ["Outcome", HUNG_UP_EARLY]');
+    expect(page).toContain('...(spam || hungUp ? [] : [["Job type"');
+    expect(web("components/app/call-parts.tsx")).toContain("hungUpEarly(call) ? HUNG_UP_EARLY_LINE");
+    expect(web("pages/today.tsx")).toContain('hungUpEarly(call) ? HUNG_UP_EARLY_LINE : "No summary"');
   });
 });

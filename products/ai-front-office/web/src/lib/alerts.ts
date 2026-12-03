@@ -35,6 +35,21 @@ const SHORT_SECONDS = 20
 
 const later = (...values: Array<string | null | undefined>) => values.filter((value): value is string => Boolean(value)).sort().reverse()[0]!
 
+/** The words for a call that ended before Otto got the details, on the badge, the call page and the bell. */
+export const HUNG_UP_EARLY = "Hung up early"
+export const HUNG_UP_EARLY_LINE = "Ended before Otto got the details"
+
+/**
+ * A caller who hung up early (walk 12-02: the list said "Answered", the page "Took a message" and the bell "Hung up
+ * early" for the same 9-second call): ended under 20 seconds, not booked, spam or still on the line, not urgent.
+ * One rule for the Calls list, the call page, Jobs and the bell.
+ */
+export function hungUpEarly(call: { endedAt: string | null; durationSeconds: number | null; outcome: string; emergency?: { emergency?: boolean } | null } | undefined): boolean {
+  if (!call || call.endedAt == null || call.durationSeconds == null || call.durationSeconds >= SHORT_SECONDS) return false
+  if (call.outcome === "booked" || call.outcome === "ignored_spam" || call.outcome === "in_progress") return false
+  return !call.emergency?.emergency
+}
+
 /**
  * at: when the alert appeared (the call ended, the call back came due, the follow-up changed), not when the call
  * started, so something that turned urgent after the bell was opened still gets the dot and sorts as new.
@@ -52,13 +67,13 @@ export function buildAlerts<C extends AlertCall>(input: { calls: C[]; tasks: Ale
     const open = task && (task.status === "open" || dueNow)
     const ended = call.endedAt ?? call.startedAt
     const taskAt = task ? later(ended, task.updatedAt, dueNow ? task.dueAt : null) : ended
-    const short = call.endedAt !== null && call.durationSeconds !== null && call.durationSeconds < SHORT_SECONDS
+    const short = hungUpEarly(call)
     if (call.outcome === "booked") {
       items.push({ kind: "booked", callId: call.id, at: ended, title: `New booking: ${who}`, detail: problem || "Booked on the call" })
     } else if (open && (task.priority === "high" || call.emergency?.emergency)) {
       items.push({ kind: "urgent", callId: call.id, at: taskAt, title: `${(call.emergency as { severity?: string } | null | undefined)?.severity === "life_safety" ? "Emergency" : "Urgent"}: ${who}`, detail: problem || "Call back now" })
     } else if (short) {
-      items.push({ kind: "short", callId: call.id, at: ended, title: `Hung up early: ${who}`, detail: "Ended before Otto got the details" })
+      items.push({ kind: "short", callId: call.id, at: ended, title: `${HUNG_UP_EARLY}: ${who}`, detail: HUNG_UP_EARLY_LINE })
     } else if (call.outcome === "failed") {
       items.push({ kind: "short", callId: call.id, at: ended, title: `Call dropped: ${who}`, detail: problem || "The call cut off" })
     } else if (open) {

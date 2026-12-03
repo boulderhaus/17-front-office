@@ -15,6 +15,7 @@ import { useTaskTiles } from "./today"
 import { outcomeLabel, withOwnerBookings, type OwnerOutcome } from "@/lib/outcome"
 import { api, useApi } from "@/lib/api"
 import { urgency } from "@/lib/derive"
+import { HUNG_UP_EARLY, hungUpEarly } from "@/lib/alerts"
 import { compactDate, nextStepAdds, notificationWords, statusFacts } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
@@ -104,12 +105,15 @@ export function CallPage() {
   // One status on the page (walk 12): what the owner marked once they closed it, Waiting while it's put off, else
   // what Otto got. Never Otto's "Needs your OK" beside the owner's "Handled".
   const status = statusFacts({ call, task, nowMs: dashboard ? Date.parse(dashboard.now) : Date.now(), date: (iso) => compactDate(iso, tz), marked: (mark) => outcomeLabel(mark as OwnerOutcome | null | undefined) })
+  // Walk 12-02: a caller who hung up early has no job type and no message, so the page doesn't make one up.
+  const hungUp = hungUpEarly(call)
+  if (hungUp && status.outcome[0] === "Outcome") status.outcome = ["Outcome", HUNG_UP_EARLY]
   const facts: Array<[string, string]> = [
     phoneFact(call),
     ...addressFact(call, dashboard?.shop.asksAddress),
     ["Called", compactDate(call.startedAt, tz)],
     ["Length", minutes(call.durationSeconds)],
-    ...(spam ? [] : [["Job type", call.fields.serviceCategory ?? "Not sure"] as [string, string]]),
+    ...(spam || hungUp ? [] : [["Job type", call.fields.serviceCategory ?? "Not sure"] as [string, string]]),
     status.outcome,
     ...(when ? [[bookedFor ? "Booked for" : "Asked for", compactDate(when, tz)] as [string, string]] : []),
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),

@@ -1,5 +1,6 @@
 import type { ApiCall, ApiDashboard, ApiTask } from "./types"
 import { compactDate, dateKey, timeOnly } from "./format"
+import { HUNG_UP_EARLY, hungUpEarly } from "./alerts"
 import { oneJobPerCaller, replyRank } from "./jobs"
 import { outcomeLabel, withOwnerBookings } from "./outcome"
 
@@ -15,10 +16,12 @@ export function urgency(task: ApiTask | undefined, call: ApiCall | undefined, no
   if (task?.priority === "high" || call?.emergency?.emergency) return { tone: "danger", label: "Urgent" }
   if (call?.outcome === "booked") return { tone: "good", label: "Booked" }
   if (call?.fields.requestedStart) return { tone: "warn", label: "Confirm time" }
+  // Walk 12-02: a caller who hung up early says so (the call page and the bell's words), never "Answered" or "Call back".
+  const ended = hungUpEarly(call) ? HUNG_UP_EARLY : null
   // No open follow-up: the call was answered and nothing is waiting on the owner.
-  if (!task || task.status === "cancelled") return { tone: "neutral", label: "Answered" }
+  if (!task || task.status === "cancelled") return { tone: "neutral", label: ended ?? "Answered" }
   if (task.status === "snoozed" && (nowMs === undefined || Date.parse(task.dueAt) > nowMs)) return { tone: "neutral", label: "Waiting" }
-  return { tone: "neutral", label: "Call back" }
+  return { tone: "neutral", label: ended ?? "Call back" }
 }
 
 /** Same buckets as the server-rendered dashboard. */
