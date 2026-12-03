@@ -218,3 +218,16 @@ export function createSignInLinkToken(): { token: string; tokenHash: string } {
 export function hashSignInLinkToken(token: string): string {
   return createHash("sha256").update(`owner-sign-in:${token}`).digest("hex");
 }
+
+/**
+ * The founder admin's emailed sign-in link: the same single-use, hashed, expiring store as the owner link, under its
+ * own hash. An owner link never opens /admin and an admin link never opens /app, even for the same email address.
+ */
+export function createAdminSignInLinkToken(): { token: string; tokenHash: string } {
+  const token = randomBytes(32).toString("base64url");
+  return { token, tokenHash: hashAdminSignInLinkToken(token) };
+}
+
+export function hashAdminSignInLinkToken(token: string): string {
+  return createHash("sha256").update(`admin-sign-in:${token}`).digest("hex");
+}
