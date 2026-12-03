@@ -10,4 +10,6 @@ export const ICON_FILES: Readonly<Record<string, { file: string; type: string }>
   "/favicon.ico": { file: "assets/favicon.ico", type: "image/x-icon" },
   "/assets/favicon-32.png": { file: "assets/favicon-32.png", type: "image/png" },
   "/assets/icon-512-maskable.png": { file: "assets/icon-512-maskable.png", type: "image/png" },
+  // The brand mark in the sign-in, sign-up, error and app headers, beside the "Call Otto" wordmark.
+  "/assets/otto-head.png": { file: "assets/otto-head.png", type: "image/png" },
 };

@@ -121,7 +121,8 @@ describe("public page system", () => {
   });
 
   it("signup and sign-in carry the Call Otto wordmark, not plain text", () => {
-    for (const page of [renderOwnerSignup(), renderOwnerLogin()]) expect(page).toContain('<a class="brand smallbrand" href="/"><b class="mark" aria-hidden="true">CO</b><span>Call <em>Otto</em></span></a>');
+    // Walk 12-02: the mascot's head on yellow beside the wordmark, never the "CO" letters.
+    for (const page of [renderOwnerSignup(), renderOwnerLogin()]) expect(page).toContain('<a class="brand smallbrand" href="/"><b class="mark" aria-hidden="true"><img src="/assets/otto-head.png" alt="" width="36" height="36"></b><span>Call <em>Otto</em></span></a>');
   });
 
   it("sign-in, check-email, link, forgot and reset pages share one eyebrow", async () => {

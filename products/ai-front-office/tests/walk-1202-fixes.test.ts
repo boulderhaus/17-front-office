@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { renderErrorPage } from "../src/admin/error-page.js";
-import { ICON_LINKS } from "../src/admin/icons.js";
+import { ICON_FILES, ICON_LINKS } from "../src/admin/icons.js";
 import { renderMarketing } from "../src/admin/marketing.js";
 import { renderForgotPassword, renderOwnerLogin, renderOwnerSignup, renderPrivacy } from "../src/admin/render.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -206,5 +206,20 @@ describe("7. every page has Call Otto's icon in the tab (walk 12-02: no icon lin
     }
     const png = readFileSync(new URL("../public/assets/favicon-32.png", import.meta.url));
     expect(png.subarray(1, 4).toString()).toBe("PNG");
+  });
+});
+
+describe("8. one brand mark from the homepage to the app: the mascot's head, never \"CO\" (walk 12-02)", () => {
+  const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
+
+  it("shows the mascot's head beside the wordmark on sign-up, sign-in, error pages and the app", () => {
+    for (const html of [renderOwnerSignup(), renderOwnerLogin(), renderErrorPage({ status: 404, title: "Page not found", message: "Gone.", back: { href: "/", label: "Home" } })]) {
+      expect(html).toContain('<img src="/assets/otto-head.png" alt=""');
+      expect(html).not.toMatch(/>CO</);
+    }
+    const bits = web("components/app/bits.tsx");
+    expect(bits).toContain('<img src="/assets/otto-head.png" alt="" width={32} height={32}');
+    expect(bits).not.toMatch(/>CO</);
+    expect(ICON_FILES["/assets/otto-head.png"]).toEqual({ file: "assets/otto-head.png", type: "image/png" });
   });
 });

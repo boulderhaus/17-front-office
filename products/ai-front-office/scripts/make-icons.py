@@ -23,4 +23,5 @@ bust(180).save(f"{out}/apple-touch-icon.png", optimize=True)
 bust(192).save(f"{out}/icon-192.png", optimize=True)
 bust(512).save(f"{out}/icon-512.png", optimize=True)
 bust(512, maskable=True).save(f"{out}/icon-512-maskable.png", optimize=True)
+bust(96).save(f"{out}/otto-head.png", optimize=True)  # the header brand mark
 bust(48).save(f"{out}/favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)])
