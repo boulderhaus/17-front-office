@@ -5345,9 +5345,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function creatorPaid(tenantId: string, event: StripeEvent): Promise<void> {
     const existing = await dependencies.store.getSubscription(tenantId);
     if (isCreatorStatus(existing?.status) || existing?.status === "creator_ended") {
-      const object = event.data.object as { subscription?: unknown; parent?: { subscription_details?: { subscription?: unknown } } };
-      const subscriptionId = typeof object.subscription === "string" ? object.subscription
-        : typeof object.parent?.subscription_details?.subscription === "string" ? object.parent.subscription_details.subscription : null;
+      const subscriptionId = chargeSubscriptionId(event);
       if (!stripeClient || !subscriptionId) {
         log({ level: "error", event: "creator_payment_unreconciled", tenantId, stripeEventType: event.type });
         return;
@@ -5388,6 +5386,27 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (session.client_reference_id === tenantId) return true;
     const stored = await dependencies.store.getIntegrationSecret(tenantId, "stripe", "open_checkout");
     return Boolean(stored && typeof session.id === "string" && (JSON.parse(stored) as { id?: string }).id === session.id);
+  }
+
+  /** The Stripe subscription a charge (a paid invoice, or a completed Checkout) is for, or null. */
+  function chargeSubscriptionId(event: StripeEvent): string | null {
+    const object = event.data.object as { subscription?: unknown; parent?: { subscription_details?: { subscription?: unknown } } };
+    return typeof object.subscription === "string" ? object.subscription
+      : typeof object.parent?.subscription_details?.subscription === "string" ? object.parent.subscription_details.subscription : null;
+  }
+
+  /**
+   * Whether a charge may change a shop on free creator access, or past it: a paid invoice for a subscription Stripe
+   * says is this shop's (on one of our plan prices), or a completed subscription Checkout we made for it.
+   */
+  async function creatorChargeAllowed(tenantId: string, event: StripeEvent): Promise<boolean> {
+    if (event.type === "checkout.session.completed") return ourCompletedCheckout(tenantId, event);
+    if (event.type !== "invoice.paid" && event.type !== "invoice.payment_succeeded") return false;
+    const subscriptionId = chargeSubscriptionId(event);
+    if (!stripeClient || !subscriptionId) return false;
+    const live = await stripeClient.retrieveSubscription(subscriptionId)
+      .catch(() => { throw new HttpError(502, "Stripe subscription lookup failed; Stripe will retry"); });
+    return live.tenantId === tenantId && stripeClient.hasPlanPrice(live.priceIds);
   }
 
   async function handleStripe(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -5500,6 +5519,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (firstCharge && await dependencies.store.getOwnerAccountByTenant(firstCharge.tenantId)) {
       // Under the billing lock, as a creator-access claim is: a payment and a claim never interleave.
       await dependencies.store.withLock(`billing:${firstCharge.tenantId}`, async () => {
+        // Decided once, here, and both steps below depend on it: for a shop on free creator access (or past it), only
+        // a paid invoice for its own subscription or a completed subscription Checkout we made for it counts. Anything
+        // else records nothing: no first payment (billing history), no conversion.
+        const existing = await dependencies.store.getSubscription(firstCharge.tenantId);
+        if ((isCreatorStatus(existing?.status) || existing?.status === "creator_ended") && !await creatorChargeAllowed(firstCharge.tenantId, event)) {
+          log({ level: "warn", event: "stripe_charge_for_creator_shop_ignored", tenantId: firstCharge.tenantId, stripeEventType: event.type });
+          return;
+        }
         await recordFirstPaid(dependencies.store, firstCharge.tenantId, firstCharge.at);
         await creatorPaid(firstCharge.tenantId, event);
       });

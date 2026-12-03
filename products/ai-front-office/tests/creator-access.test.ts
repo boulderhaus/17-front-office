@@ -533,6 +533,67 @@ describe("free creator access: a shop past it (creator_ended) and Stripe", () =>
   });
 });
 
+describe("free creator access: a charge counts only when it is this shop's own", () => {
+  /** Paid Checkouts that aren't the shop's own plan Checkout: neither its client reference nor our stored session. */
+  const foreignCheckouts = (tenantId: string, at: number) => [
+    // A paid subscription Checkout we didn't make for this shop (no client reference, not our stored session).
+    { id: "evt_foreign", type: "checkout.session.completed", created: at, data: { object: { id: "cs_foreign", mode: "subscription", status: "complete", payment_status: "paid", amount_total: 4_900, subscription: "sub_foreign", metadata: { tenant_id: tenantId } } } },
+    // A one-off payment-mode Checkout for the shop.
+    { id: "evt_payment", type: "checkout.session.completed", created: at + 1, data: { object: { id: "cs_payment", mode: "payment", status: "complete", payment_status: "paid", amount_total: 1_000, client_reference_id: tenantId, metadata: { tenant_id: tenantId } } } },
+  ];
+
+  it("a creator shop: a foreign paid subscription Checkout and a payment-mode Checkout record nothing (no first payment, no billing history, no conversion)", async () => {
+    const app = await start(ON);
+    await app.grant("maya@creator.example");
+    await provenSignup(app, "maya@creator.example");
+    const account = await owner(app, "maya@creator.example");
+    app.subscriptions.set("sub_foreign", { id: "sub_foreign", status: "active", customer: "cus_x", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_fleet_synthetic", unit_amount: 29_900 } }] } });
+    for (const event of foreignCheckouts(account.tenantId, Math.floor(START / 1_000) + 60)) {
+      expect((await app.webhook(event)).status, event.id).toBe(200);
+      expect(await app.store.getSubscription(account.tenantId), event.id).toMatchObject({ status: "creator", providerSubscriptionId: null });
+      expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at"), event.id).toBeNull();
+      expect(await app.store.getConfig(account.tenantId), event.id).toMatchObject({ planId: "solo" });
+    }
+    expect((await app.store.getCreatorGrantByEmail("maya@creator.example"))!.endedAt).toBeNull();
+    expect(app.logs.filter((entry) => entry.event === "stripe_charge_for_creator_shop_ignored")).toHaveLength(2);
+    // No billing history was stamped: a renewal is still theirs at their next proof.
+    await app.grant("maya@creator.example", { ends: "2027-03-01" });
+    await provenEmail(app, "maya@creator.example");
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator", currentPeriodEnd: "2027-03-02T05:00:00.000Z" });
+  });
+
+  it("a creator_ended shop: the same Checkouts record nothing, and the creator can still claim the grant again", async () => {
+    const app = await start(ON);
+    await app.grant("leo@creator.example");
+    await provenSignup(app, "leo@creator.example");
+    const account = await owner(app, "leo@creator.example");
+    await app.remove((await app.store.getCreatorGrantByEmail("leo@creator.example"))!.id);
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator_ended" });
+    app.subscriptions.set("sub_foreign", { id: "sub_foreign", status: "active", customer: "cus_x", metadata: { tenant_id: account.tenantId }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+    for (const event of foreignCheckouts(account.tenantId, Math.floor(START / 1_000) + 60)) {
+      expect((await app.webhook(event)).status, event.id).toBe(200);
+      expect(await app.store.getSubscription(account.tenantId), event.id).toMatchObject({ status: "creator_ended", providerSubscriptionId: null });
+      expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at"), event.id).toBeNull();
+    }
+    await app.grant("leo@creator.example");
+    await provenEmail(app, "leo@creator.example");
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator" });
+  });
+
+  it("a paid invoice for a subscription that isn't this shop's records nothing either", async () => {
+    const app = await start(ON);
+    await app.grant("ana@creator.example");
+    await provenSignup(app, "ana@creator.example");
+    const account = await owner(app, "ana@creator.example");
+    app.subscriptions.set("sub_other", { id: "sub_other", status: "active", customer: "cus_o", metadata: { tenant_id: "shop_someone_else" }, items: { data: [{ price: { id: "price_solo_synthetic", unit_amount: 4_900 } }] } });
+    const at = Math.floor(START / 1_000) + 60;
+    const response = await app.webhook({ id: "evt_other_invoice", type: "invoice.paid", created: at, data: { object: { id: "in_o", amount_paid: 4_900, subscription: "sub_other", status_transitions: { paid_at: at }, metadata: { tenant_id: account.tenantId } } } });
+    expect(response.status).toBe(200);
+    expect(await app.store.getSubscription(account.tenantId)).toMatchObject({ status: "creator" });
+    expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at")).toBeNull();
+  });
+});
+
 describe("free creator access: renewals and the expiry pass take turns", () => {
   it("a renewal landing while the pass is ending the shop: the grant isn't left marked ended, the creator gets it back at their next proof, and it ends again at its new date", async () => {
     const store = new InMemoryStore();
