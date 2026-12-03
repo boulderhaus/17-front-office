@@ -20,6 +20,7 @@ import { withCatalogPrices } from "./support/stripe-prices.js";
 const STRIPE_ENV = { STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_PRICE_ID_SOLO: "price_solo_synthetic" };
 const STATE = "0123456789abcdef0123456789abcdef";
 const NOW = new Date("2026-12-03T15:00:00.000Z");
+const PERIOD_END = Math.floor(Date.parse("2027-01-03T15:00:00.000Z") / 1_000);
 
 let server: Server | null = null;
 afterEach(async () => {
@@ -32,6 +33,7 @@ function fakeStripe() {
   let sessions = 0;
   let cancelRefused = false;
   let checkoutRefused = false;
+  let paid: { sessionId: string; tenantId: string } | null = null;
   const fetcher = withCatalogPrices((async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -42,10 +44,13 @@ function fakeStripe() {
     if (method === "POST" && path === "checkout/sessions" && checkoutRefused) return json({ error: { type: "api_error", message: "synthetic outage" } }, 500);
     if (method === "POST" && path === "checkout/sessions") { sessions += 1; return json({ id: `cs_synthetic_${sessions}`, url: `https://checkout.stripe.com/c/pay/cs_synthetic_${sessions}` }); }
     if (method === "POST" && /^checkout\/sessions\/cs_synthetic_\d+\/expire$/.test(path)) return json({ id: path.split("/")[2], status: "expired" });
+    // A checkout that was paid (set by the test): the lookups the return page makes to confirm it.
+    if (method === "GET" && paid && path === `checkout/sessions/${paid.sessionId}`) return json({ id: paid.sessionId, status: "complete", payment_status: "paid", client_reference_id: paid.tenantId, subscription: "sub_paid_synthetic" });
+    if (method === "GET" && paid && path === "subscriptions/sub_paid_synthetic") return json({ id: "sub_paid_synthetic", status: "active", customer: "cus_synthetic", metadata: {}, cancel_at_period_end: false, current_period_end: PERIOD_END, items: { data: [{ id: "si_plan", price: { id: "price_solo_synthetic" }, current_period_end: PERIOD_END }] } });
     if (method === "DELETE" && path === "subscriptions/sub_synthetic") return cancelRefused ? json({ error: { message: "synthetic refusal" } }, 500) : json({ id: "sub_synthetic", status: "canceled" });
     throw new Error(`Unexpected Stripe request in test: ${method} ${url}`);
   }) as typeof fetch);
-  return { calls, fetcher, refuseCancel: () => { cancelRefused = true; }, refuseCheckout: () => { checkoutRefused = true; } };
+  return { calls, fetcher, refuseCancel: () => { cancelRefused = true; }, refuseCheckout: () => { checkoutRefused = true; }, pay: (sessionId: string, tenantId: string) => { paid = { sessionId, tenantId }; } };
 }
 
 async function start(options: { stripe?: boolean } = {}) {
@@ -197,6 +202,21 @@ describe("the app's checkout sheet", () => {
     expect(app.stripe.calls).toEqual([]);
   });
 
+  it("a plan started inside the sheet is confirmed when Stripe sends the sheet back, webhook or not", async () => {
+    const app = await start();
+    const signedIn = (await app.open("billing")).headers.getSetCookie().find((value) => value.startsWith("afo_owner="))!.split(";")[0]!;
+    const sheetCsrf = (await (await fetch(`${app.baseUrl}/api/app/dashboard`, { headers: { cookie: signedIn } })).json() as { csrf: string }).csrf;
+    // The plan page's own "Start your plan" button, tapped inside the sheet.
+    const started = await fetch(`${app.baseUrl}/app/billing/checkout`, { method: "POST", redirect: "manual", headers: { cookie: signedIn, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: sheetCsrf, plan: "solo" }) });
+    const sessionId = /cs_synthetic_\d+$/.exec(started.headers.get("location") ?? "")![0];
+    // Paid at Stripe; no webhook has arrived. Stripe's success page for this checkout names no session.
+    app.stripe.pay(sessionId, app.account.tenantId);
+    expect((await app.store.getSubscription(app.account.tenantId))?.status ?? "not_started").not.toBe("active");
+    const back = await fetch(`${app.baseUrl}/app?checkout=success`, { redirect: "manual", headers: { cookie: signedIn, accept: "text/html" } });
+    expect(back.headers.get("location")).toBe("/app/sheet/billing?checkout=success");
+    expect((await app.store.getSubscription(app.account.tenantId))?.status).toBe("active");
+  });
+
   it("a sheet session sees only its page; Stripe's returns land back on it", async () => {
     const app = await start();
     const signedIn = (await app.open("billing")).headers.getSetCookie().find((value) => value.startsWith("afo_owner="))!.split(";")[0]!;
@@ -268,7 +288,7 @@ describe("whatever goes wrong, the sheet shows a page with no way out of it (wal
     expect(html).not.toMatch(/<form|<button/i);
   };
 
-  it("Stripe failing to make the checkout: 'Checkout couldn't open', no charge made, close and try again", async () => {
+  it("Stripe failing to make the checkout: 'Checkout couldn't open', close and try again, and no claim about a charge", async () => {
     const app = await start();
     app.stripe.refuseCheckout();
     const sheet = await app.open("checkout", { plan: "solo" });
@@ -276,7 +296,9 @@ describe("whatever goes wrong, the sheet shows a page with no way out of it (wal
     expect(sheet.headers.get("location")).toBeNull();
     const html = await sheet.text();
     expect(html).toContain("Checkout couldn’t open");
-    expect(html).toContain("No charge was made. Close this window and try again from the app.");
+    expect(html).toContain("Close this window and try again from the app.");
+    // An earlier checkout may have been paid with its webhook still on the way: this page can't know.
+    expect(html).not.toMatch(/no charge/i);
     noLinks(html);
   });
 

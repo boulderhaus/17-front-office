@@ -122,8 +122,11 @@ export function renderHandoffExpired(): string {
   return renderHandoffPage("This link has expired", "Close this window and tap the button in the Call Otto app again.");
 }
 
-/** Checkout couldn't start (Stripe refused, our server failed): nothing was charged, since no checkout was opened. */
-export const HANDOFF_CHECKOUT_FAILED = { title: "Checkout couldn’t open", message: "No charge was made. Close this window and try again from the app." } as const;
+/**
+ * Checkout couldn't start (Stripe refused, our server failed). It says nothing about a charge: an earlier checkout may
+ * have been paid with its webhook still on the way, and this page can't know.
+ */
+export const HANDOFF_CHECKOUT_FAILED = { title: "Checkout couldn’t open", message: "Close this window and try again from the app." } as const;
 /** Billing or an add-on page couldn't open. */
 export const HANDOFF_BILLING_FAILED = { title: "This couldn’t open", message: "Nothing was changed. Close this window and try again from the app." } as const;
 /** Too many openings from one place in an hour. */

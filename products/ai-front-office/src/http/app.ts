@@ -3335,7 +3335,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // gets the normal one, with the app around it: sheet mode is the session's, never the address's.
     if (method === "GET" && isOwnerAppPath(url.pathname)) {
       const asked = sheetPageOf(url.pathname);
-      if (session.sheet && asked !== session.sheet.page) return redirect(response, `${HANDOFF_PAGES[session.sheet.page]}${url.search}`);
+      if (session.sheet && asked !== session.sheet.page) {
+        // A plan started inside the sheet comes back from Stripe Checkout to an app page the sheet never shows. Confirm
+        // the payment here (the setup screen does it for a browser), so a late webhook can't leave the sheet saying
+        // "Start your plan" to someone who just paid. The session Stripe names, else the shop's own open checkout.
+        if (!member && url.searchParams.get("checkout") === "success") {
+          const sessionId = url.searchParams.get("session_id") ?? await openCheckoutId(account.tenantId);
+          if (sessionId && /^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) {
+            await confirmCheckout(account, sessionId).catch((error) => log({ level: "warn", event: "sheet_checkout_confirm_failed", tenantId: account.tenantId, error: safeError(error) }));
+          }
+        }
+        return redirect(response, `${HANDOFF_PAGES[session.sheet.page]}${url.search}`);
+      }
       if (!session.sheet && asked) return redirect(response, SHEET_FALLBACK_PAGES[asked]);
     }
     if (method === "GET" && !member && stripeClient && isOwnerAppPath(url.pathname) && !UNPAID_OPEN_PATH.test(url.pathname)
@@ -3773,6 +3784,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * the API, so the line can turn on now instead of waiting for the webhook. The webhook still
    * lands later and reconciles the same record.
    */
+  /** The shop's open Stripe Checkout Session id, if one is on file. */
+  async function openCheckoutId(tenantId: string): Promise<string | null> {
+    const saved = await dependencies.store.getIntegrationSecret(tenantId, "stripe", "open_checkout");
+    if (!saved) return null;
+    try { const id = (JSON.parse(saved) as { id?: unknown }).id; return typeof id === "string" ? id : null; } catch { return null; }
+  }
+
   async function confirmCheckout(account: OwnerAccount, sessionId: string): Promise<void> {
     if (!stripeClient) return;
     // Paid already, or complimentary (never read from or written by Stripe).

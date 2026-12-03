@@ -179,14 +179,16 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
   // The add-on (Busy season boost): on only for a shop that already has it (not sold to new shops since 2026-12-02;
   // the server leaves it out of the plans otherwise). Solo without it is the default.
   const [unlimited, setUnlimited] = useState(dashboard.billing.unlimited)
-  // The app's checkout sheet was closed without paying: the same note as coming back from Stripe's own back link.
-  const [closed, setClosed] = useState(false)
+  // How the app's checkout sheet ended without a paid return. "cancel" is Stripe's own back link: nothing was charged.
+  // "closed" is the owner closing the sheet, which can happen a moment after paying (before Stripe sends them back), so
+  // the note never says no charge was made: it says what to expect either way, and the shop is read again a few times
+  // so a payment that did go through shows (this step goes away).
+  const [closed, setClosed] = useState<"cancel" | "closed" | null>(null)
   const { reload } = useMode()
-  // Closed: the shop is read again first, so a payment that went through just before the sheet closed shows as paid
-  // (this step goes away) and "No charge was made" only shows when it's true.
-  const sheetClosed = async () => {
+  const sheetClosed = async (how: "cancel" | "closed") => {
     await reload().catch(() => undefined)
-    setClosed(true)
+    setClosed(how)
+    if (how === "closed") for (const wait of [3_000, 8_000, 20_000]) window.setTimeout(() => void reload().catch(() => undefined), wait)
   }
   // Walk 12-03: the note came in above where the owner was looking (the Pay button, low on the page). Bring it into view.
   const noChargeNote = useRef<HTMLParagraphElement>(null)
@@ -207,7 +209,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
     <>
       <Heading title={<span className="marker">Add a card to turn on your line</span>}>Your Call Otto line turns on the moment you’re back here. No extra button.</Heading>
       {note && !cancelled && !closed && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{note}</p>}
-      {(cancelled || closed) && <p ref={noChargeNote} role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">No charge was made. Add a card whenever you’re ready.</p>}
+      {(cancelled || closed) && <p ref={noChargeNote} role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">{closed === "closed" ? "Checkout closed. If you finished paying, this page updates in a moment. If not, add a card whenever you’re ready." : "No charge was made. Add a card whenever you’re ready."}</p>}
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
         <CardContent className="grid gap-4 pt-2">
@@ -228,12 +230,12 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
           struck={quote.strikeCents ? cents(quote.strikeCents) : null}
           line={<>then {cents(quote.monthlyCents)} a month from {shortDay(quote.renewsAt, dashboard.shop.timezone)}</>}
         >
-          <CheckoutButton csrf={dashboard.csrf} plan={plan?.id} unlimited={withUnlimited} onClosed={() => void sheetClosed()} className="h-14 w-full text-base md:w-52 lg:h-12">
+          <CheckoutButton csrf={dashboard.csrf} plan={plan?.id} unlimited={withUnlimited} onClosed={(how) => void sheetClosed(how)} className="h-14 w-full text-base md:w-52 lg:h-12">
             {quote.todayCents > 0 ? `Pay ${cents(quote.todayCents)}` : "Add card"}
           </CheckoutButton>
         </PriceSummary>
       ) : dashboard.checkoutConfigured ? (
-        <CheckoutButton csrf={dashboard.csrf} onClosed={() => void sheetClosed()} className={cn(tapWidth, "h-14 text-base lg:h-12")}>Add card</CheckoutButton>
+        <CheckoutButton csrf={dashboard.csrf} onClosed={(how) => void sheetClosed(how)} className={cn(tapWidth, "h-14 text-base lg:h-12")}>Add card</CheckoutButton>
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}
@@ -253,10 +255,11 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
 
 /**
  * The card step's button. In a browser (and the Android app) it posts to Stripe Checkout as before. In the iPhone app
- * Checkout opens in the app's sheet (lib/handoff.ts): paid comes back here to turn the line on, closed or Stripe's
- * back link stays on the card step with "No charge was made", and anything with nothing to pay goes where it says.
+ * Checkout opens in the app's sheet (lib/handoff.ts): paid comes back here to turn the line on, Stripe's back link stays
+ * on the card step with "No charge was made", closing the sheet stays there with a note that doesn't claim that, and
+ * anything with nothing to pay goes where it says.
  */
-function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }: { csrf: string; plan?: PlanId; unlimited?: boolean; onClosed: () => void; className: string; children: ReactNode }) {
+function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }: { csrf: string; plan?: PlanId; unlimited?: boolean; onClosed: (how: "cancel" | "closed") => void; className: string; children: ReactNode }) {
   const [busy, setBusy] = useState(false)
   if (!usesSheet()) {
     return (
@@ -282,7 +285,8 @@ function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }
         window.location.assign(result.to ?? "/app/start")
         return
       }
-      onClosed()
+      // Only Stripe's own back link means nothing was charged; the sheet being closed doesn't.
+      onClosed(result.status === "cancel" ? "cancel" : "closed")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Checkout couldn’t open. Please try again.")
     } finally {
