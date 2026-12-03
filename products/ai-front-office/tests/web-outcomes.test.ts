@@ -12,7 +12,13 @@ describe("what Done meant (walk 11-30: \"when I clicked done I didn't get an opt
     expect(OUTCOME_CHOICES.map((choice) => choice.label)).toEqual(["Booked", "Call back later", "Handled, no visit", "Not a fit", "Spam"]);
     for (const choice of OUTCOME_CHOICES) expect(choice.line).not.toMatch(/—/);
     expect([outcomeLabel("declined"), outcomeLabel("spam"), outcomeLabel("handled"), outcomeLabel(null), outcomeLabel(undefined)]).toEqual(["Not a fit", "Spam", "Handled", "Done", "Done"]);
-    expect([closeToast("booked"), closeToast("spam"), closeToast(undefined)]).toEqual(["Marked booked.", "Marked spam.", "Marked done."]);
+    // Walk 12-03: each says where the call went, as Later's "Moved to Waiting." does (lib/jobs: the Jobs columns).
+    const now = Date.parse("2026-12-03T15:00:00.000Z");
+    expect([closeToast("handled"), closeToast("spam"), closeToast("declined"), closeToast(undefined)]).toEqual(["Marked handled. Moved to Done in Jobs.", "Marked spam. Moved to Done in Jobs.", "Marked not a fit. Moved to Done in Jobs.", "Marked done. Moved to Done in Jobs."]);
+    expect(closeToast("booked", "2026-12-04T15:00:00.000Z", now)).toBe("Marked booked. Moved to Booked in Jobs.");
+    expect(closeToast("booked", undefined, now)).toBe("Marked booked. Moved to Booked in Jobs.");
+    // A visit already past is under Done.
+    expect(closeToast("booked", "2026-12-02T15:00:00.000Z", now)).toBe("Marked booked. Moved to Done in Jobs.");
   });
 
   it("shows a call the owner marked Booked as booked everywhere, at the time they picked (none picked: no time)", () => {
@@ -76,6 +82,6 @@ describe("what Done meant (walk 11-30: \"when I clicked done I didn't get an opt
     const deps: TaskDeps = { post: async () => undefined, reload: async () => undefined, gate: createTaskGate(() => 0, 0), toast: { success: (message) => toasts.push(message), message: (message) => toasts.push(message), error: (message) => toasts.push(message) } };
     expect(await runTaskAction(deps, "d1", "complete", undefined, {}, { outcome: "declined" })).toBe(true);
     expect(await runTaskAction(deps, "d1", "snooze", undefined, {}, { until: at(120) })).toBe(true);
-    expect(toasts).toEqual(["Marked not a fit.", "Moved to Waiting."]);
+    expect(toasts).toEqual(["Marked not a fit. Moved to Done in Jobs.", "Moved to Waiting."]);
   });
 });

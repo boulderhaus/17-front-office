@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { isNativeApp } from "@/lib/native"
+import { cantRecordLine } from "@/lib/recording"
 import { blankRow, mergeRows, pendingWords, readPendingWords, rowsFrom, textFrom, withHeard, withLine, WORD_NEEDS_SOUND, wordKey, writePendingWords, type WordRow } from "@/lib/words"
 
 const sessionStore = (): Storage | null => { try { return window.sessionStorage } catch { return null } }
@@ -68,7 +70,7 @@ export function NamesAndWords({ text, onText, clips, onSaid, onUnsaid, shop }: S
   }, [text, clipTerms.join("\n")]) // eslint-disable-line react-hooks/exhaustive-deps
   // A browser that can't record at all turns Say it off; a blocked microphone only says so, and the next tap asks again.
   const [unsupported] = useState(() => !canRecord())
-  const [problem, setProblem] = useState<string | null>(() => (unsupported ? "This browser can’t record. Type how it sounds." : null))
+  const [problem, setProblem] = useState<string | null>(() => (unsupported ? cantRecordLine(isNativeApp()) : null))
   const player = useRef<HTMLAudioElement | null>(null)
   // The respelling offered for a word just recorded, by word. Nothing is saved until the owner takes it.
   const [suggested, setSuggested] = useState<Record<string, string>>({})
@@ -215,7 +217,7 @@ function SayItButton({ term, disabled, said, onSaid, onProblem }: { term: string
     try { media = new MediaRecorder(stream, type ? { mimeType: type } : undefined) } catch {
       for (const track of stream.getTracks()) track.stop()
       busy.current = false
-      onProblem("This browser can’t record. Type how it sounds.")
+      onProblem(cantRecordLine(isNativeApp()))
       return
     }
     const chunks: Blob[] = []

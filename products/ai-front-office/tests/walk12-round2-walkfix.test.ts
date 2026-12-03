@@ -8,7 +8,7 @@ describe("walk 12 round 2: what the verification walk found", () => {
     const text = ownerTextDraft({ shop: "Sample Plumbing", timeZone: "America/New_York", now: new Date("2026-11-30T15:00:00.000Z"), phone: "+15555550142",
       call: { outcome: "handoff_queued", durationSeconds: 80, emergency: { emergency: true, severity: "life_safety", category: "gas", confidence: 0.9, evidence: ["gas"], immediateInstruction: "Leave now" } as never,
         fields: { callerName: "Jordan Lee", companyName: null, callbackNumber: "+15555550142", address: null, serviceCategory: null, serviceCategoryConfidence: 0.5, problemDescription: "smells gas near the furnace and the pilot light is out", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 } } })!.body;
-    expect(text).toBe("Hi Jordan, this is Sample Plumbing. Got your urgent call. Are you safe? I'm calling you now.");
+    expect(text).toBe("Hi Jordan, this is Sample Plumbing. Got your urgent call. Are you safe? I’m calling you now.");
     expect(text).not.toMatch(/good time|smells gas/);
   });
 

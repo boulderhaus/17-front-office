@@ -21,6 +21,8 @@ import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
 import { isNativeApp } from "@/lib/native"
 import { openSheet, usesSheet, type SheetPage } from "@/lib/handoff"
 import { readSheetMode } from "@/lib/sheet-mode"
+import { CALENDAR_IN_BROWSER } from "@/lib/calendar-connect"
+import { deleteConfirmed, deleteConfirmProblem } from "@/lib/delete-account"
 import { ringChoicesWith, VERIZON_RING_LINE } from "@/lib/dial"
 import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
@@ -1337,7 +1339,8 @@ export function AlertsSection() {
       {/* Phone notifications after texts and email: they're the only alerts that need the Home Screen app on an
           iPhone, and nothing else on this page does (walk 11-30). */}
       <CallAlertsCard className="my-6 p-4 md:p-5" reach={{ texts: texts.live && texts.on && eachCall, email: i.weeklyEmailAvailable && eachCall, textsAvailable: texts.live }} />
-      <MapsAppSetting className="-mt-2 mb-6" />
+      {/* Padding, not margin: the page's divider is this block's bottom edge, so the card keeps clear of it (walk 12-03). */}
+      <MapsAppSetting className="-mt-2 pb-6" />
       <SettingsCard title="Running low on calls" description={settings.plan.unlimited && settings.plan.unlimitedOffer ? `One alert when you reach this share of your ${settings.plan.unlimitedOffer.fairUseCalls.toLocaleString("en-US")} calls a month, and one if you use them all.` : `One alert when you reach this share of your ${settings.plan.includedCalls} calls, and one if you use them all.`}>
         <Field label="Alert me" className="sm:max-w-60">
           <NativeSelect {...bind("usageAlertPercent")}>
@@ -1484,7 +1487,7 @@ export function CalendarSection() {
             {/* Walk 12-02: Google's sign-in can't finish from the app (its page opens outside the app's sign-in), so the
                 app says where to do it instead of starting a connection that can't finish. */}
             {isNativeApp()
-              ? <p className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">Connect your calendar at callotto.co in a browser. It shows here once it’s connected.</p>
+              ? <p className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">{CALENDAR_IN_BROWSER}</p>
               : <Button size="tap" variant="brand" className={actionClass} asChild><a href="/app/integrations/google/start">{i.googleNeedsReconnect ? "Connect it again" : "Connect Google Calendar"}</a></Button>}
             <a className="inline-flex min-h-11 w-fit items-center text-sm text-muted-foreground underline underline-offset-4" href="/privacy#google-calendar">How Otto uses your calendar</a>
           </>
@@ -2239,8 +2242,9 @@ function CallsDownload({ shopId }: { shopId: string }) {
 }
 
 /** Back from a refused delete: what went wrong, said next to the form. */
+// "confirm" is worded for the boxes on screen (lib/delete-account.ts).
 const DELETE_PROBLEMS: Record<string, string> = {
-  confirm: "Type DELETE in the first box.",
+  confirm: "Type DELETE in the box.",
   password: "That password isn’t right. Try again, or sign in again with Google or an email link instead.",
   slow: "Too many tries. Wait 15 minutes, or sign in again with Google or an email link.",
   plan: "We couldn’t cancel your plan, so nothing was deleted. Please try again.",
@@ -2262,16 +2266,34 @@ export function DataSection() {
   const recent = settings.signIn?.recent ?? false
   const needsFreshSignIn = !hasPassword && !recent
   const askPassword = hasPassword && !recent
-  const problem = deleteBack === "signin"
+  // Caught here before sending: the wrong word typed (walk 12-03). Shown where the owner is, never after a reload.
+  const [typedWrong, setTypedWrong] = useState(false)
+  const serverProblem = deleteBack === "signin"
     ? (hasPassword ? "It’s been over 10 minutes since you signed in. Enter your password, or sign in again." : null)
+    : deleteBack === "confirm" ? deleteConfirmProblem(askPassword)
     : deleteBack && Object.prototype.hasOwnProperty.call(DELETE_PROBLEMS, deleteBack) ? DELETE_PROBLEMS[deleteBack]! : null
-  const badPassword = deleteBack === "password" || deleteBack === "signin"
-  const badConfirm = deleteBack === "confirm"
+  const problem = typedWrong ? deleteConfirmProblem(askPassword) : serverProblem
+  const badPassword = !typedWrong && (deleteBack === "password" || deleteBack === "signin")
+  const badConfirm = typedWrong || deleteBack === "confirm"
+  // Back from the server with a problem: the card in view and the field to fix focused. After the page's own move to
+  // the top (SectionPage), or that move wins and the problem sits below the fold (walk 12-03).
   useEffect(() => {
     if (!deleteBack) return
-    document.getElementById("delete-account")?.scrollIntoView({ block: "center" })
-    document.getElementById(badConfirm ? "delete-confirm" : badPassword && askPassword ? "delete-password" : "delete-problem")?.focus()
+    const frame = requestAnimationFrame(() => {
+      document.getElementById("delete-account")?.scrollIntoView({ block: "center" })
+      document.getElementById(badConfirm ? "delete-confirm" : badPassword && askPassword ? "delete-password" : "delete-problem")?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
   }, [deleteBack, badPassword, badConfirm, askPassword])
+  const checkConfirm = (event: React.FormEvent<HTMLFormElement>) => {
+    const typed = new FormData(event.currentTarget).get("confirm")
+    if (deleteConfirmed(typeof typed === "string" ? typed : "")) return
+    event.preventDefault()
+    setTypedWrong(true)
+    const field = document.getElementById("delete-confirm")
+    field?.focus({ preventScroll: true })
+    field?.scrollIntoView({ block: "center", behavior: "smooth" })
+  }
   return (
     <>
       <SettingsCard title="Download your calls" description="Your calls as a spreadsheet. Opens in Excel or Google Sheets.">
@@ -2297,12 +2319,12 @@ export function DataSection() {
             <Button size="tap" variant="outline" className={actionClass} asChild><a href={SIGN_IN_TO_DELETE}>Sign in again</a></Button>
           </div>
         ) : (
-          <form method="post" action="/app/account/delete" className="grid gap-4">
+          <form method="post" action="/app/account/delete" className="grid gap-4" onSubmit={checkConfirm}>
             <input type="hidden" name="csrf" value={settings.csrf} />
             <p className="text-[15px]">This deletes <strong>{settings.businessName || "this shop"}</strong> for good.</p>
             {problem && <p role="alert" id="delete-problem" tabIndex={-1} className="rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-900">{problem}</p>}
             <Pair>
-              <Field label="Type DELETE"><Input id="delete-confirm" name="confirm" autoComplete="off" required defaultValue={problem && !badConfirm && askPassword ? "DELETE" : undefined} aria-invalid={badConfirm || undefined} aria-describedby={badConfirm ? "delete-problem" : undefined} className={fieldClass} /></Field>
+              <Field label="Type DELETE"><Input id="delete-confirm" name="confirm" autoComplete="off" required defaultValue={problem && !badConfirm && askPassword ? "DELETE" : undefined} aria-invalid={badConfirm || undefined} aria-describedby={badConfirm ? "delete-problem" : undefined} onInput={() => setTypedWrong(false)} className={fieldClass} /></Field>
               {askPassword ? (
                 <Field label="Your password">
                   <Input id="delete-password" name="password" type="password" autoComplete="current-password" required aria-invalid={deleteBack === "password" || undefined} aria-describedby={badPassword && problem ? "delete-problem" : undefined} className={fieldClass} />

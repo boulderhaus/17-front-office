@@ -12,6 +12,8 @@ import { useMediaQuery, useMode } from "@/lib/mode"
 import { JUMP } from "@/lib/nav"
 import { clockMinutes, dayWindow, hiddenVisits, layoutVisits, minSpanFor, openingMinutes, panelRoom, scrollToShow, VISIT_MIN_SPAN } from "@/lib/calendar-layout"
 import { useFreshDashboard } from "@/lib/fresh"
+import { CALENDAR_IN_BROWSER } from "@/lib/calendar-connect"
+import { isNativeApp } from "@/lib/native"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -140,7 +142,10 @@ export function CalendarPage() {
         {!member && !preview && !dashboard.googleConnected && dashboard.googleAvailable && (
           <div className="grid gap-3 rounded-xl border bg-card px-4 py-3 sm:flex sm:items-center sm:justify-between">
             <span className="grid"><strong className="text-base font-semibold">Put jobs on your Google Calendar</strong><span className="text-sm text-muted-foreground">Otto checks when you’re busy and adds the jobs you confirm.</span></span>
-            <Button size="tap" variant="brand" className="w-full sm:w-auto" asChild><a href="/app/integrations/google/start">Connect Google Calendar</a></Button>
+            {/* The app can't finish Google's sign-in (lib/calendar-connect.ts): it says where to connect instead. */}
+            {isNativeApp()
+              ? <p className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty sm:max-w-80">{CALENDAR_IN_BROWSER}</p>
+              : <Button size="tap" variant="brand" className="w-full sm:w-auto" asChild><a href="/app/integrations/google/start">Connect Google Calendar</a></Button>}
           </div>
         )}
         {/* A phone: one row (walk 13: three rows of controls left little room for the hours). Day, Week or Month is a

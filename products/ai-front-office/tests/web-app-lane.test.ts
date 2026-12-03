@@ -71,7 +71,7 @@ describe("the Text button's draft (CALL-10), written on the server now", () => {
   const draft = (callerName: string | null, problem: string | null, shop: string) => ownerTextDraft({ shop, timeZone: "America/New_York", now: new Date("2026-11-30T15:00:00.000Z"), phone: "+15555550142",
     call: { outcome: "handoff_queued", durationSeconds: 90, emergency: null, fields: { callerName, companyName: null, callbackNumber: "+15555550142", address: null, serviceCategory: null, serviceCategoryConfidence: 0.5, problemDescription: problem ?? "", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 } } })!.body;
   it("greets the caller by first name, names the shop and the problem", () => {
-    expect(draft("Morgan Sample", "Kitchen sink drains slowly.", "Synthetic Plumbing")).toBe("Hi Morgan, this is Synthetic Plumbing about your kitchen sink drains slowly. When's a good time to call you back?");
+    expect(draft("Morgan Sample", "Kitchen sink drains slowly.", "Synthetic Plumbing")).toBe("Hi Morgan, this is Synthetic Plumbing about your kitchen sink drains slowly. When’s a good time to call you back?");
     expect(draft("Lee", "AC not cooling", "Cool Co")).toContain("about your AC not cooling.");
   });
   it("still reads right with no name or no problem", () => {
@@ -80,8 +80,8 @@ describe("the Text button's draft (CALL-10), written on the server now", () => {
   });
   it("keeps a summary short and sayable: the caller's own name comes off the front, third-person ones are left out", () => {
     expect(draft("Linda", "Linda's AC stopped cooling", "Cool Co")).toContain("about your AC stopped cooling.");
-    expect(draft("Lee", "Water heater is leaking from the bottom and the pilot light keeps going out", "Cool Co")).toBe("Hi Lee, this is Cool Co about your water heater is leaking. When's a good time to call you back?");
-    expect(draft("Lee", "Caller reports no hot water", "Cool Co")).toBe("Hi Lee, this is Cool Co. When's a good time to call you back?");
+    expect(draft("Lee", "Water heater is leaking from the bottom and the pilot light keeps going out", "Cool Co")).toBe("Hi Lee, this is Cool Co about your water heater is leaking. When’s a good time to call you back?");
+    expect(draft("Lee", "Caller reports no hot water", "Cool Co")).toBe("Hi Lee, this is Cool Co. When’s a good time to call you back?");
   });
   it("puts the body where each phone reads it: & on iPhone, ? elsewhere", () => {
     expect(smsHref("+15555550100", "Hi Lee", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) CriOS/131")).toBe("sms:+15555550100&body=Hi%20Lee");

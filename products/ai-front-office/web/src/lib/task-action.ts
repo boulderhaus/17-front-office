@@ -16,9 +16,15 @@ export type CloseOutcome = "booked" | "handled" | "declined" | "spam"
 
 const CLOSE_TOAST: Record<CloseOutcome, string> = { booked: "Marked booked.", handled: "Marked handled.", declined: "Marked not a fit.", spam: "Marked spam." }
 
-/** The toast after Done: what was saved, or "Marked done." for a plain Done. */
-export function closeToast(outcome: CloseOutcome | undefined): string {
-  return outcome ? CLOSE_TOAST[outcome] : "Marked done."
+/**
+ * The toast after Done: what was saved ("Marked done." for a plain Done) and where the call went, as Later's says
+ * "Moved to Waiting." (walk 12-03). Booked with a visit still ahead, or no time yet, is under Booked in Jobs; every
+ * other close (a visit already past included) is under Done (lib/jobs jobColumns).
+ */
+export function closeToast(outcome: CloseOutcome | undefined, bookedFor?: string, nowMs: number = Date.now()): string {
+  const said = outcome ? CLOSE_TOAST[outcome] : "Marked done."
+  const booked = outcome === "booked" && (!bookedFor || !(Date.parse(bookedFor) < nowMs))
+  return `${said} ${booked ? "Moved to Booked in Jobs." : "Moved to Done in Jobs."}`
 }
 
 /**
@@ -81,7 +87,7 @@ export async function runTaskAction(deps: TaskDeps, callId: string, action: Task
     moves.settle?.()
     if (action === "complete") {
       const undo: TaskMoves = { ...(moves.back ? { back: moves.back } : {}), ...(moves.settle ? { settle: moves.settle } : {}) }
-      deps.toast.success(closeToast(options.outcome), { duration: UNDO_MS, action: { label: "Undo", onClick: () => void runTaskAction(deps, callId, "reopen", undefined, undo) } })
+      deps.toast.success(closeToast(options.outcome, options.bookedFor), { duration: UNDO_MS, action: { label: "Undo", onClick: () => void runTaskAction(deps, callId, "reopen", undefined, undo) } })
     } else if (action === "snooze") {
       deps.toast.message("Moved to Waiting.")
     }

@@ -22,10 +22,10 @@ const draft = (input: Partial<OwnerTextDraftInput> & { fields?: Partial<OwnerTex
 
 describe("Text them: the owner's own reply, drafted on the server", () => {
   it("asks when to call back, about the job, with the shop's name first", () => {
-    expect(draft()).toEqual({ to: "+19415550142", kind: "callback", body: "Hi Maria, this is Bright Coast Heating & Air about your HVAC repair. When's a good time to call you back?" });
+    expect(draft()).toEqual({ to: "+19415550142", kind: "callback", body: "Hi Maria, this is Bright Coast Heating & Air about your HVAC repair. When’s a good time to call you back?" });
     expect(draft({ fields: { serviceCategory: null, problemDescription: "Water heater leaking in the garage. Since this morning" } })!.body)
-      .toBe("Hi Maria, this is Bright Coast Heating & Air about your water heater leaking in the garage. When's a good time to call you back?");
-    expect(draft({ fields: { callerName: null } })!.body).toBe("Hi, this is Bright Coast Heating & Air about your HVAC repair. When's a good time to call you back?");
+      .toBe("Hi Maria, this is Bright Coast Heating & Air about your water heater leaking in the garage. When’s a good time to call you back?");
+    expect(draft({ fields: { callerName: null } })!.body).toBe("Hi, this is Bright Coast Heating & Air about your HVAC repair. When’s a good time to call you back?");
   });
 
   it("says sorry we missed you when the caller hung up early or left nothing", () => {
@@ -47,7 +47,7 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
 
   it("never asks 'when's a good time' on an emergency", () => {
     const result = draft({ call: { outcome: "handoff_queued", durationSeconds: 80, emergency: { emergency: true, severity: "life_safety", category: "gas", confidence: 0.9, evidence: ["gas smell"], immediateInstruction: "Leave now" } as never, fields: fields() } });
-    expect(result).toMatchObject({ kind: "emergency", body: "Hi Maria, this is Bright Coast Heating & Air. Got your urgent call. Are you safe? I'm calling you now." });
+    expect(result).toMatchObject({ kind: "emergency", body: "Hi Maria, this is Bright Coast Heating & Air. Got your urgent call. Are you safe? I’m calling you now." });
   });
 
   it("has no button when there's nothing to text, and stays plain: no links, prices or em dashes", () => {
@@ -55,7 +55,7 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
     expect(draft({ phone: "anonymous" })).toBeNull();
     expect(draft({ call: { outcome: "ignored_spam", durationSeconds: 30, emergency: null, fields: fields() } })).toBeNull();
     const odd = draft({ shop: "Coast Air — since 1990 https://coast.example", fields: { serviceCategory: null, problemDescription: "Wants a quote under $500 for a new unit" } })!;
-    expect(odd.body).toBe("Hi Maria, this is Coast Air - since 1990. When's a good time to call you back?");
+    expect(odd.body).toBe("Hi Maria, this is Coast Air - since 1990. When’s a good time to call you back?");
     for (const body of [draft()!.body, odd.body]) {
       expect(body).not.toMatch(/[–—]|https?:|\$/);
       expect(body).not.toMatch(/\bSTOP\b|\bHELP\b/);
@@ -71,7 +71,7 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
     expect(result.body).toBe("Hi, this is Cool Co. Sorry we missed you. What can we help with?");
     for (const problem of ["Quote was 500 USD", "Wants it under 500 dollars", "Paid 300 bucks last time", "Price $ 1,200.50", "text 9415550142", "see https://x.example/a"]) {
       const body = draft({ fields: { serviceCategory: null, problemDescription: problem } })!.body;
-      expect(body, problem).toBe("Hi Maria, this is Bright Coast Heating & Air. When's a good time to call you back?");
+      expect(body, problem).toBe("Hi Maria, this is Bright Coast Heating & Air. When’s a good time to call you back?");
     }
     expect(draft({ fields: { requestedStart: "2026-12-04T14:00:00.000Z", address: "41 Palm Ave (941) 555-0142" }, task: { status: "open" } })!.body)
       .toBe("Hi Maria, this is Bright Coast Heating & Air. Confirming Fri 9am. Reply here if anything changes.");
@@ -83,7 +83,7 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
     for (const bad of ["Budget USD500", "Budget 500USD", "Budget usd 500", "Call 941/555/0142", "Call (941)555 0142", "Call 555/0142", "Call 941 / 555 / 0142"]) {
       expect(draftProblems(bad).length, bad).toBeGreaterThan(0);
       expect(cleanDraftField(bad), bad).toMatchObject({ dirty: true });
-      expect(draft({ fields: { serviceCategory: null, problemDescription: bad } })!.body, bad).toBe("Hi Maria, this is Bright Coast Heating & Air. When's a good time to call you back?");
+      expect(draft({ fields: { serviceCategory: null, problemDescription: bad } })!.body, bad).toBe("Hi Maria, this is Bright Coast Heating & Air. When’s a good time to call you back?");
     }
     // Short numbers are not phones: a street number, a zip, a time.
     expect(draftProblems("Confirming Dec 12 2:30pm at 1200 Main St. Zip 34236.")).toEqual([]);
@@ -95,7 +95,7 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
     for (const number of numbers) {
       expect(draftProblems(`Call ${number}`), number).toContain("phone number");
       expect(cleanDraftField(`Call ${number}`), number).toEqual({ text: "Call", dirty: true });
-      expect(draft({ fields: { serviceCategory: null, problemDescription: `Call ${number}` } })!.body, number).toBe("Hi Maria, this is Bright Coast Heating & Air. When's a good time to call you back?");
+      expect(draft({ fields: { serviceCategory: null, problemDescription: `Call ${number}` } })!.body, number).toBe("Hi Maria, this is Bright Coast Heating & Air. When’s a good time to call you back?");
     }
     for (const price of ["Costs 50 cents", "Costs 50\u00A2", "Costs 1 cent", "Fifty cents more"]) {
       expect(draftProblems(price), price).toContain("price");

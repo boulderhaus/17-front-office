@@ -10,6 +10,8 @@ export interface LineStatusInput {
   viewer: { status: string }
   shop: { paused: boolean; pausedForBilling: boolean }
   billing?: { status: string }
+  /** Paid or complimentary (the server's hasPlanAccess). Older callers leave it out. */
+  paid?: boolean
   onboarding?: { completed: boolean }
   line?: LineInput
 }
@@ -19,7 +21,7 @@ export interface LineInput {
   mode?: string
   confirmedAt: string | null
   check: { status: string; choice?: string | null; code?: string | null }
-  business: { everyCallOn: boolean; update: unknown; superseded?: boolean; plan?: { on: string | null; retry?: string | null } | null; lastTest?: ProvenTest | null }
+  business: { everyCallOn: boolean; update: unknown; superseded?: boolean; plan?: { on: string | null; retry?: string | null } | null; lastTest?: ProvenTest | null; /** The shop's own number, once given. */ number?: string | null }
 }
 
 /** The last passed test for today's choice, as the server stores it (business.lastTest). */
@@ -54,6 +56,16 @@ export interface LineStatus { tone: LineTone; label: string; detail: string; to:
  */
 export function forwardingOn(line: LineInput | undefined): boolean {
   return Boolean(line?.confirmedAt) && !line!.business.superseded && ["idle", "passed", "calling"].includes(checkStatus(line!))
+}
+
+/**
+ * Setup's last step is really finished: calls reach Otto, or the new line waits on carrier approval with the business
+ * number saved (nothing is left the owner can do yet; setup's "Finish setup"). Never after "Skip for now" (walk 12-03:
+ * "You're set" and "All set" beside "Otto won't get calls until this is on").
+ */
+export function setupFinished(line: LineInput | undefined): boolean {
+  if (!line) return false
+  return forwardingOn(line) || (!line.number && Boolean(line.business.number))
 }
 
 /**
@@ -103,11 +115,34 @@ export function setupProven(line: LineInput | undefined): boolean {
   return Boolean(line?.confirmedAt) && line!.check.status === "passed" && !line!.business.update
 }
 
+/** Setup's step 3 while the new number is approved (src/http/app.ts, the activation's "waiting" message), short. */
+export const LINE_ON_ITS_WAY = "Your Call Otto number is on its way. We’ll turn it on the moment it clears."
+/** The complimentary review account: no card and no phone line, ever. */
+export const COMP_NO_LINE = "Complimentary account: no card and no phone line."
+// No card has gone in yet: nothing started, or free creator access that ended. Never a paid shop's or a payment's.
+const NO_CARD_YET = new Set(["none", "not_started", "creator_ended"])
+
+/**
+ * The line isn't on yet (the owner account isn't active). Walk 12-03: a paid shop whose line was still being set up
+ * read "Add your card", a false thing to say about money. "Add your card" only when no card has gone in; paid (or a
+ * card already in: active, trialing) says the line is on its way; free creator access has no card at all.
+ */
+function settingUpDetail(data: LineStatusInput): string {
+  const billing = data.billing?.status ?? "none"
+  if (billing === "creator") return "Finish setup and your line turns on."
+  // The complimentary review account never gets a number (the server never provisions one): no promise of one.
+  // Before "paid", which counts complimentary access too.
+  if (billing === "comp") return COMP_NO_LINE
+  if (data.paid || billing === "active" || billing === "trialing") return LINE_ON_ITS_WAY
+  if (NO_CARD_YET.has(billing)) return "Add your card and your line turns on right away."
+  // A payment still going through, or anything else: no claim about the card either way.
+  return "Finish setup and your line turns on."
+}
+
 export function lineStatus(data: LineStatusInput): LineStatus {
   const forward = "/app/start?step=forward"
   if (data.preview) return { tone: "on", label: "Answering every call", detail: "Call Otto answers every call to your business number.", to: "/demo" }
-  // Free creator access has no card to add: just the setup steps.
-  if (data.viewer.status !== "active") return { tone: "pending", label: "Setting up your line", detail: data.billing?.status === "creator" ? "Finish setup and your line turns on." : "Add your card and your line turns on right away.", to: "/app/start" }
+  if (data.viewer.status !== "active") return { tone: "pending", label: "Setting up your line", detail: settingUpDetail(data), to: "/app/start" }
   if (data.shop.pausedForBilling) return { tone: "warning", label: "Paused for billing", detail: "Update your card in Plan and billing to turn answering back on.", to: "/app/settings/plan" }
   if (data.shop.paused) return { tone: "paused", label: "Answering paused", detail: "Call Otto isn’t answering. Turn it back on in How calls are answered.", to: "/app/settings/answering" }
   const line = data.line

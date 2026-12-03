@@ -344,6 +344,32 @@ describe("account deletion cancels the plan itself (walk 12-02, App Review 5.1.1
     expect(await app.store.getOwnerAccountByEmail(app.account.email)).toBeNull();
   });
 
+  it("in the phone app, a deleted account lands on the app's own sign-in saying so once; a browser goes to the website (walk 12-03)", async () => {
+    const appAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 CallOttoApp/1.0";
+    const inApp = await start();
+    const deleted = await fetch(`${inApp.baseUrl}/app/account/delete`, { method: "POST", redirect: "manual", headers: { cookie: inApp.cookie, "content-type": "application/x-www-form-urlencoded", "user-agent": appAgent }, body: new URLSearchParams({ csrf: inApp.csrf, confirm: "DELETE", password: "synthetic-pass-1" }) });
+    expect(deleted.status).toBe(303);
+    expect(deleted.headers.get("location")).toBe("/login");
+    const cookies = deleted.headers.getSetCookie();
+    expect(cookies.some((value) => value.startsWith("afo_owner=;"))).toBe(true);
+    const notice = cookies.find((value) => value.startsWith("afo_deleted="))!;
+    expect(notice).toContain("Path=/login");
+    const signIn = await fetch(`${inApp.baseUrl}/login`, { headers: { cookie: notice.split(";")[0]!, "user-agent": appAgent } });
+    const html = await signIn.text();
+    expect(html).toContain('<p class="authnotice" role="status">Your account was deleted.</p>');
+    // Once: the sign-in clears it.
+    expect(signIn.headers.getSetCookie().some((value) => value.startsWith("afo_deleted=;") && value.includes("Max-Age=0"))).toBe(true);
+    // Never from an address someone could send.
+    expect(await (await fetch(`${inApp.baseUrl}/login?deleted=1`)).text()).not.toContain("Your account was deleted.");
+    expect(await (await fetch(`${inApp.baseUrl}/login`)).text()).not.toContain("authnotice\"");
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    // A browser: the website's goodbye, as before.
+    const browser = await start();
+    const gone = await remove(browser);
+    expect(gone.headers.get("location")).toBe("/?deleted=1");
+    expect(gone.headers.getSetCookie().some((value) => value.startsWith("afo_deleted="))).toBe(false);
+  });
+
   it("if Stripe won't cancel, nothing is deleted and the owner is told to try again", async () => {
     const app = await start();
     await subscribe(app.store, app.account.tenantId);

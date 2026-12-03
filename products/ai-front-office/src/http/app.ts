@@ -688,6 +688,14 @@ function loginReturningTo(url: URL): string {
   return next && next !== "/app" ? `/login?next=${encodeURIComponent(next)}` : "/login";
 }
 function isDemoAppPath(pathname: string): boolean { return DEMO_APP_PATH.test(pathname); }
+/** Set by an account deletion in the phone app; its sign-in screen says "Your account was deleted." once. */
+const ACCOUNT_DELETED_NOTICE = "afo_deleted";
+function accountDeletedNoticeCookie(secure: boolean): string {
+  return `${ACCOUNT_DELETED_NOTICE}=1; Path=/login; HttpOnly; SameSite=Lax; Max-Age=300${secure ? "; Secure" : ""}`;
+}
+function clearAccountDeletedNoticeCookie(secure: boolean): string {
+  return `${ACCOUNT_DELETED_NOTICE}=; Path=/login; HttpOnly; SameSite=Lax; Max-Age=0${secure ? "; Secure" : ""}`;
+}
 
 function ownerDashboardView(value: string | null): "today" | "pipeline" | "calendar" {
   return value === "pipeline" || value === "calendar" ? value : "today";
@@ -1751,7 +1759,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       return redirect(response, "/app/start");
     }
-    if (method === "GET" && url.pathname === "/login") return sendHtml(response, 200, renderOwnerLogin("", signIn.loginOptions(request, { next: safeNext(url.searchParams.get("next")) })));
+    if (method === "GET" && url.pathname === "/login") {
+      // Just deleted in the phone app: one line saying so, once (a cookie set by the delete, never a link anyone can send).
+      const deleted = readCookie(request, ACCOUNT_DELETED_NOTICE) === "1";
+      if (deleted) response.setHeader("set-cookie", clearAccountDeletedNoticeCookie(dependencies.env.NODE_ENV === "production"));
+      return sendHtml(response, 200, renderOwnerLogin("", signIn.loginOptions(request, { next: safeNext(url.searchParams.get("next")), ...(deleted ? { notice: "Your account was deleted." } : {}) })));
+    }
     if (method === "POST" && url.pathname === "/login") {
       // Another site can't post its own email and password here to sign this browser into its shop.
       if (isCrossSiteFormPost(request, dependencies.env.PUBLIC_BASE_URL)) throw new HttpError(403, "Forbidden");
@@ -3569,7 +3582,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (chase) await chase.cancel({ tenantId: account.tenantId }, "the shop was deleted").catch((error) => log({ level: "error", event: "chase_cancel_failed", tenantId: account.tenantId, error: safeError(error) }));
       await dependencies.store.deleteWorkspace(account.tenantId);
       log({ level: "warn", event: "owner_workspace_deleted", tenantId: account.tenantId });
-      response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
+      // The phone app lands on its own sign-in screen, saying so once (walk 12-03: the website opened in a browser
+      // sheet over it). A browser keeps going to the website's goodbye.
+      const secure = dependencies.env.NODE_ENV === "production";
+      if (isOwnerAppRequest(request.headers["user-agent"])) {
+        response.setHeader("set-cookie", [clearOwnerSessionCookie(secure), accountDeletedNoticeCookie(secure)]);
+        return redirect(response, "/login");
+      }
+      response.setHeader("set-cookie", clearOwnerSessionCookie(secure));
       return redirect(response, "/?deleted=1");
     }
     if (method === "GET" && url.pathname === "/app/integrations/google/start") {
