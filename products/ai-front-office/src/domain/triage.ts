@@ -2,13 +2,13 @@ import type { BusinessConfig, EmergencyDecision } from "./models.js";
 
 const LIFE_SAFETY_RULES: Array<{ pattern: RegExp; evidence: string; instruction: string }> = [
   {
-    pattern: /\b(immediate danger|can'?t breathe|cannot breathe|(?:no ?one|nobody) can breathe|trouble breathing|unconscious|passed out)\b/gi,
+    pattern: /\b(immediate danger|can'?t breathe|cannot breathe|trouble breathing|unconscious|passed out)\b/gi,
     evidence: "reported immediate danger",
     instruction: "Leave the danger area and call 911. Do not attempt a repair.",
   },
   {
     // Smoke needs context: "smoke detector chirping" and "I don't smoke" are not emergencies.
-    pattern: /\b(smoke (?:is |was )?(?:coming|pouring|filling|in the|from|everywhere)|(?:full of|filled with) smoke|(?:see|seeing|saw|smell|smelling|smelled) smoke|smoky|burning (?:smell|odor)|smells? like (?:something )?burning|(?:house|home|room|kitchen|garage|attic|basement|bedroom|building) is burning)\b/gi,
+    pattern: /\b(smoke (?:is |was )?(?:coming|pouring|filling|in the|from|everywhere)|(?:full of|filled with) smoke|(?:see|seeing|saw|smell|smelling|smelled) smoke|smoky|burning (?:smell|odor)|smells? like (?:something )?burning|(?:house|home|room) is burning)\b/gi,
     evidence: "reported smoke",
     instruction: "Leave the danger area and call 911. Do not attempt a repair.",
   },
@@ -31,38 +31,12 @@ const LIFE_SAFETY_RULES: Array<{ pattern: RegExp; evidence: string; instruction:
 ];
 
 /**
- * Gas released, said about the gas itself (Codex on #176): in one clause, gas, propane or natural gas (or its line,
- * pipe, meter, tank, hose...) as the subject of a leak, hiss, vent, escape, rupture or smell ("the gas line won't stop
- * leaking", "natural gas is venting", "the gas pipe ruptured"), or the object of one ("a leak in the propane line",
- * "hissing from the gas meter"). An appliance that only has gas in its name ("gas water heater is leaking water") is not
- * gas, and a denied predicate ("the propane tank is not leaking", "the gas pipe has no leak") is not a report.
- */
-const GAS_SUBJECT = String.raw`(?:natural gas|propane|lpg|gas)(?: (?:supply |service )?(?:lines?|pipes?|piping|meters?|tanks?|cylinders?|bottles?|hoses?|connections?|valves?|regulators?|mains?|fittings?))?`;
-const GAS_FILLER = String.raw`(?:is|are|was|were|has|have|had|been|keeps?|kept|still|just|now|already|started|starting|a|an|the|got|really|very|suddenly|definitely|(?:won't|will not|can't|cannot|doesn't|does not) stop|keeps on)`;
-const GAS_RELEASE = String.raw`(?:releas\w*|leak\w*|hiss\w*|venting|vents?|vented|escap\w*|blowing|blew|blown|spew\w*|ruptur\w*|burst\w*|broke|broken|split|snapped|smell\w*|stinks?|stinking|reeks?|coming out|pouring out|gushing)`;
-const GAS_APPLIANCE = String.raw`(?:[\w-]+\s+){0,2}(?:heaters?|boilers?|furnaces?|dryers?|stoves?|ovens?|ranges?|cooktops?|fireplaces?|grills?|appliances?|logs?|detectors?|bills?|stations?|inspections?|flues?|chimneys?|vents?|exhausts?)\b`;
-const GAS_AS_SUBJECT = new RegExp(String.raw`\b${GAS_SUBJECT}\b(?:\s+${GAS_FILLER}){0,4}\s+${GAS_RELEASE}\b`, "gi");
-const GAS_AS_OBJECT = new RegExp(String.raw`\b(?:leak\w*|hiss\w*|venting|escap\w*|blowing|spray\w*|spew\w*|pouring|coming out|smell\w*|odou?rs?|whiff|stink\w*)\s+(?:in|from|at|on|of|out of|around|near|by)\s+(?:(?:the|my|our|a|this|that)\s+)?${GAS_SUBJECT}\b(?!\s+${GAS_APPLIANCE})`, "gi");
-const CLAUSE_BREAKS = /[.,;:!?\n]|\b(?:and|but|while|although|though|whereas|yet|however)\b/i;
-const GAS_INSTRUCTION = "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside.";
-
-/** Said as done ("it was repaired and is safe now", "replaced and passed inspection"): the new gas rule steps aside; main's rules still run. */
-const GAS_DONE = /\b(?:(?:was|were|been|got|is|it's|has been|have been)\s+(?:\w+\s+)?(?:repaired|replaced|fixed|sealed)|passed inspection|(?:is|it's|we're|we are) safe now|no (?:gas )?smell now)\b/i;
-
-function gasReported(text: string): boolean {
-  if (GAS_DONE.test(text)) return false;
-  return text.split(CLAUSE_BREAKS).some((clause) =>
-    [GAS_AS_SUBJECT, GAS_AS_OBJECT].some((pattern) => [...clause.matchAll(pattern)].some((match) => !negated(clause, match.index ?? 0))));
-}
-
-/**
  * "I don't smell gas" / "no gas leak" answers a screening question; it is not a report.
  * Only a negation in the same clause, at most two words before the phrase, cancels it,
  * so "not a joke, I smell gas" still escalates.
  */
 function negated(text: string, index: number): boolean {
-  // "Can't stop" is never a denial ("I can't stop the gas leaking").
-  const clause = (text.slice(0, index).split(/[.,;:!?\n]/).at(-1) ?? "").replace(/\b(?:can'?t|cannot|can not|couldn'?t|won'?t|will not)\s+stop\b/gi, " stop");
+  const clause = text.slice(0, index).split(/[.,;:!?\n]/).at(-1) ?? "";
   return /(?:\b(?:no|not|never|without)|n't)\s+(?:[\w']+\s+){0,2}$/i.test(clause);
 }
 
@@ -182,6 +156,15 @@ function saidClauses(text: string, pattern: RegExp): string[] {
   return found;
 }
 
+// Main's own water patterns (db90dc904), verbatim: anything main calls urgent stays urgent (the ratchet).
+const MAIN_ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|bursting|split)|bust(?:ed)? pipes?|broken pipes?|(?:water|it)(?:'s| is| was| has been| keeps?)?(?: still| really| just| now)? (?:pouring|rushing|gushing|spraying|flooding|coming in|everywhere)|(?:pouring|rushing|gushing|spraying) water|water (?:all over|everywhere|on the floor)|sewage (?:is |keeps )?(?:still )?(?:backup|back[ -]?up|backing up|coming up|coming in|overflowing)|sewer (?:is )?(?:backup|back[ -]?up|backing up|overflowing)|septic(?: tank| system)? (?:is |keeps )?(?:still )?(?:overflowing|backing up|coming up)|toilets? (?:is |are |keeps? )?(?:still )?overflowing|drains? (?:is |are )?(?:still )?backing up)\b/i;
+const MAIN_FLOODING = /\b(?:active flooding|flood(?:ed|ing|s)?)\b/i;
+const MAIN_PERSISTENT_WATER = /\b(?:water|valves?|faucets?|taps?|toilets?|pipes?|hoses?|sprinklers?|showers?|tubs?|sinks?)\b(?:\s+[\w'’]+){0,3}?\s+(?:won['’]?t|will not|can['’]?t|cannot|can not|does(?:n['’]?t| not))\s+(?:stop(?:\s+(?:running|leaking|flowing|pouring|flooding|spraying|gushing|overflowing|filling|dripping))?(?!\s+\w+ing)|shut (?:it |itself )?off|be shut off|turn (?:it )?off)\b/i;
+
+function mainActiveWater(text: string): boolean {
+  return MAIN_ACTIVE_WATER.test(text) || MAIN_PERSISTENT_WATER.test(text) || saidClauses(text, MAIN_FLOODING).length > 0;
+}
+
 const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
   { pattern: ACTIVE_WATER, evidence: "active water or sewage damage" },
   { pattern: /\b(no heat|heat (?:is )?out|furnace (?:is )?out|(?:below|under) freezing|freezing (?:in here|inside|in the house))\b/i, evidence: "loss of heat" },
@@ -221,8 +204,9 @@ export function triageEmergency(
    */
   options: { urgentRequested?: boolean; severity?: "routine" | "urgent" | "emergency"; severityReason?: string } = {},
 ): EmergencyDecision {
-  // One apostrophe everywhere first ("water’s pouring", "won’t stop").
-  description = description.replace(/[’‘`´]/g, "'");
+  // Life safety runs on the raw words exactly as main does (coordinator on #176): it is identical to main by
+  // construction. The urgent path reads both the raw words and a copy with one apostrophe everywhere ("water’s pouring").
+  const plain = description.replace(/[’‘`´]/g, "'");
   const evidence: string[] = [];
   for (const rule of LIFE_SAFETY_RULES) {
     if (reported(description, rule.pattern)) {
@@ -252,15 +236,11 @@ export function triageEmergency(
     };
   }
 
-  // Any gas, propane or natural gas word with a leak, smell, hiss or odor in one sentence (after the smell check, which names what was smelled).
-  if (gasReported(description)) {
-    return { emergency: true, severity: "life_safety", score: 1, evidence: ["possible gas leak"], immediateInstruction: GAS_INSTRUCTION, spokenTip: GAS_INSTRUCTION };
-  }
   let urgentMatches = 0;
   let hazard = false;
   for (const rule of URGENT_RULES) {
-    // Active water: only "flooding" can be cancelled, and only by a direct denial ("no flooding").
-    if (rule.pattern === ACTIVE_WATER ? activeWater(description) : rule.pattern.test(description)) {
+    // Active water: main's patterns on the raw words, or the wider ones (only "flooding" cancelled, by a direct denial).
+    if (rule.pattern === ACTIVE_WATER ? mainActiveWater(description) || activeWater(plain) : rule.pattern.test(description) || rule.pattern.test(plain)) {
       urgentMatches += 1;
       evidence.push(rule.evidence);
       if (rule.pattern === ACTIVE_WATER) hazard = true;
@@ -282,7 +262,7 @@ export function triageEmergency(
   const boundedLlmScore = llmScore === undefined || !Number.isFinite(llmScore) ? 0 : Math.max(0, Math.min(1, llmScore));
   const threshold = Math.min(0.9, Math.max(0.5, config.emergencyThreshold));
   // A caller asking for urgent is urgent (the owner decides what it really is on the callback).
-  const askedUrgent = options.urgentRequested === true || saidClauses(description, URGENT_REQUEST).length > 0;
+  const askedUrgent = options.urgentRequested === true || saidClauses(description, URGENT_REQUEST).length > 0 || saidClauses(plain, URGENT_REQUEST).length > 0;
   if (askedUrgent) evidence.push("caller asked for it to be urgent");
   const modelUrgent = options.severity === "urgent" || options.severity === "emergency";
   if (modelUrgent) evidence.push(`voice judged it ${options.severity}${options.severityReason ? `: ${options.severityReason.slice(0, 200)}` : ""}`);
@@ -301,7 +281,7 @@ export function triageEmergency(
     evidence: [...new Set(evidence)],
     immediateInstruction: null,
     // The one tip that fits, from the whole clause: clean water gets the shutoff; sewage wins over water and gets none.
-    spokenTip: score >= threshold && supplyWater(description) ? WATER_SHUTOFF_INSTRUCTION : null,
+    spokenTip: score >= threshold && supplyWater(plain) ? WATER_SHUTOFF_INSTRUCTION : null,
   };
 }
 

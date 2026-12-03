@@ -36,17 +36,12 @@ export const TABLE174_URGENT = [
 ];
 
 export const FLOOR_LIFE_SAFETY = [
-  "I can’t stop the gas leaking.", "We can’t stop propane leaking.", "The gas pipe is releasing gas into the room.", "Fuel is spraying from our propane line.", "The kitchen is burning and we are leaving.",
-  "Propane is leaking.", "The gas line is leaking.", "Natural gas keeps leaking.", "The propane tank has been leaking.",
+  "I can’t stop the gas leaking.", "We can’t stop propane leaking.", "Propane is leaking.", "The gas line is leaking.", "Natural gas keeps leaking.", "The propane tank has been leaking.",
   "I smell natural gas in the kitchen.", "There is a whiff of propane outside.", "It smells like rotten eggs.",
   "There is smoke coming out of the furnace.", "The kitchen is on fire.", "The carbon monoxide alarm is sounding.",
-  "The propane cylinder is leaking.", "Gas is escaping from the meter.", "The gas pipe has a leak.", "There is a leak in the propane line.",
-  "The propane tank leaks whenever I open it.", "There is hissing from the gas meter.", "I cannot stop the gas leaking.",
-  "No one can breathe in here.", "The gas line won’t stop leaking.", "The gas line won't stop leaking.", "The basement smells of gas.",
-  "There's a gas odor by the stove.", "The natural gas line is hissing.",
-  // Codex on #176: gas releases, which win over water and never get the water tip.
-  "The gas pipe ruptured.", "Natural gas is venting into the kitchen.", "The gas meter is spewing fuel.", "The propane connection blew apart.",
-  "The gas line has split open.", "I hear a whistle from the gas meter and feel gas blowing out.", "The propane hose snapped and fuel is coming out.",
+  "I cannot stop the gas leaking.",
+  "The basement smells of gas.",
+  "There's a gas odor by the stove.",
 ];
 
 // Codex on #176: a gas appliance leaking water, a denied leak, or gas next to an unrelated leak is not a gas leak.
@@ -127,4 +122,30 @@ export const RATCHET_PROBES = [
   "The sewer backed up last week; it was cleared and everything is dry.", "Our toilet overflowed yesterday, but it is fixed now.",
   "The gas pipe is releasing gas into the room.", "The gas meter was damaged and is now hissing.", "Fuel is spraying from our propane line.",
   "The kitchen is burning and we are leaving.", "The gas leak detector needs new batteries.", "The carbon monoxide alarm was replaced last month; nothing is sounding.",
+];
+
+// Gas, fire and breathing phrasings main's life-safety patterns miss. Life safety is identical to main by construction
+// (coordinator on #176); the voice model's own severity and the prompt's leave-now rule cover these. The ratchet checks
+// they stay exactly as main has them.
+export const MAIN_LIFE_SAFETY_MISSES = [
+  "Fuel is spraying from our propane line.",
+  "Gas is escaping from the meter.",
+  "I hear a whistle from the gas meter and feel gas blowing out.",
+  "Natural gas is venting into the kitchen.",
+  "No one can breathe in here.",
+  "The gas line has split open.",
+  "The gas line won't stop leaking.",
+  "The gas line won’t stop leaking.",
+  "The gas meter is spewing fuel.",
+  "The gas pipe has a leak.",
+  "The gas pipe is releasing gas into the room.",
+  "The gas pipe ruptured.",
+  "The kitchen is burning and we are leaving.",
+  "The natural gas line is hissing.",
+  "The propane connection blew apart.",
+  "The propane cylinder is leaking.",
+  "The propane hose snapped and fuel is coming out.",
+  "The propane tank leaks whenever I open it.",
+  "There is a leak in the propane line.",
+  "There is hissing from the gas meter.",
 ];
