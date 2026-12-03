@@ -251,7 +251,7 @@ describe("homepage math, compare and FAQ", () => {
 
   it("opens and closes FAQ rows with a short transition (SITE-17)", () => {
     const faq = section(withOffer, '<section class="wrap section faq" id="faq"');
-    expect(faq.match(/<details><summary>[^<]+<\/summary><div class="faq-a"><p>/g)).toHaveLength(7);
+    expect(faq.match(/<details><summary>[^<]+<\/summary><div class="faq-a"><p>/g)).toHaveLength(8);
     expect(css).toContain("@supports selector(::details-content){.faq details::details-content{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .28s ease,opacity .28s ease,content-visibility .28s allow-discrete}.faq details[open]::details-content{grid-template-rows:1fr;opacity:1}.faq-a{min-height:0;overflow:hidden}}");
     // Older browsers still ease the answer in.
     expect(css).toContain("@supports not selector(::details-content){.faq details[open] .faq-a{animation:faqOpen .28s ease}}");

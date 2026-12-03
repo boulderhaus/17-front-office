@@ -37,6 +37,7 @@ import { addable, addAllRows, markRows, suggestionRows, withRows, type Suggestio
 import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
 import { backupSaveCalls, backupSaveLabel } from "@/lib/backup"
+import { COUNT_NOTE } from "@/lib/usage-tile"
 import { recordingsCardShown, recordingsSwitchDisabled } from "@/lib/recordings"
 import type { ApiChase, ChaseMode, ChaseReach } from "@/lib/types"
 
@@ -1282,6 +1283,7 @@ export function AlertsSection() {
             {alertPercents(Number(text("usageAlertPercent"))).map((percent) => <option key={percent} value={percent}>At {percent}% used</option>)}
           </NativeSelect>
         </Field>
+        <p className="text-sm text-muted-foreground text-pretty">{COUNT_NOTE}</p>
       </SettingsCard>
     </>
   )
@@ -2009,7 +2011,7 @@ export function PlanSection() {
             </div>
           ))}
         </dl>
-        <p className="text-sm text-muted-foreground text-pretty">Spam and calls under 15 seconds don’t count.</p>
+        <p className="text-sm text-muted-foreground text-pretty">{COUNT_NOTE}</p>
         {/* A complimentary shop (the Google review account) has no card or Stripe billing to open. */}
         {comp && billingNote && <p role={billing ? "alert" : undefined} className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">{billingNote}</p>}
       </section>

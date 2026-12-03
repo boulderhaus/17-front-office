@@ -21,7 +21,7 @@ import { useMediaQuery, useMode } from "@/lib/mode"
 import type { ApiCall, ApiDashboard, ApiTask } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
 import { callOrigin, JUMP } from "@/lib/nav"
-import { usageTile } from "@/lib/usage-tile"
+import { usageTile, COUNT_NOTE } from "@/lib/usage-tile"
 import { backLabel, laterChoices, laterHint, laterThen, ownerGetsTexts, quietWords } from "@/lib/waiting"
 import { useFreshDashboard } from "@/lib/fresh"
 import { EmergencyTimeline, emergencyFor, OpenEmergencies } from "@/components/app/emergency-followup"
@@ -271,9 +271,11 @@ function Summary({ dashboard }: { dashboard: ApiDashboard }) {
           </Link>
         )}
       </nav>
+      {/* How the third tile counts, as small text under the row (the extra-calls banner says it when it shows). */}
+      {!(usage.extraCalls > 0 && !member) && <p className="-mt-1 px-1 text-[12px] text-muted-foreground text-pretty">{COUNT_NOTE}</p>}
       {usage.extraCalls > 0 && !member && (
         <Link to={`${base}/settings/plan`} state={JUMP} className="flex min-h-12 items-center justify-between gap-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-[15px] text-amber-950 ring-1 ring-amber-200 ring-inset">
-          <span><strong className="font-semibold">{usage.extraCalls} extra calls</strong> at {perCall(usage.overageCentsPerCall)}: <span className="tabular">{money(usage.extraCents)}</span> so far</span>
+          <span className="grid gap-0.5"><span><strong className="font-semibold">{usage.extraCalls} extra calls</strong> at {perCall(usage.overageCentsPerCall)}: <span className="tabular">{money(usage.extraCents)}</span> so far</span><span className="text-[13px] text-amber-900">{COUNT_NOTE}</span></span>
           <span className="flex shrink-0 items-center font-semibold">See plans<ChevronRight className="size-4" /></span>
         </Link>
       )}
