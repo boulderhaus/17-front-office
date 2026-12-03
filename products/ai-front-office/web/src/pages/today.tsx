@@ -318,6 +318,7 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
         {badge.label === "Confirm time" && call?.fields.requestedStart
           ? <Meta icon={<CalendarClock />} keep><span className="font-medium text-foreground/90">Asked for {askedWhen(call.fields.requestedStart, nowMs, tz)}</span></Meta>
           : <Meta icon={<Clock />} keep><span className={cn(badge.tone === "danger" && "font-semibold text-red-700")}>{due === "Due now" || badge.tone === "danger" ? "Call back now" : due.startsWith("Due today ") ? `Call back today by ${due.slice("Due today ".length)}` : due.replace(/^Due/, "Call back by")}</span></Meta>}
+        {call?.fields.alsoAskedFor?.[0] && <Meta icon={<CalendarClock />}>Also asked about {askedWhen(call.fields.alsoAskedFor[0], nowMs, tz)}</Meta>}
         {calls > 1 && <Meta icon={<PhoneIncoming />}>{calls} calls</Meta>}
         {/* Otto found the address outside the service area (walk 12: only the call page said so). */}
         {call?.outsideArea && <Meta icon={<MapPinOff />}><span className="font-semibold text-amber-800">Outside your area</span></Meta>}
@@ -654,6 +655,7 @@ export function CallPanel({ call, task, tz, standalone, next, linked = false, ca
     ...addressFact(call, asksAddress),
     ["Called", compactDate(call.startedAt, tz)],
     ...(call.fields.requestedStart ? [[call.outcome === "booked" ? "Booked for" : "Asked for", compactDate(call.fields.requestedStart, tz)] as [string, string]] : []),
+    ...(call.fields.alsoAskedFor?.[0] ? [["Also asked about", compactDate(call.fields.alsoAskedFor[0], tz)] as [string, string]] : []),
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
     // What the owner said happened (walk 11-30).

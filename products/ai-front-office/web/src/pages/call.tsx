@@ -116,6 +116,7 @@ export function CallPage() {
     ...(spam || hungUp ? [] : [["Job type", call.fields.serviceCategory ?? "Not sure"] as [string, string]]),
     status.outcome,
     ...(when ? [[bookedFor ? "Booked for" : "Asked for", compactDate(when, tz)] as [string, string]] : []),
+    ...(call.fields.alsoAskedFor?.[0] ? [["Also asked about", compactDate(call.fields.alsoAskedFor[0], tz)] as [string, string]] : []),
     ...(call.fields.equipmentDetails ? [["Equipment", call.fields.equipmentDetails] as [string, string]] : []),
     ...(call.fields.accessNotes ? [["Access", call.fields.accessNotes] as [string, string]] : []),
     // What's left to do shows only while it is left: a booked or closed call never says "Call back" (walk 11-30).
