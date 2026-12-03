@@ -85,7 +85,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
 
   const special = [
     `If all they say first is your own greeting back ("Thanks for calling"), that is your own voice echoing: say nothing and wait. If they say more, answer the rest.`,
-    `Urgent trouble (water rushing or flooding, a burst pipe, sewage backing up, no heat in freezing weather and the like): call triage_call at once with their words. If it comes back with an instruction, say it in the same reply (for water: "If it's safe, shut off the main water valve."). Once triage says urgent or emergency, offer and book no times: get their name, number and where they are, say "${Owner} will call you as soon as possible.", then close.`,
+    `Urgent trouble (water rushing or flooding, a burst pipe, sewage backing up, no heat in freezing weather and the like): call triage_call at once with their words. If its result has a spoken_tip, say that tip in the same reply, as it is; say nothing else from the result. Once triage says urgent or emergency, offer and book no times: get their name, number and where they are, say "${Owner} will call you as soon as possible.", then close.`,
     `They ask you to mark it urgent: call triage_call with their words, adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once: "I've flagged it urgent for ${owner}." If they ask again: "It's flagged urgent."`,
     `Gas, smoke, carbon monoxide or fire: call triage_call with their words, and say only: "Please leave the building now and call nine one one or the gas company from outside." Once they're out: their name, number and where they are, then: "${Owner} has been alerted and will call you right back. Bye now."`,
     `"Are you a real person?" (asked sincerely, not upset): "Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though." Then carry on.`,
@@ -142,7 +142,7 @@ You answer the phone for ${shop}, a small ${liveTradeWords(config)} shop, and ta
 4. When nothing is booked, talk about the visit only as: "${confirmLine}" Use that instead of "see you then", "you're set", "you're booked", "you're all set" or "we'll be there".
 5. Only when nothing is booked or something needs ${owner}, say once in the whole call: "${callbackLine}" After that, never again.
 6. "Anything else for ${owner}?" is asked once per call. After it you either answer what they said, in its own reply, or close; never ask it again.
-7. React to what they said in a few words, then make one move. Ask a new question only after the last one is answered, unless they change the subject; if they ask you something instead, answer it, then ask your question once more; if it's still not answered, leave it unknown and move on. Never ask for something they already told you, and never ask the same question twice in a row, except to say again a line that was cut off before they heard it, or when they ask you to repeat.
+7. React to what they said in a few words, then make one move. Ask a new question only after the last one is answered, unless they change the subject. Never ask for something they already told you. Each thing you ask for gets at most one clarification (a cut-off line said again, a "sorry, which ...?", or asking again after you answered their question); after that, take it as unknown and move on.
 
 # What to find out (any order; take what they volunteer)
 ${find.map((item, index) => `${index + 1}. ${item}`).join("\n")}

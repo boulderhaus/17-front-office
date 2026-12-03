@@ -96,12 +96,35 @@ const ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) 
 /** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
 export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
 
+/** Negation in the same clause before a match ("slow drip, no flooding", "do not mark it urgent", "not urgent"). */
+const CLAUSE_NEGATION = /(?:^|[^a-z'])(?:no|not|never|don'?t|doesn'?t|isn'?t|aren'?t|wasn'?t|weren'?t|won'?t|nothing)(?![a-z'])/i;
+const CLAUSE_END = /[.,;:!?\n]/;
+
+/** The clauses (text between commas, stops and line breaks) where `pattern` is said and not negated before it. */
+function saidClauses(text: string, pattern: RegExp): string[] {
+  const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+  const found: string[] = [];
+  for (const match of text.matchAll(global)) {
+    const start = match.index ?? 0;
+    const before = text.slice(0, start).split(CLAUSE_END).at(-1) ?? "";
+    if (CLAUSE_NEGATION.test(before)) continue;
+    const after = text.slice(start).split(CLAUSE_END)[0] ?? "";
+    found.push(before + after);
+  }
+  return found;
+}
+
 const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
   { pattern: ACTIVE_WATER, evidence: "active water or sewage damage" },
   { pattern: /\b(no heat|heat (?:is )?out|furnace (?:is )?out)\b/i, evidence: "loss of heat" },
   { pattern: /\b(no ac|no a\/c|air conditioner (?:is )?(?:out|broken))\b/i, evidence: "loss of cooling" },
   { pattern: /\b(baby|infant|elderly|medical condition|oxygen)\b/i, evidence: "vulnerable occupant" },
 ];
+
+/** Active clean water said in some clause with no sewage, sewer, toilet or septic in it. */
+function waterClause(text: string): boolean {
+  return saidClauses(text, ACTIVE_WATER).some((clause) => !/\b(?:sewage|sewer|toilet|septic|waste ?water)\b/i.test(clause));
+}
 
 export function triageEmergency(
   description: string,
@@ -120,6 +143,7 @@ export function triageEmergency(
         score: 1,
         evidence: [rule.evidence],
         immediateInstruction: rule.instruction,
+        spokenTip: rule.instruction,
       };
     }
   }
@@ -133,12 +157,16 @@ export function triageEmergency(
       immediateInstruction: smelled.gas
         ? "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside."
         : "Leave the danger area and call 911. Do not attempt a repair.",
+      spokenTip: smelled.gas
+        ? "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside."
+        : "Leave the danger area and call 911. Do not attempt a repair.",
     };
   }
 
   let urgentMatches = 0;
   for (const rule of URGENT_RULES) {
-    if (rule.pattern.test(description)) {
+    // Active water is negation-aware per clause ("slow drip, no flooding"); the older rules match as they always did.
+    if (rule.pattern === ACTIVE_WATER ? saidClauses(description, ACTIVE_WATER).length > 0 : rule.pattern.test(description)) {
       urgentMatches += 1;
       evidence.push(rule.evidence);
     }
@@ -159,7 +187,7 @@ export function triageEmergency(
   const boundedLlmScore = llmScore === undefined || !Number.isFinite(llmScore) ? 0 : Math.max(0, Math.min(1, llmScore));
   const threshold = Math.min(0.9, Math.max(0.5, config.emergencyThreshold));
   // A caller asking for urgent is urgent (the owner decides what it really is on the callback).
-  const askedUrgent = options.urgentRequested === true || URGENT_REQUEST.test(description);
+  const askedUrgent = options.urgentRequested === true || saidClauses(description, URGENT_REQUEST).length > 0;
   if (askedUrgent) evidence.push("caller asked for it to be urgent");
   // Something the owner ticked as an emergency always counts, however strict the setting: the setting only
   // tunes Otto's own judgment of everything else.
@@ -173,8 +201,9 @@ export function triageEmergency(
     severity: score >= threshold ? "urgent" : "routine",
     score,
     evidence: [...new Set(evidence)],
-    // Active water: the one tip that fits it. Anything else urgent: no tip.
-    immediateInstruction: score >= threshold && evidence.includes("active water or sewage damage") && ACTIVE_WATER.test(description) && !/sewage|sewer|toilet|drain/i.test(description.match(ACTIVE_WATER)?.[0] ?? "") ? WATER_SHUTOFF_INSTRUCTION : null,
+    immediateInstruction: null,
+    // The one tip that fits, from the whole clause: clean water gets the shutoff; sewage wins over water and gets none.
+    spokenTip: score >= threshold && waterClause(description) ? WATER_SHUTOFF_INSTRUCTION : null,
   };
 }
 

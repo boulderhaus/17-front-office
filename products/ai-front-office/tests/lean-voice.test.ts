@@ -74,7 +74,6 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain("Right after they give it, confirm it once with every number in words");
     expect(prompt).toContain("ask which town, once");
     expect(prompt).toContain("one recap sentence of twenty words or fewer");
-    expect(prompt).toContain("never ask the same question twice in a row");
     expect(prompt).toContain("wait for them to finish");
     expect(prompt).toContain('They go quiet: "Are you still there?" once.');
     expect(prompt).toContain('"Thanks for calling, bye now." and hang up in that same reply.');
@@ -90,7 +89,9 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(triage.webhook.body_parameters.properties.urgent_requested).toMatchObject({ type: "boolean" });
     expect(prompt).toContain("If all they say first is your own greeting back");
     expect(prompt).toContain('Only if you didn\'t catch the town clearly, ask once: "Sorry, which town was that?"');
-    expect(prompt).toContain("if it's still not answered, leave it unknown and move on");
+    expect(prompt).toContain("Each thing you ask for gets at most one clarification");
+    expect(prompt).not.toMatch(/same question twice|once more/);
+    expect(prompt).toContain("If its result has a spoken_tip, say that tip in the same reply, as it is; say nothing else from the result.");
     expect(prompt).toContain("Ask a new question only after the last one is answered");
     expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
     expect(prompt).toContain("# Before every reply, check");
@@ -98,7 +99,6 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain("Call book_slot, triage_call or save_intake with no words before it");
     expect(prompt).toMatch(/The goodbye line (?:and the transfer notice are|is) said first\./);
     expect(prompt).toContain("Only when nothing is booked or something needs the owner, say once in the whole call");
-    expect(prompt).toContain("except to say again a line that was cut off before they heard it, or when they ask you to repeat");
     const one = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
     expect(one).toContain("two as a choice when there are two, the one when there's one");
     // A named owner keeps the capital mid-sentence (it once came out "and dale will call you").
@@ -108,7 +108,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(named).toContain('ask "Does nine tomorrow work?" and book only on a clear yes');
     const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(noAddress).not.toMatch(/address|which town|Birch Lane|street and town/);
-    expect(noAddress).toContain("never ask the same question twice in a row");
+    expect(noAddress).toContain("Each thing you ask for gets at most one clarification");
     expect(prompt).not.toMatch(/check_service_area|check_availability|STATE note/);
     const labOnly = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(labOnly).not.toMatch(/save_intake|get_approved_answer/);
