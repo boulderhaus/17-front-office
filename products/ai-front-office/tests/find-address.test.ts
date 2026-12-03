@@ -240,7 +240,7 @@ describe("find_address prompt rule", () => {
     const rule = `A place instead (a store, landmark, cross streets): find_address with their words and town, then read its say line back as a question; never an address it didn't return.`;
     expect(lean).toContain(rule);
     expect(lean).toContain("- No lookups besides find_address; never say you'll check.");
-    expect(lean).toContain("book_slot, triage_call, save_intake, find_address: no words before (save_intake goes with your goodbye line); speak once the result is back.");
+    expect(lean).toContain("book_slot, triage_call, find_address: no words before; speak once the result is back. save_intake goes with your goodbye line; after its result, call hangup with no words.");
     expect(lean).toContain('Every number in words, never digits ("nine tomorrow morning").');
     const lab = buildLabS2sPrompt(sarasota(), context, { openTimes: null, towns: [] }, labS2sToolNames(sarasota()));
     expect(lab).toContain(rule);

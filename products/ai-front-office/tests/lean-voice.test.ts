@@ -94,8 +94,8 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     // An urgent or gas call never closes without where they are and a callback number (coordinator on #174).
     expect(prompt).toContain("Urgent: no goodbye or hangup (and never a silent hangup) until you have the address and a number that reaches them, unless they refuse, must go or go quiet. Never ask for an address or a number and say goodbye in one reply.");
     expect(prompt).toContain("Right after you ask their name, the answer is a name, even if it sounds like a place.");
-    expect(prompt).toContain('1. After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. The one exception: a new hazard (water, sewage, gas, smoke, fire, no heat) gets triage_call; if it comes back urgent and you lack the address or a number, ask for them, one per reply with no goodbye, then "Bye now." and call hangup.');
-    expect(prompt).toContain('# Before every reply, check\n1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time, and book nothing. Only exception: a new urgent hazard still missing the address or a number; ask for that first, with no goodbye.\n2. Asked "Anything else" already? Never again, in any words.');
+    expect(prompt).toContain('1. After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. The one exception: a new hazard (water, sewage, gas, smoke, fire, no heat) gets triage_call; if it comes back urgent, emergency or life_safety, say its leave-now line or tip first, then ask for the address and a number you lack, one per reply with no goodbye, then "Bye now." and call hangup.');
+    expect(prompt).toContain('# Before every reply, check\n1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time, and book nothing. Only exception: rule 1's new hazard; ask for what's missing first, with no goodbye.\n2. Asked "Anything else" already? Never again, in any words.');
     expect(prompt).toContain("Otto: The owner can go over that when they call, so that's the slow drip");
     expect(prompt).toContain('Whether this number is the best one to reach them. If not: "What\'s the best number?" once.');
     expect(prompt).toContain('Unclear town: "Sorry, which town was that?" once.');
@@ -107,7 +107,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain('Quiet: "Are you still there?" once. Trailing off: wait.');
     expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
     expect(prompt).toContain("triage_call: their words, severity (routine, urgent or emergency) for what's happening now (past or fixed: routine unless back), short reason.");
-    expect(prompt).toContain("book_slot, triage_call, save_intake, find_address: no words before (save_intake goes with your goodbye line); speak once the result is back.");
+    expect(prompt).toContain("book_slot, triage_call, find_address: no words before; speak once the result is back. save_intake goes with your goodbye line; after its result, call hangup with no words.");
     expect(prompt).not.toMatch(/same question twice|once more/);
     const triage = leanToolsFor(config).find((tool: any) => tool.webhook?.name === "triage_call") as any;
     expect(triage.webhook.body_parameters.properties.urgent_requested).toMatchObject({ type: "boolean" });

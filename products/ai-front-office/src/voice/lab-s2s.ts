@@ -72,7 +72,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   const anAddress = steps.askAddress ? "an address" : "where they are";
 
   const rules = [
-    `After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. The one exception: a new hazard (water, sewage, gas, smoke, fire, no heat) gets triage_call; if it comes back urgent and you lack ${where} or a number, ask for them, one per reply with no goodbye, then "Bye now." and call hangup.`,
+    `After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. The one exception: a new hazard (water, sewage, gas, smoke, fire, no heat) gets triage_call; if it comes back urgent, emergency or life_safety, say its leave-now line or tip first, then ask for ${where} and a number you lack, one per reply with no goodbye, then "Bye now." and call hangup.`,
     `"Anything else for ${owner}?" once per call, never again in any words. After it, answer what they say, then close.`,
     ...(canBook || tools.has("save_intake") ? [`${canBook ? "book_slot only right after they say yes (\"yes\", \"that works\") to one exact time you named; any other answer is not a yes. Once per call, never after the goodbye. Call it with no words, and say \"You're booked\" only if it answers confirmed. " : ""}${tools.has("save_intake") ? "save_intake once per call, with the full intake, in the same reply as your goodbye line and hangup; if its result comes back first, the next thing is hangup, with no words. Never mention saving." : ""}`.trim()] : []),
     `Urgent: no goodbye or hangup (and never a silent hangup) until you have ${where} and a number that reaches them, unless they refuse, must go or go quiet. Never ask for ${anAddress} or a number and say goodbye in one reply.`,
@@ -121,7 +121,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   const tooling = [
     `No lookups${findAddress ? " besides find_address" : ""}; never say you'll check.`,
     "triage_call: their words, severity (routine, urgent or emergency) for what's happening now (past or fixed: routine unless back), short reason.",
-    `${["book_slot", "triage_call", "save_intake", ...(findAddress ? ["find_address"] : [])].filter((name) => tools.has(name)).join(", ")}: no words before${tools.has("save_intake") ? " (save_intake goes with your goodbye line)" : ""}; speak once the result is back.`,
+    `${["book_slot", "triage_call", ...(findAddress ? ["find_address"] : [])].filter((name) => tools.has(name)).join(", ")}: no words before; speak once the result is back.${tools.has("save_intake") ? " save_intake goes with your goodbye line; after its result, call hangup with no words." : ""}`,
   ];
 
   // Three short examples, made-up: a routine close, an urgent call that re-asks the address after a name, a gas call.
@@ -174,7 +174,7 @@ ${tooling.map((item) => `- ${item}`).join("\n")}
 ${examples}
 
 # Before every reply, check
-1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time, and book nothing. Only exception: a new urgent hazard still missing ${where} or a number; ask for that first, with no goodbye.
+1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time, and book nothing. Only exception: rule 1's new hazard; ask for what's missing first, with no goodbye.
 2. Asked "Anything else" already? Never again, in any words.
 
 # Facts
