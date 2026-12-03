@@ -195,6 +195,18 @@ describe("the app's checkout sheet", () => {
   });
 });
 
+describe("sign-up in the app", () => {
+  it("lands on the card step instead of sending the app's own view to Stripe; a browser still goes straight to Stripe", async () => {
+    const app = await start();
+    const appAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 CallOttoApp/1.0";
+    const { cookie: pending } = await startSignup(app.baseUrl);
+    const made = await fetch(`${app.baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", cookie: pending, "user-agent": appAgent }, body: new URLSearchParams({ businessName: "Synthetic Plumbing", phone: "(555) 555-0124", plan: "solo" }) });
+    expect(made.status).toBe(303);
+    expect(made.headers.get("location")).toBe("/app/start");
+    expect(app.stripe.calls).toEqual([]);
+  });
+});
+
 describe("account deletion cancels the plan itself (walk 12-02, App Review 5.1.1(v))", () => {
   const subscribe = (store: InMemoryStore, tenantId: string) => store.saveSubscription({ tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: "2026-12-30T00:00:00.000Z", providerEventCreatedAt: NOW.toISOString(), createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() });
   const remove = (app: Awaited<ReturnType<typeof start>>) => fetch(`${app.baseUrl}/app/account/delete`, { method: "POST", redirect: "manual", headers: { cookie: app.cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: app.csrf, confirm: "DELETE", password: "synthetic-pass-1" }) });

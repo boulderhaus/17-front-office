@@ -9,8 +9,7 @@ import WebKit
 /// - the back swipe between the app's own screens, and only there;
 /// - pull to refresh on Calls, Jobs and Calendar;
 /// - plugin calls only from the top frame of the app's own pages (MainFrameGate).
-/// The keyboard's form bar (the arrows and checkmark that covered the field being typed in) is hidden by
-/// @capacitor/keyboard, which does it by default when it loads.
+/// - no form bar (the arrows and checkmark) over the keyboard, which covered the field being typed in.
 class OttoBridgeViewController: CAPBridgeViewController {
     static let paper = UIColor(red: 0xFA / 255, green: 0xF8 / 255, blue: 0xF1 / 255, alpha: 1)
     static let ink = UIColor(red: 0x0B / 255, green: 0x25 / 255, blue: 0x45 / 255, alpha: 1)
@@ -44,6 +43,7 @@ class OttoBridgeViewController: CAPBridgeViewController {
         }
         navigationProxy = proxy
         webView.navigationDelegate = proxy
+        webView.configuration.userContentController.addUserScript(WKUserScript(source: Self.revealScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 
     override open func viewDidLoad() {
@@ -52,6 +52,12 @@ class OttoBridgeViewController: CAPBridgeViewController {
         view.backgroundColor = Self.paper
         webView.backgroundColor = Self.paper
         webView.scrollView.backgroundColor = Self.paper
+        hideFormBar(webView)
+        // Without the form bar's checkmark, dragging the page puts the keyboard away; and a field focused by the page
+        // itself (the next sign-up field) is scrolled above the keyboard, which iOS only does for a tapped one.
+        webView.scrollView.keyboardDismissMode = .interactive
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardShown(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardHidden), name: UIResponder.keyboardWillHideNotification, object: nil)
 
         statusBand.backgroundColor = Self.paper
         statusBand.isUserInteractionEnabled = false
@@ -107,6 +113,43 @@ class OttoBridgeViewController: CAPBridgeViewController {
     }
 
     /// The web app reloads its calls on "otto:refresh" (the same event a push or coming back to the app sends).
+    /// The keyboard's form bar sat over the field being typed in. WebKit has no switch for it, so the web view's
+    /// content view gets a subclass whose inputAccessoryView is nil. @capacitor/keyboard does the same to WebKit's
+    /// content view, but its keyboard handling then zeroes the web view's own keyboard inset (resize "none") or
+    /// resizes a frame UIKit owns here (resize "native"), and fields stayed under the keyboard (phase 2 walk 12-03).
+    private func hideFormBar(_ webView: WKWebView) {
+        guard let content = webView.scrollView.subviews.first(where: { String(describing: type(of: $0)).hasPrefix("WKContent") }) else { return }
+        let original: AnyClass = type(of: content)
+        let name = "\(original)_OttoNoFormBar"
+        var subclass: AnyClass? = NSClassFromString(name)
+        if subclass == nil, let made = objc_allocateClassPair(original, name, 0) {
+            let block: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
+            class_addMethod(made, #selector(getter: UIResponder.inputAccessoryView), imp_implementationWithBlock(block), "@@:")
+            objc_registerClassPair(made)
+            subclass = made
+        }
+        if let subclass = subclass { object_setClass(content, subclass) }
+    }
+
+    /// The keyboard's height goes to the page (Self.revealScript): room under the page so its last field can scroll
+    /// above the keyboard, and the focused field moved into the space left above it.
+    @objc private func keyboardShown(_ note: Notification) {
+        let height = Int((note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height ?? 0)
+        webView?.evaluateJavaScript("window.__ottoKb=\(height);document.body.style.paddingBottom='\(height)px';window.__ottoReveal&&window.__ottoReveal()", completionHandler: nil)
+    }
+
+    @objc private func keyboardHidden() {
+        webView?.evaluateJavaScript("window.__ottoKb=0;document.body.style.paddingBottom=''", completionHandler: nil)
+    }
+
+    /// In every page: whenever a field gets focus while the keyboard is up (the next sign-up field, an error moving
+    /// focus), it's scrolled into the space above the keyboard. iOS does that only for a field the owner tapped.
+    static let revealScript = """
+    (function(){function reveal(){var kb=window.__ottoKb||0,e=document.activeElement;if(!kb||!e||e===document.body||!e.getBoundingClientRect)return;
+    var r=e.getBoundingClientRect(),room=window.innerHeight-kb;if(r.bottom>room-16||r.top<64){window.scrollBy({top:r.top-(room-r.height)/2,behavior:'smooth'})}}
+    window.__ottoReveal=function(){setTimeout(reveal,60)};document.addEventListener('focusin',function(){setTimeout(reveal,320)},true)})();
+    """
+
     @objc private func pulled() {
         webView?.evaluateJavaScript("window.dispatchEvent(new Event('otto:refresh'))", completionHandler: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.refresh.endRefreshing() }

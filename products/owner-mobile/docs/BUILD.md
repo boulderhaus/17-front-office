@@ -22,7 +22,8 @@ callotto.co, checkout.stripe.com and billing.stripe.com, https on the default po
 frame: every plugin call from a frame is dropped); the app adds `?state=<random>` to the address and accepts only a
 return to `callotto://checkout/...` or `callotto://billing/...` carrying that same `state` (the server must echo it).
 It resolves `{ url, cancelled: false }` for that return and `{ cancelled: true }` for anything else.
-The keyboard's form bar is hidden by @capacitor/keyboard (its default on load).
+The keyboard's form bar is hidden by the shell itself (OttoBridgeViewController.hideFormBar): @capacitor/keyboard
+left fields under the keyboard in this app's layout.
 
 - Simulator against a local server: `npm run sync:local` (http://localhost:8799/app), then `npm run ios:sim`.
   Use the Debug build for that: a Release build trusts only https://callotto.co (exact origin), so it opens any other

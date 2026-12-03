@@ -1593,7 +1593,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const again = mintOwnerSession(existing, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
           response.setHeader("set-cookie", [ownerSessionCookie(again, dependencies.env.NODE_ENV === "production"), signIn.clearPendingIdentity()]);
           // A double tap on the last button: land where the first tap did (the card), not past it.
-          if (stripeClient && existing.status === "pending_activation") {
+          // The iPhone app pays in its own sheet from the card step, never in this web view.
+          if (stripeClient && existing.status === "pending_activation" && !isOwnerAppRequest(request.headers["user-agent"])) {
             const target = await startCheckout(existing, "start", plan.id).catch(() => null);
             if (target) return redirect(response, target);
           }
@@ -1640,7 +1641,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       log({ level: "info", event: "owner_workspace_created", accountId: account.id, tenantId, ...(identity ? { signInMethod: identity.provider } : {}) });
       telemetry.capture("owner_signed_up", account.id, tenantId, { operation_mode: config.operationMode });
       // Straight to the card: one tap from "Continue" to Stripe. If Stripe is slow, the next screen has the button.
-      if (stripeClient) {
+      // In the iPhone app, the card step is that next screen: it opens Checkout in the app's sheet (app-handoff.ts).
+      if (stripeClient && !isOwnerAppRequest(request.headers["user-agent"])) {
         const target = await startCheckout(account, "start", plan.id).catch((error) => {
           log({ level: "warn", event: "signup_checkout_failed", tenantId, error: safeError(error) });
           return null;
@@ -3592,7 +3594,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const addOns = `${plan.id}${unlimited ? "+unlimited" : ""}`;
       // The app's sheet returns to its own pages (with that opening's state), so its session is never handed to the web
       // card step or another opening, nor theirs to it.
-      const charges = [plan.priceId ?? "", unlimited ? plan.unlimited?.priceId ?? "" : "", couponId ?? "", String(trialDays), returns ? `${returns.successUrl}|${returns.cancelUrl}` : ""].join("|");
+      const charges = [plan.priceId ?? "", unlimited ? plan.unlimited?.priceId ?? "" : "", couponId ?? "", String(trialDays), ...(returns ? [`${returns.successUrl}|${returns.cancelUrl}`] : [])].join("|");
       const now = dependencies.clock.now();
       const savedOpen = await dependencies.store.getIntegrationSecret(account.tenantId, "stripe", "open_checkout");
       const open = savedOpen ? JSON.parse(savedOpen) as { id: string; url: string; expiresAt: string; addOns: string; charges?: string } : null;

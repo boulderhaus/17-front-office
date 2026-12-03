@@ -10,11 +10,11 @@ const RAW = HERE + "raw/";
 // pop: [screen, cropX, cropY, cropW, cropH, left, top (against the old phone top of 700), rotateDeg]
 const D = [
   { h: "Every call answered,<br>even when you <em>can’t</em>", s: "Otto picks up, takes the job details and tells you who needs you.", scr: "calls.png", pop: ["calls.png", 51, 799, 1104, 514, 104, 1980, -2] },
-  { h: "Know the second<br>Otto takes a <em>call</em>", s: "Alerts on your phone. Emergencies break through.", scr: "lock.png", pop: ["lock.png", 61, 1992, 1084, 202, 118, 2170, 2] },
+  { h: "Know the second<br>Otto takes a <em>call</em>", s: "Alerts on your phone. Emergencies break through.", scr: "lock.png", pop: ["lock.png", 44, 2038, 1122, 200, 104, 2217, 2] },
   { h: "The whole job<br>before you <em>call back</em>", s: "Who called, what’s wrong, where, and what Otto told them.", scr: "call-card.png", pop: ["call-card.png", 49, 656, 1108, 192, 106, 2060, -2] },
   { h: "One tap to call,<br>text or <em>drive there</em>", s: "Your dialer, your messages, your maps app.", scr: "maps-choice.png", pop: ["call-card.png", 49, 1222, 1108, 166, 106, 2110, 2] },
   { h: "Every job, by<br>where it <em>stands</em>", s: "Needs reply, waiting, booked, done.", scr: "jobs.png", pop: ["jobs.png", 49, 660, 1108, 191, 106, 2080, -2] },
-  { h: "Your phone,<br>your <em>rules</em>", s: "Pick how Otto reaches you and which maps app opens.", scr: "settings-alerts.png", pop: ["settings-alerts.png", 49, 952, 1108, 732, 106, 1900, 2] },
+  { h: "Your phone,<br>your <em>rules</em>", s: "Pick how Otto reaches you and which maps app opens.", scr: "settings-alerts.png", pop: ["settings-alerts.png", 47, 840, 1112, 740, 104, 1900, 2] },
 ];
 const SW = 852, SH = 1879;
 // The phone frame: screen corners are the real display's (about 14% of the screen width: 55 pt of 393 pt), and the
