@@ -1429,6 +1429,8 @@ export class CallService {
       const closed = await this.store.withLock(`call:${candidate.providerCallId}`, async (): Promise<CallRecord | null> => {
         const current = await this.store.getCall(candidate.id);
         if (!current || current.outcome !== "in_progress") return null;
+        // A record deleted (tombstoned) since the list was read is never saved back, nor followed up.
+        if (await this.store.isProviderCallDeleted(current.providerCallId)) return null;
         const emergency = triageEmergency(current.fields.problemDescription, config);
         const now = this.clock.now().toISOString();
         const call: CallRecord = {

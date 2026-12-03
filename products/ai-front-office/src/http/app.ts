@@ -6044,8 +6044,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         return sendJson(response, 200, { received: true, forwardingCheck: true });
       }
       const existing = await dependencies.store.getCallByProviderId(ended.data.payload.call_control_id);
-      // A record that was deleted (by its owner, or a call back to a machine): its end recreates nothing.
-      if (!existing && await dependencies.store.isProviderCallDeleted(ended.data.payload.call_control_id)) return sendJson(response, 200, { received: true, deleted: true });
+      // A record that was deleted (by its owner, or a call back to a machine): its end recreates nothing (200, so the
+      // provider stops retrying an end that can never be saved), and any audio the provider kept for it is deleted.
+      if (!existing && await dependencies.store.isProviderCallDeleted(ended.data.payload.call_control_id)) {
+        await recordingClient?.deleteForCall(ended.data.payload.call_control_id).catch(() => log({ level: "warn", event: "deleted_call_recording_delete_failed" }));
+        return sendJson(response, 200, { received: true, deleted: true });
+      }
       const tenantId = existing?.tenantId ?? routedTenantId;
       if (tenantId !== routedTenantId) throw new HttpError(403, "Webhook assistant does not match the call tenant");
       // Only with the call recordings add-on on; off, anything the provider recorded is deleted (see recordingLink).
@@ -7082,7 +7086,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (type === "call.machine.premium.greeting.ended" || result === "machine" || result === "fax_detected") {
       // A machine: its call back has no conversation. A record a start was making (or one a watchdog start made) goes.
       const started = (await dependencies.store.getChase(callId))?.chaseCallId ?? null;
-      await chase.voicemail(ref);
+      await chase.voicemail(ref, callControlId);
       await dropChaseRecord(tenantId, callControlId, started);
       await hangUp("a machine answered");
       log({ level: "info", event: "chase_voicemail", tenantId, callId, attempt, beep: type === "call.machine.premium.greeting.ended" });
@@ -7103,11 +7107,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   /** A call back's record that must not stay (its start never went out, or a machine answered): deleted, tombstoned. */
   async function dropChaseRecord(tenantId: string, callControlId: string, recordId: string | null): Promise<void> {
-    const record = recordId ? await dependencies.store.getCall(recordId) : await dependencies.store.getCallByProviderId(callControlId);
-    if (record && record.tenantId === tenantId && record.providerCallId === callControlId && record.qualityFlags.includes(CHASE_CALL_FLAG)) {
-      await dependencies.store.deleteCall(tenantId, record.id);
-      log({ level: "info", event: "chase_record_dropped", tenantId });
-    }
+    // Under the call's own lock, the one finalization and recovery hold from their read to their save: neither can
+    // read the record, lose it to this delete, and then save it back.
+    await dependencies.store.withLock(`call:${callControlId}`, async () => {
+      const record = recordId ? await dependencies.store.getCall(recordId) : await dependencies.store.getCallByProviderId(callControlId);
+      if (record && record.tenantId === tenantId && record.providerCallId === callControlId && record.qualityFlags.includes(CHASE_CALL_FLAG)) {
+        await dependencies.store.deleteCall(tenantId, record.id);
+        log({ level: "info", event: "chase_record_dropped", tenantId });
+      }
+    });
   }
 
   /** Milliseconds since the provider's pickup time, for the timing log. */
@@ -7209,7 +7217,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     } catch (error) {
       // Never a silent line: the try fails and the call is hung up (kept until gone; the sweep retries).
       log({ level: "error", event: "chase_start_failed", tenantId: state.tenantId, callId: state.callId, error: chaseError(error) });
-      await chase.startFailed(ref).catch(() => undefined);
+      await chase.startFailed(ref, callControlId).catch(() => undefined);
       await dropChaseRecord(state.tenantId, callControlId, recordId).catch(() => undefined);
       await chase.mustHangUp(state.callId, callControlId, "Otto's start failed").catch(() => undefined);
     }
