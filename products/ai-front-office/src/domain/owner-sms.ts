@@ -238,17 +238,19 @@ function ownerCallSmsWith(input: OwnerCallTextInput, also: string | null): strin
   const wants = input.wants ? clean(input.wants, 30) || null : null;
   const outside = outsideAreaLine(input.call, summary);
   if ((kind === "emergency" || kind === "urgent") && input.call.emergency) {
-    const what = alertPhrase(input.call.emergency.evidence, kind);
-    const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}${name ? ` at ${name}'s` : ""}`;
+    const what = alertPhrase(input.call.emergency.evidence, kind, `${input.call.fields.problemDescription ?? ""}. ${input.call.fields.summary ?? ""}`);
+    const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}`;
     const lead = summary ?? (problem && sameWords(problem) === sameWords(what) ? null : problem);
-    return ownerCallText(head, lead, Boolean(summary), [place, outside, wants, also], kind === "emergency" ? "Call now" : "Call back", input.link);
+    // The problem line gets the room first: the city, the name, the street and the extra lines go before it is shortened.
+    return ownerCallText([name ? `${head} at ${name}'s` : head, head], lead, place, [outside, wants, also], kind === "emergency" ? "Call now" : "Call back", input.link, true);
   }
   if (kind === "owner") {
-    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), Boolean(summary), [place, outside, wants, also], "Call back", input.link);
+    return ownerCallText([`URGENT - ${name ?? "a caller"} wants you`, "URGENT - a caller wants you"], summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), place, [outside, wants, also], "Call back", input.link);
   }
-  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, Boolean(summary), [place, outside, also], "Details", input.link);
-  if (!summary && !problem && !place && !wants) return ownerCallText(name ? `Call ended - ${name} left no details` : "Call ended - no details left", null, false, [], "See the call", input.link);
-  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, Boolean(summary), [place, outside, wants, also], "Call back", input.link);
+  const booked = input.booked ? clean(input.booked, 24) : "";
+  if (input.booked) return ownerCallText([`Booked - ${name ? `${name}, ` : ""}${booked}`, `Booked - ${booked}`], summary ?? problem, place, [outside, also], "Details", input.link);
+  if (!summary && !problem && !place && !wants) return ownerCallText([name ? `Call ended - ${name} left no details` : "Call ended - no details left", "Call ended - no details left"], null, null, [], "See the call", input.link);
+  return ownerCallText([name ? `New call - ${name}` : "New call", "New call"], summary ?? problem, place, [outside, wants, also], "Call back", input.link);
 }
 
 /** What the end of a call learned that the owner's urgent alert during it didn't say. */
@@ -274,7 +276,7 @@ export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emerge
   const toldWords = ` ${sameWords(input.told)} `;
   const saysMore = clauses(rest).some((clause) => sameWords(clause) !== "" && !toldWords.includes(` ${sameWords(clause)} `));
   const news: OwnerCallNews = {
-    problem: saysMore ? fresh(clean(rest, 50) || null) : null,
+    problem: saysMore ? fresh(fitSentences(withoutPhoneNumbers(gsm7(rest)), 300, DETAILS_IN_THE_CALL)) : null,
     place: fresh(place),
     when: fresh(input.booked ? `Booked ${clean(input.booked, 24)}` : input.wants ? clean(input.wants, 30) || null : null),
   };
@@ -296,11 +298,16 @@ export function ownerCallNews(input: { call: Pick<CallRecord, "fields" | "emerge
  */
 export function ownerCallUpdateSms(input: { call: Pick<CallRecord, "fields">; news: OwnerCallNews; toldKind: OwnerAlertKind; link: string }): string {
   const name = callerFirstName(input.call.fields.callerName);
-  const who = name ? `${name}'s call` : `${input.toldKind === "emergency" ? "Emergency" : "Urgent"} call`;
+  const generic = `${input.toldKind === "emergency" ? "Emergency" : "Urgent"} call`;
+  const who = name ? `${name}'s call` : generic;
   const summary = summaryLine(input.call.fields.summary);
-  if (summary) return ownerCallText(`${who} ended`, summary, true, [input.news.place, input.news.when], "See the call", input.link);
-  const head = input.news.problem ? `${who} ended - ${lowerFirst(input.news.problem)}` : `${who} ended`;
-  return ownerCallText(head, null, false, [input.news.place, input.news.when], "See the call", input.link);
+  if (summary) return ownerCallText([`${who} ended`, `${generic} ended`], summary, input.news.place, [input.news.when], "See the call", input.link);
+  // A short problem says it in the headline; a longer one is the lead, fitted like any other (never cut in a headline).
+  const problem = input.news.problem;
+  if (problem && problem.length <= 50 && problem !== DETAILS_IN_THE_CALL) {
+    return ownerCallText([`${who} ended - ${lowerFirst(problem)}`, `${generic} ended - ${lowerFirst(problem)}`, `${generic} ended`], null, input.news.place, [input.news.when], "See the call", input.link);
+  }
+  return ownerCallText([`${who} ended`, `${generic} ended`], problem, input.news.place, [input.news.when], "See the call", input.link);
 }
 
 /** The longest shop name the line-live text names: longer ones are left out, never cut mid-name (walk 12). */
@@ -358,7 +365,7 @@ export function snoozeReminderSms(call: Pick<CallRecord, "fields"> & Partial<Pic
   const name = callerFirstName(call.fields.callerName);
   const summary = summaryLine(call.fields.summary);
   const { problem, place } = callDetails(call);
-  return ownerCallText(`Reminder - call ${name ?? "your caller"} back`, summary ?? problem, Boolean(summary), [place, outsideAreaLine(call, summary)], "Call back", link);
+  return ownerCallText([`Reminder - call ${name ?? "your caller"} back`, "Reminder - call your caller back"], summary ?? problem, place, [outsideAreaLine(call, summary)], "Call back", link);
 }
 
 /**
@@ -389,8 +396,10 @@ export function customerTextFailedSms(call: Pick<CallRecord, "fields">, link: st
  */
 export function voicemailSms(input: { callerName: string | null; transcript: string | null; transcribed: boolean; note?: string; link: string }): string {
   const name = callerFirstName(input.callerName);
-  const said = clip(withoutPhoneNumbers(gsm7(input.transcript ?? "")).replace(/"/g, "'").replace(/[.\s]+$/, ""), 88);
-  const what = !input.transcribed ? "We couldn't transcribe it" : said ? `"${said}"` : "No words we could make out";
+  const words = withoutPhoneNumbers(gsm7(input.transcript ?? ""));
+  const said = quoteWords(noTrailOff(input.transcript ?? "", words).replace(/[.\s]+$/, ""), 88);
+  // Words we can't shorten without changing what they say: the call has them all.
+  const what = !input.transcribed ? "We couldn't transcribe it" : said ? `"${said}"` : /[A-Za-z]/.test(words) ? DETAILS_IN_THE_CALL : "No words we could make out";
   const note = input.note?.trim() ? clean(input.note, 64) || null : null;
   return ownerText(name ? `New voicemail - ${name}` : "New voicemail", [what, note], "Call back", input.link);
 }
@@ -400,41 +409,132 @@ export function pausedVoicemailNote(stopForwardingCode: string | null): string {
   return `Plan paused: update billing, or ${stopForwardingCode ? `dial ${stopForwardingCode} to stop forwarding` : "turn off call forwarding"}`;
 }
 
+/**
+ * A caller's words for a quote: plain quotes inside turned to apostrophes, at most `max` characters, in whole
+ * sentences only (see fitSentences). "" when not even the first sentence fits.
+ */
+function quoteWords(words: string, max: number): string {
+  return fitSentences(words.replace(/"/g, "'"), max);
+}
+
 /** "Otto: " and the headline, the detail lines that are known, a blank line, and the one labelled link. */
 function ownerText(headline: string, details: ReadonlyArray<string | null>, label: string, link: string): string {
   return `${OWNER_SMS_PREFIX}${[headline, ...details.filter((line): line is string => Boolean(line)), "", `${label}: ${link}`].join("\n")}`;
 }
 
+/** The most a text may be before the STOP line: two GSM-7 segments with room for it, the first text to a number carries. */
+function ownerTextBudget(): number {
+  return 2 * 153 - `\n${OWNER_SMS_STOP_LINE}`.length;
+}
+
 /**
- * A call text: "Otto: " and the headline, a blank line, the lead (the summary or the problem) and the other detail
- * lines that are known, a blank line, and the one labelled link. A summary is cut to what the text has room for.
+ * A call text: "Otto: " and the headline, a blank line, the lead (the summary or the problem), the place and the other
+ * detail lines that are known, a blank line, and the one labelled link. Two segments is a hard limit (Codex on #183).
+ * The lead gets all the room left, so most fit whole. Over budget, the text shrinks in this order: the place drops its
+ * city, the lead becomes its whole sentences that fit (or "Details in the call."), the headline drops the name
+ * (`headlines`: with the name first, then without), and last the lead and the other lines go. Nothing is cut with
+ * "..." or cut into a claim it didn't make (Brock, Dec 2: no cliffhangers).
  */
-function ownerCallText(headline: string, lead: string | null, summary: boolean, details: ReadonlyArray<string | null>, label: string, link: string): string {
-  const known = details.filter((line): line is string => Boolean(line));
-  const text = (lines: readonly string[]) => `${OWNER_SMS_PREFIX}${[headline, ...(lines.length ? ["", ...lines] : []), "", `${label}: ${link}`].join("\n")}`;
-  if (!lead) return text(known);
-  if (!summary) return text([lead, ...known]);
-  // Two GSM-7 segments, with room for the STOP line the first text to a number carries.
-  const room = 2 * 153 - `\n${OWNER_SMS_STOP_LINE}`.length - text(known).length - (known.length ? 1 : 2);
-  return text([fitSentences(lead, Math.max(40, room)), ...known]);
+function ownerCallText(headlines: readonly string[], lead: string | null, place: string | null, details: ReadonlyArray<string | null>, label: string, link: string, leadFirst = false): string {
+  const extras = details.filter((line): line is string => Boolean(line));
+  const text = (head: string, leadLine: string | null, placeLine: string | null, rest: readonly string[]) => {
+    const lines = [leadLine, placeLine, ...rest].filter((line): line is string => Boolean(line));
+    return `${OWNER_SMS_PREFIX}${[head, ...(lines.length ? ["", ...lines] : []), "", `${label}: ${link}`].join("\n")}`;
+  };
+  const fits = (value: string) => value.length <= ownerTextBudget();
+  const street = place?.includes(", ") ? place.slice(0, place.indexOf(", ")) : place;
+  // The lead as much as the room allows with this headline and place: whole, whole sentences, or the neutral line.
+  const fitted = (head: string, placeLine: string | null): string | null => {
+    if (!lead) return null;
+    const room = ownerTextBudget() - text(head, null, placeLine, extras).length - (placeLine || extras.length ? 1 : 2);
+    const line = fitSentences(lead, room, DETAILS_IN_THE_CALL);
+    return line && line.length <= room ? line : null;
+  };
+  const [full = "", ...shorter] = headlines;
+  if (fits(text(full, lead, place, extras))) return text(full, lead, place, extras);
+  if (leadFirst && lead) {
+    // An emergency or urgent text: everything else gives way before the problem line does. The problem whole with the
+    // most that still fits around it; else the most of it the sparest text has room for, and back what then fits.
+    const last = shorter.at(-1) ?? full;
+    const layouts: Array<readonly [string, string | null, readonly string[]]> = [
+      [full, street, extras], [last, street, extras], [last, null, extras], [last, null, extras.slice(0, 1)], [last, null, []],
+    ];
+    for (const [head, placeLine, rest] of layouts) if (fits(text(head, lead, placeLine, rest))) return text(head, lead, placeLine, rest);
+    const room = ownerTextBudget() - text(last, null, null, []).length - 2;
+    const line = fitSentences(lead, room, DETAILS_IN_THE_CALL);
+    const best = line.length <= room ? line : DETAILS_IN_THE_CALL;
+    for (const [head, placeLine, rest] of [[full, place, extras] as const, ...layouts]) {
+      if (fits(text(head, best, placeLine, rest))) return text(head, best, placeLine, rest);
+    }
+  }
+  if (street !== place && fits(text(full, lead, street, extras))) return text(full, lead, street, extras);
+  for (const head of [full, ...shorter]) {
+    const line = fitted(head, street);
+    if ((line || !lead) && fits(text(head, line, street, extras))) return text(head, line, street, extras);
+  }
+  const last = shorter.at(-1) ?? full;
+  for (const rest of [extras, extras.slice(0, 1), []]) {
+    if (fits(text(last, null, street, rest))) return text(last, null, street, rest);
+  }
+  return text(last, null, null, []);
 }
 
 /** The call's summary as a text shows it: GSM-7, one line, no phone number; null when there is none. */
 function summaryLine(summary: string | null | undefined): string | null {
-  const line = withoutPhoneNumbers(gsm7(summary ?? "")).replace(/\s*\(number\)/g, "").replace(/\s+([.,!?])/g, "$1").trim();
+  const line = noTrailOff(summary ?? "", withoutPhoneNumbers(gsm7(summary ?? "")).replace(/\s*\(number\)/g, "").replace(/\s+([.,!?])/g, "$1").trim());
   return line.replace(/[^A-Za-z]/g, "").length >= 6 ? line : null;
 }
 
-/** At most `max` characters: whole sentences where one fits, else cut at a word with "...". */
-export function fitSentences(text: string, max: number): string {
+/** What a text says in place of a line it can't shorten without changing what it means (Codex on #183). */
+export const DETAILS_IN_THE_CALL = "Details in the call.";
+
+/**
+ * At most `max` characters that say only what the text said, never "..." (Brock, Dec 2: no cliffhangers). Whole when
+ * it fits, else its whole sentences that fit. Never a cut inside a sentence (Codex on #183, round 3): any clause can be
+ * the condition the rest depends on ("It is safe to enter the basement, assuming the power is off"), so a sentence is
+ * whole or not used. With not even the first sentence fitting, `fallback` ("Details in the call." in a text; "" for a
+ * summary or a quote).
+ */
+export function fitSentences(text: string, max: number, fallback = ""): string {
   if (text.length <= max) return text;
   let kept = "";
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
-    const next = kept ? `${kept} ${sentence}` : sentence;
-    if (next.length > max) break;
-    kept = next;
+    const joined = kept ? `${kept} ${sentence}` : sentence;
+    if (joined.length > max) break;
+    kept = joined;
   }
-  return kept || clip(text, max);
+  return kept || fallback;
+}
+
+/**
+ * Text that trailed off where it came from (a transcript or a model that stopped mid-thought: "I'm having some trouble.
+ * I I need..."): back to its last whole sentence, else nothing (the sentence it trailed off in is never finished for
+ * it), so a text never repeats a cliffhanger. `raw` is the text as written; `cleaned` the same after gsm7 (which drops
+ * the "..." itself).
+ */
+function noTrailOff(raw: string, cleaned: string): string {
+  if (!/(?:\.{2,}|\u2026)\s*$/.test(raw.trim()) || !cleaned) return cleaned;
+  const end = Math.max(cleaned.lastIndexOf(". "), cleaned.lastIndexOf("! "), cleaned.lastIndexOf("? "));
+  return end > 0 ? cleaned.slice(0, end + 1) : "";
+}
+
+/** The start of `value` up to a word boundary at or before `max`; "" when the first word alone is longer (never mid-word). */
+function atWord(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max);
+  const space = value.charAt(max) === " " ? max : cut.lastIndexOf(" ");
+  return space > 0 ? cut.slice(0, space) : "";
+}
+
+/** Without trailing punctuation or joining words ("the", "after", "and" go with what was cut off). */
+function withoutDangling(value: string, max: number): string {
+  let kept = value.replace(/[ ,.;:-]+$/, "");
+  for (let words = 0; words < 4 && DANGLING.test(kept); words += 1) {
+    const shorter = kept.replace(DANGLING, "").replace(/[ ,.;:-]+$/, "");
+    if (shorter.length < max / 3) break;
+    kept = shorter;
+  }
+  return kept;
 }
 
 /**
@@ -450,10 +550,17 @@ export function ownerTextParts(body: string): { headline: string; details: strin
   return { headline: lines[0] ?? "", details, tail: blank === -1 ? [] : rest.slice(blank + 1) };
 }
 
-/** The problem and the place as a text shows them: GSM-7, no phone number, short. */
+/**
+ * The problem and the place as a text shows them: GSM-7, no phone number. The problem whole (a call text fits it to the
+ * room it has, see ownerCallText); the place short.
+ */
 function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null; place: string | null } {
   const where = streetAndCity(call.fields.address);
-  return { problem: clean(call.fields.problemDescription, 50) || null, place: where ? clean(where, 44) || null : null };
+  const said = withoutPhoneNumbers(gsm7(call.fields.problemDescription)).replace(/\s+([.,!?])/g, "$1").trim();
+  const problem = noTrailOff(call.fields.problemDescription, said);
+  // Whole sentences, or the neutral line when the caller said something no whole sentence of fits (never dropped).
+  const line = problem ? fitSentences(problem, 300, DETAILS_IN_THE_CALL) : /[A-Za-z]/.test(said) ? DETAILS_IN_THE_CALL : null;
+  return { problem: line, place: where ? clean(where, 44) || null : null };
 }
 
 /**
@@ -463,11 +570,11 @@ function callDetails(call: Pick<CallRecord, "fields">): { problem: string | null
 function askLine(problem: string, callerQuote: string | null | undefined): string | null {
   const quote = callerQuote?.trim() ?? "";
   const rest = beyondTheAsk(problem, quote ? [quote] : []);
-  if (rest) return clean(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`, 50) || null;
+  if (rest) return fitSentences(noTrailOff(rest, withoutPhoneNumbers(gsm7(`${rest.charAt(0).toUpperCase()}${rest.slice(1)}`))), 300) || null;
   // Only the caller's own words go in quotes: an ask told about them ("Caller wants to talk to someone") just repeats
   // the headline.
   const words = quote || (clauses(problem).some((part) => askForSomeone(part)?.firstPerson === false) ? "" : problem);
-  const said = clip(withoutPhoneNumbers(gsm7(words)).replace(/"/g, "'").replace(/^'+|'+$/g, "").trim(), 48);
+  const said = quoteWords(noTrailOff(words, withoutPhoneNumbers(gsm7(words))).replace(/^'+|'+$/g, "").trim(), 48);
   return said ? `"${said}"` : null;
 }
 
@@ -526,19 +633,109 @@ function beyondTheAsk(problem: string, quotes: readonly string[]): string {
   return kept.length === parts.length && kept.every((part, index) => part === parts[index]) ? problem.trim() : kept.join(", ");
 }
 
-/** Emergency evidence in a headline's few words: "possible gas leak" is "gas leak", "loss of heat" is "no heat". */
-function alertPhrase(evidence: readonly string[], kind: "emergency" | "urgent"): string {
-  const first = evidence.map((item) => item.trim()).find(Boolean) ?? "";
-  const plain = first.replace(/^(?:configured keyword|model judgment):\s*/i, "").replace(/^(?:possible|reported)\s+/i, "");
-  return clean(PLAIN_EVIDENCE[plain.toLowerCase()] ?? plain, 28) || (kind === "emergency" ? "safety risk" : "urgent problem");
+/**
+ * What the hazard is, in the plain word triage found, for an emergency or urgent headline (Codex on #183, round 2: the
+ * owner always sees it). In order: triage's own category ("possible gas leak" is "gas leak", "loss of heat" is "no
+ * heat"; active water is "sewage backup", "burst pipe" or "flooding" when the caller's words say which), the owner's own
+ * keyword, whole; a hazard named in a longer keyword, in the voice's or the model's reason or in the caller's words (only
+ * from a sentence that negates nothing); "vulnerable person"; that reason when it is a few words and negates nothing;
+ * "caller says it's urgent". Only when triage knows none of these: "safety risk" or
+ * "urgent problem". Never cut: whole or not used.
+ */
+export function alertPhrase(evidence: readonly string[], kind: "emergency" | "urgent", words = ""): string {
+  const items = evidence.map((item) => gsm7(item).trim()).filter(Boolean);
+  const said = gsm7(words);
+  const keywords = items.map((item) => /^configured keyword:\s*(.+)$/i.exec(item)?.[1]?.trim() ?? "");
+  // The first that triage put on the call: its own category, or the owner's keyword when it fits a headline whole.
+  for (const [index, item] of items.entries()) {
+    const category = TRIAGE_HAZARD[item.toLowerCase()];
+    if (category === ACTIVE_WATER_EVIDENCE) return waterHazard(said);
+    if (category) return category;
+    const keyword = keywords[index]!;
+    if (keyword && keyword.length <= 60 && !withoutPhoneNumbers(keyword).includes("(number)")) return keyword;
+  }
+  // Everything else triage or the voice wrote: a model's or the voice's reason, or a plain note ("no cooling").
+  const reasons = items
+    .filter((item, index) => !keywords[index] && !/^(?:vulnerable occupant|caller asked for it to be urgent|voice judged it (?:urgent|emergency))$/i.test(item))
+    .map((item) => item.replace(/^(?:model judgment|voice judged it (?:urgent|emergency)):\s*/i, "").trim())
+    .filter(Boolean);
+  // Then the caller's own words, when triage or the voice said only that it was urgent.
+  for (const reason of [...keywords.filter(Boolean), ...reasons, said]) {
+    const named = hazardIn(reason);
+    if (named) return named;
+  }
+  if (items.some((item) => item.toLowerCase() === "vulnerable occupant")) return "vulnerable person";
+  const reason = reasons.map((item) => withoutPhoneNumbers(item).replace(/[.!\s]+$/, "")).find((item) => item.length <= 28 && !item.includes("(number)") && !NEGATION.test(item));
+  if (reason) return lowerFirst(reason);
+  if (items.some((item) => item.toLowerCase() === "caller asked for it to be urgent")) return "caller says it's urgent";
+  return kind === "emergency" ? "safety risk" : "urgent problem";
 }
 
-const PLAIN_EVIDENCE: Readonly<Record<string, string>> = {
+const ACTIVE_WATER_EVIDENCE = "active water";
+
+/** Triage's evidence (src/domain/triage.ts) in the owner's words. */
+const TRIAGE_HAZARD: Readonly<Record<string, string>> = {
+  "reported immediate danger": "immediate danger",
+  "reported smoke": "smoke",
+  "possible gas leak": "gas leak",
+  "possible carbon monoxide exposure": "carbon monoxide",
+  "possible fire": "fire",
+  "possible gas or smoke smell": "gas or smoke smell",
+  "possible gas smell": "gas smell",
+  "possible smoke smell": "smoke smell",
+  // The voice gave the safety instruction (call-service.ts): it doesn't say which.
+  "possible gas, smoke or fire": "gas, smoke or fire",
+  "active water or sewage damage": ACTIVE_WATER_EVIDENCE,
   "loss of heat": "no heat",
   "loss of cooling": "no AC",
-  "active water or sewage damage": "water damage",
-  "carbon monoxide exposure": "carbon monoxide",
 };
+
+/** Which water hazard the caller's words name: sewage, a burst pipe, flooding; else "water leak". */
+function waterHazard(words: string): string {
+  return hazardIn(words, WATER_HAZARDS) ?? "water leak";
+}
+
+const WATER_HAZARDS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:sewage|sewer|septic)\b/i, "sewage backup"],
+  [/\b(?:(?:burst|bursting|busted|broken|split)\s+(?:water\s+)?pipes?|pipes?\s+(?:(?:has|have|just)\s+)?(?:burst|busted|broke|split))\b/i, "burst pipe"],
+  [/\bflood(?:ed|ing|s)?\b/i, "flooding"],
+  [/\b(?:water (?:is |keeps? )?(?:pouring|coming|gushing|spraying|rushing|leaking|everywhere|through)|(?:leaking|dripping) (?:water|through))\b/i, "water leak"],
+];
+
+const NAMED_HAZARDS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:carbon[ -]?monoxide|co (?:alarms?|detectors?))\b/i, "carbon monoxide"],
+  [/\b(?:gas (?:leak|leaking)|leaking gas)\b/i, "gas leak"],
+  [/\b(?:gas (?:smell|odor)|smell(?:s|ed|ing)? (?:of |like )?(?:natural )?gas)\b/i, "gas smell"],
+  [/\b(?:on fire|caught fire|fire in|flames?)\b/i, "fire"],
+  [/\b(?:smoke|smoky|burning smell)\b/i, "smoke"],
+  ...WATER_HAZARDS,
+  [/\b(?:sparks?|sparking|exposed wires?|wires? (?:are |is )?(?:sparking|smoking|melting))\b/i, "sparks"],
+  [/\b(?:no heat|heat (?:is )?out|furnace (?:is )?out|freezing)\b/i, "no heat"],
+  [/\b(?:no ac|no a\/c|no cooling|ac (?:is )?out|air conditioner (?:is )?(?:out|broken))\b/i, "no AC"],
+];
+
+/**
+ * The first hazard `words` name (in the table's order), only from a sentence with no negation anywhere in it (Codex on
+ * #183, round 3): "Sewage is not backing up. A pipe burst in the kitchen." is a burst pipe. The hazard's own words
+ * ("no heat", "no AC") aren't a negation. Null when every mention is negated: the caller falls back to triage's own
+ * category.
+ */
+function hazardIn(words: string, table: ReadonlyArray<readonly [RegExp, string]> = NAMED_HAZARDS): string | null {
+  const sentences = words.split(/(?<=[.!?])\s+|\n+/).filter((sentence) => sentence.trim());
+  for (const [pattern, name] of table) {
+    const plain = sentences.find((sentence) => pattern.test(sentence) && !NEGATION.test(withoutHazards(sentence)));
+    if (plain) return name;
+  }
+  return null;
+}
+
+/** A sentence that says a thing isn't so, or isn't so any more. */
+const NEGATION = /\b(?:no|not|never|without|none|nothing|stopped(?!\s+up)|fixed|gone|cannot|isnt|arent|wasnt|werent|dont|doesnt|didnt|wont|cant|hasnt|havent|hadnt)\b|n't\b/i;
+
+/** The sentence without the hazards it names, so "no heat" itself isn't read as a negation. */
+function withoutHazards(sentence: string): string {
+  return NAMED_HAZARDS.reduce((rest, [pattern]) => rest.replace(new RegExp(pattern.source, "gi"), " "), sentence);
+}
 
 /** GSM-7, no phone number, at most `max` characters. */
 function clean(value: string, max: number): string {
@@ -624,10 +821,24 @@ function localHour(at: Date, timeZone: string): number {
  * no name was given is no name ("Unknown caller", "Caller", "Not provided", "N/A" → null).
  */
 export function callerFirstName(name: string | null): string | null {
+  const first = callerFirstWord(name);
+  // Never cut mid-word (Codex on #183): a first name longer than 20 letters is left out of a text.
+  return first && first.length <= 20 ? first : null;
+}
+
+/** The caller's first name whatever its length (an email has the room), or null when they gave none. */
+export function callerFirstWord(name: string | null): string | null {
   const scrubbed = withoutPhoneNumbers(gsm7(name ?? ""));
   if (NO_NAME.test(plainWords(scrubbed.replace(/\(number\)/g, " ")))) return null;
-  const first = scrubbed.split(/\s+/).find((word) => /[A-Za-z]/.test(word) && !word.includes("(number)"));
-  return first ? clip(first, 20) : null;
+  return scrubbed.split(/\s+/).find((word) => /[A-Za-z]/.test(word) && !word.includes("(number)")) ?? null;
+}
+
+/** The start of `value` up to `max`, in whole words only: "" when the first word alone is longer. */
+export function wholeWords(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max + 1);
+  const space = cut.lastIndexOf(" ");
+  return space > 0 ? cut.slice(0, space).trimEnd() : "";
 }
 
 /** What a model or a form puts where no name was given, in plain words: "unknown caller", "caller", "not provided", "n a". */
@@ -637,17 +848,24 @@ const NO_NAME = /^(?:(?:the|a|an) )?(?:(?:unknown|anonymous|unnamed|unidentified
 export function streetAndCity(address: string | null): string | null {
   const parts = gsm7(address ?? "").split(",").map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) return null;
-  return clip(parts.slice(0, 2).join(", "), 44);
+  const both = parts.slice(0, 2).join(", ");
+  // Too long with the city: the street alone; only a street too long by itself is cut (at a word).
+  return both.length <= 44 ? both : clip(parts[0]!, 44);
 }
 
 const GSM7_SAFE = /[^A-Za-z0-9 !"#%&'()*+,\-./:;<=>?@$_\n]/g;
-/** Plain GSM-7: accents dropped, smart quotes and dashes straightened, anything else removed. */
+/**
+ * Plain GSM-7: accents dropped, smart quotes and dashes straightened, anything else removed. No ellipsis either (Brock,
+ * Dec 2: no cliffhangers): a trailing "..." or "…" in what a caller or a model wrote goes, and one mid-sentence is a
+ * comma ("Water heater is leaking... call me" is "Water heater is leaking, call me").
+ */
 export function gsm7(value: string): string {
   return value
     .normalize("NFKD").replace(/[̀-ͯ]/g, "")
     .replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"').replace(/[–—·•]/g, "-").replace(/…/g, "...")
     .replace(/[\r\t]+/g, " ").replace(/\n+/g, " ")
     .replace(GSM7_SAFE, "")
+    .replace(/\s*\.{2,}[\s.]*$/, "").replace(/\s*\.{2,}\s*(?=\S)/g, ", ").replace(/^, /, "")
     .replace(/ {2,}/g, " ")
     .trim();
 }
@@ -656,20 +874,13 @@ export function gsm7(value: string): string {
 const DANGLING = /\s+(?:and|or|but|nor|so|then|plus|the|a|an|of|to|in|on|at|by|for|from|with|into|onto|near|about|over|under|after|before|than|that|which|who|is|are|was|were|has|have|had|my|your|his|her|their|our|its|this|these|those)$/i;
 
 /**
- * At most `max` characters, cut at a word where possible, with "..." when cut. A cut never ends on a joining word
- * (walk 12: "low water pressure in the shower and..."): "and", "the", "of" and the like go with it.
+ * At most `max` characters, cut at a word, never with "..." (Brock, Dec 2: no cliffhangers). A cut never ends on a
+ * joining word (walk 12: "low water pressure in the shower and"): "and", "the", "of" and the like go with it. For the
+ * short parts: a name, a place, a time, the few words of a headline.
  */
 function clip(value: string, max: number): string {
   if (value.length <= max) return value;
-  const cut = value.slice(0, max - 3);
-  const space = cut.lastIndexOf(" ");
-  let kept = (space > max / 2 ? cut.slice(0, space) : cut).replace(/[ ,.;:-]+$/, "");
-  for (let words = 0; words < 4 && DANGLING.test(kept); words += 1) {
-    const shorter = kept.replace(DANGLING, "").replace(/[ ,.;:-]+$/, "");
-    if (shorter.length < max / 3) break;
-    kept = shorter;
-  }
-  return `${kept}...`;
+  return withoutDangling(atWord(value, max), max);
 }
 
 const LINK_DAYS = 7;

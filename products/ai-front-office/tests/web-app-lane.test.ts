@@ -22,7 +22,7 @@ function call(id: string, minutesAgo: number, over: Partial<{ outcome: string; n
 describe("the bell's alerts (APP-04)", () => {
   it("lists urgent calls, people waiting, new bookings and hang-ups, newest first, each tied to its call", () => {
     const calls = [
-      call("a", 50, { urgent: true }), call("b", 10), call("c", 30, { outcome: "booked" }), call("d", 5, { seconds: 8, name: null }),
+      call("a", 50, { urgent: true }), call("b", 10), call("c", 30, { outcome: "booked" }), call("d", 5, { seconds: 8, name: null, problem: "" }),
       call("spam", 1, { outcome: "ignored_spam" }), call("done", 2),
     ];
     const tasks = [
@@ -55,8 +55,9 @@ describe("the bell's alerts, timing and limits (APP-04)", () => {
     expect(unseenAlerts(alerts, at(60))).toBe(1);
   });
   it("calls a long failed call a dropped call, not a hang-up", () => {
-    const alerts = buildAlerts({ calls: [call("f", 10, { outcome: "failed", seconds: 240 }), call("h", 20, { outcome: "failed", seconds: 6 })], tasks: [], nowMs: NOW });
-    expect(alerts.map((alert) => alert.title)).toEqual(["Call dropped: Pat Example", "Hung up early: Pat Example"]);
+    // Hung up early only when nothing was captured (review on #187); a short call that got a name and a problem is a dropped call.
+    const alerts = buildAlerts({ calls: [call("f", 10, { outcome: "failed", seconds: 240 }), call("h", 20, { outcome: "failed", seconds: 6, name: null, problem: "" }), call("g", 30, { outcome: "failed", seconds: 6 })], tasks: [], nowMs: NOW });
+    expect(alerts.map((alert) => alert.title)).toEqual(["Call dropped: Pat Example", "Hung up early: Unknown caller", "Call dropped: Pat Example"]);
   });
   it("never lets newer bookings push an open urgent call off the list", () => {
     const calls = [call("old", 600, { urgent: true }), ...Array.from({ length: 25 }, (_, index) => call(`b${index}`, index + 1, { outcome: "booked" }))];

@@ -64,6 +64,9 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<!-- The app is light only: keyboards, pickers and sheets match its pages in dark mode too. -->
+	<key>UIUserInterfaceStyle</key>
+	<string>Light</string>
 	<!-- Map on a call: offer Google Maps and Waze only when installed (canOpenURL). -->
 	<key>LSApplicationQueriesSchemes</key>
 	<array>

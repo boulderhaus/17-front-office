@@ -42,10 +42,11 @@ describe("2. a time the caller asked for can be confirmed by text", () => {
     expect(draftFor({ callerName: "Morgan", outcome: "booked", requestedStart: "2026-12-02T15:00:00.000Z" })).toContain("Confirming Wed 10am");
     expect(draftFor({ callerName: "Morgan", problem: "Wants a quote" })).toContain("When's a good time");
   });
-  it("puts Text beside Call on the confirm-time card, and the note says call or text", () => {
+  it("puts Text beside Call on every card with a draft (the confirm-time card included), and the note says call or text", () => {
     const today = web("pages/today.tsx");
     const parts = web("components/app/call-parts.tsx");
-    expect(today).toContain('call?.textDraft && badge.label === "Confirm time" && confirmingTime(call, task) ? textAction(call.textDraft) : null');
+    // Walk 12-02: every phone card with a draft, as on the call page, not only "Confirm time".
+    expect(today).toContain('call?.textDraft && call.outcome !== "ignored_spam" ? textAction(call.textDraft) : null');
     expect(today).toContain('<MessageSquare /><span className="truncate">Text</span>');
     expect(parts).toContain("Call or text {name === \"The caller\" ? \"them\" : name} to confirm, then tap Done and pick Booked.");
     // The call page and panel: Text's draft asks about the asked-for time while it still needs confirming.

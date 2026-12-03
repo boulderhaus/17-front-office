@@ -71,6 +71,6 @@ export const WEB_MANIFEST = JSON.stringify({
   icons: [
     { src: "/assets/icon-192.png", sizes: "192x192", type: "image/png" },
     { src: "/assets/icon-512.png", sizes: "512x512", type: "image/png" },
-    { src: "/assets/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+    { src: "/assets/icon-512-maskable.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
   ],
 });

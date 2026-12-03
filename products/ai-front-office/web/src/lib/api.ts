@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { latestOnly } from "@/lib/latest"
 import { loginReturningHere } from "@/lib/login-next"
+import { createConnection, isNetworkFailure, OFFLINE_MESSAGE } from "@/lib/connection"
 
 export class ApiError extends Error {
   readonly status: number
@@ -10,6 +11,25 @@ export class ApiError extends Error {
   }
 }
 
+/** The app's one connection state. While offline it asks /healthz (no sign-in, no data) whether we're back. */
+export const connection = createConnection({
+  probe: async () => {
+    try {
+      return (await fetch("/healthz", { cache: "no-store", credentials: "omit" })).ok
+    } catch {
+      return false
+    }
+  },
+  every: (run, ms) => {
+    const id = window.setInterval(run, ms)
+    return () => window.clearInterval(id)
+  },
+  onOnline: (run) => {
+    window.addEventListener("online", run)
+    return () => window.removeEventListener("online", run)
+  },
+})
+
 let csrfToken = ""
 export function setCsrf(token: string) {
   if (token) csrfToken = token
@@ -17,12 +37,21 @@ export function setCsrf(token: string) {
 
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? "GET"
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: method === "GET" ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json", "x-csrf-token": csrfToken },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-  })
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: method === "GET" ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json", "x-csrf-token": csrfToken },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    })
+  } catch (caught) {
+    // Walk 12-02: never the browser's "Failed to fetch". Status 0: no answer came back.
+    if (!isNetworkFailure(caught)) throw caught
+    connection.failed()
+    throw new ApiError(OFFLINE_MESSAGE, 0)
+  }
+  connection.reached()
   if (response.status === 401) {
     window.location.assign(loginReturningHere(window.location))
     throw new ApiError("Sign in again", 401)
@@ -58,4 +87,11 @@ export function useApi<T extends { csrf?: string }>(path: string | null) {
     void load()
   }, [load])
   return { data, error, loading, reload: load, setData }
+}
+
+/** True while requests to Call Otto are getting no answer (lib/connection). */
+export function useOffline(): boolean {
+  const [offline, setOffline] = useState(connection.isOffline())
+  useEffect(() => connection.subscribe(setOffline), [])
+  return offline
 }

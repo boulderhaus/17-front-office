@@ -14,7 +14,7 @@
     padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
   }
   main { width: 100%; max-width: 360px; display: grid; gap: 16px; text-align: center; }
-  .mark { width: 72px; height: 72px; margin: 0 auto; border-radius: 18px; background: var(--yellow); display: grid; place-items: center; font: 800 28px/1 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -0.02em; }
+  .mark { width: 112px; height: auto; margin: 0 auto; }
   h1 { margin: 0; font-size: 24px; line-height: 1.25; text-wrap: balance; }
   p { margin: 0; color: var(--muted); }
   button {
@@ -22,28 +22,59 @@
     font: 650 17px/1.2 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer;
   }
   button:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-  button[disabled] { opacity: .7; }
+  button[disabled] { opacity: .85; }
+  button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+  .spin { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid rgba(255,255,255,.35); border-top-color: #fff; animation: spin .8s linear infinite; display: none; }
+  button[aria-busy="true"] .spin { display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }
 </style>
 </head>
 <body>
 <main>
-  <div class="mark" aria-hidden="true">CO</div>
+  <img class="mark" src="otto.png" alt="" width="112" height="119">
   <h1>No connection</h1>
   <p>Otto is still answering your calls. Connect to Wi-Fi or data to see them.</p>
-  <button type="button" id="retry">Try again</button>
+  <button type="button" id="retry"><span class="spin" aria-hidden="true"></span><span id="label">Try again</span></button>
   <p role="status" aria-live="polite" id="status"></p>
 </main>
 <script src="server.js"></script>
 <script>
-  // Back to the owner app once the phone is online again (the app's own start page).
+(function () {
+  // Back to the owner app once Call Otto answers again. The button shows it's trying (walk 12-02: a tap looked like it
+  // did nothing, because a failed load just put this page back). Only a reachable server leaves this page.
   var retry = document.getElementById("retry");
-  var status = document.getElementById("status");
+  var label = document.getElementById("label");
+  // Not "status": a global var by that name is window.status, a string, so the message never showed.
+  var statusLine = document.getElementById("status");
   var start = window.CALLOTTO_SERVER_URL || "https://callotto.co/app";
+  var busy = false;
+  function done(message) {
+    busy = false;
+    retry.disabled = false;
+    retry.removeAttribute("aria-busy");
+    label.textContent = "Try again";
+    statusLine.textContent = message;
+  }
   function go() {
+    if (busy) return;
+    busy = true;
     retry.disabled = true;
-    status.textContent = "Trying…";
-    window.location.replace(start);
-    setTimeout(function () { retry.disabled = false; status.textContent = navigator.onLine ? "Still can’t reach Call Otto. Try again in a moment." : "Still offline."; }, 6000);
+    retry.setAttribute("aria-busy", "true");
+    label.textContent = "Trying…";
+    statusLine.textContent = "";
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (controller) controller.abort(); }, 8000);
+    // At least a moment of "Trying…", so a quick failure still reads as a try.
+    var shown = new Promise(function (resolve) { setTimeout(resolve, 900); });
+    // Any answer at all (even an opaque one) means the server is reachable.
+    var reach = fetch(start, { mode: "no-cors", cache: "no-store", signal: controller ? controller.signal : undefined })
+      .then(function () { return true; }, function () { return false; });
+    Promise.all([reach, shown]).then(function (results) {
+      clearTimeout(timer);
+      if (results[0]) { label.textContent = "Opening…"; window.location.replace(start); return; }
+      done(navigator.onLine ? "Still can’t reach Call Otto. Try again in a moment." : "Still offline. Connect to Wi-Fi or data.");
+    });
   }
   retry.addEventListener("click", go);
   window.addEventListener("online", go);
@@ -55,6 +86,7 @@
       setTimeout(go, 1500);
     }
   } catch (error) { /* storage blocked: the button still works */ }
+})();
 </script>
 </body>
 </html>

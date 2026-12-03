@@ -4,6 +4,7 @@ import { Toaster } from "@/components/ui/sonner"
 import { OutcomeDialogHost } from "@/components/app/outcome-dialog"
 import { MapsChooserHost } from "@/components/app/maps-chooser"
 import { TextUnavailableHost } from "@/components/app/text-unavailable"
+import { OfflineBanner } from "@/components/app/offline-banner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppShell, type BackLink } from "@/components/app/shell"
@@ -116,6 +117,8 @@ function Layout() {
       {isNativeApp() && <TextUnavailableHost />}
       {/* One toast host for the whole app, always at the top. One toast shows at a time, the newest: four undo toasts stacked over the header (walk 11-30). */}
       {/* On a phone it sits over the top bar, so it leaves quickly and can be swiped or closed to reach Back. */}
+      {/* Walk 12-02: says so while Call Otto can't be reached; clears on the next answer. */}
+      <OfflineBanner />
       <Toaster position={phone ? "top-center" : "top-right"} offset={phone ? { top, left: 12, right: 12 } : { top: 16, right: 24 }} mobileOffset={{ top, left: 8, right: 8 }} duration={phone ? 2500 : 4000} visibleToasts={1} richColors closeButton />
     </TooltipProvider>
   )

@@ -342,6 +342,8 @@ export interface PriceQuote {
   strikeCents: number | null;
   /** When the regular monthly price is first charged (ISO): one month from now, or the end of a free trial. */
   renewsAt: string;
+  /** The free trial's length in days, when one applies (todayCents is then 0). */
+  trialDays?: number;
 }
 
 /** One calendar month later, clamped to the month's last day (Jan 31 → Feb 28), as Stripe bills monthly. */
@@ -372,7 +374,7 @@ export function priceQuote(input: { plan: Pick<Plan, "priceCents" | "firstMonthC
   const total = input.unlimited && input.plan.unlimited ? input.plan.unlimited : input.plan;
   const trialDays = Math.max(0, Math.floor(input.trialDays ?? 0));
   if (trialDays > 0) {
-    return { todayCents: 0, monthlyCents: total.priceCents, strikeCents: null, renewsAt: new Date(input.now.getTime() + trialDays * 86_400_000).toISOString() };
+    return { todayCents: 0, monthlyCents: total.priceCents, strikeCents: null, renewsAt: new Date(input.now.getTime() + trialDays * 86_400_000).toISOString(), trialDays };
   }
   const today = total.firstMonthCents;
   return { todayCents: today, monthlyCents: total.priceCents, strikeCents: today < total.priceCents ? total.priceCents : null, renewsAt: addOneMonth(input.now).toISOString() };
