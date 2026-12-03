@@ -1,7 +1,8 @@
 #!/bin/sh
-# The review set for Brock (12-03): all nine cards with the larger subtitle, 07-09 as photo scenes, rendered into
-# scenes-1203/out, plus a before/after sheet per card (before = the live set in ../out) and a contact sheet.
-# Never touches ../out or ../src. Needs ai-front-office/web's node_modules for the Geist font, and Pillow.
+# Brock's 12-03 review copy of the store set (cards 1, 5 and 8 as photo scenes; see scenes.mjs), rendered into
+# scenes-1203/out with before/after sheets against ../out. The approved set itself is rendered into ../out by
+# ../render.sh (see there). Never touches ../out or ../src. Needs ai-front-office/web's node_modules for the Geist
+# font, and Pillow.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export CARDS_SRC="$HERE/src/"

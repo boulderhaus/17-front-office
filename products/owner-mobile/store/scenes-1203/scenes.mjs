@@ -14,7 +14,7 @@
 import fs from "node:fs";
 const HERE = new URL(".", import.meta.url).pathname;
 const STORE = HERE + "../";
-const SRC = process.env.CARDS_SRC || HERE + "src/";
+const SRC = process.env.CARDS_SRC || STORE + "src/";
 const FONT = STORE + "../../ai-front-office/web/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
 const ICON = STORE + "../assets/icon-1024.png";
 const OTTO = STORE + "src/otto-mascot.png";

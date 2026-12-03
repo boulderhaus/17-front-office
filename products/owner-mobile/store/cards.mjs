@@ -1,10 +1,11 @@
 // Extra App Store cards (6.9-inch, 1320x2868) in the same visual system as gen.mjs, but not app screens:
-//   07           the texts Otto sends the owner (real layout from src/domain/owner-sms.ts, made-up names, no numbers,
-//                prices or links)
+//   07           the texts Otto sends the owner, on an iPhone (real layout from src/domain/owner-sms.ts, made-up names,
+//                no numbers, prices or links); card 9 of the store set
 //   08           missed calls are missed jobs: two sourced numbers (final: no Chase, which is built but off; Apple
 //                wants screenshots to match what a reviewer sees)
 //   09           Chase: a caller who hangs up gets a call back (a made-up timeline, no app screen, no big mascot)
-// Every number is quoted as its source words it; the source is printed on the card. Render: node cards.mjs && sh render.sh
+// Every number is quoted as its source words it; the source is printed on the card. Render:
+// node gen.mjs && node cards.mjs && node scenes-1203/scenes.mjs && sh render.sh (the store set, in its order: see scenes-1203/scenes.mjs)
 import fs from "node:fs";
 const HERE = new URL(".", import.meta.url).pathname;
 const FONT = HERE + "../../ai-front-office/web/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
@@ -43,28 +44,47 @@ document.fonts.ready.then(() => {
 });
 </script>`;
 
-// 07: the owner's texts. A Messages-style thread from "Otto", three texts, filling the space under the headline.
-// No big mascot here (Brock 12-02: one mascot card is enough; the thread header's small avatar stays).
+// 07: the owner's texts. A Messages-style thread from "Otto", three texts, on an iPhone in the same frame, size and
+// place as gen.mjs's phones (Brock 12-03: the bare thread needed the iPhone bevel): 48 px under the subtitle, display
+// corners about 14% of the screen width, the island, and the 9:41 status bar taken from a real simulator screen.
+const SW = 852, SH = 1879, BEZEL = 14, PW = SW + 2 * BEZEL, PH = SH + 2 * BEZEL;
+const SCREEN_RADIUS = Math.round(SW * 55 / 393), FRAME_RADIUS = SCREEN_RADIUS + BEZEL;
+const RAW = HERE + "raw/";
+const PHONE_LAYOUT = `<script>
+document.fonts.ready.then(() => {
+  const GAP = 48, FOOT = 64, SIDE = 64;
+  const top = Math.round(document.querySelector(".lede").getBoundingClientRect().bottom + GAP);
+  const scale = Math.min((2868 - FOOT - top) / ${PH}, (1320 - 2 * SIDE) / ${PW});
+  const phone = document.querySelector(".ph");
+  phone.style.top = top + "px";
+  phone.style.left = Math.round((1320 - ${PW} * scale) / 2) + "px";
+  phone.style.transform = "scale(" + scale + ")";
+});
+</script>`;
 const bubble = (head, lines) => `<div class=bub><b>${head}</b>${lines.map((line) => `<span>${line}</span>`).join("")}</div>`;
 const texts = page(`
-:root{--f:1}
-.stage{position:absolute;left:72px;top:620px;width:1176px;height:2180px}
-.thread{width:100%;border-radius:80px;background:#fff;box-shadow:0 30px 70px rgba(11,37,69,.18);padding:calc(60px * var(--f)) 60px calc(34px * var(--f))}
-.who{display:flex;flex-direction:column;align-items:center;gap:calc(14px * var(--f));padding-bottom:calc(38px * var(--f));border-bottom:2px solid #ECEEF1}
-.who img{width:calc(132px * var(--f));height:calc(132px * var(--f));border-radius:50%;background:#E9F447;object-fit:contain;padding:calc(9px * var(--f))}
-.who div{font-size:calc(40px * var(--f));font-weight:700}
-.when{text-align:center;color:#8A94A3;font-size:calc(30px * var(--f));font-weight:600;margin:calc(40px * var(--f)) 0 calc(22px * var(--f))}
-.bub{width:92%;background:#E9E9EB;border-radius:calc(52px * var(--f));padding:calc(38px * var(--f)) calc(48px * var(--f));font-size:calc(52px * var(--f));line-height:calc(68px * var(--f));font-weight:500;margin-bottom:calc(26px * var(--f));display:grid}
+.ph{position:absolute;left:220px;top:700px;width:${PW}px;height:${PH}px;border-radius:${FRAME_RADIUS}px;background:#0B1424;padding:${BEZEL}px;transform-origin:0 0;box-shadow:0 30px 70px rgba(11,37,69,.25)}
+.scr{width:${SW}px;height:${SH}px;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:#fff;position:relative}
+.bar{position:absolute;left:0;top:0;width:${SW}px;height:${Math.round(160 * SW / 1206)}px;overflow:hidden}
+.bar img{position:absolute;left:0;top:0;width:${SW}px;height:${Math.round(2622 * SW / 1206)}px;max-width:none;filter:brightness(1.06)}
+.isl{position:absolute;left:286px;top:22px;width:280px;height:82px;border-radius:41px;background:#05080F}
+.thread{position:absolute;left:0;top:${Math.round(160 * SW / 1206)}px;width:${SW}px;padding:0 30px}
+.who{display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 0 26px;border-bottom:2px solid #ECEEF1}
+.who img{width:112px;height:112px;border-radius:50%;background:#E9F447;object-fit:contain;padding:8px}
+.who div{font-size:32px;font-weight:600}
+.when{text-align:center;color:#8A94A3;font-size:28px;font-weight:600;margin:40px 0 18px}
+.bub{width:88%;background:#E9E9EB;border-radius:42px;padding:28px 36px;font-size:44px;line-height:58px;font-weight:500;display:grid}
 .bub b{font-weight:800}
 `, `<h1>Texts that tell you<br>the <em>whole job</em></h1><p class=lede>Who called, what they need and where. Right in the text.</p>
-<div class=stage><div class=thread><div class=who><img src="file://${OTTO}"><div>Otto</div></div>
+<div class=ph><div class=scr><div class=bar><img src="file://${RAW}calls.png"></div><div class=isl></div>
+<div class=thread><div class=who><img src="file://${OTTO}"><div>Otto</div></div>
 <div class=when>Today 9:12 AM</div>
 ${bubble("Otto: New call - Maria", ["Kitchen sink is backing up. Wants someone tomorrow morning.", "41 Palm Ave, Sarasota"])}
 <div class=when>Today 11:48 AM</div>
 ${bubble("Otto: EMERGENCY - gas leak at Dana’s", ["Smells gas at home and wants help fast.", "8 Bay St, Venice"])}
 <div class=when>Today 2:05 PM</div>
 ${bubble("Otto: Booked - Maria, Tue 10am", ["Water heater leaking in the garage.", "41 Palm Ave, Sarasota"])}
-</div></div>`, fit(".stage", 2868 - 96, '() => document.querySelector(".thread").getBoundingClientRect().height'));
+</div></div></div>`, PHONE_LAYOUT);
 
 // 08: missed calls are missed jobs. Two numbers from one survey, worded as the source words them.
 const SOURCE = "Source: CallRail survey of 1,000 U.S. consumers, 2025.";

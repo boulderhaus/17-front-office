@@ -1,7 +1,7 @@
 // App Store screenshots (6.9-inch, 1320x2868): caption on top, real simulator screens in a phone frame, one zoomed
 // callout. Same layout as the Lovebug set (.sandbox/lovebug/shots/banners5/gen8.mjs), in Call Otto's brand.
 // Screens: raw/*.png from the iPhone 17 Pro simulator (1206x2622) with a made-up shop and made-up callers.
-// Render: node gen.mjs && sh render.sh
+// Render: node gen.mjs && node cards.mjs && node scenes-1203/scenes.mjs && sh render.sh (the store set, in its order: see scenes-1203/scenes.mjs)
 import fs from "node:fs";
 const HERE = new URL(".", import.meta.url).pathname;
 const FONT = HERE + "../../ai-front-office/web/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";

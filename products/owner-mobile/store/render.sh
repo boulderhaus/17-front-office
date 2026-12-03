@@ -1,5 +1,6 @@
 #!/bin/sh
 # Renders src/*.html to the 1320x2868 PNGs App Store Connect takes for 6.9-inch iPhones, then a contact sheet.
+# The store set: node gen.mjs && node cards.mjs && node scenes-1203/scenes.mjs && sh render.sh
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
