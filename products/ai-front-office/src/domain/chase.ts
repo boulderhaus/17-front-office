@@ -113,6 +113,23 @@ export const CHASE_VERDICT_WAIT_MS = 6_000;
  * The start request's own deadline is 8 s; with the sweep's 5 s cadence a stuck call is hung up within 25 s.
  */
 export const CHASE_START_BOUND_MS = 20_000;
+/**
+ * Otto's assistant start goes out this long before the opening line's estimated end, so the start's own setup
+ * overlaps the rest of the line. Measured on the first real call back: 4.15 s from sending the start to its first
+ * audio (the request itself took 3.3 s), so a 2.5 s lead leaves about 1.6 s of margin before the greeting could talk
+ * over the line, and the estimate below is fit to that same call.
+ */
+export const CHASE_START_LEAD_MS = 2_500;
+/**
+ * How long the opening line takes from sending the speak to its last audio: measured 5.47 s for a 76-character line
+ * (0.86 s before its first audio, then about 60 ms a character).
+ */
+export function chaseOpeningMs(line: string): number {
+  return 900 + line.length * 60;
+}
+/** A hang-up that failed is tried again this often by the sweep, at most CHASE_HANGUP_TRIES times in all. */
+export const CHASE_HANGUP_RETRY_MS = 10_000;
+export const CHASE_HANGUP_TRIES = 5;
 
 export type ChaseReason = "short" | "no_details" | "dropped" | "owner_asked";
 export type ChaseStatus = "waiting" | "calling" | "done" | "stopped";
@@ -159,6 +176,8 @@ export interface ChaseItem {
     attempt: number; claimedAt: string; callControlId: string | null; claims: number; pickedUpAt?: string | null; generation: number;
     /** Otto's opening line (spoken by the call itself, nothing listening) was sent; and it finished playing. */
     openingAt?: string | null; openingEndedAt?: string | null;
+    /** When the opening line is estimated to finish playing (from its length): the early start is timed against it. */
+    openingEndsBy?: string | null;
     /** Otto's assistant: claimed (once per dial), and its start confirmed by the provider. */
     assistantAt?: string | null; assistantStartedAt?: string | null;
   } | null;
@@ -169,6 +188,15 @@ export interface ChaseItem {
   dials: number;
   /** The Do Not Disturb redial of this attempt: pending until it is dialed, dropped after expiresAt. One per try at most. */
   redial: { attempt: number; pending: boolean; reason: ChaseDndReason; expiresAt: string } | null;
+  /**
+   * Calls that must be hung up and aren't confirmed gone yet (a hang-up that failed, or a server that stopped first):
+   * retried by the sweep every CHASE_HANGUP_RETRY_MS, at most CHASE_HANGUP_TRIES times, until the provider confirms
+   * (its hang-up answer, or the call's own hang-up webhook). While any is pending the row's due time is the retry's;
+   * hangUpResumeAt keeps the due time the chase itself wants, restored once they are all gone.
+   */
+  hangUps?: Array<{ callControlId: string; attempts: number; why: string }> | null;
+  hangUpRetryAt?: string | null;
+  hangUpResumeAt?: string | null;
   /** The current attempt was picked up (by a person; voicemail is never counted). */
   answered: boolean;
   timeline: ChaseEvent[];
