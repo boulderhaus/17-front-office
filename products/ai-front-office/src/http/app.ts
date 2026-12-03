@@ -378,6 +378,8 @@ const triageSchema = baseToolSchema.extend({
   llm_score: emergencyScore,
   llm_reason: lenient(z.string().max(500)),
   urgent_requested: lenient(z.boolean()),
+  severity: lenient(z.enum(["routine", "urgent", "emergency"])),
+  reason: lenient(z.string().max(300)),
 });
 const bookingSchema = baseToolSchema.extend({
   slot_start: dateTime,
@@ -5759,6 +5761,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ...(input.llm_score === undefined ? {} : { llmScore: input.llm_score }),
       ...(input.llm_reason === undefined ? {} : { llmReason: input.llm_reason }),
       ...(input.urgent_requested === true ? { urgentRequested: true } : {}),
+      ...(input.severity ? { severity: input.severity } : {}),
+      ...(input.reason ? { severityReason: input.reason } : {}),
     });
     return { ...result, wrap_up: await service.wrapUp(input.provider_call_id) };
   }

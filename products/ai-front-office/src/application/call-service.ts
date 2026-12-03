@@ -719,10 +719,13 @@ export class CallService {
     llmReason?: string;
     /** The caller asked for it to be urgent (triage_call's urgent_requested). */
     urgentRequested?: boolean;
+    /** The voice model's own severity and reason (lean voice and lab triage_call). */
+    severity?: "routine" | "urgent" | "emergency";
+    severityReason?: string;
   }): Promise<{ severity: "routine" | "urgent" | "life_safety"; emergency: boolean; instruction: string; spoken_tip: string | null; next_question?: string }> {
     const started = this.clock.now();
     const config = await this.store.getConfig(input.tenantId);
-    const decision = triageEmergency(input.problemDescription, config, input.llmScore, input.llmReason, { urgentRequested: input.urgentRequested === true });
+    const decision = triageEmergency(input.problemDescription, config, input.llmScore, input.llmReason, { urgentRequested: input.urgentRequested === true, ...(input.severity ? { severity: input.severity } : {}), ...(input.severityReason ? { severityReason: input.severityReason } : {}) });
     if (decision.emergency) {
       await this.queueHumanHandoff({
         tenantId: input.tenantId,

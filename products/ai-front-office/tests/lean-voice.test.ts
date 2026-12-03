@@ -79,7 +79,8 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain('"Thanks for calling, bye now." and hang up in that same reply.');
     // Live call + Codex review of #172: "Anything else?" once, handled turns after goodbye, urgent triage that stops booking,
     // urgent only when triage confirms, echo only when that's all they said, town re-asked only when unclear.
-    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call. If their answer needs a reply');
+    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call, and never again, even when they answer an earlier question late');
+    expect(prompt).toContain("About to call book_slot? Only if they said yes to one exact time you named.");
     expect(prompt).toContain("After your goodbye the call is over: every reply calls hangup in that same reply.");
     expect(prompt).toContain('Just "no", "okay", "thanks" or "bye": call hangup with no words, or say only "Bye now." and call hangup.');
     expect(prompt).toContain('will call you as soon as possible. Thanks for calling, bye now." and call hangup. That is your goodbye.');
@@ -89,6 +90,18 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain('adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once');
     const triage = leanToolsFor(config).find((tool: any) => tool.webhook?.name === "triage_call") as any;
     expect(triage.webhook.body_parameters.properties.urgent_requested).toMatchObject({ type: "boolean" });
+    // Codex on #174: the voice model judges severity; the server takes the higher of that and the keywords.
+    expect(triage.webhook.body_parameters.properties.severity).toMatchObject({ type: "string", enum: ["routine", "urgent", "emergency"] });
+    expect(triage.webhook.body_parameters.properties.reason).toMatchObject({ type: "string" });
+    // Coordinator on #174: an urgent or gas call never closes without where they are and a callback number.
+    expect(prompt).toContain("8. After triage comes back urgent or emergency, no goodbye until you have where they are and whether this number is the best one to reach them, unless the caller refuses, has to go, or goes quiet. Never ask for an address and say goodbye in the same reply.");
+    expect(prompt).toContain("9. When you've just asked for their name, what they say next is their name");
+    expect(prompt).toContain("9. Urgent or emergency and no address or callback yet? Ask for it, don't close.");
+    expect(prompt).toContain("10. Asking for an address or for a number? Then no goodbye in this reply.");
+    expect(prompt).toContain('Then, one per reply: "Once you\'re outside, what\'s the address there?", then "Is this number the best one to reach you?" Only after those:');
+    expect(prompt).toContain("If they say they have to go, or go quiet, say that line at once and call hangup: their safety comes before the details.");
+    expect(prompt).toContain("close only once you have two things: where they are (one ask, plus one clarification) and whether this number is the best one to reach them");
+    expect(prompt).toContain("Set its severity from what the caller says is happening now (routine, urgent or emergency) and a few words of reason: a past or fixed problem is routine unless it is happening again.");
     expect(prompt).toContain("If all they say first is your own greeting back");
     expect(prompt).toContain('Only if you didn\'t catch the town clearly, ask once: "Sorry, which town was that?"');
     expect(prompt).toContain("Each thing you ask for gets at most one clarification");
@@ -107,7 +120,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     const named = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago", ownerName: "Dale" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
     expect(named).toContain("I've put in the request for nine tomorrow, and Dale will call you to confirm the time.");
     expect(named).not.toContain("dale will");
-    expect(named).toContain('ask "Does nine tomorrow work?" and book only on a clear yes');
+    expect(named).toContain('ask "Does nine tomorrow work?" first; never call book_slot until they have said yes to one exact time you named');
     const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(noAddress).not.toMatch(/address|which town|Birch Lane|street and town/);
     expect(noAddress).toContain("Each thing you ask for gets at most one clarification");
@@ -340,3 +353,31 @@ describe("lean marker failure orders (Dec 2, round 3)", () => {
     }
   });
 });
+
+describe("examples never ask a question after the goodbye (follow-up to #172)", () => {
+  it("with and without find_address", async () => {
+    const { buildLabS2sPrompt, labS2sToolNames } = await import("../src/voice/lab-s2s.js");
+    for (const askAddress of [true, false]) {
+      const config = { ...createDemoConfig("shop"), callSteps: { ...createDemoConfig("shop").callSteps, askAddress } };
+      const prompt = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] }, labS2sToolNames(config));
+      const examples = prompt.slice(prompt.indexOf("# Examples"), prompt.indexOf("# Before every reply"));
+      const afterGoodbye = examples.slice(examples.indexOf("Thanks for calling, bye now."));
+      expect(afterGoodbye.split("\n").filter((line) => line.startsWith("Otto") && line.includes("?"))).toEqual([]);
+    }
+  });
+
+  it("shows the booking examples only when the shop books on the call and has open times (Codex on #174)", () => {
+    const config = createDemoConfig("shop");
+    const context = { callAccess: "allowed" as const, callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" };
+    const withTimes = buildLabS2sPrompt(config, context, { openTimes: { spoken: "tomorrow at 9", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
+    const noTimes = buildLabS2sPrompt(config, context, { openTimes: null, towns: [] });
+    const noOffer = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, offerTimes: false } }, context, { openTimes: { spoken: "tomorrow at 9", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
+    expect(withTimes).toContain("(Otto calls book_slot and says nothing until it answers. It answers: pending.)");
+    for (const prompt of [noTimes, noOffer]) {
+      expect(prompt).not.toContain("calls book_slot and says nothing");
+      expect(prompt).not.toContain("tomorrow at nine. Thanks");
+      expect(prompt).toContain("I can't set the time on this call");
+    }
+  });
+});
+
