@@ -843,6 +843,8 @@ export class CallService {
     // Already booked on this call (the model asking again, maybe for another time): one short, final line.
     const booked = await this.store.getBookingForCall(call.id);
     if (booked?.status === "confirmed" && booked.requestedStart) {
+      // Another time asked for after the booking (even after the call ended) still reaches the owner's call page.
+      if (Date.parse(booked.requestedStart) !== Date.parse(input.slotStart)) await this.refuseSlot(call, input.slotStart, config);
       return { status: "confirmed", message: `Already booked for ${formatLocalDateTime(booked.requestedStart, config.timezone)}. Do not book again.` };
     }
     // The call is over (it ended): a late book_slot books nothing, whatever the model does. Checked under the call lock

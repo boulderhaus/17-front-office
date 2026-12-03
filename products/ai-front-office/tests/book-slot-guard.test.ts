@@ -190,6 +190,25 @@ describe("a refused time is never booked at finalize, and the owner still hears 
     expect(full).toBe(ownerCallSms({ call: { fields: filled, emergency: null }, wants: "Wants Tue 10am", link: "https://x.example/c/abc" }));
   });
 
+  it("booked Friday, then Monday asked for after the call ended: Monday is saved as also asked about, no second text", async () => {
+    const { offer, book, store, calendar } = await app();
+    const friday = await offer("guard-booked-also", "2026-01-15T15:00:00Z", "2026-01-15T18:00:00Z");
+    expect(await book("guard-booked-also", friday)).toMatchObject({ status: "confirmed" });
+    const call = (await store.getCallByProviderId("guard-booked-also"))!;
+    await store.saveCall({ ...call, endedAt: "2026-01-15T08:00:00.000Z" });
+    const texts = (await store.listNotifications(call.id)).length;
+    const again = await book("guard-booked-also", "2026-01-19T15:00:00.000Z");
+    expect(String(again.message)).toMatch(/^Already booked for .+\. Do not book again\.$/);
+    const after = (await store.getCallByProviderId("guard-booked-also"))!;
+    expect(after.fields.alsoAskedFor).toEqual(["2026-01-19T15:00:00.000Z"]);
+    expect(apiCall(after).fields.alsoAskedFor).toEqual(["2026-01-19T15:00:00.000Z"]);
+    expect((await store.listNotifications(call.id)).length).toBe(texts);
+    expect(calendar.events).toHaveLength(1);
+    // The same time again is the booking itself, never "also asked about".
+    await book("guard-booked-also", friday);
+    expect((await store.getCallByProviderId("guard-booked-also"))!.fields.alsoAskedFor).toEqual(["2026-01-19T15:00:00.000Z"]);
+  });
+
   it("a first time refused after the owner's text went out sends no second text; the call page shows it as the wanted time", async () => {
     const store = new InMemoryStore();
     await store.saveConfig({ ...createDemoConfig(), bookingMode: "direct", requireDiagnosticFeeAcceptance: false, ownerRealtimeSmsEnabled: true });
