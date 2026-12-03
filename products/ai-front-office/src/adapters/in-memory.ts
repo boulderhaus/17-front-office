@@ -417,9 +417,9 @@ export class InMemoryStore implements Store {
     return [...this.chases.values()].filter((item) => item.tenantId === tenantId && item.phone === phone && Date.parse(item.createdAt) >= Date.parse(since)).length;
   }
 
-  async listCallingChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
+  async listActiveChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
     return [...this.chases.values()]
-      .filter((item) => item.status === "calling" && (!filter.tenantId || item.tenantId === filter.tenantId) && (!filter.phone || item.phone === filter.phone))
+      .filter((item) => (item.status === "waiting" || item.status === "calling") && (!filter.tenantId || item.tenantId === filter.tenantId) && (!filter.phone || item.phone === filter.phone))
       .map((item) => structuredClone(item));
   }
 

@@ -99,23 +99,24 @@ export class Chase {
   }
 
   /**
-   * Stop every call back in flight or live for this number (any shop, after a STOP), shop (Chase off, shop deleted)
-   * or call (deleted). The caller has already written the suppression (STOP, do-not-call, the switch), so the next
-   * check stops anything waiting; this marks each calling one stopped and hangs it up now when the provider's call id
-   * is known. One whose id isn't known yet (being dialed) is hung up the moment its dial answers (see dialAttempt).
-   * For a call being deleted, the suppression is this: its chase is stopped here, waiting or calling, under the
-   * chase's lock, before any cleanup starts, so nothing dials it while its recordings are being deleted. Best effort
-   * per call: a hang-up that fails is logged, and the call is still stopped by the checks when it picks up.
+   * Stop every call back still able to call this number (any shop, after a STOP), shop (Chase off, shop deleted) or
+   * call (deleted): waiting ones and calling ones alike. The caller has already written the suppression (STOP,
+   * do-not-call, the switch, or the deletion itself). Each is stopped under the chase's own lock, the lock a claim
+   * holds while it checks and saves, so the two take turns on the same row: either this stops it first (the claim
+   * then finds it stopped and never dials), or the claim saved first (this finds it dialing, stops it, and hangs it up
+   * now when the provider's call id is known; one still being dialed is hung up the moment its dial answers, and the
+   * last check before the request sees it stopped). Best effort per call: a hang-up that fails is logged, and the call
+   * is still stopped by the checks when it picks up.
    */
   async cancel(filter: { tenantId?: string; phone?: string; callId?: string }, note: string): Promise<number> {
     const live = filter.callId
       ? [await this.store.getChase(filter.callId)].filter((item): item is ChaseItem => item?.status === "calling" || item?.status === "waiting")
-      : await this.store.listCallingChases({ ...(filter.tenantId ? { tenantId: filter.tenantId } : {}), ...(filter.phone ? { phone: filter.phone } : {}) });
+      : await this.store.listActiveChases({ ...(filter.tenantId ? { tenantId: filter.tenantId } : {}), ...(filter.phone ? { phone: filter.phone } : {}) });
     let hungUp = 0;
     for (const candidate of live) {
       const stopped = await this.store.withLock(chaseCallLock(candidate.callId), async () => {
         const item = await this.store.getChase(candidate.callId);
-        if (!item || (item.status !== "calling" && !(filter.callId && item.status === "waiting"))) return null;
+        if (!item || (item.status !== "calling" && item.status !== "waiting")) return null;
         await this.stop(item, note);
         return item;
       });
@@ -284,30 +285,68 @@ export class Chase {
     return false;
   }
 
+  /** Why this claimed try may not be dialed at `now`: the shop is closed, or its DND redial is past the window. */
+  private closedFor(claim: Claimed, current: ChaseItem, now: Date): "closed" | "expired" | null {
+    if (claim.redial && current.redial && Date.parse(current.redial.expiresAt) < now.getTime()) return "expired";
+    return mayCallAt(claim.config, now) ? null : "closed";
+  }
+
   /**
-   * Dial a claimed try, with no lock held. The clock is read once more right before the request (a slow claim never
-   * dials after closing or past the DND window). The provider's answer is saved under the lock; a try that was
-   * stopped (STOP, off, deleted) while it was being dialed is hung up at once, and so is a placed call whose
-   * suppression shows up now. True when dialed.
+   * Under the chase's lock, with the claim still current: when the shop has closed (or the DND window ended) since the
+   * claim, un-claim it (back to waiting for the next open time, or the try fails for an expired redial). True when
+   * un-claimed, and then nothing is dialed.
+   */
+  private async unclaimIfClosed(claim: Claimed, current: ChaseItem, now: Date): Promise<boolean> {
+    const why = this.closedFor(claim, current, now);
+    if (!why) return false;
+    const generation = current.dial!.generation;
+    const back: ChaseItem = { ...current, status: "waiting", dial: null, dials: generation, attempts: claim.redial ? current.attempts : current.attempts - 1 };
+    if (why === "expired") await this.save(await this.attemptFailed({ ...back, redial: back.redial ? { ...back.redial, pending: false } : null }, now, "no_answer"));
+    else await this.deferOrStop(back, claim.config, now);
+    return true;
+  }
+
+  /**
+   * Dial a claimed try. The last checks and the start of the request happen together under the chase's lock, so a
+   * cancel either takes the lock first (the check sees it stopped and no request is started) or after the request
+   * has started (it sees the try calling, and the call is hung up the moment the provider's answer comes back).
+   * Nothing can land between the check and the request. The lock is released before the answer is awaited, so it is
+   * never held across the provider's reply (bounded by the caller's own 8-second deadline). The answer is saved
+   * under the lock; a placed call whose try was stopped, or whose suppression shows up now, is hung up at once.
+   * True when dialed.
    */
   private async dialAttempt(claim: Claimed): Promise<boolean> {
-    const { item, from, config } = claim;
+    const { item, from } = claim;
     const generation = item.dial!.generation;
-    const now = this.clock.now();
-    const expired = claim.redial && item.redial && Date.parse(item.redial.expiresAt) < now.getTime();
-    if (!mayCallAt(config, now) || expired) {
-      // Closed (or out of the DND window) between the claim and now: un-claim, never dial.
+    // Held in an object: withLock must not wait for the request (an async task returning the promise itself would).
+    const started: { outcome?: Promise<ChaseDialOutcome> } = {};
+    try {
       await this.store.withLock(chaseCallLock(item.callId), async () => {
+        // The claim is still this one (a cancel may have stopped it), STOP and do-not-call as they are now, Chase still
+        // on, the call as it is now, and the clock now. Anything else, and the request is never started.
         const current = await this.store.getChase(item.callId);
-        if (!current || current.status !== "calling" || current.dial?.generation !== generation) return;
-        const back: ChaseItem = { ...current, status: "waiting", dial: null, dials: generation, attempts: claim.redial ? current.attempts : current.attempts - 1 };
-        if (expired) await this.save(await this.attemptFailed({ ...back, redial: back.redial ? { ...back.redial, pending: false } : null }, now, "no_answer"));
-        else await this.deferOrStop(back, config, now);
+        if (!current || current.status !== "calling" || current.dial?.generation !== generation || current.dial.callControlId) return;
+        const suppressed = await this.suppressedReason(current);
+        if (suppressed) {
+          await this.stop(current, suppressed);
+          return;
+        }
+        const now = this.clock.now();
+        if (this.closedFor(claim, current, now)) {
+          await this.unclaimIfClosed(claim, current, now);
+          return;
+        }
+        // Started here, with nothing awaited between the clock above and the request: the row already reads "calling"
+        // (the claim saved it), so a cancel from now on finds it in flight.
+        started.outcome = this.startDial({ tenantId: item.tenantId, callId: item.callId, attempt: item.dial!.attempt, generation, to: item.phone, from });
       });
-      return false;
+    } catch (error) {
+      // The lock failed to release after the request was started: still record the provider's answer below.
+      if (!started.outcome) throw error;
+      this.options.log?.({ level: "error", event: "chase_unlock_failed", tenantId: item.tenantId, callId: item.callId, error: error instanceof Error ? error.message.slice(0, 200) : "failed" });
     }
-    const outcome = await this.options.dial!({ tenantId: item.tenantId, callId: item.callId, attempt: item.dial!.attempt, generation, to: item.phone, from })
-      .catch((error: unknown): ChaseDialOutcome => ({ kind: "unknown", reason: error instanceof Error ? error.message.slice(0, 120) : "request failed" }));
+    if (!started.outcome) return false;
+    const outcome = await started.outcome;
     const after = this.clock.now();
     const saved = await this.store.withLock(chaseCallLock(item.callId), async () => {
       const current = await this.store.getChase(item.callId);
@@ -338,6 +377,16 @@ export class Chase {
     const suppressed = await this.suppressedReason(saved.current!);
     if (suppressed) await this.stopAndHangUp(saved.current!, outcome.callControlId, suppressed);
     return true;
+  }
+
+  /** Start the provider request now (not awaited); any failure, thrown or rejected, reads as "unknown". */
+  private startDial(input: ChaseDialInput): Promise<ChaseDialOutcome> {
+    const unknown = (error: unknown): ChaseDialOutcome => ({ kind: "unknown", reason: error instanceof Error ? error.message.slice(0, 120) : "request failed" });
+    try {
+      return this.options.dial!(input).catch(unknown);
+    } catch (error) {
+      return Promise.resolve(unknown(error));
+    }
   }
 
   /** Why a waiting chase must not call now (in owner words), or null. Run right before every dial, under its lock. */

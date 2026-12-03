@@ -269,8 +269,11 @@ export interface Store {
   listDueChases(now: string, limit: number): Promise<ChaseItem[]>;
   /** How many chases of this number this shop started at or after `since` (any status). */
   countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number>;
-  /** Chases being dialed or on a call right now (status "calling"), for one shop and/or one number (any shop). */
-  listCallingChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]>;
+  /**
+   * Chases still able to call (status "waiting" or "calling": queued, being dialed or on a call), for one shop and/or
+   * one number (any shop): what a STOP, "don't call me" or Chase off must stop.
+   */
+  listActiveChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]>;
   /** Chase's do-not-call list (migration 028): durable, never evicted. True when this added the number. */
   addChaseDoNotCall(tenantId: string, phone: string, at: string): Promise<boolean>;
   isChaseDoNotCall(tenantId: string, phone: string): Promise<boolean>;
