@@ -28,7 +28,7 @@ sheet and resolves with the `callotto://` URL the page ends on, or `{ cancelled:
   `--review` also writes App Review notes, contact and demo login from the environment.
   `node store/asc-screenshots.mjs --apply` uploads the six 6.9-inch screenshots (`--replace` swaps existing ones).
   Screenshots: `node store/gen.mjs && node store/cards.mjs && sh store/render.sh` (cards 07 and 08 are not app
-  screens; 08-nochase leaves Chase out). Header: `node store/header.mjs` (art only, no words).
+  screens; 08 leaves Chase out while it's off, 08-chase has the Chase line). Header: `node store/header.mjs` (art only, no words).
 - Android debug APK: `npm run sync && npm run android:debug` (needs JDK 21 and the Android SDK, see below).
 - Android release: `cd android && ./gradlew bundleRelease` with the upload key in `android/keystore.properties`
   (never committed), then upload the .aab in Play Console.

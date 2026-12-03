@@ -1,8 +1,9 @@
 // Extra App Store cards (6.9-inch, 1320x2868) in the same visual system as gen.mjs, but not app screens:
 //   07           the texts Otto sends the owner (real layout from src/domain/owner-sms.ts, made-up names, no numbers,
 //                prices or links)
-//   08           missed calls are missed jobs: two sourced numbers, plus Chase
-//   08-nochase   the same without Chase (Chase is built but off; Apple wants screenshots to match what a reviewer sees)
+//   08           missed calls are missed jobs: two sourced numbers (final: no Chase, which is built but off; Apple
+//                wants screenshots to match what a reviewer sees)
+//   08-chase     the same with the Chase line, for when Chase is on
 // Every number is quoted as its source words it; the source is printed on the card. Render: node cards.mjs && sh render.sh
 import fs from "node:fs";
 const HERE = new URL(".", import.meta.url).pathname;
@@ -21,24 +22,27 @@ h1 em{font-family:Georgia,serif;font-style:italic;font-weight:600;letter-spacing
 
 const page = (css, body) => `<!doctype html><meta charset=utf-8><style>${base}\n${css}</style><div class=b><img class=logo src="file://${ICON}">${body}</div>`;
 
-// 07: the owner's texts. A Messages-style thread from "Otto", the mascot holding the phone beside it.
+// 07: the owner's texts. A Messages-style thread from "Otto", three texts, centred in the space under the headline.
+// No big mascot here (Brock 12-02: one mascot card is enough; the thread header's small avatar stays).
 const bubble = (head, lines) => `<div class=bub><b>${head}</b>${lines.map((line) => `<span>${line}</span>`).join("")}</div>`;
 const texts = page(`
-.thread{position:absolute;left:96px;top:690px;width:1128px;border-radius:72px;background:#fff;box-shadow:0 30px 70px rgba(11,37,69,.18);padding:56px 56px 40px}
-.who{display:flex;flex-direction:column;align-items:center;gap:14px;padding-bottom:36px;border-bottom:2px solid #ECEEF1}
-.who img{width:120px;height:120px;border-radius:60px;background:#E9F447;object-fit:contain;padding:8px}
-.who div{font-size:36px;font-weight:700}
-.when{text-align:center;color:#8A94A3;font-size:28px;font-weight:600;margin:40px 0 24px}
-.bub{width:940px;background:#E9E9EB;border-radius:48px;padding:36px 44px;font-size:46px;line-height:60px;font-weight:500;margin-bottom:28px;display:grid}
+.stage{position:absolute;left:72px;top:620px;width:1176px;height:2180px;display:flex;align-items:center}
+.thread{width:100%;border-radius:80px;background:#fff;box-shadow:0 30px 70px rgba(11,37,69,.18);padding:60px 60px 34px}
+.who{display:flex;flex-direction:column;align-items:center;gap:14px;padding-bottom:38px;border-bottom:2px solid #ECEEF1}
+.who img{width:132px;height:132px;border-radius:66px;background:#E9F447;object-fit:contain;padding:9px}
+.who div{font-size:40px;font-weight:700}
+.when{text-align:center;color:#8A94A3;font-size:30px;font-weight:600;margin:40px 0 22px}
+.bub{width:1000px;background:#E9E9EB;border-radius:52px;padding:38px 48px;font-size:52px;line-height:68px;font-weight:500;margin-bottom:26px;display:grid}
 .bub b{font-weight:800}
-.otto{left:380px;top:1960px;height:740px;transform:rotate(-4deg)}
 `, `<h1>Texts that tell you<br>the <em>whole job</em></h1><p class=lede>Who called, what they need and where. Right in the text.</p>
-<div class=thread><div class=who><img src="file://${OTTO}"><div>Otto</div></div>
+<div class=stage><div class=thread><div class=who><img src="file://${OTTO}"><div>Otto</div></div>
 <div class=when>Today 9:12 AM</div>
 ${bubble("Otto: New call - Maria", ["Kitchen sink is backing up. Wants someone tomorrow morning.", "41 Palm Ave, Sarasota"])}
 <div class=when>Today 11:48 AM</div>
 ${bubble("Otto: EMERGENCY - gas leak at Dana’s", ["Smells gas at home and wants help fast.", "8 Bay St, Venice"])}
-</div><img class=otto src="file://${OTTO}">`);
+<div class=when>Today 2:05 PM</div>
+${bubble("Otto: Booked - Maria, Tue 10am", ["Water heater leaking in the garage.", "41 Palm Ave, Sarasota"])}
+</div></div>`);
 
 // 08: missed calls are missed jobs. Two numbers from one survey, worded as the source words them.
 const SOURCE = "Source: CallRail survey of 1,000 U.S. consumers, 2025.";
@@ -58,6 +62,7 @@ const missed = (promise) => page(`
 
 fs.mkdirSync(HERE + "src", { recursive: true });
 fs.writeFileSync(HERE + "src/07.html", texts);
-fs.writeFileSync(HERE + "src/08.html", missed("Otto answers when you can’t. Hung up early? <em>Chase</em> calls them back."));
-fs.writeFileSync(HERE + "src/08-nochase.html", missed("Otto answers every call you can’t, <em>day and night</em>."));
-console.log("src/07.html, src/08.html, src/08-nochase.html");
+// 08 is final without Chase (Chase is built but off); 08-chase keeps the Chase wording for when it's on.
+fs.writeFileSync(HERE + "src/08.html", missed("Otto answers every call you can’t, <em>day and night</em>."));
+fs.writeFileSync(HERE + "src/08-chase.html", missed("Otto answers when you can’t. Hung up early? <em>Chase</em> calls them back."));
+console.log("src/07.html, src/08.html, src/08-chase.html");
