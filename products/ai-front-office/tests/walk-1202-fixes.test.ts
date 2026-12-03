@@ -4,6 +4,9 @@ import { buildAlerts, hungUpEarly } from "../web/src/lib/alerts.js";
 import { createConnection, isNetworkFailure, OFFLINE_BANNER, OFFLINE_MESSAGE } from "../web/src/lib/connection.js";
 import { jobColumns, replyRank } from "../web/src/lib/jobs.js";
 import type { ApiCall, ApiDashboard, ApiTask } from "../web/src/lib/types.js";
+import { renderOwnerSignup } from "../src/admin/render.js";
+import { demoEnvironment } from "../src/config/environment.js";
+import { planCatalog } from "../src/domain/plans.js";
 
 // derive.ts uses the web app's own import style, so it is loaded at run time (as tests/support/live-shop.ts does).
 interface Derived { nowMs: number; actionable: ApiTask[]; snoozed: ApiTask[]; handled: ApiTask[]; callsById: Map<string, ApiCall> }
@@ -134,5 +137,29 @@ describe("3. when Call Otto can't be reached, it says so plainly (walk 12-02: \"
     expect(api).toContain("connection.reached()");
     expect(web("App.tsx")).toContain("<OfflineBanner />");
     expect(web("components/app/offline-banner.tsx")).toContain('role="status"');
+  });
+});
+
+describe("6. /signup?plan=team says which plan is picked, and how to change it (walk 12-02)", () => {
+  const STRIPE = { STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_PRICE_ID_SOLO: "price_solo", STRIPE_PRICE_ID_TEAM: "price_team", STRIPE_PRICE_ID_FLEET: "price_fleet", STRIPE_FIRST_MONTH_COUPON_ID: "first_month_50" };
+  const plans = planCatalog(demoEnvironment(STRIPE)).map((plan) => ({ id: plan.id, label: plan.label, priceCents: plan.priceCents, firstMonthCents: plan.firstMonthCents, includedCalls: plan.includedCalls, blurb: plan.blurb, who: plan.who, chargeNote: "" }));
+  const text = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("names the plan and its catalog price on the first screen, with a link back to the plans", () => {
+    const page = renderOwnerSignup("", { plan: "team" }, { plans });
+    expect(text(page)).toContain("Your plan: Team , $74.50 first month, then $149/mo. Change plan");
+    expect(page).toContain('<a href="/#pricing">Change plan</a>');
+    expect(text(renderOwnerSignup("", { plan: "fleet" }, { plans }))).toContain("Your plan: Fleet , $149.50 first month, then $299/mo.");
+  });
+
+  it("says nothing about a plan when none was picked, or the pick isn't sold", () => {
+    expect(renderOwnerSignup("", {}, { plans })).not.toContain('class="pickedplan"');
+    expect(renderOwnerSignup("", { plan: "pro" }, { plans })).not.toContain('class="pickedplan"');
+  });
+
+  it("checks that plan on the shop screen, and the checked card stands out", () => {
+    const shop = renderOwnerSignup("", { plan: "team" }, { plans, verified: { email: "owner@synthetic.example", provider: "google" } });
+    expect(shop).toContain('id="plan-team" value="team" checked');
+    expect(shop).toContain("label.plan:has(input:checked){border:2px solid #0b2545;padding:11px 13px;box-shadow:none;background:#f4f8c9}");
   });
 });

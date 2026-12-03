@@ -99,6 +99,7 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
 .verified{font-weight:700}
 .signedin{margin:0 0 10px;font:600 15px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}.signedin b{font-weight:700}.signedin a{display:inline-flex;align-items:center;min-height:44px;color:#0b2545}
 .optin label.check span{text-wrap:balance}
+.pickedplan{margin:0 0 16px;padding:12px 16px;border-radius:12px;background:#fff;border:2px solid #0b2545;font:600 15px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif;text-wrap:pretty}.pickedplan b{font-weight:800}.pickedplan a{display:inline-flex;align-items:center;min-height:44px;color:#0b2545;font-weight:700;text-underline-offset:3px}
 ${planCss}
 </style>`;
   const verified = options.verified ?? null;
@@ -133,7 +134,12 @@ ${planCss}
     const email = providers
       ? `<details class="emailpath"${typed ? " open" : ""}><summary class="emailbtn">${MAIL_ICON}<span>Continue with email</span></summary>${emailForm}</details>`
       : `<div class="emailpath">${emailForm}</div>`;
-    return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro"><h1>Get your calls covered.</h1><p>Start with Google or your email.</p></section>${summary}${SIGNUP_PROMISE}<div class="publicform signupstart">${providers}${providers ? `<p class="ordivider">or</p>` : ""}${email}</div>${agree}<p class="authnote">Already have an account? <a class="textlink" href="/login">Sign in</a></p></main>`, SIGNUP_HEAD);
+    // Walk 12-02: a plan picked on the pricing page (?plan=team) says so here, with its price, and a way back to pick
+    // another. The shop screen shows all the plans with this one checked.
+    const chosen = values.plan ? plans.find((plan) => plan.id === values.plan) : undefined;
+    const chosenQuote = chosen ? chosen.quote ?? priceQuote({ plan: { priceCents: chosen.priceCents, firstMonthCents: chosen.firstMonthCents, unlimited: null }, unlimited: false, now: new Date() }) : null;
+    const chosenLine = chosen && chosenQuote ? `<p class="pickedplan">Your plan: <b>${escapeHtml(chosen.label)}</b>, ${chosenQuote.todayCents < chosenQuote.monthlyCents ? `${dollars(chosenQuote.todayCents)} first month, then ${dollars(chosenQuote.monthlyCents)}/mo` : `${dollars(chosenQuote.monthlyCents)}/mo`}. <a href="/#pricing">Change plan</a></p>` : "";
+    return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro"><h1>Get your calls covered.</h1><p>Start with Google or your email.</p></section>${chosenLine}${summary}${SIGNUP_PROMISE}<div class="publicform signupstart">${providers}${providers ? `<p class="ordivider">or</p>` : ""}${email}</div>${agree}<p class="authnote">Already have an account? <a class="textlink" href="/login">Sign in</a></p></main>`, SIGNUP_HEAD);
   }
 
   // Screen 2, the shop: they're in. Shop name and mobile, the text opt-in, the plan, then the card.
@@ -266,7 +272,7 @@ body:has(.authpage) .publicnav nav a{display:inline-flex;align-items:center;min-
 .authpage .publicform button:not(.pwtoggle):not(.slotgrid button):hover{transform:none;box-shadow:none;background:#16365e}
 .authpage .publicform button:focus-visible{outline:2px solid #0b2545;outline-offset:3px;transform:none}
 .authpage .publicform label.plan{border:1px solid #c9c3b0;border-radius:12px;box-shadow:none}
-.authpage .publicform label.plan:has(input:checked){border:2px solid #0b2545;padding:11px 13px;box-shadow:none}
+.authpage .publicform label.plan:has(input:checked){border:2px solid #0b2545;padding:11px 13px;box-shadow:none;background:#f4f8c9}
 .authpage .ordivider{text-transform:none;letter-spacing:0;font:600 15px/1.2 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#5d6676}.authpage .ordivider::before,.authpage .ordivider::after{border-top:1px solid #e6e1d3}.authpage .onboard-steps li.on{background:#0b2545}.authpage .onboard-steps{color:#0b2545}
 .authpage .textlink,.authpage .optin a,.authpage .agree a,.authpage .pwd summary{color:#0b2545}
 .authpage .pwd{border-top:1px solid #e6e1d3}
