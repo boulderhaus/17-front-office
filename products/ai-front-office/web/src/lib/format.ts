@@ -99,7 +99,13 @@ export function notificationWords(state: string): string {
   return ({ pending: "Queued", sending: "Sending", sent: "Sent", delivered: "Delivered", delivery_failed: "Not delivered", delivery_unconfirmed: "Sent, not confirmed", retry: "Retrying", dead: "Failed" } as Record<string, string>)[state] ?? state
 }
 
-export function mapsUrl(address: string): string {
+/**
+ * Directions to the caller. In the Call Otto app the phone's own maps app opens: Apple Maps on iPhone, the default
+ * maps app on Android (geo:). In a browser, Google Maps. platform: lib/native.ts nativePlatform().
+ */
+export function mapsUrl(address: string, platform: "ios" | "android" | null = null): string {
+  if (platform === "ios") return `https://maps.apple.com/?q=${encodeURIComponent(address)}`
+  if (platform === "android") return `geo:0,0?q=${encodeURIComponent(address)}`
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`
 }
 

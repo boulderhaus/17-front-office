@@ -36,6 +36,8 @@ export interface PushMessage {
   /** A newer notification with the same tag replaces the older one (the summary replaces the handoff alert). */
   tag?: string;
   urgent?: boolean;
+  /** A life-safety call: the phone app's lock-screen alert says "Emergency call - call now" (adapters/native-push.ts). */
+  level?: "emergency";
 }
 
 /** Only the browsers' own push services: a subscription is never a way to make us POST anywhere else. */
@@ -157,7 +159,7 @@ function fixed32(value: Buffer): Buffer {
 
 /** The outbox body of a push notification. */
 export function pushBody(message: PushMessage): string {
-  return JSON.stringify({ title: message.title.slice(0, 80), body: message.body.slice(0, 240), url: message.url, tag: message.tag, urgent: message.urgent === true });
+  return JSON.stringify({ title: message.title.slice(0, 80), body: message.body.slice(0, 240), url: message.url, tag: message.tag, urgent: message.urgent === true, ...(message.level ? { level: message.level } : {}) });
 }
 
 /**

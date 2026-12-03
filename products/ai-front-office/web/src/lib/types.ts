@@ -2,6 +2,8 @@
 export type Outcome = "in_progress" | "booked" | "pending_confirmation" | "handoff_queued" | "ignored_spam" | "failed"
 
 export interface ApiCall {
+  /** "Text": the owner's own reply, drafted on the server (src/domain/owner-text-draft.ts); null when there's no number to text. */
+  textDraft?: { to: string; body: string; kind: "missed" | "callback" | "confirm" | "emergency" } | null
   id: string
   startedAt: string
   endedAt: string | null
@@ -138,8 +140,8 @@ export interface ApiBackup {
 export interface ApiDashboard {
   /** Backup for emergencies: the follow-ups of listed calls, plus any still open. Older servers leave it out. */
   emergencies?: ApiEmergency[]
-  /** Web push call alerts: the VAPID key (null: not offered yet) and how many phones have them on. */
-  push?: { publicKey: string | null; devices: number }
+  /** Web push call alerts: the VAPID key (null: not offered yet) and how many phones have them on (app phones included). native: the Call Otto app's own alerts, per platform (absent: off). */
+  push?: { publicKey: string | null; devices: number; native?: { ios: boolean; android: boolean } }
   line: {
     number: string | null
     mode: "overflow" | "after_hours" | "always"
@@ -295,6 +297,8 @@ export interface ApiCallDetail {
   call: ApiCall
   recordingUrl: string | null
   booking: { status: string; requestedStart: string | null } | null
+  /** "Text": the server's draft of the owner's own reply (domain/owner-text-draft.ts); null when there's no number to text. */
+  textDraft?: { to: string; body: string; kind: "missed" | "callback" | "confirm" | "emergency" } | null
   task: ApiTask | null
   alerts: Array<{ priority: "normal" | "high"; state: string }>
   canDelete: boolean

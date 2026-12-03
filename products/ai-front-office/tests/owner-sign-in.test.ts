@@ -765,6 +765,23 @@ describe("in-app browsers", () => {
     const safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
     expect(await (await fetch(`${h.baseUrl}/signup`, { headers: { "user-agent": safari } })).text()).toContain("Continue with Google");
   });
+  it("show only email sign-in in the Call Otto phone app (Google refuses web views; Apple's rule 4.8), on both phones", async () => {
+    const h = await harness({ MICROSOFT_CLIENT_ID: MICROSOFT_CLIENT, MICROSOFT_CLIENT_SECRET: "synthetic-microsoft-secret" });
+    const apps = [
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 CallOttoApp/1.0",
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP4A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36 CallOttoApp/1.0",
+    ];
+    for (const ua of apps) {
+      const page = await (await fetch(`${h.baseUrl}/login`, { headers: { "user-agent": ua } })).text();
+      expect(page, ua).not.toContain("Continue with Google");
+      expect(page, ua).not.toContain("Continue with Microsoft");
+      expect(page, ua).toContain("email");
+    }
+    // Signing out of the app lands on its sign-in screen, never the marketing homepage.
+    const out = await fetch(`${h.baseUrl}/logout`, { redirect: "manual", headers: { "user-agent": apps[0]! } });
+    expect(out.headers.get("location")).toBe("/login");
+    expect((await fetch(`${h.baseUrl}/logout`, { redirect: "manual" })).headers.get("location")).toBe("/");
+  });
 });
 
 describe("sign-up picks through Google and Microsoft", () => {

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Renders src/*.html to the 1320x2868 PNGs App Store Connect takes for 6.9-inch iPhones, then a contact sheet.
+set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"
+CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+PROFILE="$(mktemp -d)"
+mkdir -p "$HERE/out"
+for f in "$HERE"/src/*.html; do
+  n="$(basename "$f" .html)"
+  # One profile per page (a profile still closing from the last page can refuse the next), and one retry.
+  shot() { "$CHROME" --headless=new --disable-gpu --hide-scrollbars --user-data-dir="$PROFILE/$n-$1" --force-device-scale-factor=1 \
+    --window-size=1320,2868 --virtual-time-budget=3000 --screenshot="$HERE/out/iphone69-$n.png" "file://$f" >/dev/null 2>&1; }
+  shot a || shot b
+  # App Store Connect rejects alpha in screenshots.
+  sips -s format png -s formatOptions default "$HERE/out/iphone69-$n.png" >/dev/null
+done
+rm -rf "$PROFILE"
+python3 - "$HERE/out" <<'PY'
+import sys, pathlib
+from PIL import Image
+out = pathlib.Path(sys.argv[1])
+shots = sorted(out.glob("iphone69-*.png"))
+for p in shots:
+    im = Image.open(p)
+    if im.mode != "RGB": im.convert("RGB").save(p)
+thumbs = [Image.open(p).convert("RGB").resize((330, 717)) for p in shots]
+sheet = Image.new("RGB", (len(thumbs) * 350 + 20, 757), "white")
+for i, t in enumerate(thumbs): sheet.paste(t, (20 + i * 350, 20))
+sheet.save(out / "contact-sheet.png")
+print(len(shots), "screenshots and contact-sheet.png in", out)
+PY

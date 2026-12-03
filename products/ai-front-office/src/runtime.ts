@@ -8,6 +8,7 @@ import { ResendEmailAdapter, resendFrom } from "./adapters/resend.js";
 import { NotificationRouter } from "./adapters/notification-router.js";
 import { isCompTenant } from "./application/review-account.js";
 import { WebPushSender } from "./adapters/web-push.js";
+import { apnsConfigFrom, fcmConfigFrom, nativePushPlatforms, NativePushSender, PushFanout } from "./adapters/native-push.js";
 import { hasOwnerCallConsent } from "./domain/owner-call-consent.js";
 import { TelnyxOwnerCallSender, urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
 import { dialsBackToOtto } from "./application/forwarding-loop.js";
@@ -116,9 +117,16 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
   const emailSender = emailConfigured
     ? new ResendEmailAdapter({ apiKey: env.RESEND_API_KEY!, from: resendFrom(env.RESEND_FROM_NAME, env.RESEND_FROM_EMAIL!), founder: founderEmailSender(env) })
     : null;
-  const pushSender = env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY
+  const webPushSender = env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY
     ? new WebPushSender({ store, clock: systemClock, vapid: { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT } })
     : null;
+  // The phone app (APNs/FCM): only with PUSH_ENABLED=true, beside web push on the same "push" notifications.
+  const nativePlatforms = nativePushPlatforms(env);
+  const nativePushSender = nativePlatforms.ios || nativePlatforms.android
+    ? new NativePushSender({ store, clock: systemClock, apns: nativePlatforms.ios ? apnsConfigFrom(env) : null, fcm: nativePlatforms.android ? fcmConfigFrom(env) : null })
+    : null;
+  const pushSenders = [webPushSender, nativePushSender].filter((item): item is NonNullable<typeof item> => item !== null);
+  const pushSender = pushSenders.length === 0 ? null : pushSenders.length === 1 ? pushSenders[0]! : new PushFanout(pushSenders);
   // Backup for emergencies: the follow-up learns when the owner's alert call or a backup call never got placed.
   const backup = new EmergencyBackup(store, systemClock, { publicBaseUrl: env.PUBLIC_BASE_URL });
   const ownerCallSender = urgentOwnerCallsConfigured(env)
@@ -155,7 +163,7 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
     store,
     calendar,
     sender,
-    integrations: { "Telnyx Voice": telnyxVoiceConfigured, "Google Calendar": googleConfigured, "Telnyx SMS": telnyxSmsConfigured, "Weekly Email": emailConfigured, "Web Push": Boolean(pushSender), "Urgent owner calls": Boolean(voiceSender) },
+    integrations: { "Telnyx Voice": telnyxVoiceConfigured, "Google Calendar": googleConfigured, "Telnyx SMS": telnyxSmsConfigured, "Weekly Email": emailConfigured, "Web Push": Boolean(webPushSender), "App Push": Boolean(nativePushSender), "Urgent owner calls": Boolean(voiceSender) },
     close: () => store.close(),
   };
 }

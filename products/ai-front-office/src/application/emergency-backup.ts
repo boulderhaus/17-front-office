@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { formatBrandedEmailBody, formatEmailBody, parseEmailBody } from "../adapters/resend.js";
-import { listPushSubscriptions } from "../adapters/web-push.js";
+import { pushDeviceCount } from "../adapters/native-push.js";
 import { backupCallNotification, type BackupDialGuard } from "../adapters/telnyx-backup-call.js";
 import {
   BACKUP_ANSWERED_WINDOW_MS, BACKUP_CALL_WINDOW_MS, BACKUP_KEY, BACKUP_LOG_KEY, BACKUP_MAX_ATTEMPTS, BACKUP_RETRY_MS, DIAL_CHECK_MS, DIAL_STALE_MS,
@@ -85,7 +85,7 @@ export class EmergencyBackup {
   constructor(
     private readonly store: Store,
     private readonly clock: Clock,
-    private readonly options: { publicBaseUrl: string; emailAvailable?: boolean; pushAvailable?: boolean; log?: (entry: Record<string, unknown>) => void } = { publicBaseUrl: "" },
+    private readonly options: { publicBaseUrl: string; emailAvailable?: boolean; pushAvailable?: boolean; nativePush?: { ios: boolean; android: boolean }; log?: (entry: Record<string, unknown>) => void } = { publicBaseUrl: "" },
   ) {}
 
   /**
@@ -447,7 +447,8 @@ export class EmergencyBackup {
 
   /** The backup has it: a phone notification to the owner (no text: this feature sends none). Never a phone number. */
   private async tellOwnerBackupHasIt(tenantId: string, callId: string, name: string): Promise<void> {
-    if (!this.options.pushAvailable || (await listPushSubscriptions(this.store, tenantId)).length === 0) return;
+    const reach = { web: this.options.pushAvailable === true, ios: this.options.nativePush?.ios === true, android: this.options.nativePush?.android === true };
+    if (await pushDeviceCount(this.store, tenantId, reach, this.clock.now()) === 0) return;
     const call = await this.store.getCall(callId);
     const who = plainCallText(callerFirstName(call?.fields.callerName ?? null), 30);
     const problem = plainCallText(call?.fields.problemDescription, 80);

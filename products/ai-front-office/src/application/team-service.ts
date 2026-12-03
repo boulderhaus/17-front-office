@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { BusinessConfig, OwnerAccount } from "../domain/models.js";
 import type { Clock, Store } from "../ports.js";
 import { hashOwnerPassword } from "../security/owner-auth.js";
+import { removeAccountPushDevices } from "../adapters/native-push.js";
 
 /** generation: the shop's invitation generation when it was made; reclaim() moves the shop to a new one. */
 interface Invite { email: string; expiresAt: string; used: boolean; generation?: number }
@@ -135,6 +136,7 @@ export class TeamService {
         await this.store.updateOwnerAccountStatus(member.id, "suspended", now);
         await this.store.revokeOwnerSessions(member.id, now);
         await this.store.deleteIntegrationSecret(tenantId, "google", `refresh_token:${member.id}`);
+        await removeAccountPushDevices(this.store, tenantId, member.id);
         removed += 1;
       }
       await this.store.saveIntegrationSecret(tenantId, GENERATION.provider, GENERATION.key, String(await this.generation(tenantId) + 1));

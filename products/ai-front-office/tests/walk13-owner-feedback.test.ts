@@ -3,11 +3,18 @@ import { describe, expect, it } from "vitest";
 import { clockMinutes, dayWindow, layoutVisits, minSpanFor, VISIT_MIN_SPAN } from "../web/src/lib/calendar-layout.js";
 import { shortDay, shortWhen } from "../web/src/lib/format.js";
 import { jobColumns } from "../web/src/lib/jobs.js";
-import { smsDraft } from "../web/src/lib/sms-draft.js";
+import { ownerTextDraft } from "../src/domain/owner-text-draft.js";
 import { shortBackLabel } from "../web/src/lib/waiting.js";
 
 /** Walk 13 (owner's iPhone walk, Dec 1): Calls cards, confirm by text, status pills, call page buttons, Done sheet, calendar, Jobs. */
 const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
+const draftFor = (input: { callerName?: string | null; problem?: string | null; category?: string | null; shop?: string; outcome?: "booked" | "handoff_queued"; requestedStart?: string | null; task?: { status: string } | null; emergency?: boolean }) => ownerTextDraft({
+  shop: input.shop ?? "Sample Plumbing", timeZone: "America/New_York", now: new Date("2026-11-30T15:00:00.000Z"), phone: "+15555550142",
+  booking: null, task: input.task ?? null,
+  call: { outcome: input.outcome ?? "handoff_queued", durationSeconds: 90, emergency: input.emergency ? { emergency: true, severity: "life_safety", category: "gas", confidence: 0.9, evidence: ["gas"], immediateInstruction: "Leave now" } as never : null,
+    fields: { callerName: input.callerName ?? null, companyName: null, callbackNumber: "+15555550142", address: "12 Elm St, Springfield, IL", serviceCategory: input.category ?? null, serviceCategoryConfidence: 0.9, problemDescription: input.problem ?? "", equipmentDetails: null, accessNotes: null, requestedStart: input.requestedStart ?? null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 } },
+})!.body;
+
 const plain = (text: string) => text.replace(/[  ]/g, " ");
 const TZ = "America/New_York";
 // Tue Dec 1 2026, 5:00 PM in New York.
@@ -26,19 +33,19 @@ describe("1. every Needs reply card is the same compact height", () => {
 });
 
 describe("2. a time the caller asked for can be confirmed by text", () => {
-  it("drafts a text asking whether that time still works, with no phone number in it", () => {
-    const draft = smsDraft({ callerName: "Morgan Sample", problem: "Wants a quote", shop: "Sample Plumbing", askedFor: "Wed, Dec 2 at 10:00 AM" });
-    expect(draft).toBe("Hi Morgan, this is Sample Plumbing. You asked for Wed, Dec 2 at 10:00 AM. Does that time still work?");
+  it("drafts a text confirming the asked-for time, with no phone number in it (the server writes it now)", () => {
+    const draft = draftFor({ callerName: "Morgan Sample", problem: "Wants a quote", requestedStart: "2026-12-02T15:00:00.000Z", task: { status: "open" } });
+    expect(draft).toBe("Hi Morgan, this is Sample Plumbing. Confirming Wed 10am at 12 Elm St. Reply here if anything changes.");
     expect(draft).not.toMatch(/\d{3}[ -.)]*\d{3}[ -.]*\d{4}/);
     expect(draft).not.toContain("—");
-    // A booked visit still confirms the visit; no asked-for time still asks for one.
-    expect(smsDraft({ callerName: "Morgan", problem: null, shop: null, bookedFor: "Wed, Dec 2 at 10:00 AM", askedFor: "x" })).toContain("Confirming your visit");
-    expect(smsDraft({ callerName: "Morgan", problem: null, shop: null })).toContain("When's a good time");
+    // A booked visit confirms too; no asked-for time still asks for one.
+    expect(draftFor({ callerName: "Morgan", outcome: "booked", requestedStart: "2026-12-02T15:00:00.000Z" })).toContain("Confirming Wed 10am");
+    expect(draftFor({ callerName: "Morgan", problem: "Wants a quote" })).toContain("When's a good time");
   });
   it("puts Text beside Call on the confirm-time card, and the note says call or text", () => {
     const today = web("pages/today.tsx");
     const parts = web("components/app/call-parts.tsx");
-    expect(today).toContain('badge.label === "Confirm time" && confirmingTime(call, task) ? textHref(call, dashboard?.shop.businessName ?? null, tz, true) : null');
+    expect(today).toContain('call?.textDraft && badge.label === "Confirm time" && confirmingTime(call, task) ? textAction(call.textDraft) : null');
     expect(today).toContain('<MessageSquare /><span className="truncate">Text</span>');
     expect(parts).toContain("Call or text {name === \"The caller\" ? \"them\" : name} to confirm, then tap Done and pick Booked.");
     // The call page and panel: Text's draft asks about the asked-for time while it still needs confirming.
