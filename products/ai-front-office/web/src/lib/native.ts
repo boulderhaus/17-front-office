@@ -91,11 +91,15 @@ export async function turnOffNativeAlerts(): Promise<void> {
   rememberToken(null)
 }
 
-/** "on", "off", or "blocked" (the owner said no, or turned it off in the phone's Settings). */
-export async function nativeAlertsState(): Promise<"on" | "off" | "blocked"> {
+/**
+ * "on", "blocked" (the owner said no, or turned it off in the phone's Settings), "ready" (allowed, e.g. in Settings,
+ * but this app hasn't signed the phone up yet: the phone won't ask again) or "off" (the phone will ask).
+ */
+export async function nativeAlertsState(): Promise<"on" | "off" | "ready" | "blocked"> {
   const permission = await PushNotifications.checkPermissions()
   if (permission.receive === "denied") return "blocked"
-  return permission.receive === "granted" && rememberedNativeToken() ? "on" : "off"
+  if (permission.receive === "granted") return rememberedNativeToken() ? "on" : "ready"
+  return "off"
 }
 
 /**

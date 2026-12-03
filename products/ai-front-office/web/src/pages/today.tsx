@@ -321,7 +321,8 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
         {call?.fields.alsoAskedFor?.[0] && <Meta icon={<CalendarClock />}>Also asked about {askedWhen(call.fields.alsoAskedFor[0], nowMs, tz)}</Meta>}
         {calls > 1 && <Meta icon={<PhoneIncoming />}>{calls} calls</Meta>}
         {/* Otto found the address outside the service area (walk 12: only the call page said so). */}
-        {call?.outsideArea && <Meta icon={<MapPinOff />}><span className="font-semibold text-amber-800">Outside your area</span></Meta>}
+        {/* Walk 12-02: on a phone it shrank to "O…"; it keeps its width and the address gives way. */}
+        {call?.outsideArea && <Meta icon={<MapPinOff />} keep><span className="font-semibold text-amber-800">Outside your area</span></Meta>}
         {address && <Meta icon={<MapPin />}>{address}</Meta>}
       </span>
     </>

@@ -19,6 +19,7 @@ import { useMode } from "@/lib/mode"
 import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeStart, PlanId } from "@/lib/types"
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
 import { isNativeApp } from "@/lib/native"
+import { openSheet, usesSheet, type SheetPage } from "@/lib/handoff"
 import { ringChoicesWith, VERIZON_RING_LINE } from "@/lib/dial"
 import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
@@ -408,6 +409,7 @@ const CHASE_MODES: Array<[ChaseMode, string]> = [["intake", "Get their details f
  * callers isn't approved yet.
  */
 function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: ApiChase) => void }) {
+  const { reload } = useSettings()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, flashSaved] = useSavedMark()
@@ -430,8 +432,11 @@ function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: Api
     <SettingsCard id="chase" title="Chase" description={chase.available && chase.priceLine ? chase.priceLine : "Otto calls back callers who hang up before they’re helped."} action={saved}>
       {!chase.available ? <p className="text-[15px] text-muted-foreground">Not available on your plan yet.</p> : (
         <>
-          <ToggleRow id="chaseOn" label="Call back callers Otto didn’t help" checked={chase.on} disabled={busy} onChange={(on) => void save({ on })}
-            hint={chase.on ? "Hung up early, dropped, or under 15 seconds. Never emergencies or spam." : "Off: Otto doesn’t call anyone back."} />
+          {usesSheet()
+            ? <AddOnInSheet page="chase" label="Call back callers Otto didn’t help" on={chase.on} onDone={() => void reload()}
+                hint={chase.on ? "Hung up early, dropped, or under 15 seconds. Never emergencies or spam." : "Off: Otto doesn’t call anyone back."} />
+            : <ToggleRow id="chaseOn" label="Call back callers Otto didn’t help" checked={chase.on} disabled={busy} onChange={(on) => void save({ on })}
+                hint={chase.on ? "Hung up early, dropped, or under 15 seconds. Never emergencies or spam." : "Off: Otto doesn’t call anyone back."} />}
           {chase.on && (
             <div className="grid gap-5 border-t pt-4">
               <fieldset className="grid gap-2">
@@ -1112,7 +1117,40 @@ function OffNote({ children }: { children: ReactNode }) {
  * Call recordings, a paid add-on: one switch, the price in plain words. On adds it to the plan and Otto starts every
  * greeting with "calls are recorded"; off takes it off the plan and stops recording at once.
  */
+/**
+ * A paid add-on in the iPhone app: its state and a button to the billing sheet, never a switch that charges the card
+ * from inside the app (Apple allows a link out to buy, not an in-app charge; walk 12-02). Changes made in the sheet
+ * show here when it closes.
+ */
+function AddOnInSheet({ page, label, on, hint, onDone }: { page: SheetPage; label: string; on: boolean; hint: string; onDone: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const manage = async () => {
+    setBusy(true)
+    try {
+      await openSheet(page)
+    } catch (problem) {
+      toast.error(problem instanceof Error ? problem.message : "That didn’t open. Please try again.")
+    } finally {
+      setBusy(false)
+      onDone()
+    }
+  }
+  return (
+    <div className="grid gap-3">
+      <div className="flex min-h-11 items-center justify-between gap-3">
+        <span className="text-[15px] font-medium">{label}</span>
+        <span className={cn("rounded-full px-2.5 py-0.5 text-sm font-semibold", on ? "bg-emerald-50 text-emerald-800" : "bg-secondary text-muted-foreground")}>{on ? "On" : "Off"}</span>
+      </div>
+      <p className="-mt-2 text-sm text-muted-foreground text-pretty">{hint}</p>
+      <Button size="tap" variant="outline" className={actionClass} disabled={busy} onClick={() => void manage()}>
+        {busy ? <Loader2 className="motion-safe:animate-spin" /> : <ExternalLink />}Manage add-ons
+      </Button>
+    </div>
+  )
+}
+
 function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecordings; onChange: (recordings: ApiRecordings) => void }) {
+  const { reload } = useSettings()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, flashSaved] = useSavedMark()
@@ -1133,9 +1171,12 @@ function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecording
   }
   return (
     <SettingsCard id="call-recordings" title="Call recordings" description={`${price} a month, added to your plan. Turn it off anytime.`}>
-      <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={recordingsSwitchDisabled(recordings, busy)} saved={saved}
-        hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
-        onChange={(on) => void toggle(on)} />
+      {usesSheet()
+        ? <AddOnInSheet page="recordings" label="Record calls" on={recordings.on} onDone={() => void reload()}
+            hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."} />
+        : <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={recordingsSwitchDisabled(recordings, busy)} saved={saved}
+            hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
+            onChange={(on) => void toggle(on)} />}
       {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
       {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}
     </SettingsCard>
@@ -1419,7 +1460,11 @@ export function CalendarSection() {
               <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-[15px] text-amber-950"><strong className="font-semibold">Your calendar stopped working.</strong> Google ended the connection. Connect it again so Otto sees when you’re busy.</p>
             )}
             <p className="text-[15px]">Connect the calendar your jobs live on. Otto checks when you’re busy, and confirmed jobs land on it.</p>
-            <Button size="tap" variant="brand" className={actionClass} asChild><a href="/app/integrations/google/start">{i.googleNeedsReconnect ? "Connect it again" : "Connect Google Calendar"}</a></Button>
+            {/* Walk 12-02: Google's sign-in can't finish from the app (its page opens outside the app's sign-in), so the
+                app says where to do it instead of starting a connection that can't finish. */}
+            {isNativeApp()
+              ? <p className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">Connect your calendar at callotto.co in a browser. It shows here once it’s connected.</p>
+              : <Button size="tap" variant="brand" className={actionClass} asChild><a href="/app/integrations/google/start">{i.googleNeedsReconnect ? "Connect it again" : "Connect Google Calendar"}</a></Button>}
             <a className="inline-flex min-h-11 w-fit items-center text-sm text-muted-foreground underline underline-offset-4" href="/privacy#google-calendar">How Otto uses your calendar</a>
           </>
         ) : (
@@ -1845,6 +1890,28 @@ function CancelCard({ summary, tz, onSummary }: { summary: BillingSummary | null
   )
 }
 
+function ManageBillingCard({ onDone }: { onDone: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const manage = async () => {
+    setBusy(true)
+    try {
+      await openSheet("billing")
+    } catch (problem) {
+      toast.error(problem instanceof Error ? problem.message : "Billing didn’t open. Please try again.")
+    } finally {
+      setBusy(false)
+      onDone()
+    }
+  }
+  return (
+    <SettingsCard title="Plan, card and bills" description="Change your plan or card, or see your bills, on callotto.co.">
+      <Button size="tap" variant="outline" className={actionClass} disabled={busy} onClick={() => void manage()}>
+        {busy ? <Loader2 className="motion-safe:animate-spin" /> : <ExternalLink />}Manage plan and billing
+      </Button>
+    </SettingsCard>
+  )
+}
+
 export function PlanSection() {
   const native = isNativeApp()
   const { settings, reload } = useSettings()
@@ -2016,13 +2083,16 @@ export function PlanSection() {
         {comp && billingNote && <p role={billing ? "alert" : undefined} className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">{billingNote}</p>}
       </section>
 
-      {/* The Call Otto app sells nothing in the app (App Store rule 3.1.1): plan and card changes open callotto.co in
-          the phone's browser. Invoices (Stripe's pages) and cancelling stay here. */}
-      {native && !comp && (
-        <SettingsCard title="Change plan or card" description="Opens callotto.co in your browser.">
-          <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/settings/plan" target="_blank" rel="noreferrer"><ExternalLink />Open in browser</a></Button>
-        </SettingsCard>
-      )}
+      {/* The app never charges anything itself (App Store rule 3.1.1): in the iPhone app the plan, card, bills and
+          add-ons open on callotto.co in the app's sheet, already signed in, and this page refreshes when it closes
+          (lib/handoff.ts). The Android app still opens them in the browser. */}
+      {native && !comp && (usesSheet()
+        ? <ManageBillingCard onDone={() => void reload()} />
+        : (
+          <SettingsCard title="Change plan or card" description="Opens callotto.co in your browser.">
+            <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/settings/plan" target="_blank" rel="noreferrer"><ExternalLink />Open in browser</a></Button>
+          </SettingsCard>
+        ))}
       {!native && plan.plans.length > 0 && (
         <SettingsCard title="Change plan" description={plan.paid ? "Your team shares the plan’s calls. You see the price before anything is charged." : "Your team shares the plan’s calls. We’ll use this plan when you add your card."}>
           <PlanCards compact plans={plan.plans} picked={proposal.plan} currentId={plan.id} disabled={busy} onPick={(id) => setProposal((current) => ({ ...current, plan: id }))} />
@@ -2137,7 +2207,7 @@ const DELETE_PROBLEMS: Record<string, string> = {
   confirm: "Type DELETE in the first box.",
   password: "That password isn’t right. Try again, or sign in again with Google or an email link instead.",
   slow: "Too many tries. Wait 15 minutes, or sign in again with Google or an email link.",
-  plan: "Cancel your plan first. You can delete once it has ended.",
+  plan: "We couldn’t cancel your plan, so nothing was deleted. Please try again.",
   line: "We couldn’t disconnect your line, so nothing was deleted. Try again.",
   recording: "A call recording couldn’t be deleted. Your line is paused and nothing else was removed. Try again.",
 }
@@ -2182,7 +2252,7 @@ export function DataSection() {
           <Button size="tap" variant="outline" className="w-full sm:w-52">Sign out everywhere</Button>
         </form>
       </SettingsCard>
-      <SettingsCard danger id="delete-account" title="Delete your account" description="Cancel your plan first. This disconnects your line and deletes every call, transcript, recording, follow-up and setting. Jobs on your calendar stay there.">
+      <SettingsCard danger id="delete-account" title="Delete your account" description="This cancels your plan, disconnects your line and deletes every call, transcript, recording, follow-up and setting. Jobs on your calendar stay there.">
         {!confirmDelete ? (
           <Button size="tap" variant="outline" className={cn(actionClass, "border-red-200 text-red-700 hover:bg-red-50")} type="button" onClick={() => setConfirmDelete(true)}>Delete my account…</Button>
         ) : needsFreshSignIn ? (
