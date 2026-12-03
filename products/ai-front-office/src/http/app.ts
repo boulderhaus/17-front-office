@@ -5344,17 +5344,20 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ ...check, screenedAt: at }));
         log({ level: "info", event: "forwarding_check_phone_screens", tenantId, afterMs: Date.parse(at) - Date.parse(check.startedAt) });
       }
-      if (type === AMD_ENDED_EVENT && result && !check.amdResult) await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ ...check, amdResult: result }));
+      if (type === AMD_ENDED_EVENT && result && !check.amdResult) {
+        const judged = { ...check, amdResult: result };
+        await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify(judged));
+        // A "machine" verdict that lands after the hangup is what makes this test a voicemail miss: count it here too.
+        await countVoicemailMiss(tenantId, judged);
+      } else if (type === AMD_ENDED_EVENT) await countVoicemailMiss(tenantId, check);
       return null;
     }
     if (type === "call.hangup") {
       const cause = typeof envelope.data.payload.hangup_cause === "string" ? envelope.data.payload.hangup_cause.slice(0, 40) : null;
       const source = typeof envelope.data.payload.hangup_source === "string" ? envelope.data.payload.hangup_source.slice(0, 20) : null;
-      if (!check.endedAt) {
-        const ended = { ...check, endedAt: at, hangupCause: cause, hangupSource: source };
-        await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify(ended));
-        await countVoicemailMiss(tenantId, ended);
-      }
+      const ended = check.endedAt ? check : { ...check, endedAt: at, hangupCause: cause, hangupSource: source };
+      if (!check.endedAt) await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify(ended));
+      await countVoicemailMiss(tenantId, ended);
       log({ level: "info", event: "forwarding_check_ended", tenantId, answered: Boolean(check.answeredAt), cause });
     }
     return null;
@@ -5433,16 +5436,21 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /**
    * A ring-first test of ours that ended in voicemail: the code never took (the forward would have fired at the ring
    * time, long before voicemail). It is a miss like one that never rang, so the codes move one step on
-   * (ringFirstTry): clear and retry, then the other form, then help. Counted once, when the test's call ends.
+   * (ringFirstTry): clear and retry, then the other form, then help.
+   * Counted when the test's outcome is settled as voicemail, from whichever event settles it (the hangup, or a
+   * "machine" verdict that arrives after it), and marked on the test (missCounted) so one test moves the codes on
+   * exactly once whatever the order of events and however often one is sent again. Always called under the test's
+   * lock, with the test record as just saved.
    */
   async function countVoicemailMiss(tenantId: string, check: ForwardingCheckRecord): Promise<void> {
-    if (check.choice !== "ring-first" || check.method !== "auto") return;
+    if (check.choice !== "ring-first" || check.method !== "auto" || check.missCounted === true) return;
     const [confirmedAt, missesValue] = await Promise.all([
       dependencies.store.getIntegrationSecret(tenantId, "forwarding", "confirmed_at"),
       dependencies.store.getIntegrationSecret(tenantId, "forwarding", "ring_first_misses"),
     ]);
     const status = forwardingCheckStatus({ ...check, method: "auto" }, confirmedAt, dependencies.clock.now().toISOString());
     if (!voicemailMiss({ choice: check.choice, status })) return;
+    await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ ...check, missCounted: true }));
     await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "ring_first_misses", String(parseRingFirstMisses(missesValue) + 1));
     log({ level: "info", event: "forwarding_check_voicemail_miss", tenantId });
   }

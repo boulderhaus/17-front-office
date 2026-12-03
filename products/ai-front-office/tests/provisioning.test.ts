@@ -710,6 +710,82 @@ describe("owner one-tap go-live", () => {
 
         // Review 12-03, round 3: three ring-first tests in a row that end in the owner's voicemail. Each is a miss, so
         // the codes move on each time: clear and retry, then the other form, then help. (They used to stay at 0.)
+        // Final review: the miss is counted when the test is settled as voicemail, from whichever event settles it,
+        // and once per test. Before, only the first hangup counted, so "answered, hangup, then a late machine
+        // verdict" showed voicemail but never moved the codes on.
+        it("a voicemail miss counts once per test in either order of events (machine then hangup, hangup then a late machine), duplicates included", async () => {
+          const made = await ringFirstTest("T-Mobile USA");
+          const misses = () => made.store.getIntegrationSecret(made.account.tenantId, "forwarding", "ring_first_misses");
+          let run = 0;
+          let sent = 0;
+          const events = (first: boolean) => {
+            run += 1;
+            const clientState = (made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls")).at(-1)!.body as { client_state: string }).client_state;
+            void first;
+            return async (event: string, secondsAfter: number, extra: Record<string, unknown> = {}) => {
+              sent += 1;
+              const at = new Date(made.clock.now().getTime() + secondsAfter * 1_000);
+              const body = JSON.stringify({ data: { record_type: "event", event_type: event, id: `evt-order-${run}-${sent}`, occurred_at: at.toISOString(), payload: { call_control_id: "v3:check-call", client_state: clientState, ...extra } } });
+              return fetch(`${made.baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(body, made.privateKey, made.clock.now()), body });
+            };
+          };
+          const nextTest = async () => {
+            made.clock.at = new Date(made.clock.at.getTime() + 120_000);
+            await made.api("/api/app/line/check");
+          };
+          const MACHINE = "call.machine.premium.detection.ended";
+
+          // Test 1, machine first: picked up fast, the verdict says machine, then the call ends.
+          let send = events(true);
+          await send("call.answered", 3);
+          await send(MACHINE, 6, { result: "machine" });
+          // Not settled yet (the call is still up): nothing counted.
+          expect(await misses()).toBeNull();
+          await send("call.hangup", 20, { hangup_cause: "normal_clearing" });
+          expect((await made.line()).check.status).toBe("voicemail");
+          expect(await misses()).toBe("1");
+          // The same events sent again, in any order, never count the same test twice.
+          await send("call.hangup", 21, { hangup_cause: "normal_clearing" });
+          await send(MACHINE, 22, { result: "machine" });
+          await send("call.hangup", 23, { hangup_cause: "normal_clearing" });
+          expect(await misses()).toBe("1");
+          expect((await made.line()).business.plan).toMatchObject({ retry: "clear" });
+
+          // Test 2, hangup first: picked up fast and ended with no verdict (it reads as the phone answering), then
+          // the machine verdict arrives late and settles it as voicemail. That late event is what counts the miss.
+          await nextTest();
+          send = events(false);
+          await send("call.answered", 3);
+          await send("call.hangup", 8, { hangup_cause: "normal_clearing" });
+          expect((await made.line()).check.status).toBe("phone_answers");
+          expect(await misses()).toBe("1");
+          await send(MACHINE, 9, { result: "machine" });
+          expect((await made.line()).check.status).toBe("voicemail");
+          expect(await misses()).toBe("2");
+          await send(MACHINE, 10, { result: "machine" });
+          await send("call.hangup", 11, { hangup_cause: "normal_clearing" });
+          expect(await misses()).toBe("2");
+          expect((await made.line()).business.plan).toMatchObject({ retry: "instead" });
+
+          // Test 3, hangup first again: the ladder keeps moving (it used to offer the same failed code forever).
+          await nextTest();
+          send = events(false);
+          await send("call.answered", 3);
+          await send("call.hangup", 8, { hangup_cause: "normal_clearing" });
+          await send(MACHINE, 9, { result: "machine" });
+          expect(await misses()).toBe("3");
+          expect((await made.line()).business.plan).toMatchObject({ retry: "help" });
+
+          // A test that is not a voicemail miss counts nothing, whatever arrives: a person's voice, then the hangup.
+          await nextTest();
+          send = events(false);
+          await send("call.answered", 3);
+          await send(MACHINE, 5, { result: "human_residence" });
+          await send("call.hangup", 8, { hangup_cause: "normal_clearing" });
+          expect((await made.line()).check.status).toBe("you_answered");
+          expect(await misses()).toBe("3");
+        }, 20_000);
+
         it.each(["T-Mobile USA", "AT&T Mobility"] as const)("three ring-first tests that end in voicemail on %s: clear and retry, the other form, then help", async (carrierName) => {
           const made = await ringFirstTest(carrierName);
           const misses = () => made.store.getIntegrationSecret(made.account.tenantId, "forwarding", "ring_first_misses");
