@@ -678,7 +678,7 @@ describe("after a test the phone took itself (walk 11-30): what happened, then t
     expect(card).toContain("const clear = forwardingClear({ neverRang: forwardsAll, leavingEveryCall: Boolean(business.update?.leavingEveryCall), plan })");
     expect(card).toContain('const clearStep = clearCode ? `${next.clearByCode ? "again" : "first"}:${clearCode}` : null');
     expect(card).toContain("cleared !== clearStep && next.mayClear");
-    expect(card).toContain("onClick={() => setCleared(clearStep)}");
+    expect(card).toContain("const clearDone = () => { setCleared(clearStep); if (ringCodes) goSeq(0) }");
     expect(card).toContain("const dialLink = clearing ? clear?.dialLink ?? null : ringCodes && seqIndex > 0 ? extraDialLink(shopCode!) : plan?.dialLink ?? null");
     expect(card).not.toContain("forwardsAll ? plan?.off");
   });

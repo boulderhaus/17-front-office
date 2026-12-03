@@ -10,7 +10,7 @@ const OTTO = "+13125550100";
 
 describe("which GSM network a carrier name is on", () => {
   it.each([
-    "T-Mobile USA, Inc.", "T-Mobile", "TMobile", "MetroPCS", "Metro by T-Mobile", "Mint Mobile", "Ultra Mobile", "Google Fi", "US Mobile",
+    "T-Mobile USA, Inc.", "T-Mobile", "TMobile", "MetroPCS", "Metro by T-Mobile", "Mint Mobile", "Ultra Mobile", "US Mobile",
     // Legacy names carrier lookups still return for T-Mobile numbers.
     "Aerial Communications", "Omnipoint Communications", "VoiceStream Wireless", "Powertel Memphis Licenses", "Sprint Spectrum L.P.", "Nextel Communications", "SunCom Wireless",
   ])("%s is the T-Mobile family", (name) => {
@@ -23,7 +23,15 @@ describe("which GSM network a carrier name is on", () => {
     expect(carrierFamily(name, "mobile")).toBe("gsm");
   });
 
-  it.each(["Assurance Wireless", "Project Fi"])("%s is the T-Mobile family and a GSM phone", (name) => {
+  // Review 12-03: Google Fi sets forwarding in its own app (support.google.com/fi/answer/6201380), so it is never
+  // placed with the T-Mobile codes or the iPhone switch.
+  it.each(["Google Fi", "Project Fi"])("%s is placed with app-or-website forwarding, never the T-Mobile path", (name) => {
+    expect(gsmNetwork(name)).toBe("gsm");
+    expect(carrierFamily(name, "mobile")).toBe("office");
+    expect(carrierFamily(name, null)).toBe("office");
+  });
+
+  it.each(["Assurance Wireless"])("%s is the T-Mobile family and a GSM phone", (name) => {
     expect(gsmNetwork(name)).toBe("tmobile");
     expect(carrierFamily(name, "mobile")).toBe("gsm");
     expect(carrierFamily(name, null)).toBe("gsm");

@@ -206,6 +206,9 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
     setPicking(null)
     return ok
   }
+  // A clear wipes every rule on the line, so the three ring-first codes start again at code 1 (never resume at
+  // code 3 with no-answer and unreachable left off).
+  const clearDone = () => { setCleared(clearStep); if (ringCodes) goSeq(0) }
   // "Dial it again": the code (and its Copy button) shows again; coming back after it marks the step done again.
   const dialAgain = () => {
     if (ringCodes) goSeq(0)
@@ -389,7 +392,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                       : <p className="text-sm">{what}</p>}
                   {/* Always there while clearing: the code may be dialed from the QR page, typed by hand, or after a reload. */}
                   {clearing && (
-                    <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} onClick={() => setCleared(clearStep)}>{viaSettings ? "I turned it off. Next: your code" : "I dialed it. Next: your code"}</Button>
+                    <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} onClick={clearDone}>{viaSettings ? "I turned it off. Next: your code" : "I dialed it. Next: your code"}</Button>
                   )}
                   {/* iPhone, every call, a carrier with the switch: the other way, in plain view (a plain number can be
                       pasted into Forward To, where a code can't be pasted into the keypad). */}

@@ -5,7 +5,7 @@ import { confirmedDialsBackToOtto, dialsBackToOtto } from "../src/application/fo
 import { createDemoConfig } from "../src/domain/config.js";
 import { codeChunks, IPHONE_BLOCKED_LINE, IPHONE_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_TYPE_LINE, IPHONE_TYPE_NOTE, IPHONE_TYPE_TITLE, SETTINGS_ARROW_LINE, SWITCH_CARRIERS_LINE, VERIZON_APP_LINE } from "../src/domain/forwarding-steps.js";
 import { forwardingHeaderLog, maskPhones } from "../src/domain/forwarding-headers.js";
-import { CARRIER_CHOICES, forwardingPlan, gsmNetwork } from "../src/domain/forwarding.js";
+import { CARRIER_CHOICES, carrierFamily, forwardingPlan, gsmNetwork, isGoogleFi } from "../src/domain/forwarding.js";
 import { handoffReturnWords, renderHandoffReturn } from "../src/http/app-handoff.js";
 import { renderOwnerLogin } from "../src/admin/render.js";
 import { everyCallNotOnLines, pasteLine, typesCode } from "../web/src/lib/dial.js";
@@ -185,16 +185,17 @@ describe("carrier picker, per-carrier codes and off codes (from the iOS 27 resea
   const OTTO = "+19415550123";
 
   it("an unknown carrier picks Verizon, AT&T, T-Mobile or another, with resellers named under their network", () => {
-    expect(CARRIER_CHOICES.map((choice) => [choice.family, choice.network ?? null])).toEqual([["verizon", null], ["gsm", "att"], ["gsm", "tmobile"], ["gsm", null], ["office", null]]);
+    expect(CARRIER_CHOICES.map((choice) => [choice.family, choice.network ?? null])).toEqual([["verizon", null], ["gsm", "att"], ["gsm", "tmobile"], ["office", "fi"], ["gsm", null], ["office", null]]);
     expect(CARRIER_CHOICES[0]!.label).toContain("Visible");
     expect(CARRIER_CHOICES[1]!.label).toContain("Cricket");
-    for (const name of ["Mint", "Metro", "Google Fi"]) expect(CARRIER_CHOICES[2]!.label).toContain(name);
+    for (const name of ["Mint", "Metro"]) expect(CARRIER_CHOICES[2]!.label).toContain(name);
+    expect(CARRIER_CHOICES[2]!.label).not.toContain("Fi");
     // A hand pick is kept as the carrier's name, which is what places the network.
     expect(gsmNetwork("AT&T")).toBe("att");
     expect(gsmNetwork("T-Mobile")).toBe("tmobile");
-    for (const name of ["Cricket Wireless", "Mint Mobile", "Metro by T-Mobile", "Google Fi"]) expect(gsmNetwork(name)).not.toBe("gsm");
+    for (const name of ["Cricket Wireless", "Mint Mobile", "Metro by T-Mobile"]) expect(gsmNetwork(name)).not.toBe("gsm");
     const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
-    expect(app).toContain('const picked = chosen === "gsm" && body.network === "att" ? "AT&T" : chosen === "gsm" && body.network === "tmobile" ? "T-Mobile" : null;');
+    expect(app).toContain('const picked = chosen === "gsm" && body.network === "att" ? "AT&T" : chosen === "gsm" && body.network === "tmobile" ? "T-Mobile" : chosen === "office" && body.network === "fi" ? "Google Fi" : null;');
   });
 
   it("every call: **21 on cell carriers, *72 on Verizon; ring first: three typed codes, or *71 on Verizon", () => {
@@ -216,6 +217,40 @@ describe("carrier picker, per-carrier codes and off codes (from the iOS 27 resea
     expect(forwardingPlan("verizon", OTTO, "overflow", 2).off).toBe("*73");
     expect(forwardingPlan("gsm", OTTO, "always", 2)).toMatchObject({ off: "##002#", offEach: ["##21#"] });
     expect(forwardingPlan("gsm", OTTO, "overflow", 2)).toMatchObject({ off: "##002#", offEach: ["##61#", "##62#", "##67#"] });
+  });
+});
+
+describe("review round 1", () => {
+  const OTTO = "+19415550123";
+
+  it("Google Fi is never the T-Mobile path: its forwarding is set in the Google Fi app, and it has no ring first", () => {
+    for (const name of ["Google Fi", "Google Fi Wireless", "Project Fi"]) {
+      expect(isGoogleFi(name)).toBe(true);
+      expect(carrierFamily(name, "mobile")).toBe("office");
+      expect(gsmNetwork(name)).toBe("gsm");
+    }
+    for (const name of ["T-Mobile USA", "Mint Mobile", "Metro by T-Mobile", "AT&T Mobility", "Cricket Wireless", "Visible"]) expect(isGoogleFi(name)).toBe(false);
+    expect(carrierFamily("Mint Mobile", "mobile")).toBe("gsm");
+    expect(carrierFamily("Visible", "mobile")).toBe("verizon");
+    const every = forwardingPlan("office", OTTO, "always", 2, { carrierName: "Google Fi" });
+    expect(every).toMatchObject({ on: null, off: null, forwardsAll: true });
+    expect(every.what).toBe("Google Fi sets this in its own app, not with a code. Open the Google Fi app or fi.google.com: Home, Phone settings, Call forwarding. Choose Always forward, add (941) 555-0123 and save. Fi asks to verify that number with a code: tap Call me now below and we help you with it.");
+    const ring = forwardingPlan("office", OTTO, "overflow", 2, { carrierName: "Google Fi" });
+    expect(ring.what).toBe("Google Fi can’t ring your phone first and then send a missed call on. Its only choices are Always forward and Ring all numbers. Pick Otto answers every call above.");
+    for (const plan of [every, ring]) expect(JSON.stringify(plan)).not.toMatch(/\*\*21|\*\*61|##002|Settings|[—–]/);
+    // An ordinary office line keeps its own words.
+    expect(forwardingPlan("office", OTTO, "always", 2, { carrierName: "Comcast Business" }).what).toContain("In your phone company’s website or app, forward all calls to");
+    // A hand pick of Google Fi is kept by name.
+    expect(readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8")).toContain('chosen === "office" && body.network === "fi" ? "Google Fi" : null;');
+  });
+
+  it("a clear wipes every rule, so the three ring-first codes start again at code 1", () => {
+    const card = web("components/app/forwarding-card.tsx");
+    expect(card).toContain("const clearDone = () => { setCleared(clearStep); if (ringCodes) goSeq(0) }");
+    expect(card).toContain("onClick={clearDone}>{viaSettings ? \"I turned it off. Next: your code\" : \"I dialed it. Next: your code\"}</Button>");
+    expect(card).not.toContain("onClick={() => setCleared(clearStep)}");
+    // Which code shows comes from that one saved index, and a different first code starts over too.
+    expect(card).toContain("const seqIndex = ringCodes && seq?.key === ringCodes[0] ? Math.min(seq.index, ringCodes.length - 1) : 0");
   });
 });
 

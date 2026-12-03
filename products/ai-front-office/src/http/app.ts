@@ -2679,7 +2679,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       let carrier: CarrierInfo;
       if (chosen) {
         // AT&T or T-Mobile picked by hand: kept as the carrier's name, so the plan knows the network (gsmNetwork).
-        const picked = chosen === "gsm" && body.network === "att" ? "AT&T" : chosen === "gsm" && body.network === "tmobile" ? "T-Mobile" : null;
+        const picked = chosen === "gsm" && body.network === "att" ? "AT&T" : chosen === "gsm" && body.network === "tmobile" ? "T-Mobile" : chosen === "office" && body.network === "fi" ? "Google Fi" : null;
         carrier = { name: picked ?? (previous.businessNumber === number ? previous.carrier?.name ?? null : null), lineType: previous.businessNumber === number ? previous.carrier?.lineType ?? null : null, family: chosen, chosen: true };
       } else if (previous.businessNumber === number && previous.carrier) {
         carrier = previous.carrier;
@@ -4418,6 +4418,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           }
         });
         await dependencies.store.updateOwnerAccountStatus(account.id, "active", now);
+        // The moment the line turns on: the daily recap's first day starts here (application/owner-summary-service.ts).
+        if (account.status !== "active") await dependencies.store.saveIntegrationSecret(account.tenantId, "owner-summary", "live_since", now);
         if (account.status !== "active") await announceLineLive(account, config.businessName, config.ownerNotificationRefs, inboundNumber, now);
       } catch (error) {
         await liveRoute.setPaused(true).catch((rollbackError) => log({ level: "error", event: "owner_activation_rollback_failed", tenantId: account.tenantId, error: safeError(rollbackError) }));

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryStore } from "../src/adapters/in-memory.js";
 import { ResendEmailAdapter, resendFrom } from "../src/adapters/resend.js";
@@ -110,44 +111,56 @@ describe("owner summaries", () => {
     expect(await run("2026-11-22T14:05:00.000Z", { accountStatus: "pending_activation" })).toEqual({ smsQueued: 0, emailQueued: 0 });
   });
 
-  it("iPhone walk 12-03: a shop never gets a recap on the day it goes live; its first one is the next day's", async () => {
-    // Signed up and paid at 1:05 PM Eastern on a Thursday, long after the 9 AM recap hour: the next run used to send
-    // "Your daily recap / Nothing to call back" two minutes later.
+  /** A paying shop. `liveSince`: what go-live stamped when the line turned on (null: live before stamping existed). */
+  const liveShop = async (id: string, input: { accountAt: string; subscriptionAt: string | null; liveSince: string | null }) => {
     const store = new InMemoryStore();
-    const paidAt = "2026-12-03T18:05:00.000Z";
-    const config = { ...createDemoConfig("shop-day-one"), timezone: "America/New_York" };
-    await store.createOwnerWorkspace({
-      config,
-      ownerPhone: "+15555550100",
-      account: { id: "00000000-0000-4000-8000-000000000031", tenantId: config.tenantId, email: "dayone@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: "2026-12-03T18:01:00.000Z", updatedAt: paidAt },
-    });
-    await store.saveSubscription({ tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: null, providerEventCreatedAt: paidAt, createdAt: "2026-12-03T18:01:00.000Z", updatedAt: paidAt });
+    const config = { ...createDemoConfig(id), timezone: "America/New_York" };
+    await store.createOwnerWorkspace({ config, ownerPhone: "+15555550100", account: { id: "00000000-0000-4000-8000-000000000032", tenantId: config.tenantId, email: `${id}@synthetic.example`, displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: input.accountAt, updatedAt: input.accountAt } });
+    if (input.subscriptionAt) await store.saveSubscription({ tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: null, providerEventCreatedAt: input.subscriptionAt, createdAt: input.accountAt, updatedAt: input.subscriptionAt });
+    if (input.liveSince) await store.saveIntegrationSecret(config.tenantId, "owner-summary", "live_since", input.liveSince);
     const run = (at: string) => new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce();
-    // Every run for the rest of that day: nothing.
-    expect(await run("2026-12-03T18:07:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
-    expect(await run("2026-12-04T03:55:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    return { store, tenantId: config.tenantId, run };
+  };
+
+  it("iPhone walk 12-03: a shop never gets a recap on the day its line turns on; its first one is the next day's", async () => {
+    // Signed up, paid and went live at 1:05 PM Eastern on a Thursday, long after the 9 AM recap hour: the next run
+    // used to send "Your daily recap / Nothing to call back" two minutes later.
+    const shop = await liveShop("shop-day-one", { accountAt: "2026-12-03T18:01:00.000Z", subscriptionAt: "2026-12-03T18:04:00.000Z", liveSince: "2026-12-03T18:05:00.000Z" });
+    expect(await shop.run("2026-12-03T18:07:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.run("2026-12-04T03:55:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
     // The next morning before the hour: still nothing. At 9:05 AM: the first recap, once, with the approved wording.
-    expect(await run("2026-12-04T13:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
-    expect(await run("2026-12-04T14:05:00.000Z")).toEqual({ smsQueued: 1, emailQueued: 0 });
-    expect(await run("2026-12-04T15:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
-    expect([...store.notifications.values()].find((item) => item.channel === "sms")?.body).toMatch(/^Otto: Your morning recap\n/);
+    expect(await shop.run("2026-12-04T13:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await shop.run("2026-12-04T14:05:00.000Z")).toEqual({ smsQueued: 1, emailQueued: 0 });
+    expect(await shop.run("2026-12-04T15:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect([...shop.store.notifications.values()].find((item) => item.channel === "sms")?.body).toMatch(/^Otto: Your morning recap\n/);
   });
 
-  it("a shop that signed up days ago but pays today waits until tomorrow too; a long-live shop is never held back", async () => {
-    const make = async (id: string, accountAt: string, subscriptionAt: string | null) => {
-      const store = new InMemoryStore();
-      const config = { ...createDemoConfig(id), timezone: "America/New_York" };
-      await store.createOwnerWorkspace({ config, ownerPhone: "+15555550100", account: { id: "00000000-0000-4000-8000-000000000032", tenantId: config.tenantId, email: `${id}@synthetic.example`, displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: accountAt, updatedAt: accountAt } });
-      if (subscriptionAt) await store.saveSubscription({ tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: null, providerEventCreatedAt: subscriptionAt, createdAt: accountAt, updatedAt: subscriptionAt });
-      return (at: string) => new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce();
-    };
-    // Account from Monday, card added Thursday afternoon: no recap Thursday, the first one Friday.
-    const late = await make("shop-paid-late", "2026-11-30T15:00:00.000Z", "2026-12-03T18:05:00.000Z");
-    expect((await late("2026-12-03T18:10:00.000Z")).smsQueued).toBe(0);
-    expect((await late("2026-12-04T14:05:00.000Z")).smsQueued).toBe(1);
-    // Live for weeks (and a shop set up by hand, with no subscription): today's recap goes as always.
-    expect((await (await make("shop-long-live", "2026-11-01T12:00:00.000Z", "2026-11-01T12:10:00.000Z"))("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
-    expect((await (await make("shop-by-hand", "2026-11-01T12:00:00.000Z", null))("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+  it("review: paid yesterday but the line turned on today is still day one (the line turning on is what counts)", async () => {
+    const shop = await liveShop("shop-live-today", { accountAt: "2026-12-01T15:00:00.000Z", subscriptionAt: "2026-12-02T18:05:00.000Z", liveSince: "2026-12-03T13:30:00.000Z" });
+    expect((await shop.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(0);
+    expect((await shop.run("2026-12-03T22:05:00.000Z")).smsQueued).toBe(0);
+    expect((await shop.run("2026-12-04T14:05:00.000Z")).smsQueued).toBe(1);
+  });
+
+  it("review: an existing live shop whose subscription changed today (a renewal, a new card) keeps today's recap", async () => {
+    // Live for weeks, before go-live stamped anything: backfilled once as long live, never treated as new.
+    const renewed = await liveShop("shop-renewed-today", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-12-03T10:00:00.000Z", liveSince: null });
+    expect((await renewed.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    expect(await renewed.store.getIntegrationSecret(renewed.tenantId, "owner-summary", "live_since")).toBe("1970-01-01T00:00:00.000Z");
+    // Stamped weeks ago and renewed today: the same.
+    const stamped = await liveShop("shop-stamped-renewed", { accountAt: "2026-11-01T12:00:00.000Z", subscriptionAt: "2026-12-03T10:00:00.000Z", liveSince: "2026-11-01T12:10:00.000Z" });
+    expect((await stamped.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    // A shop set up by hand, with no subscription and no stamp: the same.
+    const byHand = await liveShop("shop-by-hand", { accountAt: "2026-12-03T12:00:00.000Z", subscriptionAt: null, liveSince: null });
+    expect((await byHand.run("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    // The service never reads the subscription or the account to decide this.
+    const source = readFileSync(new URL("../src/application/owner-summary-service.ts", import.meta.url), "utf8");
+    expect(source.slice(source.indexOf("private async liveSince"), source.indexOf("private dashboardUrl"))).not.toMatch(/subscription|createdAt|updatedAt/);
+  });
+
+  it("go-live is what stamps it: the moment the line turns on, and only when it wasn't already on", () => {
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain('if (account.status !== "active") await dependencies.store.saveIntegrationSecret(account.tenantId, "owner-summary", "live_since", now);');
   });
 
   it("the morning recap text still needs the owner's text consent: no consented number, no text", async () => {

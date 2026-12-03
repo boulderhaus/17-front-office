@@ -153,7 +153,7 @@ export interface ApiDashboard {
       number: string | null
       carrier: { name: string | null; lineType: string | null; family: CarrierFamily; chosen: boolean } | null
       plan: ForwardingPlan | null
-      choices: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile"; label: string }>
+      choices: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile" | "fi"; label: string }>
       /** The owner's mobile from signup, offered as the number customers call. */
       suggested: string | null
       /**
