@@ -7,7 +7,7 @@ import { createDemoConfig } from "../src/domain/config.js";
 import type { AvailabilitySlot, CallSummaryInput, CollectedCallFields } from "../src/domain/models.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { apiCall } from "../src/http/owner-api-model.js";
-import { ownerCallSms } from "../src/domain/owner-sms.js";
+import { OWNER_SMS_STOP_LINE, ownerCallSms } from "../src/domain/owner-sms.js";
 import type { Clock } from "../src/ports.js";
 
 // The server-side guard on book_slot (follow-up to #182): once per call, and never once the call is closing, whatever
@@ -169,10 +169,25 @@ describe("a refused time is never booked at finalize, and the owner still hears 
     expect(short).not.toMatch(/[^\x20-\x7E\n]/);
     expect(short).not.toContain("...");
     expect(ownerCallSms({ call, wants: "Wants Tue 10am", link: "https://x.example/c/abc" })).toBe(short.replace("\nAlso asked about Mon 10am", ""));
+    const budget = 2 * 153 - `\n${OWNER_SMS_STOP_LINE}`.length;
+    // A long summary kept to its whole sentences leaves room: the line goes in only when nothing else gets shorter for
+    // it (owner texts never cut a sentence into a claim, #183), and the text still fits.
     const long = { ...fields, summary: "Furnace makes a loud banging noise every few minutes and the house is getting cold. ".repeat(4).trim() };
-    const full = ownerCallSms({ call: { fields: long, emergency: null }, wants: "Wants Tue 10am", alsoAsked: "Also asked about Mon 10am", link: "https://x.example/c/abc" });
+    const roomy = ownerCallSms({ call: { fields: long, emergency: null }, wants: "Wants Tue 10am", alsoAsked: "Also asked about Mon 10am", link: "https://x.example/c/abc" });
+    const roomyBase = ownerCallSms({ call: { fields: long, emergency: null }, wants: "Wants Tue 10am", link: "https://x.example/c/abc" });
+    expect([roomyBase, roomyBase.replace("\nWants Tue 10am", "\nWants Tue 10am\nAlso asked about Mon 10am")]).toContain(roomy);
+    expect(roomy.length).toBeLessThanOrEqual(budget);
+    // A summary that fills the text: the line is dropped first, nothing else gets shorter for it.
+    const layout = ownerCallSms({ call: { fields: { ...fields, summary: "Furnace is loud." }, emergency: null }, wants: "Wants Tue 10am", link: "https://x.example/c/abc" });
+    const room = budget - (layout.length - "Furnace is loud.".length);
+    const words = "bangs loudly every few minutes in the basement hallway near the stairs".split(" ");
+    let tight = "Furnace";
+    for (let index = 0; tight.length < room - 12; index += 1) tight += ` ${words[index % words.length]}`;
+    const filled = { ...fields, summary: `${tight}.` };
+    const full = ownerCallSms({ call: { fields: filled, emergency: null }, wants: "Wants Tue 10am", alsoAsked: "Also asked about Mon 10am", link: "https://x.example/c/abc" });
+    expect(full).toContain(`${tight}.`);
     expect(full).not.toContain("Also asked about");
-    expect(full).toBe(ownerCallSms({ call: { fields: long, emergency: null }, wants: "Wants Tue 10am", link: "https://x.example/c/abc" }));
+    expect(full).toBe(ownerCallSms({ call: { fields: filled, emergency: null }, wants: "Wants Tue 10am", link: "https://x.example/c/abc" }));
   });
 
   it("booked Friday, then Monday asked for after the call ended: Monday is saved as also asked about, no second text", async () => {

@@ -214,9 +214,9 @@ describe("the new-call email", () => {
     const ended = call({ callerName: "Claire Dunn", problemDescription: "Wants a quote for a new water heater", humanRequested: true });
     const update = callEmail(ended, { update: true, sms: ownerCallUpdateSms({ call: ended, news: { problem: "Wants a quote for a new water heater", place: "41 Palm Ave, Sarasota", when: null }, toldKind: "owner", link: LINK }) });
     expect(preview(update.html!)).toBe("Wants a quote for a new water heater. 41 Palm Ave, Sarasota.");
-    // A clipped line keeps its "..." and gets no extra stop.
+    // A longer problem now fits the text whole (no "..." since Dec 2); the preview gives it one stop.
     const long = callEmail(call({ problemDescription: "The AC unit in the upstairs bedroom started making a grinding noise last night", address: "12345 North Tamiami Trail, Sarasota, FL 34236" }));
-    expect(preview(long.html!)).toBe("The AC unit in the upstairs bedroom started... 12345 North Tamiami Trail, Sarasota.");
+    expect(preview(long.html!)).toBe("The AC unit in the upstairs bedroom started making a grinding noise last night. 12345 North Tamiami Trail, Sarasota.");
   });
 
   it("the heading names the caller once: their number when there's no name, no Caller row under a full name, no Problem row under an update that says it", () => {
