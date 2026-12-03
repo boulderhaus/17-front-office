@@ -4,7 +4,15 @@ import { buildAlerts, hungUpEarly } from "../web/src/lib/alerts.js";
 import { createConnection, isNetworkFailure, OFFLINE_BANNER, OFFLINE_MESSAGE } from "../web/src/lib/connection.js";
 import { jobColumns, replyRank } from "../web/src/lib/jobs.js";
 import type { ApiCall, ApiDashboard, ApiTask } from "../web/src/lib/types.js";
-import { renderOwnerSignup } from "../src/admin/render.js";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
+import { renderErrorPage } from "../src/admin/error-page.js";
+import { ICON_LINKS } from "../src/admin/icons.js";
+import { renderMarketing } from "../src/admin/marketing.js";
+import { renderForgotPassword, renderOwnerLogin, renderOwnerSignup, renderPrivacy } from "../src/admin/render.js";
+import { createDemoConfig } from "../src/domain/config.js";
+import { createRequestHandler } from "../src/http/app.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { planCatalog } from "../src/domain/plans.js";
 
@@ -161,5 +169,42 @@ describe("6. /signup?plan=team says which plan is picked, and how to change it (
     const shop = renderOwnerSignup("", { plan: "team" }, { plans, verified: { email: "owner@synthetic.example", provider: "google" } });
     expect(shop).toContain('id="plan-team" value="team" checked');
     expect(shop).toContain("label.plan:has(input:checked){border:2px solid #0b2545;padding:11px 13px;box-shadow:none;background:#f4f8c9}");
+  });
+});
+
+describe("7. every page has Call Otto's icon in the tab (walk 12-02: no icon link, /favicon.ico was a 404)", () => {
+  it("links the icons from the homepage, sign-up, sign-in, password reset, error pages and the owner app", () => {
+    const pages = {
+      landing: renderMarketing(createDemoConfig(), [], { plans: planCatalog(demoEnvironment()) }),
+      signup: renderOwnerSignup(),
+      login: renderOwnerLogin(),
+      forgot: renderForgotPassword({ emailEnabled: true }),
+      error: renderErrorPage({ status: 404, title: "Page not found", message: "Gone.", back: { href: "/", label: "Home" } }),
+      privacy: renderPrivacy(createDemoConfig()),
+    };
+    for (const [name, html] of Object.entries(pages)) expect(html, name).toContain(`<head><meta charset="utf-8">${ICON_LINKS}`);
+    const app = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
+    expect(app).toContain('<link rel="icon" href="/favicon.ico" sizes="48x48" />');
+    expect(app).toContain('<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png" />');
+  });
+
+  it("serves the icon files, made from the mascot on brand yellow", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig());
+    const handler = createRequestHandler({ env: demoEnvironment(), store, calendar: new InMemoryCalendar(), clock: { now: () => new Date(NOW) }, integrations: {}, logger: () => undefined });
+    const server = createServer(handler);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      for (const [path, type] of [["/favicon.ico", "image/x-icon"], ["/assets/favicon-32.png", "image/png"], ["/assets/apple-touch-icon.png", "image/png"], ["/assets/icon-192.png", "image/png"], ["/assets/icon-512-maskable.png", "image/png"]] as const) {
+        const response = await fetch(`http://127.0.0.1:${port}${path}`);
+        expect([path, response.status, response.headers.get("content-type")]).toEqual([path, 200, type]);
+        expect((await response.arrayBuffer()).byteLength, path).toBeGreaterThan(1_000);
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    const png = readFileSync(new URL("../public/assets/favicon-32.png", import.meta.url));
+    expect(png.subarray(1, 4).toString()).toBe("PNG");
   });
 });

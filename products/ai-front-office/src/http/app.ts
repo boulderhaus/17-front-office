@@ -1,3 +1,4 @@
+import { ICON_FILES } from "../admin/icons.js";
 import { callRecordingOn, greetingWithNotice, RECORDING_KEEP_DAYS, RECORDINGS_DEFAULT_CENTS, recordingsPriceIds } from "../domain/recordings.js";
 import { recordingLink, registerPotentialRecording } from "../application/call-recovery.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -1250,6 +1251,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "GET" && url.pathname === "/app/manifest.webmanifest") {
       response.writeHead(200, { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "public, max-age=3600" });
       response.end(WEB_MANIFEST);
+      return;
+    }
+    // Walk 12-02: the tab icon (the mascot's head on yellow). /favicon.ico is asked for by every browser.
+    const icon = method === "GET" ? ICON_FILES[url.pathname] : undefined;
+    if (icon) {
+      const asset = await readFile(resolve(process.cwd(), "public", icon.file));
+      response.statusCode = 200;
+      response.setHeader("content-type", icon.type);
+      response.setHeader("cache-control", "public, max-age=86400");
+      response.end(asset);
       return;
     }
     if (method === "GET" && (url.pathname === "/assets/front-office-mascot-flat.png" || url.pathname === "/assets/stripe-product.png" || url.pathname === "/assets/icon-192.png" || url.pathname === "/assets/icon-512.png" || url.pathname === "/assets/apple-touch-icon.png" || url.pathname === "/assets/sms-opt-in.png")) {

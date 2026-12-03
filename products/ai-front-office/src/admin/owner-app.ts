@@ -1,3 +1,4 @@
+import { ICON_LINKS } from "./icons.js";
 import { forwardingInstructions } from "../adapters/telnyx-provisioning.js";
 import { ringChoicesWith } from "../domain/forwarding.js";
 import { ownerTaskReason } from "../domain/task-reason.js";
@@ -36,7 +37,7 @@ export function ownerShell(input: {
     tab("calendar", link("calendar"), "calendar", "Calendar"),
     tab("settings", settingsHref, "settings", input.preview ? "Start" : "Settings"),
   ].join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#faf8f1"><title>${e(input.title)} · Call Otto</title><style>${OWNER_CSS}</style></head><body class="fo-body"><div class="fo">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#faf8f1"><title>${e(input.title)} · Call Otto</title><style>${OWNER_CSS}</style></head><body class="fo-body"><div class="fo">
 <aside class="fo-side" aria-label="Main navigation"><a class="fo-brand" href="${link("today")}"><span>CO</span><strong>Call <em>Otto</em></strong></a><nav>${tabs}</nav><div class="fo-side-foot">${input.preview ? '<a href="/">Back to site</a><a class="fo-btn" href="/signup">Get started</a>' : '<a href="/app/team">Team &amp; calendars</a><a href="/logout">Sign out</a>'}</div></aside>
 <div class="fo-main"><header class="fo-top"><div class="fo-top-name"><span class="fo-mark">CO</span><span><small>${e(input.businessName)}</small><strong>${e(input.title)}</strong></span></div><a class="fo-status ${input.status.tone}" href="${settingsHref}"><i></i>${e(input.status.label)}</a></header>
 <main class="fo-content">${input.body}</main></div>

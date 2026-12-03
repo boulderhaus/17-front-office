@@ -1,3 +1,4 @@
+import { ICON_LINKS } from "./icons.js";
 import { CODE_FAILED_LINK, OLDER_IPHONE_LINE, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_INSTEAD_LINE } from "../domain/forwarding-steps.js";
 import { escapeHtml as e } from "./render.js";
 
@@ -6,7 +7,7 @@ import { escapeHtml as e } from "./render.js";
  * what happened, and a way back. JSON clients (the owner app's API, webhooks, voice tools) keep the JSON error.
  */
 export function renderErrorPage(input: { status: number; title: string; message: string; back: { href: string; label: string } }): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${e(input.title)} · Call Otto</title><style>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${e(input.title)} · Call Otto</title><style>
 :root{--ink:#0b2545;--paper:#faf8f1;--muted:#5d6676;--yellow:#e9f447;--border:#e6e1d3}
 *{box-sizing:border-box}body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:400 17px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 header{display:flex;align-items:center;min-height:56px;padding:0 16px;border-bottom:1px solid var(--border)}
@@ -53,7 +54,7 @@ export function renderDialHandoff(input: { businessNumber: string; code: string 
       : `<div class="num">${e(settings.ottoNumber)}</div><button type="button" class="back" data-copy="${e(settings.digits)}" hidden>Copy number</button><p class="muted" data-copy-hint>Press and hold the number, tap Copy.</p><ol>${SETTINGS_ON_STEPS.map((step) => `<li>${e(step)}</li>`).join("")}</ol><p class="muted">${e(OLDER_IPHONE_LINE)}</p>`;
   const body = !settings ? codeFlow
     : `${codeFlow}<details><summary>${e(CODE_FAILED_LINK)}</summary><div class="alt-flow"><p>${e(RETRY_CODE_LINE)}</p><p class="next">${e(SWITCH_INSTEAD_LINE)}</p>${switchSteps}</div></details>${clearing ? "" : `<script src="/assets/copy-number.js" defer></script>`}`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><meta name="format-detection" content="telephone=no"><title>Your forwarding code · Call Otto</title><style>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><meta name="format-detection" content="telephone=no"><title>Your forwarding code · Call Otto</title><style>
 :root{--ink:#0b2545;--paper:#faf8f1;--muted:#5d6676;--yellow:#e9f447;--border:#e6e1d3}
 *{box-sizing:border-box}body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:400 17px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 header{display:flex;align-items:center;min-height:56px;padding:0 16px;border-bottom:1px solid var(--border)}

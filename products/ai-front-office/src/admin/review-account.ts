@@ -1,3 +1,4 @@
+import { ICON_LINKS } from "./icons.js";
 import { escapeHtml } from "./render.js";
 
 export type ReviewAccountView =
@@ -18,7 +19,7 @@ ol{margin:0;padding-left:22px}li+li{margin-top:6px}a{color:#0759a8}
 </style>`;
 
 function page(body: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><title>Google OAuth review account · Call Otto</title>${STYLE}</head><body><main><p class="eyebrow">Call Otto admin</p><h1>Google OAuth review account</h1>${body}</main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><title>Google OAuth review account · Call Otto</title>${STYLE}</head><body><main><p class="eyebrow">Call Otto admin</p><h1>Google OAuth review account</h1>${body}</main></body></html>`;
 }
 
 /** /admin/review-account: the review account's sign-in, shown once. Opening the link again makes a new password. */
