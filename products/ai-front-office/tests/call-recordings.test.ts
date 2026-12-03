@@ -622,6 +622,45 @@ describe("call recordings add-on: round 8", () => {
     expect(await deletion.processRecordingDeletions(at(240))).toEqual({ deleted: 0, pending: 0, gaveUp: 0 });
   });
 
+  it("never deletes on a guess: when the call or the shop can't be read, nothing is decided and recovery registers it later", async () => {
+    const store = new InMemoryStore();
+    await store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId: "shop", email: "shop@example.test", displayName: "Sam Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() }, config: { ...createDemoConfig("shop"), callRecordings: false }, ownerPhone: "+15555550100" });
+    const kept = { ...call("shop", 0, false), recordingExpected: true, recordingRetention: "keep_90d" as const };
+    await store.saveCall(kept);
+    const audio = new Set([kept.providerCallId]);
+    const port = { deleteForCall: async (id: string) => { audio.delete(id); }, getDownloadUrl: async (id: string) => (audio.has(id) ? "https://recordings.example/synthetic.mp3" : null) };
+    const read = store.getCallByProviderId.bind(store);
+    store.getCallByProviderId = async () => { throw new Error("database blip"); };
+    expect(await recordingLink(store, port, "https://front-office.example", kept, { now })).toBeNull();
+    expect(audio.has(kept.providerCallId)).toBe(true);
+    expect(await store.getCallRecordingTrack(kept.id)).toBeNull();
+    store.getCallByProviderId = read;
+    const config = store.getConfig.bind(store);
+    store.getConfig = async () => { throw new Error("database blip"); };
+    expect(await recordingLink(store, port, "https://front-office.example", kept, { now })).toBeNull();
+    expect(audio.has(kept.providerCallId)).toBe(true);
+    store.getConfig = config;
+    // The next hourly pass registers it from its own retention: kept 90 days.
+    await new DataDeletionService(store, port).recoverRecordingRegistrations(now);
+    expect((await store.getCallRecordingTrack(kept.id))!.keepUntil).not.toBeNull();
+    expect(audio.has(kept.providerCallId)).toBe(true);
+  });
+
+  it("removes finished deletion jobs a week after they finish, keeping open and recent ones", async () => {
+    const store = new InMemoryStore();
+    let ms = now.getTime();
+    const deletion = new DataDeletionService(store, { deleteForCall: async () => undefined, getDownloadUrl: async () => null }, { now: () => new Date(ms) });
+    const job = (id: string, doneAt: string | null) => ({ callId: id, tenantId: "shop", providerCallId: `v3:${id}`, endedAt: now.toISOString(), giveUpAt: new Date(now.getTime() + 48 * 3_600_000).toISOString(), nextAttemptAt: new Date(now.getTime() + 100 * 86_400_000).toISOString(), attempts: 1, lastError: null, outcome: doneAt ? "deleted" as const : null, doneAt, createdAt: now.toISOString() });
+    await store.enqueueRecordingDeletion(job("old", new Date(now.getTime() - 8 * 86_400_000).toISOString()));
+    await store.enqueueRecordingDeletion(job("recent", new Date(now.getTime() - 86_400_000).toISOString()));
+    await store.enqueueRecordingDeletion(job("open", null));
+    await deletion.processRecordingDeletions(new Date(ms));
+    expect([...store.recordingDeletions.keys()].sort()).toEqual(["open", "recent"]);
+    ms += 7 * 86_400_000;
+    await deletion.processRecordingDeletions(new Date(ms));
+    expect([...store.recordingDeletions.keys()]).toEqual(["open"]);
+  });
+
   it("a deleted shop's calls get jobs that survive the shop, and a provider that never answers is given up after the window", async () => {
     const store = new InMemoryStore();
     await store.saveConfig(createDemoConfig("shop"));

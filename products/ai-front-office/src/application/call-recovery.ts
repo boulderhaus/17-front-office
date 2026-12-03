@@ -197,10 +197,18 @@ export async function registerPotentialRecording(store: Store, call: Pick<CallRe
  */
 export async function recordingLink(store: Store, recordings: CallRecordings | null, publicBaseUrl: string, call: Pick<CallRecord, "tenantId" | "providerCallId">, options: { deleteWhenOff?: boolean; now?: Date } = {}): Promise<string | null> {
   if (!recordings) return null;
-  const config = await store.getConfig(call.tenantId).catch(() => null);
-  const on = Boolean(config && callRecordingOn(config));
+  // Either read failing: decide nothing now. No link, nothing deleted (never a deletion on a guess); a call recorded
+  // when it happened has recording_expected, so the hourly pass registers it from its own retention next time.
+  let config: Awaited<ReturnType<Store["getConfig"]>>;
+  let record: CallRecord | null;
+  try {
+    config = await store.getConfig(call.tenantId);
+    record = await store.getCallByProviderId(call.providerCallId);
+  } catch {
+    return null;
+  }
+  const on = callRecordingOn(config);
   const now = options.now ?? new Date();
-  const record = await store.getCallByProviderId(call.providerCallId).catch(() => null);
   // The retention decided when the call started (recording_retention) wins: a call that started while an Off change
   // was pending is deleted even if recordings are on again by now, and one recorded while on is kept 90 days.
   const retention = record && record.tenantId === call.tenantId ? record.recordingRetention : undefined;

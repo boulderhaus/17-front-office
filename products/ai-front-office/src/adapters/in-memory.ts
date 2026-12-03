@@ -238,8 +238,15 @@ export class InMemoryStore implements Store {
       .sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt)).slice(0, limit).map((job) => structuredClone(job));
   }
 
+  async purgeRecordingDeletions(before: string): Promise<number> {
+    let purged = 0;
+    for (const [id, job] of this.recordingDeletions) if (job.doneAt !== null && job.doneAt < before) { this.recordingDeletions.delete(id); purged += 1; }
+    return purged;
+  }
+
   async saveRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
-    this.recordingDeletions.set(job.callId, structuredClone(job));
+    // Like the table's UPDATE: a purged job stays gone.
+    if (this.recordingDeletions.has(job.callId)) this.recordingDeletions.set(job.callId, structuredClone(job));
   }
 
   async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {

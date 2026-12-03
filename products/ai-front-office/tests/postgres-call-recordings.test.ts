@@ -66,6 +66,11 @@ function contract(name: string, store: () => Store) {
       expect(await mine(now.getTime() + 900_000)).toEqual([job]);
       await store().saveRecordingDeletion({ ...job, attempts: 1, outcome: "deleted", doneAt: now.toISOString() });
       expect(await mine(now.getTime() + 10 * 3_600_000)).toEqual([]);
+      // Finished a week ago or more: removed; the purge leaves unfinished jobs alone.
+      expect(await store().purgeRecordingDeletions(now.toISOString())).toBe(0);
+      expect(await store().purgeRecordingDeletions(new Date(now.getTime() + 1_000).toISOString())).toBeGreaterThanOrEqual(1);
+      await store().saveRecordingDeletion({ ...job, outcome: null, doneAt: null });
+      expect(await mine(now.getTime() + 10 * 3_600_000)).toEqual([]);
     });
   });
 }

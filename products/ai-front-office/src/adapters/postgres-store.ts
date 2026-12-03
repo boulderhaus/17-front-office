@@ -346,6 +346,11 @@ export class PostgresStore implements Store {
     }));
   }
 
+  async purgeRecordingDeletions(before: string): Promise<number> {
+    const result = await this.#pool.query("DELETE FROM recording_deletions WHERE done_at IS NOT NULL AND done_at < $1", [before]);
+    return result.rowCount ?? 0;
+  }
+
   async saveRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
     await this.#pool.query(
       "UPDATE recording_deletions SET next_attempt_at=$2, attempts=$3, last_error=$4, outcome=$5, done_at=$6 WHERE call_id=$1",

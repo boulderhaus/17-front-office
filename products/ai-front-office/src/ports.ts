@@ -141,6 +141,8 @@ export interface Store {
   /** Unfinished deletions whose next attempt is due, soonest first, at most `limit`. */
   listDueRecordingDeletions(now: string, limit: number): Promise<RecordingDeletionJob[]>;
   saveRecordingDeletion(job: RecordingDeletionJob): Promise<void>;
+  /** Remove finished deletion jobs (deleted or given up) that finished before `before`. Returns how many. */
+  purgeRecordingDeletions(before: string): Promise<number>;
   /** Remove every record for a shop. Provider call IDs are kept as tombstones so late webhooks cannot recreate calls. */
   deleteWorkspace(tenantId: string): Promise<void>;
   deleteCall(tenantId: string, callId: string): Promise<boolean>;

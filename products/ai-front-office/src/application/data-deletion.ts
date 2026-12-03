@@ -4,6 +4,8 @@ import type { CallRecord } from "../domain/models.js";
 
 /** How long a deleted call's provider audio keeps being looked for (late recordings): two days. */
 export const RECORDING_DELETION_WINDOW_MS = 48 * 60 * 60_000;
+/** A finished deletion job is removed this long after it finished. */
+export const RECORDING_DELETION_KEEP_MS = 7 * 24 * 60 * 60_000;
 import { registerPotentialRecording } from "./call-recovery.js";
 
 /** How far back the hourly pass looks for calls whose registration failed at the start. */
@@ -73,6 +75,8 @@ export class DataDeletionService {
         result.pending += 1;
       }
     }
+    // A finished job (its tenant, provider ids, any error) is kept a week for support, then removed.
+    await this.store.purgeRecordingDeletions(new Date(now.getTime() - RECORDING_DELETION_KEEP_MS).toISOString());
     return result;
   }
 
