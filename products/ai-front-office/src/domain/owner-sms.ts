@@ -159,6 +159,8 @@ export interface OwnerCallTextInput {
   wants?: string | null;
   /** When Otto booked the visit: "Tue 10am". */
   booked?: string | null;
+  /** Another time the caller asked for that book_slot refused: "Also asked about Mon 10am". Dropped first when too long. */
+  alsoAsked?: string | null;
 }
 
 /** The line an owner text adds when the caller's address is outside the shop's area (walk 12: only the summary said so, when it did). */
@@ -219,6 +221,16 @@ function outsideAreaLine(call: Partial<Pick<CallRecord, "qualityFlags">>, summar
  * it: the summary is cut to fit (after a whole sentence where it can).
  */
 export function ownerCallSms(input: OwnerCallTextInput): string {
+  const base = ownerCallSmsWith(input, null);
+  const also = input.alsoAsked ? clean(input.alsoAsked, 40) || null : null;
+  if (!also) return base;
+  // The extra line is the first thing dropped: it goes in only when nothing else gets shorter for it (the summary is cut
+  // to fit, so it would shrink first) and the whole text, STOP line included, still fits two segments.
+  const withAlso = ownerCallSmsWith(input, also);
+  return withAlso.replace(`\n${also}`, "") === base && withAlso.length + `\n${OWNER_SMS_STOP_LINE}`.length <= 2 * 153 ? withAlso : base;
+}
+
+function ownerCallSmsWith(input: OwnerCallTextInput, also: string | null): string {
   const kind = ownerAlertKind(input.call);
   const name = callerFirstName(input.call.fields.callerName);
   const { problem, place } = callDetails(input.call);
@@ -229,14 +241,14 @@ export function ownerCallSms(input: OwnerCallTextInput): string {
     const what = alertPhrase(input.call.emergency.evidence, kind);
     const head = `${kind === "emergency" ? "EMERGENCY" : "URGENT"} - ${what}${name ? ` at ${name}'s` : ""}`;
     const lead = summary ?? (problem && sameWords(problem) === sameWords(what) ? null : problem);
-    return ownerCallText(head, lead, Boolean(summary), [place, outside, wants], kind === "emergency" ? "Call now" : "Call back", input.link);
+    return ownerCallText(head, lead, Boolean(summary), [place, outside, wants, also], kind === "emergency" ? "Call now" : "Call back", input.link);
   }
   if (kind === "owner") {
-    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), Boolean(summary), [place, outside, wants], "Call back", input.link);
+    return ownerCallText(`URGENT - ${name ?? "a caller"} wants you`, summary ?? askLine(input.call.fields.problemDescription, input.callerQuote), Boolean(summary), [place, outside, wants, also], "Call back", input.link);
   }
-  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, Boolean(summary), [place, outside], "Details", input.link);
+  if (input.booked) return ownerCallText(`Booked - ${name ? `${name}, ` : ""}${clean(input.booked, 24)}`, summary ?? problem, Boolean(summary), [place, outside, also], "Details", input.link);
   if (!summary && !problem && !place && !wants) return ownerCallText(name ? `Call ended - ${name} left no details` : "Call ended - no details left", null, false, [], "See the call", input.link);
-  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, Boolean(summary), [place, outside, wants], "Call back", input.link);
+  return ownerCallText(name ? `New call - ${name}` : "New call", summary ?? problem, Boolean(summary), [place, outside, wants, also], "Call back", input.link);
 }
 
 /** What the end of a call learned that the owner's urgent alert during it didn't say. */

@@ -37,6 +37,8 @@ export interface ApiCall {
     extraAnswers: Array<{ question: string; answer: string }>;
     /** What the caller wanted in a sentence or two, written when the call ended; null when none was written. */
     summary: string | null;
+    /** Other times the caller asked for that weren't booked (a time was already in): "Also asked about". */
+    alsoAskedFor: string[];
   };
   emergency: { emergency: boolean; severity: "routine" | "urgent" | "life_safety"; immediateInstruction: string | null } | null;
   transcript: string | null;
@@ -239,6 +241,7 @@ export function apiCall(call: CallRecord, config?: BusinessConfig): ApiCall {
       requestedStart: call.fields.requestedStart,
       extraAnswers: (call.fields.extraAnswers ?? []).map(({ question, answer }) => ({ question, answer })),
       summary: call.fields.summary ?? null,
+      alsoAskedFor: call.fields.alsoAskedFor ?? [],
     },
     emergency: call.emergency ? { emergency: call.emergency.emergency, severity: call.emergency.severity, immediateInstruction: call.emergency.immediateInstruction } : null,
     transcript: call.transcript,

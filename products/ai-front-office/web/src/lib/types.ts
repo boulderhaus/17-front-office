@@ -20,6 +20,8 @@ export interface ApiCall {
     requestedStart: string | null
     /** The caller's answers to the shop's own questions (Settings > "Ask every caller"). */
     extraAnswers?: Array<{ question: string; answer: string }>
+    /** Other times the caller asked for that weren't booked (a time was already in). Older servers leave it out. */
+    alsoAskedFor?: string[]
   }
   /** The address is outside the shop's service area (Otto checked it). Older servers leave it out. */
   outsideArea?: boolean

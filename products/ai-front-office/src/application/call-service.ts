@@ -57,6 +57,11 @@ export const CALENDAR_UNAVAILABLE_MESSAGE = "No calendar time can be offered. Ne
 export const NO_SLOTS_MESSAGE = "Nothing open then. If you have not yet, call check_availability once more with a window from the next day to a week out, and offer those. If still none, never suggest a time: ask what day and time suits them, put it in save_intake access_notes (\"Prefers: ...\"), and say the owner will confirm it.";
 
 /** check_availability or book_slot for a shop that switched "Offer open times" off ("What Otto does on a call"). */
+/** book_slot once the call is closing (its goodbye seen, or the call over): nothing is booked. */
+export const CALL_CLOSING_MESSAGE = "Not booked, call is closing. Book nothing now: a corrected detail goes in save_intake. Say goodbye and hang up.";
+/** The times book_slot refused on a call (already in, or closing): finalization never books them. */
+const refusedKey = (providerCallId: string): string => `refused-slots:${providerCallId}`;
+
 export const TIMES_OFF_MESSAGE = "This shop does not book over the phone. Never offer, suggest or confirm a time. Put when they'd like it in save_intake access_notes (\"Prefers: ...\") and say the owner will call back to set it up.";
 /** Why a picked time waits for the owner when the fee question is on and "Give your prices" is off. */
 const FEE_NOT_READ_REASON = "The service-call fee was not read on the call (prices are off); confirm the time and the fee with the caller";
@@ -838,7 +843,21 @@ export class CallService {
     // Already booked on this call (the model asking again, maybe for another time): one short, final line.
     const booked = await this.store.getBookingForCall(call.id);
     if (booked?.status === "confirmed" && booked.requestedStart) {
+      // Another time asked for after the booking (even after the call ended) still reaches the owner's call page.
+      if (Date.parse(booked.requestedStart) !== Date.parse(input.slotStart)) await this.refuseSlot(call, input.slotStart, config);
       return { status: "confirmed", message: `Already booked for ${formatLocalDateTime(booked.requestedStart, config.timezone)}. Do not book again.` };
+    }
+    // The call is over (it ended): a late book_slot books nothing, whatever the model does. Checked under the call lock
+    // with the write below, so nothing slips in between.
+    if (call.endedAt) {
+      await this.refuseSlot(call, input.slotStart, config);
+      return { status: "pending", message: CALL_CLOSING_MESSAGE };
+    }
+    // Once per call: a time already put in (waiting for the owner, or being checked) keeps its place; a different
+    // time books nothing new. There is no on-call change: the owner sorts out any change on the callback.
+    if (booked && booked.status !== "conflict" && booked.requestedStart && Date.parse(booked.requestedStart) !== Date.parse(input.slotStart)) {
+      await this.refuseSlot(call, input.slotStart, config);
+      return { status: "pending", message: `That time is already in: ${formatLocalDateTime(booked.requestedStart, config.timezone)}. Do not book again; the owner will sort out any change when they call.` };
     }
     input.signal?.throwIfAborted();
     call = {
@@ -973,6 +992,37 @@ export class CallService {
       await this.completeCallbackTask(call.id, "verified_booking");
     }
     return result;
+  }
+
+  /**
+   * book_slot refused a time (already in, or the call is over): the time is remembered so finalization never books
+   * it, and the owner still hears it. With nothing in yet it stays the call's wanted time ("Wants ..." in the text,
+   * "Asked for" on the call page); next to a time already in it goes in fields.alsoAskedFor ("Also asked about ...").
+   * A time saved after the owner's text went out sends no second text: the call page and card show it.
+   */
+  private async refuseSlot(call: CallRecord, slotStart: string, config: BusinessConfig): Promise<void> {
+    const ms = Date.parse(slotStart);
+    if (!Number.isFinite(ms)) return;
+    const iso = new Date(ms).toISOString();
+    const refused = await this.refusedSlots(call.tenantId, call.providerCallId);
+    if (!refused.includes(iso)) await this.store.saveIntegrationSecret(call.tenantId, "voice", refusedKey(call.providerCallId), JSON.stringify([...refused, iso]));
+    const booked = await this.store.getBookingForCall(call.id);
+    const fields = { ...call.fields };
+    if (!booked && !fields.requestedStart) {
+      fields.requestedStart = iso;
+    } else if ((!fields.requestedStart || Date.parse(fields.requestedStart) !== ms) && !(fields.alsoAskedFor ?? []).includes(iso)) {
+      fields.alsoAskedFor = [...(fields.alsoAskedFor ?? []), iso];
+    }
+    await this.store.saveCall({ ...call, fields, updatedAt: this.clock.now().toISOString() });
+  }
+
+  private async refusedSlots(tenantId: string, providerCallId: string): Promise<string[]> {
+    try {
+      const parsed = JSON.parse(await this.store.getIntegrationSecret(tenantId, "voice", refusedKey(providerCallId)) ?? "[]") as unknown;
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+    } catch {
+      return [];
+    }
   }
 
   async queueHumanHandoff(input: {
@@ -1256,6 +1306,8 @@ export class CallService {
     }
 
     let booking = await this.store.getBookingForCall(call.id);
+    // A time book_slot refused (already in, or after the call ended) is never booked here: only accepted ones are.
+    const refused = call.fields.requestedStart && (await this.refusedSlots(call.tenantId, call.providerCallId)).some((iso) => Date.parse(iso) === Date.parse(call.fields.requestedStart!));
     const latestOffered = call.fields.requestedStart
       ? await this.wasLatestOffered(call.id, call.fields.requestedStart)
       : false;
@@ -1281,7 +1333,7 @@ export class CallService {
       && (!steps.checkServiceArea || isInServiceArea(call.fields.address, config))
       && isConfiguredServiceCategory(call.fields.serviceCategory, config)
       && Boolean(call.fields.problemDescription.trim());
-    if (!booking && canAttemptDirectBooking && !repair) {
+    if (!booking && canAttemptDirectBooking && !repair && !refused) {
       booking = await this.#booking.book({
         tenantId: input.tenantId,
         callId: call.id,
@@ -1547,7 +1599,7 @@ export class CallService {
     const copyFor = async (keySuffix: string): Promise<OwnerCopy> => {
       if (escalated || !toldOn(keySuffix)) {
         const url = await (link ??= this.ownerCallLink(call));
-        return { body: ownerCallSms({ call, booked, wants, link: url }), update: false, link: url };
+        return { body: ownerCallSms({ call, booked, wants, alsoAsked: this.alsoAskedLine(call.fields, config.timezone), link: url }), update: false, link: url };
       }
       if (!news) return null;
       const url = await (link ??= this.ownerCallLink(call));
@@ -1632,6 +1684,12 @@ export class CallService {
   }
 
   /** "Wants someone today", or the time the caller asked for: "Wants Tue, Nov 24, 9:00 AM". */
+  /** "Also asked about Mon 10am": the first other time book_slot refused on the call (refuseSlot), else null. */
+  private alsoAskedLine(fields: CollectedCallFields, timeZone: string): string | null {
+    const first = (fields.alsoAskedFor ?? []).find((iso) => Number.isFinite(Date.parse(iso)));
+    return first ? `Also asked about ${shortWhen(first, this.clock.now(), timeZone)}` : null;
+  }
+
   private wantsLine(requested: string | null, timeZone: string): string | null {
     if (!requested || Number.isNaN(Date.parse(requested))) return null;
     const day = (value: Date) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(value);
@@ -1754,6 +1812,8 @@ function mergeCollectedFields(existing: CollectedCallFields, incoming: Collected
     ...(existing.askedQuestions ? { askedQuestions: existing.askedQuestions } : {}),
     // Written once, as the call ends (CallService.callSummary); a later pass keeps it.
     ...(existing.summary ? { summary: existing.summary } : {}),
+    // Refused alternate times (refuseSlot): only ever added to.
+    ...(existing.alsoAskedFor?.length || incoming.alsoAskedFor?.length ? { alsoAskedFor: [...new Set([...(existing.alsoAskedFor ?? []), ...(incoming.alsoAskedFor ?? [])])] } : {}),
   };
 }
 
