@@ -1,5 +1,5 @@
 import {
-  CHASE_CALL_FLAG, CHASE_CALL_WINDOW_MS, CHASE_VOICEMAIL_FLAG, CHASE_DIAL_STALE_MS, CHASE_DND_FAST_MS, CHASE_DND_REDIAL_MS, CHASE_DND_REJECT_CAUSES, CHASE_DND_WINDOW_MS,
+  CHASE_CALL_FLAG, CHASE_CALL_WINDOW_MS, isQuietChaseCall, CHASE_DIAL_STALE_MS, CHASE_DND_FAST_MS, CHASE_DND_REDIAL_MS, CHASE_DND_REJECT_CAUSES, CHASE_DND_WINDOW_MS,
   CHASE_FIRST_TRY_MS, CHASE_MAX_AGE_MS, CHASE_NUMBER_WINDOW_MS, CHASE_SETTINGS_KEY, DEFAULT_CHASE_SETTINGS,
   askedNotToBeCalled, chaseNumber, chaseReason, chaseSkipRule, chaseTryTime, isChaseableNumber, mayCallAt, nextCallTime, parseChaseSettings,
   type ChaseDndReason, type ChaseEvent, type ChaseItem, type ChaseReason, type ChaseSettings,
@@ -546,7 +546,7 @@ export class Chase {
   private async stillWanted(ref: ChaseDialRef, callControlId: string): Promise<boolean> {
     const item = await this.store.getChase(ref.callId);
     if (!item || item.status !== "calling" || item.dial?.generation !== ref.generation) return false;
-    const suppressed = await this.suppressedReason(item);
+    const suppressed = await this.pickupBlocked(item);
     if (!suppressed) return true;
     await this.store.withLock(chaseCallLock(ref.callId), async () => {
       const current = await this.store.getChase(ref.callId);
@@ -555,6 +555,41 @@ export class Chase {
     this.options.log?.({ level: "info", event: "chase_suppressed_on_call", tenantId: ref.tenantId, callId: ref.callId, callControlId: callControlId ? "known" : "none", note: suppressed });
     this.trace(ref.tenantId, "suppressed", { callId: ref.callId, rule: suppressed });
     return false;
+  }
+
+  /**
+   * Everything that rules out talking to them on a call that is ringing or picked up, checked at each step and right
+   * before Otto starts: what suppresses it (STOP, off, do-not-call, the call) plus the owner having handled it and
+   * them having called the shop again since (Otto's own call backs don't count).
+   */
+  private async pickupBlocked(item: ChaseItem): Promise<string | null> {
+    const suppressed = await this.suppressedReason(item);
+    if (suppressed) return suppressed;
+    const [call, task] = await Promise.all([this.store.getCall(item.callId), this.store.getCallbackTaskForCall(item.callId)]);
+    if (task && (task.status === "completed" || task.status === "cancelled")) return "you already handled it";
+    if (call && await this.store.countCallsFromNumberSince(item.tenantId, item.phone, new Date(Date.parse(call.startedAt) + 1).toISOString(), CHASE_CALL_FLAG) > 0) return "they called again";
+    return null;
+  }
+
+  /** This webhook belongs to the dial now under way: the chase is calling on its generation, with its call id. */
+  async isCurrentDial(ref: ChaseDialRef, callControlId: string): Promise<boolean> {
+    const item = await this.store.getChase(ref.callId);
+    if (!item || item.tenantId !== ref.tenantId || item.status !== "calling" || !item.dial || item.dial.generation !== ref.generation || item.dial.attempt !== ref.attempt) return false;
+    return !item.dial.callControlId || item.dial.callControlId === "unknown" || item.dial.callControlId === callControlId;
+  }
+
+  /**
+   * The last word right before Otto's start goes out: still this dial, and nothing rules it out now. When something
+   * does, the chase stops (the caller hangs up, and Otto never speaks).
+   */
+  async readyToSpeak(ref: ChaseDialRef, callControlId: string): Promise<boolean> {
+    return await this.isCurrentDial(ref, callControlId) && this.stillWanted(ref, callControlId);
+  }
+
+  /** Whether a person (or "not sure") answered this very dial: its verdict, for the start that races it. */
+  async answeredOnDial(ref: ChaseDialRef): Promise<boolean> {
+    const item = await this.store.getChase(ref.callId);
+    return Boolean(item && item.status === "calling" && item.dial?.generation === ref.generation && item.answered);
   }
 
   /** The chase call's own record (made when it was picked up), linked to the missed call. */
@@ -609,15 +644,22 @@ export class Chase {
   private async chaseCallEnded(call: CallRecord): Promise<void> {
     const item = await this.store.getChaseByChaseCall(call.id);
     if (!item || item.tenantId !== call.tenantId) return;
-    // A call back that reached voicemail: the greeting isn't their words.
-    const dnc = !call.qualityFlags.includes(CHASE_VOICEMAIL_FLAG) && askedNotToBeCalled(callerSpeech(call.transcript));
+    // A call back that reached a machine, or ended before its verdict: nothing it heard counts, and it ends nothing
+    // (the provider's webhooks already moved the chase on).
+    if (isQuietChaseCall(call)) {
+      this.trace(call.tenantId, "finished", { callId: item.callId, chaseCallId: call.id, quiet: true });
+      return;
+    }
+    const dnc = askedNotToBeCalled(callerSpeech(call.transcript));
     this.trace(call.tenantId, "finished", { callId: item.callId, chaseCallId: call.id, outcome: call.outcome, durationSeconds: call.durationSeconds, doNotCall: dnc });
     if (dnc) await addDoNotCall(this.store, call.tenantId, item.phone, this.clock.now().toISOString());
     await this.store.withLock(chaseCallLock(item.callId), async () => {
       const current = await this.store.getChase(item.callId);
       if (!current) return;
       const at = this.clock.now().toISOString();
-      const ended = current.status === "calling" ? { ...current, status: "done" as const, outcome: "talked" as const, dial: null, dueAt: null, timeline: [...current.timeline, { at, kind: "talked" as const }] } : current;
+      // Only the dial this record belongs to: a late end of an earlier try never ends a retry that is ringing now.
+      const ours = current.status === "calling" && current.dial?.callControlId === call.providerCallId;
+      const ended = ours ? { ...current, status: "done" as const, outcome: "talked" as const, dial: null, dueAt: null, timeline: [...current.timeline, { at, kind: "talked" as const }] } : current;
       const marked = dnc && !ended.timeline.some((entry) => entry.kind === "do_not_call") ? { ...ended, timeline: [...ended.timeline, { at, kind: "do_not_call" as const }] } : ended;
       if (marked !== current) await this.save(marked);
     });

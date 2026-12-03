@@ -103,10 +103,21 @@ export const CHASE_RECENT_MS = 30 * 60_000;
 /** Kept on the chase call's own record, so its finish knows it is a chase and never chases it again. */
 export const CHASE_CALL_FLAG = "chase_call";
 /**
- * Otto's call back reached voicemail: Otto starts the moment the phone picks up (no dead air), and machine detection,
- * still running, hangs up when it hears a machine. Its record is kept, quietly: no task, no owner alert.
+ * Otto starts the moment the phone picks up (no dead air), while machine detection is still listening. Until it says
+ * a person (or isn't sure), the call back's record carries CHASE_VERDICT_PENDING_FLAG: nothing said on it has any
+ * effect (every tool answers "hold" and writes nothing; its end writes nothing from its content). A machine or fax
+ * turns it into CHASE_VOICEMAIL_FLAG, the same for good: the record is kept, with nothing from the greeting.
  */
+export const CHASE_VERDICT_PENDING_FLAG = "chase_verdict_pending";
 export const CHASE_VOICEMAIL_FLAG = "chase_voicemail";
+
+/** A call back whose content must have no effect: its verdict is pending, or it reached a machine. */
+export function isQuietChaseCall(call: Pick<CallRecord, "qualityFlags">): boolean {
+  return call.qualityFlags.includes(CHASE_VERDICT_PENDING_FLAG) || call.qualityFlags.includes(CHASE_VOICEMAIL_FLAG);
+}
+
+/** What any tool answers on a call back while its verdict is pending: nothing happened; carry on and try again. */
+export const CHASE_HOLD_ANSWER = { ok: false, held: true, message: "Nothing was saved yet. Keep talking with them naturally and call this again in a few seconds." } as const;
 
 export type ChaseReason = "short" | "no_details" | "dropped" | "owner_asked";
 export type ChaseStatus = "waiting" | "calling" | "done" | "stopped";

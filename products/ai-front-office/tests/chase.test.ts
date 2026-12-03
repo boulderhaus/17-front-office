@@ -9,7 +9,7 @@ import { boundedRequest } from "../src/adapters/telnyx-chase-call.js";
 import { CallService } from "../src/application/call-service.js";
 import { loadEnvironment, parseChaseLabTenants } from "../src/config/environment.js";
 import {
-  CHASE_CALL_FLAG, CHASE_VOICEMAIL_FLAG, askedNotToBeCalled, chaseOpening, chaseReason, chaseScheduleLine, chaseSettingsFromInput, chaseStateLine, chaseTryTime, mayCallAt, morningAfter, nextCallTime, parseChaseSettings,
+  CHASE_CALL_FLAG, CHASE_VERDICT_PENDING_FLAG, CHASE_VOICEMAIL_FLAG, askedNotToBeCalled, chaseOpening, chaseReason, chaseScheduleLine, chaseSettingsFromInput, chaseStateLine, chaseTryTime, mayCallAt, morningAfter, nextCallTime, parseChaseSettings,
   type ChaseSettings,
 } from "../src/domain/chase.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -762,6 +762,12 @@ async function app(flag: boolean, extraEnv: Record<string, string> = {}, options
     const timestamp = String(Math.floor(nowMs / 1_000));
     return fetch(`${base}/webhooks/telnyx`, { method: "POST", headers: { "content-type": "application/json", "telnyx-timestamp": timestamp, "telnyx-signature-ed25519": sign(null, Buffer.from(`${timestamp}|${body}`), keys.privateKey).toString("base64") }, body });
   };
+  /** A voice tool request from the provider (signed like its webhooks), for the call it names. */
+  const tool = (path: string, args: Record<string, unknown>) => {
+    const body = JSON.stringify(args);
+    const timestamp = String(Math.floor(nowMs / 1_000));
+    return fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", "telnyx-timestamp": timestamp, "telnyx-signature-ed25519": sign(null, Buffer.from(`${timestamp}|${body}`), keys.privateKey).toString("base64"), "x-telnyx-call-control-id": String(args.provider_call_id) }, body });
+  };
   /** An incoming call that hangs up after 8 seconds having said only "Hi, um". */
   const hangUp = async (callControlId: string, from = CALLER) => {
     const response = await webhook("call.conversation.ended", `evt-end-${callControlId}`, {
@@ -786,7 +792,7 @@ async function app(flag: boolean, extraEnv: Record<string, string> = {}, options
       held = null;
     },
   };
-  return { base, cookie, store, tenantId, handler, telnyx, stripe, settings, api, webhook, hangUp, paid, env, billing, logs };
+  return { base, cookie, store, tenantId, handler, telnyx, stripe, settings, api, webhook, hangUp, paid, env, billing, logs, tool };
 }
 
 describe("Chase over HTTP (CHASE_ENABLED)", () => {
@@ -2124,5 +2130,216 @@ describe("Chase: no dead air when a person answers (first real call back, Dec 3)
     expect(await store.countCallsFromNumberSince("shop", CALLER, new Date(nowMs).toISOString(), CHASE_CALL_FLAG)).toBe(0);
     await store.saveCall({ ...missedCall("shop"), fromNumber: CALLER, startedAt: new Date(nowMs + 120_000).toISOString() });
     expect(await store.countCallsFromNumberSince("shop", CALLER, new Date(nowMs).toISOString(), CHASE_CALL_FLAG)).toBe(1);
+  });
+});
+
+describe("Chase review round 1 (#196): Otto starts at pickup, and nothing said before a person is confirmed counts", () => {
+  type Shop = Awaited<ReturnType<typeof app>>;
+  /** A shop with Chase on, a hang-up from CALLER, and the call back dialed: its call id and client_state. */
+  async function dialed(mode: "intake" | "book" | "notify" = "intake", attempts: 1 | 2 = 1) {
+    const shop = await app(true);
+    await shop.paid();
+    await shop.api("/api/app/chase", { on: true, reach: "call", attempts, mode });
+    const missed = await shop.hangUp(`v3:incoming-${randomUUID()}`);
+    minutes(2);
+    expect(await shop.handler.runChase()).toEqual({ dialed: 1, stopped: 0 });
+    const dial = shop.telnyx.at(-1)!;
+    return { shop, missed, callControlId: `v3:chase-${shop.telnyx.length}`, state: String(dial.body.client_state) };
+  }
+  const starts = (shop: Shop, callControlId: string) => shop.telnyx.filter((request) => request.url === `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/ai_assistant_start`);
+  const hangups = (shop: Shop, callControlId: string) => shop.telnyx.filter((request) => request.url === `https://api.telnyx.com/v2/calls/${encodeURIComponent(callControlId)}/actions/hangup`);
+  /** Nothing the shop's owner would see came from it: no alert, no task, no booking. */
+  const effects = async (shop: Shop) => ({
+    notifications: shop.store.notifications.size,
+    tasks: (await shop.store.listCallbackTasks(shop.tenantId, 100)).length,
+    bookings: shop.store.bookings.size,
+  });
+  const greeting = "Hi, you've reached Sam at 42 Elm Street, Springfield. If this is about the gas leak, don't call me again, text me. Leave a message after the tone.";
+
+  for (const order of ["machine verdict, then the end", "the end, before any verdict"] as const) {
+    it(`a voicemail greeting (an address, "gas leak", "don't call me") has no effect at all: ${order} (P1-1, P2-7)`, async () => {
+      const { shop, missed, callControlId, state } = await dialed();
+      await shop.webhook("call.initiated", `evt-p1-init-${order}`, { call_control_id: callControlId, client_state: state });
+      await shop.webhook("call.answered", `evt-p1-answered-${order}`, { call_control_id: callControlId, client_state: state });
+      expect(starts(shop, callControlId)).toHaveLength(1);
+      // A live shop: its tools would run, so only the hold stops them.
+      await shop.store.saveConfig({ ...await shop.store.getConfig(shop.tenantId), paused: false });
+      const before = await effects(shop);
+      // While the verdict is pending, every tool is held: nothing saved, nothing triaged, booked or handed off.
+      for (const [path, args] of [
+        ["/tools/save-intake", { provider_call_id: callControlId, from_number: CALLER, caller_name: "Sam", problem_description: "gas leak", service_address: "42 Elm Street, Springfield" }],
+        ["/tools/triage", { provider_call_id: callControlId, problem_description: "I smell a gas leak" }],
+        ["/tools/request-human", { provider_call_id: callControlId, from_number: CALLER, reason: "explicit_request", caller_quote: "get me a person" }],
+      ] as const) {
+        const answer = await shop.tool(path, args);
+        expect(answer.status, path).toBe(200);
+        expect(await answer.json(), path).toMatchObject({ ok: false, held: true });
+      }
+      const record = () => shop.store.getCallByProviderId(callControlId);
+      expect((await record())!.fields).toMatchObject({ problemDescription: "", callerName: null, address: null });
+      const end = () => shop.webhook("call.conversation.ended", `evt-p1-ended-${order}`, {
+        assistant_id: "assistant-shop", call_control_id: callControlId, from: CALLER, duration_sec: 4, client_state: state,
+        messages: [
+          { role: "assistant", content: "Hi, this is Otto from Suncoast Plumbing, returning your call from a few minutes ago, what can we help with?", timestamp: new Date(nowMs - 4_000).toISOString() },
+          { role: "user", content: greeting, timestamp: new Date(nowMs - 3_000).toISOString() },
+          { role: "assistant", timestamp: new Date(nowMs - 1_000).toISOString(), tool_calls: [{ id: "t1", type: "function", function: { name: "save_intake", arguments: JSON.stringify({ caller_name: "Sam", problem_description: "gas leak", service_address: "42 Elm Street" }) } }] },
+        ],
+      });
+      if (order === "machine verdict, then the end") {
+        nowMs += 3_000;
+        await shop.webhook("call.machine.premium.detection.ended", `evt-p1-machine-${order}`, { call_control_id: callControlId, client_state: state, result: "machine" });
+        expect(hangups(shop, callControlId)).toHaveLength(1);
+        expect((await end()).status).toBe(200);
+      } else {
+        expect((await end()).status).toBe(200);
+        await shop.webhook("call.machine.premium.detection.ended", `evt-p1-machine-${order}`, { call_control_id: callControlId, client_state: state, result: "machine" });
+      }
+      const closed = (await record())!;
+      expect(closed.qualityFlags).toEqual(expect.arrayContaining([CHASE_CALL_FLAG, CHASE_VOICEMAIL_FLAG]));
+      expect(closed.qualityFlags).not.toContain(CHASE_VERDICT_PENDING_FLAG);
+      expect(closed).toMatchObject({ transcript: null, emergency: null, fields: expect.objectContaining({ problemDescription: "", callerName: null, address: null }) });
+      expect(await effects(shop)).toEqual(before);
+      expect(await shop.store.isChaseDoNotCall(shop.tenantId, CALLER)).toBe(false);
+      expect((await shop.store.getChase(missed.id))!.status).not.toBe("calling");
+    });
+  }
+
+  it("a voicemail beep before the verdict hangs up at once, the record marked (the beep bounds what could be left)", async () => {
+    const { shop, callControlId, state } = await dialed();
+    await shop.webhook("call.answered", "evt-beep-answered", { call_control_id: callControlId, client_state: state });
+    await shop.webhook("call.machine.premium.greeting.ended", "evt-beep", { call_control_id: callControlId, client_state: state, result: "beep_detected" });
+    expect(hangups(shop, callControlId)).toHaveLength(1);
+    expect((await shop.store.getCallByProviderId(callControlId))!.qualityFlags).toContain(CHASE_VOICEMAIL_FLAG);
+  });
+
+  it("a person: the hold lifts, tools work, and the end is a normal call back (alert, transcript)", async () => {
+    const { shop, missed, callControlId, state } = await dialed();
+    // A live shop (its line answering), so its tools run.
+    await shop.store.saveConfig({ ...await shop.store.getConfig(shop.tenantId), paused: false });
+    await shop.webhook("call.answered", "evt-human-answered", { call_control_id: callControlId, client_state: state });
+    expect((await shop.store.getCallByProviderId(callControlId))!.qualityFlags).toContain(CHASE_VERDICT_PENDING_FLAG);
+    await shop.webhook("call.machine.premium.detection.ended", "evt-human-verdict", { call_control_id: callControlId, client_state: state, result: "not_sure" });
+    expect((await shop.store.getCallByProviderId(callControlId))!.qualityFlags).not.toContain(CHASE_VERDICT_PENDING_FLAG);
+    // Past the hold: the tool runs (here it reaches the shop's own checks), never "held".
+    const held = shop.logs.filter((entry) => entry.event === "chase_tool_held").length;
+    const saved = await (await shop.tool("/tools/save-intake", { provider_call_id: callControlId, from_number: CALLER, caller_name: "Casey", problem_description: "Kitchen sink backed up" })).json() as Record<string, unknown>;
+    expect(saved).not.toHaveProperty("held");
+    expect(shop.logs.filter((entry) => entry.event === "chase_tool_held").length).toBe(held);
+    // Its end is a normal call back's: the transcript is kept and the owner hears about it.
+    const notifications = shop.store.notifications.size;
+    await shop.webhook("call.conversation.ended", "evt-human-ended", {
+      assistant_id: "assistant-shop", call_control_id: callControlId, from: CALLER, duration_sec: 40, client_state: state,
+      messages: [{ role: "user", content: "Yeah, my kitchen sink is backed up.", timestamp: new Date(nowMs).toISOString() }],
+    });
+    const record = (await shop.store.getCallByProviderId(callControlId))!;
+    expect(record.transcript).toContain("kitchen sink");
+    expect(record.qualityFlags).not.toContain(CHASE_VOICEMAIL_FLAG);
+    expect(shop.store.notifications.size).toBeGreaterThan(notifications);
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ answered: true });
+  });
+
+  it("recordings switched on (and the shop renamed) while it rang: the start is rebuilt, so the greeting carries the notice (P1-2)", async () => {
+    const { shop, callControlId, state } = await dialed();
+    await shop.webhook("call.initiated", "evt-p2-init", { call_control_id: callControlId, client_state: state });
+    await shop.store.saveConfig({ ...await shop.store.getConfig(shop.tenantId), callRecordings: true, businessName: "Gulf Coast Plumbing" });
+    await shop.webhook("call.answered", "evt-p2-answered", { call_control_id: callControlId, client_state: state });
+    const start = starts(shop, callControlId)[0]!;
+    expect(String(start.body.greeting)).toMatch(/recorded/i);
+    expect(String(start.body.greeting)).toContain("Gulf Coast Plumbing");
+    expect(shop.logs.find((entry) => entry.event === "chase_call_started")).toMatchObject({ prepared: false });
+  });
+
+  it("an unchanged shop uses the start made while it rang", async () => {
+    const { shop, callControlId, state } = await dialed();
+    await shop.webhook("call.initiated", "evt-same-init", { call_control_id: callControlId, client_state: state });
+    await shop.webhook("call.answered", "evt-same-answered", { call_control_id: callControlId, client_state: state });
+    expect(shop.logs.find((entry) => entry.event === "chase_call_started")).toMatchObject({ prepared: true });
+  });
+
+  for (const order of ["pickup first", "verdict first", "at once"] as const) {
+    it(`the pickup and a person verdict start Otto exactly once: ${order} (P2-3)`, async () => {
+      const { shop, callControlId, state } = await dialed();
+      const answered = () => shop.webhook("call.answered", `evt-once-answered-${order}`, { call_control_id: callControlId, client_state: state });
+      const human = () => shop.webhook("call.machine.premium.detection.ended", `evt-once-human-${order}`, { call_control_id: callControlId, client_state: state, result: "human_residence" });
+      if (order === "pickup first") { await answered(); await human(); }
+      if (order === "verdict first") { await human(); await answered(); }
+      if (order === "at once") await Promise.all([answered(), human()]);
+      expect(starts(shop, callControlId)).toHaveLength(1);
+      expect((await shop.store.getCallByProviderId(callControlId))!.qualityFlags).not.toContain(CHASE_VERDICT_PENDING_FLAG);
+    });
+  }
+
+  it("a late verdict or end from an earlier dial changes nothing on the retry: no voicemail mark, no hang-up, the retry keeps ringing (P2-4, P2-6), and the retry's own verdict starts it (P2-8)", async () => {
+    const { shop, missed, callControlId: first, state: firstState } = await dialed();
+    // The first dial: picked up at once and a machine at once (Do Not Disturb): one redial, 75 s on.
+    nowMs += 2_000;
+    await shop.webhook("call.answered", "evt-late-answered-1", { call_control_id: first, client_state: firstState });
+    await shop.webhook("call.machine.premium.detection.ended", "evt-late-machine-1", { call_control_id: first, client_state: firstState, result: "machine" });
+    await shop.webhook("call.hangup", "evt-late-hangup-1", { call_control_id: first, client_state: firstState, hangup_cause: "normal_clearing" });
+    nowMs += 75_000;
+    expect(await shop.handler.runChase()).toEqual({ dialed: 1, stopped: 0 });
+    const second = `v3:chase-${shop.telnyx.length}`;
+    const secondState = String(shop.telnyx.at(-1)!.body.client_state);
+    expect(chaseCallState(secondState)!.generation).toBe(2);
+    // The second dial rings; the first's late webhooks arrive.
+    await shop.webhook("call.initiated", "evt-late-init-2", { call_control_id: second, client_state: secondState });
+    const before = shop.telnyx.length;
+    await shop.webhook("call.machine.premium.detection.ended", "evt-late-machine-again", { call_control_id: first, client_state: firstState, result: "machine" });
+    await shop.webhook("call.machine.premium.detection.ended", "evt-late-human-old", { call_control_id: first, client_state: firstState, result: "human_residence" });
+    await shop.webhook("call.conversation.ended", "evt-late-ended-1", { assistant_id: "assistant-shop", call_control_id: first, from: CALLER, duration_sec: 3, client_state: firstState, messages: [{ role: "user", content: "Leave a message", timestamp: new Date(nowMs).toISOString() }] });
+    // No command to either call (a recording lookup for the first call's end is only a read).
+    expect(shop.telnyx.slice(before).filter((request) => request.url.includes("/actions/"))).toEqual([]);
+    expect(await shop.store.getChase(missed.id)).toMatchObject({ status: "calling", dial: expect.objectContaining({ generation: 2 }) });
+    // The retry: its verdict comes before its pickup; Otto starts on it (an earlier record doesn't count as started).
+    await shop.webhook("call.machine.premium.detection.ended", "evt-late-human-2", { call_control_id: second, client_state: secondState, result: "human_residence" });
+    expect(starts(shop, second)).toHaveLength(1);
+    expect((await shop.store.getCallByProviderId(second))!.qualityFlags).not.toContain(CHASE_VOICEMAIL_FLAG);
+    expect((await shop.store.getChase(missed.id))!.chaseCallId).toBe((await shop.store.getCallByProviderId(second))!.id);
+  });
+
+  it("a verdict racing the call's end keeps the mark: the record ends quiet, under the call's own lock (P2-5)", async () => {
+    const { shop, callControlId, state } = await dialed();
+    await shop.webhook("call.answered", "evt-race-answered", { call_control_id: callControlId, client_state: state });
+    const before = await effects(shop);
+    await Promise.all([
+      shop.webhook("call.machine.premium.detection.ended", "evt-race-machine", { call_control_id: callControlId, client_state: state, result: "machine" }),
+      shop.webhook("call.conversation.ended", "evt-race-ended", { assistant_id: "assistant-shop", call_control_id: callControlId, from: CALLER, duration_sec: 3, client_state: state, messages: [{ role: "user", content: greeting, timestamp: new Date(nowMs).toISOString() }] }),
+    ]);
+    const record = (await shop.store.getCallByProviderId(callControlId))!;
+    expect(record.qualityFlags).toContain(CHASE_VOICEMAIL_FLAG);
+    expect(record.transcript).toBeNull();
+    expect(await effects(shop)).toEqual(before);
+  });
+
+  it("a call back left with no verdict and no end is closed quietly by the stale-call pass (no alert, no task)", async () => {
+    const { shop, callControlId, state } = await dialed();
+    await shop.webhook("call.answered", "evt-stale-answered", { call_control_id: callControlId, client_state: state });
+    const before = await effects(shop);
+    nowMs += 40 * 60_000;
+    const service = new CallService(shop.store, new InMemoryCalendar(), clock, "https://front-office.example");
+    await service.recoverStaleCalls(shop.tenantId);
+    const record = (await shop.store.getCallByProviderId(callControlId))!;
+    expect(record.qualityFlags).toContain(CHASE_VOICEMAIL_FLAG);
+    expect(record.endedAt).not.toBeNull();
+    expect(await effects(shop)).toEqual(before);
+  });
+
+  it("at pickup the handled and called-again checks run too: either hangs up before Otto starts", async () => {
+    for (const change of ["handled", "called again"] as const) {
+      const { shop, missed, callControlId, state } = await dialed();
+      await shop.webhook("call.initiated", `evt-pick-init-${change}`, { call_control_id: callControlId, client_state: state });
+      if (change === "handled") {
+        const task = (await shop.store.getCallbackTaskForCall(missed.id))!;
+        await shop.store.saveCallbackTask({ ...task, status: "completed", updatedAt: new Date(nowMs).toISOString() });
+      } else {
+        await shop.hangUp(`v3:incoming-again-${randomUUID()}`);
+      }
+      await shop.webhook("call.answered", `evt-pick-answered-${change}`, { call_control_id: callControlId, client_state: state });
+      expect(starts(shop, callControlId), change).toHaveLength(0);
+      expect(hangups(shop, callControlId), change).toHaveLength(1);
+      expect(await shop.store.getChase(missed.id), change).toMatchObject({ status: "stopped" });
+      server?.close();
+      server = null;
+    }
   });
 });
