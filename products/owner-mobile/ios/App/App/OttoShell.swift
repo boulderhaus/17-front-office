@@ -11,10 +11,10 @@ import WebKit
 /// - a file (the calls spreadsheet, anything sent as an attachment or that isn't a web page) goes to the share sheet;
 /// - "app-settings:" opens this app's notification settings, not the top of the Settings app.
 ///
-/// From JavaScript, `OttoShell.openSecure({ url, callbackScheme })` opens a page (Stripe Checkout, billing) in a
-/// private sign-in sheet that closes itself when the page sends the browser to `callbackScheme://...`; it resolves
-/// with that URL, or `{ cancelled: true }` when the owner closes the sheet. Private (ephemeral), so iOS never asks
-/// "wants to use callotto.co to sign in" and nothing is left in Safari.
+/// From JavaScript, `OttoShell.openSecure({ url })` opens Checkout or billing in a private sign-in sheet (ephemeral,
+/// so iOS never asks "wants to use callotto.co to sign in" and nothing is left in Safari). Locked down (Codex review
+/// of #188): see SecureSheet. It resolves `{ url, cancelled: false }` for a valid return and `{ cancelled: true }`
+/// for anything else.
 @objc(OttoShellPlugin)
 public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPresentationContextProviding {
     public let identifier = "OttoShellPlugin"
@@ -63,18 +63,29 @@ public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     }
 
     @objc func openSecure(_ call: CAPPluginCall) {
-        guard let raw = call.getString("url"), let url = URL(string: raw), url.scheme == "https" || url.host == serverHost else {
-            call.reject("An https address is required", "BAD_URL")
-            return
-        }
-        let scheme = call.getString("callbackScheme") ?? "callotto"
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] callback, error in
+            // Only the app's own top-level page asks (MainFrameGate already drops calls from frames).
+            guard SecureSheet.callerAllowed(self.bridge?.webView?.url, serverHost: self.serverHost) else {
+                call.reject("Not available on this page", "NOT_ALLOWED")
+                return
+            }
+            guard self.secureSession == nil else {
+                call.reject("A page is already open", "BUSY")
+                return
+            }
+            guard let raw = call.getString("url"), let target = URL(string: raw), SecureSheet.destinationAllowed(target, serverHost: self.serverHost) else {
+                call.reject("That address can't open here", "BAD_URL")
+                return
+            }
+            let state = SecureSheet.newState()
+            let url = SecureSheet.adding(state: state, to: target)
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: SecureSheet.scheme) { [weak self] callback, error in
                 self?.secureSession = nil
-                if let callback = callback {
+                if let callback = callback, SecureSheet.validReturn(callback, state: state) {
                     call.resolve(["url": callback.absoluteString, "cancelled": false])
-                } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                } else if callback != nil || (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                    // A return that isn't ours (wrong place or wrong state) counts as closing the sheet.
                     call.resolve(["cancelled": true])
                 } else {
                     call.reject(error?.localizedDescription ?? "The page couldn't open", "FAILED")
@@ -229,5 +240,78 @@ final class NavigationProxy: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         inner?.webView?(webView, didFinish: navigation)
         onLoaded?()
+    }
+}
+
+/// The rules for the private Checkout and billing sheet:
+/// - it opens only callotto.co (the app's own server), checkout.stripe.com or billing.stripe.com, over https;
+/// - it returns only to callotto://checkout/... or callotto://billing/... (the scheme is fixed, never the caller's);
+/// - the return must carry `state`, a random value made for this one opening and sent to the page as `?state=`
+///   (the server echoes it into the return link), so no other page or app can fake a return;
+/// - only the app's own top-level page (an /app or /signup page on its server) may open it.
+enum SecureSheet {
+    static let scheme = "callotto"
+    static let hosts: Set<String> = ["callotto.co", "checkout.stripe.com", "billing.stripe.com"]
+    static let returnHosts: Set<String> = ["checkout", "billing"]
+
+    /// The allowlist, plus the server this build loads (callotto.co in every store build; a local test server is
+    /// allowed over http only when it is localhost).
+    static func destinationAllowed(_ url: URL, serverHost: String?) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        let scheme = url.scheme?.lowercased()
+        if scheme == "https", hosts.contains(host) || host == serverHost?.lowercased() { return true }
+        let local = host == "localhost" || host == "127.0.0.1"
+        return scheme == "http" && local && host == serverHost?.lowercased()
+    }
+
+    static func callerAllowed(_ page: URL?, serverHost: String?) -> Bool {
+        guard let page = page, let host = page.host?.lowercased(), host == serverHost?.lowercased() else { return false }
+        return ["/app", "/signup"].contains { page.path == $0 || page.path.hasPrefix($0 + "/") }
+    }
+
+    static func newState() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            bytes = (0..<16).map { _ in UInt8.random(in: 0...255) }
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func adding(state: String, to url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "state" } + [URLQueryItem(name: "state", value: state)]
+        return parts.url ?? url
+    }
+
+    static func validReturn(_ url: URL, state: String) -> Bool {
+        guard url.scheme?.lowercased() == scheme, let host = url.host?.lowercased(), returnHosts.contains(host),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let echoed = parts.queryItems?.first(where: { $0.name == "state" })?.value else { return false }
+        // Same length and same bytes, compared without stopping early.
+        let a = Array(echoed.utf8), b = Array(state.utf8)
+        guard a.count == b.count else { return false }
+        return zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+}
+
+/// Capacitor's message channel is reachable from every frame on the page (its JavaScript is only injected into the
+/// top frame, but the channel itself isn't). This gate sits in front of it and passes on only messages from the top
+/// frame of the app's own pages (the server this build loads, or the bundled offline page), so no frame can call a
+/// plugin.
+final class MainFrameGate: NSObject, WKScriptMessageHandler {
+    private weak var inner: WKScriptMessageHandler?
+    private let serverHost: String?
+
+    init(inner: WKScriptMessageHandler, serverHost: String?) {
+        self.inner = inner
+        self.serverHost = serverHost
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
+        let origin = message.frameInfo.securityOrigin
+        let ours = origin.protocol == "capacitor" || origin.host.lowercased() == serverHost?.lowercased()
+        guard ours else { return }
+        inner?.userContentController(userContentController, didReceive: message)
     }
 }
