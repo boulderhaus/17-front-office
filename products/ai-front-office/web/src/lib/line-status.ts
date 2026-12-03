@@ -117,6 +117,8 @@ export function setupProven(line: LineInput | undefined): boolean {
 
 /** Setup's step 3 while the new number is approved (src/http/app.ts, the activation's "waiting" message), short. */
 export const LINE_ON_ITS_WAY = "Your Call Otto number is on its way. We’ll turn it on the moment it clears."
+/** The complimentary review account: no card and no phone line, ever. */
+export const COMP_NO_LINE = "Complimentary account: no card and no phone line."
 // No card has gone in yet: nothing started, or free creator access that ended. Never a paid shop's or a payment's.
 const NO_CARD_YET = new Set(["none", "not_started", "creator_ended"])
 
@@ -128,7 +130,10 @@ const NO_CARD_YET = new Set(["none", "not_started", "creator_ended"])
 function settingUpDetail(data: LineStatusInput): string {
   const billing = data.billing?.status ?? "none"
   if (billing === "creator") return "Finish setup and your line turns on."
-  if (data.paid || billing === "active" || billing === "trialing" || billing === "comp") return LINE_ON_ITS_WAY
+  // The complimentary review account never gets a number (the server never provisions one): no promise of one.
+  // Before "paid", which counts complimentary access too.
+  if (billing === "comp") return COMP_NO_LINE
+  if (data.paid || billing === "active" || billing === "trialing") return LINE_ON_ITS_WAY
   if (NO_CARD_YET.has(billing)) return "Add your card and your line turns on right away."
   // A payment still going through, or anything else: no claim about the card either way.
   return "Finish setup and your line turns on."

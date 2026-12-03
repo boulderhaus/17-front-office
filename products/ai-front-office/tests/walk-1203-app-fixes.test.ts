@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { alertsRowSummary } from "../web/src/lib/alert-reach.js";
 import { CALENDAR_IN_BROWSER } from "../web/src/lib/calendar-connect.js";
 import { deleteConfirmed, deleteConfirmProblem } from "../web/src/lib/delete-account.js";
-import { LINE_ON_ITS_WAY, lineStatus, setupFinished, type LineInput, type LineStatusInput } from "../web/src/lib/line-status.js";
+import { COMP_NO_LINE, LINE_ON_ITS_WAY, lineStatus, setupFinished, type LineInput, type LineStatusInput } from "../web/src/lib/line-status.js";
 import { cantRecordLine } from "../web/src/lib/recording.js";
 
 /** Second walk of 66fbe8d65 in the phone app (12-03): paid, creator and unpaid shops. Web and server only. */
@@ -17,9 +17,15 @@ const pending = (billing: string, paid: boolean): LineStatusInput => ({ preview:
 
 describe("A. never 'add your card' to a shop that paid (walk 12-03, a false thing to say about money)", () => {
   it("paid, the line still being set up: on its way, in setup step 3's words", () => {
-    for (const status of ["active", "trialing", "comp"]) {
+    for (const status of ["active", "trialing"]) {
       expect(lineStatus(pending(status, true))).toMatchObject({ label: "Setting up your line", detail: LINE_ON_ITS_WAY });
       expect(lineStatus(pending(status, false)).detail).toBe(LINE_ON_ITS_WAY);
+    }
+    // The complimentary review account never gets a number: no promise of one, and no card either ("paid" is true for it).
+    for (const paid of [true, false]) {
+      const comp = lineStatus(pending("comp", paid)).detail;
+      expect(comp).toBe(COMP_NO_LINE);
+      expect(comp).not.toMatch(/on its way|add your card/i);
     }
     expect(LINE_ON_ITS_WAY).toMatch(/^Your Call Otto number is on its way\./);
     expect(LINE_ON_ITS_WAY).not.toMatch(/card/i);
