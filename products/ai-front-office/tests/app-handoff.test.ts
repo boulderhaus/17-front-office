@@ -164,6 +164,18 @@ describe("the app's checkout sheet", () => {
     expect(sheet.headers.get("location")).toBe(`callotto://checkout/done?status=done&state=${STATE}&to=%2Fapp%2Fstart`);
   });
 
+  it("already paid, or a payment still processing, goes back to the app; the sheet never opens one of our own pages", async () => {
+    const subscription = { providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", currentPeriodEnd: "2026-12-30T00:00:00.000Z", providerEventCreatedAt: NOW.toISOString(), createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+    const paid = await start();
+    await paid.store.saveSubscription({ ...subscription, tenantId: paid.account.tenantId, status: "active" });
+    expect((await paid.open("checkout")).headers.get("location")).toBe(`callotto://checkout/done?status=done&state=${STATE}&to=%2Fapp%2Fstart`);
+    expect(paid.stripe.calls.filter((call) => call.path === "checkout/sessions")).toEqual([]);
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    const processing = await start();
+    await processing.store.saveSubscription({ ...subscription, tenantId: processing.account.tenantId, status: "incomplete" });
+    expect((await processing.open("checkout")).headers.get("location")).toBe(`callotto://checkout/done?status=done&state=${STATE}&to=%2Fapp%2Fstart%3Fcheckout%3Dprocessing`);
+  });
+
   it("billing and add-ons open signed in inside the sheet only, on the web page that changes them", async () => {
     const app = await start();
     for (const [next, page] of [["billing", "/app/settings/plan"], ["chase", "/app/settings/answering#chase"], ["recordings", "/app/settings/business#call-recordings"]] as const) {

@@ -1453,8 +1453,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
           throw error;
         });
-        telemetry.capture("checkout_started", owner.id, owner.tenantId, { result: target.startsWith("https:") ? "stripe" : "not_needed", via: "app_sheet" });
-        return target.startsWith("https://") ? redirect(response, target) : back(target);
+        // Only Stripe's own pages stay in the sheet. One of our pages (already paid, a payment still processing) goes
+        // back to the app: the sheet isn't signed in, so it would only show a sign-in page there.
+        const toStripe = target.startsWith("https://") && target !== base && !target.startsWith(`${base}/`);
+        telemetry.capture("checkout_started", owner.id, owner.tenantId, { result: toStripe ? "stripe" : "not_needed", via: "app_sheet" });
+        return toStripe ? redirect(response, target) : back(target);
       }
       const page = HANDOFF_PAGES[handoff.next as Exclude<HandoffNext, "checkout">];
       response.setHeader("set-cookie", ownerSessionCookie(mintOwnerSession(owner, dependencies.env.SESSION_SIGNING_KEY!, now.getTime()), dependencies.env.NODE_ENV === "production"));
