@@ -9,7 +9,7 @@ import type { StripeCall } from "../scripts/create-stripe-plans.js";
 import { createServer } from "node:http";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { createRequestHandler, PRICES_PAUSED } from "../src/http/app.js";
-import { changedPrices, chargedPrices, createPriceGate, expectedPrices, isAddOnRemoval, priceProblem, type StripePriceFacts } from "../src/application/price-gate.js";
+import { changedPrices, chargedPrices, createPriceGate, expectedPrices, isAddOnRemoval, planForChange, priceProblem, type StripePriceFacts } from "../src/application/price-gate.js";
 import { StripeBillingClient } from "../src/adapters/stripe.js";
 import { readFileSync } from "node:fs";
 
@@ -322,7 +322,8 @@ describe("review #173: checkout only when Stripe charges what the pages show (fa
     // Stripe's idempotency, as it behaves: a key reused with other parameters is refused; with the same ones, replayed.
     const keys = new Map<string, { body: string; response: Record<string, unknown> }>();
     const checkoutPosts: Array<{ key: string; body: URLSearchParams }> = [];
-    const control = { failNext: false };
+    const control = { failNext: false, rejectExpiresOnce: false };
+    const clock = { at: new Date("2026-12-02T15:00:00.000Z") };
     const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? "GET";
@@ -336,6 +337,12 @@ describe("review #173: checkout only when Stripe charges what the pages show (fa
         if (seen && seen.body !== body) return Response.json({ error: { message: "Keys for idempotent requests can only be used with the same parameters they were first used with." } }, { status: 400 });
         if (seen) return Response.json(seen.response);
         if (control.failNext) { control.failNext = false; return Response.json({ error: { message: "synthetic timeout" } }, { status: 500 }); }
+        // Stripe's rule: a session must expire at least 30 minutes from now.
+        const expiresAt = Number(new URLSearchParams(body).get("expires_at"));
+        if (control.rejectExpiresOnce || expiresAt * 1_000 < clock.at.getTime() + 30 * 60_000) {
+          control.rejectExpiresOnce = false;
+          return Response.json({ error: { message: "The `expires_at` timestamp must be at least 30 minutes from session creation." } }, { status: 400 });
+        }
         sessions += 1;
         const response = { id: `cs_${sessions}`, url: `https://checkout.stripe.com/c/pay/cs_${sessions}` };
         keys.set(key, { body, response });
@@ -349,7 +356,6 @@ describe("review #173: checkout only when Stripe charges what the pages show (fa
     const store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
     const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUBLIC_BASE_URL: "http://127.0.0.1:8787", STRIPE_SECRET_KEY: STRIPE.STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET: STRIPE.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID: "price_solo_old", STRIPE_PRICE_ID_TEAM: "price_team_new" });
-    const clock = { at: new Date("2026-12-02T15:00:00.000Z") };
     const server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => clock.at }, integrations: {}, logger: (entry) => logs.push(entry), fetcher }));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -445,6 +451,29 @@ describe("review #173: checkout only when Stripe charges what the pages show (fa
     } finally { await shop.close(); }
   });
 
+  it("round 5: an attempt expires 35 minutes out; a retry two minutes later is a fresh attempt, and a refused expires_at rotates once", async () => {
+    const shop = await shopAgainst(4_900);
+    try {
+      const signupPost = shop.checkoutPosts[0]!;
+      expect(Number(signupPost.body.get("expires_at"))).toBe(Date.parse("2026-12-02T15:00:00.000Z") / 1_000 + 35 * 60);
+      // A request that never got an answer, then the owner taps again two minutes later.
+      shop.control.failNext = true;
+      shop.clock.at = new Date("2026-12-02T15:02:00.000Z");
+      expect((await shop.tap("team")).status).toBeGreaterThanOrEqual(500);
+      shop.clock.at = new Date("2026-12-02T15:04:00.000Z");
+      expect((await shop.tap("team")).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_2");
+      const [, failed, later] = shop.checkoutPosts;
+      expect(later!.key).not.toBe(failed!.key);
+      expect(Number(later!.body.get("expires_at"))).toBe(Date.parse("2026-12-02T15:04:00.000Z") / 1_000 + 35 * 60);
+      // Stripe refuses an expires_at: one fresh attempt, and the owner still lands on Checkout.
+      shop.control.rejectExpiresOnce = true;
+      shop.clock.at = new Date("2026-12-02T15:06:00.000Z");
+      expect((await shop.tap("solo")).headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_3");
+      const [refused, rotated] = shop.checkoutPosts.slice(-2);
+      expect(rotated!.key).not.toBe(refused!.key);
+    } finally { await shop.close(); }
+  });
+
   it("round 3: an earlier session with under a minute left is expired before a new one opens; a matching one that close to the end is not reused", async () => {
     const shop = await shopAgainst(4_900);
     try {
@@ -512,5 +541,52 @@ describe("review #173 round 3: legacy amounts from Stripe, and changes gate only
     const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
     expect(app).toContain("await requireMatchingPrices(changedPrices(config, plan, unlimited));");
     expect(app).toContain("if (priceGate && prices.length > 0 &&");
+  });
+});
+
+describe("review #173 round 5: taking the add-on off touches only the add-on item, on any plan", () => {
+  it("only the add-on item is deleted: the legacy plan item and the recordings item keep their prices, with no current Team price needed", async () => {
+    const requests: Array<{ method: string; url: string; body: URLSearchParams }> = [];
+    const fetcher = (async (input: string | URL, init?: RequestInit) => {
+      requests.push({ method: init?.method ?? "GET", url: String(input), body: new URLSearchParams(typeof init?.body === "string" ? init.body : init?.body instanceof URLSearchParams ? init.body.toString() : "") });
+      if ((init?.method ?? "GET") === "GET") return Response.json({ id: "sub_1", items: { data: [
+        { id: "si_plan", price: { id: "price_team_old" } },
+        { id: "si_unl", price: { id: "price_unl_team" } },
+        { id: "si_rec", price: { id: "price_rec_team_old" }, metadata: { otto_addon: "recordings" } },
+      ] } });
+      if (String(input).endsWith("/v1/invoices/create_preview")) return Response.json({ lines: { data: [{ amount: -2_000, proration: true }] } });
+      return Response.json({ id: "sub_1", items: { data: [{ id: "si_plan", price: { id: "price_team_old" } }, { id: "si_rec", price: { id: "price_rec_team_old" } }] } });
+    }) as typeof fetch;
+    // No Team price for sale (legacy-only Team), and today's recordings price differs from the one on the subscription.
+    const client = new StripeBillingClient("sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", { base: "price_solo_new", legacy: ["price_team_old"], unlimited: { team: "price_unl_team" }, recordings: { team: "price_rec_team_new" } }, fetcher);
+    await client.previewChange("sub_1", "team", { unlimited: false, prorationDate: 1_800_000_000, keepPlan: true });
+    await client.changePlan("sub_1", "team", { unlimited: false, keepPlan: true });
+    const posts = requests.filter((request) => request.method === "POST");
+    expect(posts).toHaveLength(2);
+    for (const post of posts) {
+      const items = [...post.body.entries()].filter(([key]) => key.includes("items]") || key.startsWith("items["));
+      expect(items).toEqual(expect.arrayContaining([[expect.stringMatching(/items\]?\[0\]\[id\]$/), "si_unl"], [expect.stringMatching(/items\]?\[0\]\[deleted\]$/), "true"]]));
+      expect(post.body.toString()).not.toMatch(/price_rec_team_new|price_team_old|price_solo_new|%5B1%5D/);
+    }
+    // And the change skips the recordings settlement for it.
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app).toContain("if (live && !isAddOnRemoval(config, plan, unlimited)) await settleRecordings(");
+  });
+
+  it("a legacy-only Team or Fleet shop can name its own plan to take the add-on off, and only that", () => {
+    const env = demoEnvironment({ STRIPE_SECRET_KEY: STRIPE.STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET: STRIPE.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID_SOLO: "price_solo_new", STRIPE_PRICE_ID_TEAM_LEGACY_14999: "price_team_old" });
+    const forSale = planCatalog(env);
+    const known = knownPlans(env);
+    expect(forSale.map((plan) => plan.id)).toEqual(["solo"]);
+    const team = { planId: "team", flatMonthlyPriceCents: 14_999, unlimitedCalls: true };
+    expect(planForChange(forSale, known, team, "team", false)?.id).toBe("team");
+    // Keeping the add-on, or another shop's plan: not for sale, refused as before.
+    expect(planForChange(forSale, known, team, "team", true)).toBeUndefined();
+    expect(planForChange(forSale, known, { ...team, planId: "solo" }, "team", false)).toBeUndefined();
+    expect(planForChange(forSale, known, { ...team, unlimitedCalls: false }, "team", false)).toBeUndefined();
+    // A plan for sale is always found.
+    expect(planForChange(forSale, known, team, "solo", false)?.id).toBe("solo");
+    const app = readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8");
+    expect(app.match(/planForChange\(plans, known, /g)).toHaveLength(2);
   });
 });

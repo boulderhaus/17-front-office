@@ -71,7 +71,7 @@ import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-p
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
 import { buildLabS2sPrompt, labS2sToolNames, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
-import { changedPrices, chargedPrices, createPriceGate, isAddOnRemoval, type ExpectedPrice } from "../application/price-gate.js";
+import { changedPrices, chargedPrices, createPriceGate, isAddOnRemoval, planForChange, type ExpectedPrice } from "../application/price-gate.js";
 import { isOttoVoice, ottoVoiceKeyFor } from "../voice/otto-voices.js";
 import { FIND_ADDRESS_NOT_FOUND, FIND_ADDRESS_OFF, FIND_ADDRESS_PATH, findAddressAnswer, placesQuery } from "../voice/find-address.js";
 import { searchPlacesText } from "../adapters/google-places.js";
@@ -2478,9 +2478,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "POST" && url.pathname === "/api/app/billing/preview") {
       if (!owner) throw new HttpError(403, "Only the owner can change the plan");
       const body = await readApiJson(request, session, 1_000) as { plan?: unknown; unlimited?: unknown };
-      const plan = plans.find((item) => item.id === normalizePlanId(body.plan));
+      const saved = await dependencies.store.getConfig(account.tenantId);
+      const unlimited = addOnAsked(body.unlimited, saved.unlimitedCalls === true);
+      // A plan for sale, or the shop's own (legacy-only) plan when it is just taking the add-on off (round 5).
+      const plan = planForChange(plans, known, saved, normalizePlanId(body.plan), unlimited);
       if (!plan) throw new HttpError(400, "Pick a plan");
-      const unlimited = addOnAsked(body.unlimited, (await dependencies.store.getConfig(account.tenantId)).unlimitedCalls === true);
       if (!limiter.allow(`plan-preview:${account.tenantId}`, 120, 60 * 60_000)) throw new HttpError(429, "Please try again in a bit.");
       return sendJson(response, 200, await quoteChange(account, plan, unlimited));
     }
@@ -2527,12 +2529,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const body = await readApiJson(request, session, 2_000) as { plan?: unknown; unlimited?: unknown; on?: unknown; confirm?: unknown };
       const config = await dependencies.store.getConfig(account.tenantId);
       // /plan and /unlimited are the older one-field forms; /change names both. All three need the confirmed quote once paying.
-      const plan = url.pathname.endsWith("/unlimited") ? currentPlan(known, config.planId) : plans.find((item) => item.id === normalizePlanId(body.plan));
-      if (!plan) throw new HttpError(400, "Pick a plan");
       // Left out, the add-on stays as it is; only an explicit off removes it.
       const keep = config.unlimitedCalls === true;
       if (url.pathname.endsWith("/unlimited") && body.on === undefined) throw new HttpError(400, "Say on or off");
       const unlimited = url.pathname.endsWith("/unlimited") ? addOnAsked(body.on, keep) : url.pathname.endsWith("/plan") ? keep : addOnAsked(body.unlimited, keep);
+      // A plan for sale, or the shop's own (legacy-only) plan when it is just taking the add-on off (round 5).
+      const plan = url.pathname.endsWith("/unlimited") ? currentPlan(known, config.planId) : planForChange(plans, known, config, normalizePlanId(body.plan), unlimited);
+      if (!plan) throw new HttpError(400, "Pick a plan");
       if (!limiter.allow(`plan-change:${account.tenantId}`, 10, 60 * 60_000)) throw new HttpError(429, "That’s a lot of plan changes. Please try again in a bit.");
       await applyChange(account, plan, unlimited, parseConfirm(body.confirm));
       return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
@@ -3424,13 +3427,23 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // an attempt too close to its expiry, gets a new one.
       const sent = createHash("sha256").update(JSON.stringify({ ...request, addOns, charges })).digest("hex");
       const savedAttempt = await dependencies.store.getIntegrationSecret(account.tenantId, "stripe", "checkout_attempt");
-      const previous = savedAttempt ? JSON.parse(savedAttempt) as { id?: string; sent?: string; expiresAt?: number; done?: boolean } : null;
-      // An attempt that already made its session is spent: that session was reused above, or expired.
-      const attempt = previous?.id && previous.done !== true && previous.sent === sent && typeof previous.expiresAt === "number" && previous.expiresAt * 1_000 > now.getTime() + 60_000
-        ? { id: previous.id, sent, expiresAt: previous.expiresAt }
-        : { id: randomUUID(), sent, expiresAt: Math.floor(now.getTime() / 1_000) + 31 * 60 };
+      const previous = savedAttempt ? JSON.parse(savedAttempt) as { id?: string; sent?: string; createdAt?: number; expiresAt?: number; done?: boolean } : null;
+      // Round 5: an attempt expires 35 minutes after it is made (Stripe's minimum is 30), and is retried under its key
+      // only within a minute of being made, so a retry never sends an expires_at under Stripe's minimum. An attempt that
+      // already made its session is spent: that session was reused above, or expired.
+      const freshAttempt = () => ({ id: randomUUID(), sent, createdAt: now.getTime(), expiresAt: Math.floor(now.getTime() / 1_000) + 35 * 60 });
+      let attempt = previous?.id && previous.done !== true && previous.sent === sent && typeof previous.createdAt === "number" && typeof previous.expiresAt === "number" && now.getTime() - previous.createdAt <= 60_000
+        ? { id: previous.id, sent, createdAt: previous.createdAt, expiresAt: previous.expiresAt }
+        : freshAttempt();
       await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "checkout_attempt", JSON.stringify(attempt));
-      const created = await stripeClient.createCheckout({ ...request, idempotencyKey: `checkout:${account.tenantId}:${attempt.id}`, now, expiresAt: attempt.expiresAt });
+      const send = (current: typeof attempt) => stripeClient.createCheckout({ ...request, idempotencyKey: `checkout:${account.tenantId}:${current.id}`, now, expiresAt: current.expiresAt });
+      const created = await send(attempt).catch(async (error: unknown) => {
+        // Stripe refused the expires_at (too soon, or a clock that drifted): a fresh attempt, once.
+        if (!(error instanceof Error && /HTTP 400/.test(error.message) && /expires_at/i.test(error.message))) throw error;
+        attempt = freshAttempt();
+        await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "checkout_attempt", JSON.stringify(attempt));
+        return send(attempt);
+      });
       await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "open_checkout", JSON.stringify({ ...created, addOns, charges, attempt: attempt.id }));
       await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "checkout_attempt", JSON.stringify({ ...attempt, done: true }));
       return created.url;
@@ -3559,7 +3572,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       });
       if (live) await observeOwnChange(account.tenantId, unlimited, addOnItems);
       // A plan in another tier: the recordings add-on moves to that tier's price.
-      if (live) await settleRecordings(account.tenantId).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId: account.tenantId, error: safeError(error) }));
+      // Taking the add-on off on the same plan touches nothing but the add-on item (round 5): no recordings settlement.
+      if (live && !isAddOnRemoval(config, plan, unlimited)) await settleRecordings(account.tenantId).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId: account.tenantId, error: safeError(error) }));
       log({ level: "info", event: "plan_changed", tenantId: account.tenantId, from: config.planId ?? "solo", to: plan.id, unlimited });
       telemetry.capture("plan_changed", account.id, account.tenantId, { from: config.planId ?? "solo", to: plan.id, unlimited });
     });

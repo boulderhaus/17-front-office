@@ -41,6 +41,17 @@ export function isAddOnRemoval(saved: SavedPlan, plan: Plan, unlimited: boolean)
 }
 
 /**
+ * The plan a change request names: one for sale, or (round 5) for taking the add-on off, the shop's own plan even when
+ * it is on a legacy price only (a Team or Fleet shop before that plan's new price is set). Anything else: none.
+ */
+export function planForChange(forSale: Plan[], known: Plan[], saved: SavedPlan, asked: string | null, unlimited: boolean): Plan | undefined {
+  const sold = forSale.find((plan) => plan.id === asked);
+  if (sold) return sold;
+  const own = known.find((plan) => plan.id === asked);
+  return own && isAddOnRemoval(saved, own, unlimited) ? own : undefined;
+}
+
+/**
  * The prices a plan change puts on a paying subscription (review #173, round 3): only what is added or replaced. The
  * plan's price when the plan or its saved amount changes (a legacy-price shop is moved onto today's price), the add-on's
  * when it is turned on or moves to another plan's add-on. Taking the add-on off adds nothing, so it is never gated.

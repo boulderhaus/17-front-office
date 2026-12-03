@@ -392,6 +392,16 @@ export class StripeBillingClient {
    */
   /** keepPlan: the plan item is left on whatever price it has (taking the add-on off on the same plan, review #173). */
   private async planItemChanges(subscriptionId: string, plan: PlanId, unlimited: boolean, keepPlan = false): Promise<{ changes: Array<{ id?: string; price?: string; deleted?: boolean }>; items: Array<Record<string, unknown>> }> {
+    if (keepPlan && unlimited) throw new Error("keepPlan is only for taking the add-on off");
+    // Taking the add-on off on the same plan (round 5): only the add-on item is deleted. No current plan price is needed
+    // (a Team or Fleet shop may be on a legacy price only), and the plan and recordings items keep their prices.
+    if (keepPlan) {
+      const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
+      const items = subscription.items?.data ?? [];
+      const addOns = this.unlimitedPrices();
+      const addOnItems = items.filter((entry) => entry.id && entry.price?.id && addOns.includes(entry.price.id) && !this.isRecordingsItem(entry));
+      return { changes: addOnItems.map((entry) => ({ id: entry.id!, deleted: true })), items: items as Array<Record<string, unknown>> };
+    }
     const price = requiredPrice(this.planPrice(plan), `${plan} plan`);
     const addOnPrice = unlimited ? requiredPrice(this.unlimitedPrice(plan), `${plan} Unlimited add-on`) : null;
     const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
