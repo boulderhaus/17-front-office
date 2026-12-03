@@ -16,6 +16,7 @@ import type {
   UsageSummary,
 } from "./domain/models.js";
 import type { EmergencyFollowup } from "./domain/emergency-backup.js";
+import type { ChaseItem } from "./domain/chase.js";
 
 /**
  * The tenant id for Call Otto's own secrets, not any shop's: the setup helper's assistant id and the founder's
@@ -180,6 +181,12 @@ export interface Store {
   releaseSmsStopNotice(notificationId: string): Promise<void>;
   /** Forget a number's STOP notice so the next owner text carries it again (after the number re-subscribes). */
   resetSmsStopNotice(phone: string): Promise<void>;
+  /**
+   * A texted STOP or START, applied exactly once: in one transaction, the webhook's event id is recorded and every
+   * listed shop's opt-out for the number is set (START also clears the number's stop-notice claim). False, with
+   * nothing changed, when the event was already applied. A failure changes nothing and records nothing.
+   */
+  applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean>;
   savePilotSignup(signup: PilotSignup): Promise<void>;
   listPilotSignups(limit: number): Promise<PilotSignup[]>;
   createOwnerWorkspace(input: OwnerWorkspaceInput): Promise<boolean>;
@@ -252,6 +259,24 @@ export interface Store {
   listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]>;
   /** This shop's follow-ups nobody has said they've got yet, newest first. */
   listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]>;
+  /** Chase (migration 028): start one missed call's chase. False when the call already has one. Deleted with its call. */
+  insertChase(item: ChaseItem): Promise<boolean>;
+  saveChase(item: ChaseItem): Promise<void>;
+  getChase(callId: string): Promise<ChaseItem | null>;
+  /** The chase whose answered call is this call record, or null. */
+  getChaseByChaseCall(chaseCallId: string): Promise<ChaseItem | null>;
+  /** Every shop's chases whose next step is due (due_at at or before `now`), soonest first, at most `limit`. */
+  listDueChases(now: string, limit: number): Promise<ChaseItem[]>;
+  /** How many chases of this number this shop started at or after `since` (any status). */
+  countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number>;
+  /**
+   * Chases still able to call (status "waiting" or "calling": queued, being dialed or on a call), for one shop and/or
+   * one number (any shop): what a STOP, "don't call me" or Chase off must stop.
+   */
+  listActiveChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]>;
+  /** Chase's do-not-call list (migration 028): durable, never evicted. True when this added the number. */
+  addChaseDoNotCall(tenantId: string, phone: string, at: string): Promise<boolean>;
+  isChaseDoNotCall(tenantId: string, phone: string): Promise<boolean>;
 }
 
 /** How a word is matched to its clip: no case, single spaces. */

@@ -1,0 +1,32 @@
+{
+  "name": "@rea/owner-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Call Otto owner app for iPhone and Android: Capacitor around the owner web app at callotto.co/app, with native push, dialer, maps and sign-in that sticks.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "sync": "node scripts/prepare-www.mjs && cap sync",
+    "sync:local": "CALLOTTO_SERVER_URL=http://localhost:8799/app npm run sync",
+    "assets": "python3 scripts/make_assets.py",
+    "ios:sim": "xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build",
+    "android:debug": "cd android && ./gradlew assembleDebug",
+    "test": "node --test \"store/*.test.mjs\""
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.2",
+    "@capacitor/app": "8.1.2",
+    "@capacitor/app-launcher": "8.0.1",
+    "@capacitor/core": "8.6.2",
+    "@capacitor/ios": "8.6.2",
+    "@capacitor/push-notifications": "8.1.3",
+    "@capacitor/splash-screen": "8.0.2",
+    "@capacitor/status-bar": "8.0.4"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.2",
+    "typescript": "5.8.3"
+  }
+}

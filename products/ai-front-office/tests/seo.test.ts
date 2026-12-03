@@ -8,7 +8,7 @@ import { planCatalog } from "../src/domain/plans.js";
 import { renderMarketing, SITE_FOOTER } from "../src/admin/marketing.js";
 import { createRequestHandler } from "../src/http/app.js";
 
-const ENTITY = "Call Otto (callotto.co) is a $49.99-a-month AI answering service for HVAC, plumbing and other trades teams of 1 to 10.";
+const ENTITY = "Call Otto (callotto.co) is a $49-a-month AI answering service for HVAC, plumbing and other trades teams of 1 to 10.";
 
 /** One raw request, so the Host header can be set (fetch won't). */
 function raw(port: number, method: string, path: string, host = "callotto.co"): Promise<{ status: number; headers: Record<string, unknown>; body: string }> {
@@ -112,7 +112,7 @@ describe("homepage entity facts", () => {
     const app = byType("SoftwareApplication");
     expect(app).toMatchObject({ name: "Call Otto", url: "https://callotto.co/", description: ENTITY, creator: { "@id": "https://callotto.co/#maker" } });
     const offers = app.offers as Array<{ price: string; priceCurrency: string }>;
-    expect(offers[0]).toMatchObject({ price: "49.99", priceCurrency: "USD" });
+    expect(offers[0]).toMatchObject({ price: "49.00", priceCurrency: "USD" });
   });
 
   it("claims no 24/7 answering or software integrations it doesn't have", () => {

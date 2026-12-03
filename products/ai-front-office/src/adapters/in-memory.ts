@@ -21,6 +21,7 @@ import type {
 } from "../domain/models.js";
 import { normalizeBusinessConfig } from "../domain/config.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
+import type { ChaseItem } from "../domain/chase.js";
 import { billedMinutesFor, usageClass } from "../domain/usage.js";
 import { SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 
@@ -77,6 +78,9 @@ export class InMemoryStore implements Store {
   readonly callRecordingTracks = new Map<string, CallRecordingTrack>();
   /** Not removed with the call or the shop: it must outlive them. */
   readonly recordingDeletions = new Map<string, RecordingDeletionJob>();
+  readonly chases = new Map<string, ChaseItem>();
+  /** Chase's do-not-call list: "tenantId:phone". Kept when calls are deleted; gone with the shop. */
+  readonly chaseDoNotCall = new Set<string>();
   readonly #mutex = new KeyedMutex();
 
   async ping(): Promise<void> {}
@@ -282,6 +286,9 @@ export class InMemoryStore implements Store {
     for (const [code, link] of this.callLinks) if (link.callId === callId) this.callLinks.delete(code);
     this.emergencyFollowups.delete(callId);
     this.callRecordingTracks.delete(callId);
+    // Like the table: the missed call's chase goes with it; a deleted chase call is only unlinked.
+    this.chases.delete(callId);
+    for (const [key, item] of this.chases) if (item.chaseCallId === callId) this.chases.set(key, { ...item, chaseCallId: null });
     return true;
   }
 
@@ -290,6 +297,7 @@ export class InMemoryStore implements Store {
     for (const [id, notification] of this.notifications) if (notification.tenantId === tenantId) this.notifications.delete(id);
     for (const key of [...this.integrationSecrets.keys()]) if (key.startsWith(`${tenantId}:`)) this.integrationSecrets.delete(key);
     for (const key of [...this.smsOptOuts.keys()]) if (key.startsWith(`${tenantId}:`)) this.smsOptOuts.delete(key);
+    for (const key of [...this.chaseDoNotCall]) if (key.startsWith(`${tenantId}:`)) this.chaseDoNotCall.delete(key);
     for (const [key, route] of this.providerRoutes) if (route.tenantId === tenantId) this.providerRoutes.delete(key);
     for (const [id, account] of this.ownerAccounts) if (account.tenantId === tenantId) this.ownerAccounts.delete(id);
     this.subscriptions.delete(tenantId);
@@ -367,6 +375,65 @@ export class InMemoryStore implements Store {
   async listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]> {
     const wanted = new Set(callIds);
     return [...this.emergencyFollowups.values()].filter((item) => item.tenantId === tenantId && wanted.has(item.callId)).map((item) => structuredClone(item));
+  }
+
+  async insertChase(item: ChaseItem): Promise<boolean> {
+    if (this.chases.has(item.callId)) return false;
+    // Like the table's foreign key: only for a call that exists.
+    if (!this.calls.has(item.callId)) throw new Error("chase_queue: no such call");
+    this.chases.set(item.callId, structuredClone(item));
+    return true;
+  }
+
+  async saveChase(item: ChaseItem): Promise<void> {
+    // Like the table's cascade and tenant check: gone with its call, and one shop never writes another's row.
+    const call = this.calls.get(item.callId);
+    if (!call) { this.chases.delete(item.callId); return; }
+    if (call.tenantId !== item.tenantId) return;
+    const existing = this.chases.get(item.callId);
+    if (existing && existing.tenantId !== item.tenantId) return;
+    if (item.chaseCallId && [...this.chases.values()].some((other) => other.callId !== item.callId && other.chaseCallId === item.chaseCallId)) throw new Error("chase_queue: chase call already linked");
+    this.chases.set(item.callId, structuredClone(item));
+  }
+
+  async getChase(callId: string): Promise<ChaseItem | null> {
+    const found = this.chases.get(callId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async getChaseByChaseCall(chaseCallId: string): Promise<ChaseItem | null> {
+    const found = [...this.chases.values()].find((item) => item.chaseCallId === chaseCallId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async listDueChases(now: string, limit: number): Promise<ChaseItem[]> {
+    return [...this.chases.values()]
+      .filter((item) => item.dueAt !== null && Date.parse(item.dueAt) <= Date.parse(now))
+      .sort((left, right) => Date.parse(left.dueAt!) - Date.parse(right.dueAt!))
+      .slice(0, limit).map((item) => structuredClone(item));
+  }
+
+  async countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number> {
+    return [...this.chases.values()].filter((item) => item.tenantId === tenantId && item.phone === phone && Date.parse(item.createdAt) >= Date.parse(since)).length;
+  }
+
+  async listActiveChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
+    return [...this.chases.values()]
+      .filter((item) => (item.status === "waiting" || item.status === "calling") && (!filter.tenantId || item.tenantId === filter.tenantId) && (!filter.phone || item.phone === filter.phone))
+      .map((item) => structuredClone(item));
+  }
+
+  async addChaseDoNotCall(tenantId: string, phone: string, _at?: string): Promise<boolean> {
+    // Like the table's foreign key: only for a shop that exists.
+    if (!this.configs.has(tenantId)) throw new Error("chase_do_not_call: no such shop");
+    const key = `${tenantId}:${phone}`;
+    if (this.chaseDoNotCall.has(key)) return false;
+    this.chaseDoNotCall.add(key);
+    return true;
+  }
+
+  async isChaseDoNotCall(tenantId: string, phone: string): Promise<boolean> {
+    return this.chaseDoNotCall.has(`${tenantId}:${phone}`);
   }
 
   async listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]> {
@@ -511,6 +578,25 @@ export class InMemoryStore implements Store {
 
   async resetSmsStopNotice(phone: string): Promise<void> {
     this.smsStopNotices.delete(phone);
+  }
+
+  async applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean> {
+    if (this.webhookEvents.has(input.eventId)) return false;
+    // Like the transaction: all of it or none of it.
+    const optOuts = new Map(this.smsOptOuts);
+    const notices = new Map(this.smsStopNotices);
+    try {
+      for (const tenantId of input.tenantIds) await this.setSmsOptOut(tenantId, input.phone, input.optedOut);
+      if (!input.optedOut) await this.resetSmsStopNotice(input.phone);
+    } catch (error) {
+      this.smsOptOuts.clear();
+      for (const [key, value] of optOuts) this.smsOptOuts.set(key, value);
+      this.smsStopNotices.clear();
+      for (const [key, value] of notices) this.smsStopNotices.set(key, value);
+      throw error;
+    }
+    this.webhookEvents.set(input.eventId, new Date().toISOString());
+    return true;
   }
 
   async savePilotSignup(signup: PilotSignup): Promise<void> {

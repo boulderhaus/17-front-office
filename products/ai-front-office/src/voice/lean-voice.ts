@@ -97,6 +97,10 @@ export function buildLeanAssistantPayload(config: BusinessConfig, publicBaseUrl:
     delegation_settings: { enabled: false },
     instructions: LAB_S2S_INSTRUCTIONS,
     tools: leanTools(config, publicBaseUrl),
+    // The lean voice's one turn-taking change: the caller can't cut into the greeting. On real calls the text model
+    // took the greeting's own echo for the caller's first words and answered it. Every other setting stays the
+    // standard payload's, and a rollback puts this one back (the standard payload always sends it).
+    interruption_settings: { ...(standard.interruption_settings as Record<string, unknown>), disable_greeting_interruption: true },
     dynamic_variables: {
       ...(standard.dynamic_variables as Record<string, unknown>),
       otto_prompt: labS2sFallbackPrompt(config),

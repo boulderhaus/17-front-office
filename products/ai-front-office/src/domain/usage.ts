@@ -13,7 +13,9 @@ export const MIN_USAGE_ALERT_PERCENT = 50;
 export const MAX_USAGE_ALERT_PERCENT = 95;
 
 /** What the dashboard says, so owners know a robocall or hang-up never costs them. */
-export const USAGE_EXCLUSION_NOTE = "Spam and calls under 15 seconds aren’t counted.";
+export const USAGE_EXCLUSION_NOTE = "Spam and calls under 15 seconds don’t count.";
+/** The same line in GSM-7 (a straight apostrophe), for texts: a curly one would make the SMS Unicode. */
+export const USAGE_EXCLUSION_NOTE_SMS = "Spam and calls under 15 seconds don't count.";
 
 /** 75% and 90% first (the easy choices), then every 5% step in range, plus any saved odd value. */
 export function usageAlertOptions(current: number): number[] {

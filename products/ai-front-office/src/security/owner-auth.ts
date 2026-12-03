@@ -5,6 +5,11 @@ import type { OwnerAccount } from "../domain/models.js";
 const scrypt = promisify(scryptCallback);
 const PASSWORD_BYTES = 32;
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * The Call Otto phone app: a session renewed while the owner keeps using it (at most once a day), lasting 30 days
+ * from the last use, so a tap on a call alert weeks later still opens the call. The web keeps its fixed 7 days.
+ */
+export const OWNER_APP_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 export interface OwnerSession {
   accountId: string;
@@ -13,6 +18,8 @@ export interface OwnerSession {
   expiresAt: number;
   /** Must equal the account's sessionVersion; older sessions are revoked. */
   sv?: number;
+  /** When the owner actually signed in (ms); kept through app renewals. Older sessions derive it from expiresAt. */
+  signedInAt?: number;
 }
 
 export async function hashOwnerPassword(password: string): Promise<string> {
@@ -48,13 +55,14 @@ export async function verifyOwnerPassword(password: string, encoded: string): Pr
   }
 }
 
-export function mintOwnerSession(account: Pick<OwnerAccount, "id" | "tenantId" | "sessionVersion">, secret: string, now = Date.now()): string {
+export function mintOwnerSession(account: Pick<OwnerAccount, "id" | "tenantId" | "sessionVersion">, secret: string, now = Date.now(), renew?: { ttlSeconds: number; signedInAt: number; csrf: string }): string {
   const payload = Buffer.from(JSON.stringify({
     accountId: account.id,
     tenantId: account.tenantId,
     sv: account.sessionVersion ?? 0,
-    csrf: randomBytes(18).toString("base64url"),
-    expiresAt: now + SESSION_TTL_SECONDS * 1_000,
+    csrf: renew?.csrf ?? randomBytes(18).toString("base64url"),
+    expiresAt: now + (renew?.ttlSeconds ?? SESSION_TTL_SECONDS) * 1_000,
+    ...(renew ? { signedInAt: renew.signedInAt } : {}),
   })).toString("base64url");
   return `v1.${payload}.${sign(secret, payload)}`;
 }
@@ -74,12 +82,21 @@ export function verifyOwnerSession(value: string | undefined, secret: string, no
 }
 
 /** When this session was signed in (sessions last a fixed time, so it follows from the expiry). */
-export function ownerSessionIssuedAt(session: Pick<OwnerSession, "expiresAt">): number {
-  return session.expiresAt - SESSION_TTL_SECONDS * 1_000;
+export function ownerSessionIssuedAt(session: Pick<OwnerSession, "expiresAt" | "signedInAt">): number {
+  return typeof session.signedInAt === "number" ? session.signedInAt : session.expiresAt - SESSION_TTL_SECONDS * 1_000;
 }
 
-export function ownerSessionCookie(session: string, secure: boolean): string {
-  return `afo_owner=${encodeURIComponent(session)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}${secure ? "; Secure" : ""}`;
+export function ownerSessionCookie(session: string, secure: boolean, maxAgeSeconds = SESSION_TTL_SECONDS): string {
+  return `afo_owner=${encodeURIComponent(session)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? "; Secure" : ""}`;
+}
+
+/**
+ * The phone app's session, renewed: same account, same CSRF token, same sign-in time (so "signed in recently"
+ * checks still need a real sign-in), 30 more days. Null when it was renewed within the last day.
+ */
+export function renewedAppSession(session: OwnerSession, account: Pick<OwnerAccount, "id" | "tenantId" | "sessionVersion">, secret: string, now: number): string | null {
+  if (session.expiresAt - now > (OWNER_APP_SESSION_TTL_SECONDS - 24 * 60 * 60) * 1_000) return null;
+  return mintOwnerSession(account, secret, now, { ttlSeconds: OWNER_APP_SESSION_TTL_SECONDS, signedInAt: ownerSessionIssuedAt(session), csrf: session.csrf });
 }
 
 export function clearOwnerSessionCookie(secure: boolean): string {

@@ -208,7 +208,7 @@ describe("owner texts that aren't about one call", () => {
   it("the usage alert says where the month stands and links to the plan", () => {
     const text = usageAlertText({ includedCalls: 60, overageCentsPerCall: 75, unlimitedCalls: false }, { billableCalls: 60 }, 100, BASE);
     expect(text.subject).toBe("You've used all 60 of your calls this month");
-    expect(text.sms).toBe("Otto: You've used all 60 of your calls this month\nExtra calls are $0.75 each.\n\nSee your plan: https://callotto.co/app/settings/plan");
+    expect(text.sms).toBe("Otto: You've used all 60 of your calls this month\nExtra calls are $0.75 each. Spam and calls under 15 seconds don't count.\n\nSee your plan: https://callotto.co/app/settings/plan");
     expect(text.preheader).toBe("Extra calls are $0.75 each. Change plans anytime.");
   });
 

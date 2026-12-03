@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { CallLink, Empty, ListBox, MoreLink, Muted, SectionTitle, ToneBadge, usePage } from "@/components/app/bits"
-import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, LaterMenu, phoneFact, SafetyNote, SpamNote, ConfirmNote, confirmingTime, StatusBar, textHref, Transcript, type Action } from "@/components/app/call-parts"
+import { ActionBar, addressFact, CallBackNote, CallHeader, callLabel, ExtraAnswers, Facts, LaterMenu, phoneFact, SafetyNote, SpamNote, ConfirmNote, confirmingTime, StatusBar, textAction, Transcript, type Action } from "@/components/app/call-parts"
 import { AlertsOffNotice, LineStatus } from "@/components/app/shell"
 import { api } from "@/lib/api"
 import { derive, forwardingOn, shortAddress, urgency } from "@/lib/derive"
@@ -21,7 +21,7 @@ import { useMediaQuery, useMode } from "@/lib/mode"
 import type { ApiCall, ApiDashboard, ApiTask } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
 import { callOrigin, JUMP } from "@/lib/nav"
-import { usageTile } from "@/lib/usage-tile"
+import { usageTile, COUNT_NOTE } from "@/lib/usage-tile"
 import { backLabel, laterChoices, laterHint, laterThen, ownerGetsTexts, quietWords } from "@/lib/waiting"
 import { useFreshDashboard } from "@/lib/fresh"
 import { EmergencyTimeline, emergencyFor, OpenEmergencies } from "@/components/app/emergency-followup"
@@ -271,9 +271,11 @@ function Summary({ dashboard }: { dashboard: ApiDashboard }) {
           </Link>
         )}
       </nav>
+      {/* How the third tile counts, as small text under the row (the extra-calls banner says it when it shows). */}
+      {!(usage.extraCalls > 0 && !member) && <p className="-mt-1 px-1 text-[12px] text-muted-foreground text-pretty">{COUNT_NOTE}</p>}
       {usage.extraCalls > 0 && !member && (
         <Link to={`${base}/settings/plan`} state={JUMP} className="flex min-h-12 items-center justify-between gap-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-[15px] text-amber-950 ring-1 ring-amber-200 ring-inset">
-          <span><strong className="font-semibold">{usage.extraCalls} extra calls</strong> at {perCall(usage.overageCentsPerCall)}: <span className="tabular">{money(usage.extraCents)}</span> so far</span>
+          <span className="grid gap-0.5"><span><strong className="font-semibold">{usage.extraCalls} extra calls</strong> at {perCall(usage.overageCentsPerCall)}: <span className="tabular">{money(usage.extraCents)}</span> so far</span><span className="text-[13px] text-amber-900">{COUNT_NOTE}</span></span>
           <span className="flex shrink-0 items-center font-semibold">See plans<ChevronRight className="size-4" /></span>
         </Link>
       )}
@@ -345,7 +347,8 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
   }
   // A time to confirm: Text sits beside Call, on a draft asking whether that time still works (walk 13: "sometimes
   // calling doesn't work"). Same row, so the card stays the same height; Call drops the name to make room.
-  const text = !preview && call && badge.label === "Confirm time" && confirmingTime(call, task) ? textHref(call, dashboard?.shop.businessName ?? null, tz, true) : null
+  // Text's words come from the server's draft for this call (it confirms the asked-for time); none: no Text button.
+  const text = !preview && call?.textDraft && badge.label === "Confirm time" && confirmingTime(call, task) ? textAction(call.textDraft) : null
   return (
     <article className="grid min-w-0 gap-3 px-4 py-4">
       <CallLink callId={task.callId} className="grid grid-cols-1 gap-1.5">{body}</CallLink>
@@ -358,7 +361,9 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
             ? <Button size="tap" className="w-full" onClick={() => toast(`In your account, this calls ${call.fields.callerName?.split(" ")[0] ?? "the caller"} from your phone.`)}><Phone /><span className="truncate">{callLabel(call)}</span></Button>
             : <Button size="tap" className="w-full" asChild><a href={`tel:${call.phone}`} aria-label={text ? callLabel(call) : undefined}><Phone /><span className="truncate">{text ? "Call" : callLabel(call)}</span></a></Button>
           : <Button size="tap" className="w-full" asChild><CallLink callId={task.callId}>Open</CallLink></Button>}
-        {text && <Button size="tap" variant="outline" className="w-full border-primary text-primary" asChild><a href={text} aria-label={`Text ${call?.fields.callerName?.trim().split(/\s+/)[0] ?? "the caller"}`}><MessageSquare /><span className="truncate">Text</span></a></Button>}
+        {text && ("href" in text
+          ? <Button size="tap" variant="outline" className="w-full border-primary text-primary" asChild><a href={text.href} aria-label={`Text ${call?.fields.callerName?.trim().split(/\s+/)[0] ?? "the caller"}`}><MessageSquare /><span className="truncate">Text</span></a></Button>
+          : <Button size="tap" variant="outline" className="w-full border-primary text-primary" type="button" onClick={text.onClick} aria-label={`Text ${call?.fields.callerName?.trim().split(/\s+/)[0] ?? "the caller"}`}><MessageSquare /><span className="truncate">Text</span></Button>)}
         {preview ? (
           <Button size="tap" variant="outline" className="w-full" asChild><CallLink callId={task.callId}>Details</CallLink></Button>
         ) : (

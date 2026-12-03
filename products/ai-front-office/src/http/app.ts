@@ -8,6 +8,8 @@ import { backupGotItWords } from "../domain/emergency-backup.js";
 import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from "./backup-routes.js";
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
+import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
+import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
 import { readFile } from "node:fs/promises";
@@ -57,13 +59,13 @@ import { voicemailEmailContent } from "../domain/owner-email.js";
 import { billingPausedText, billingRestoredText, forwardingHelpEmail, readableCarrier } from "../domain/notices.js";
 import { anyGoogleClient, clientForAttempt, clientForNewConnections, encodeGoogleConnection, GOOGLE_ACCOUNT_KEY, GOOGLE_CALENDAR_SCOPES, GOOGLE_REVOKED_KEY, missingCalendarPermissions, oauthAttemptKey, type GoogleOAuthClient } from "../adapters/google-oauth-clients.js";
 import { redactError, withTimeout } from "../application/retry.js";
-import type { Environment } from "../config/environment.js";
+import { parseOwnerDestinations, type Environment } from "../config/environment.js";
 import { createDemoConfig, normalizeServiceAreaInput } from "../domain/config.js";
 import { CALL_STEP_KEYS, callSteps, hiddenCallPathSteps, MAX_CUSTOM_QUESTION_LENGTH, MAX_CUSTOM_QUESTIONS, normalizeCallSteps, normalizeCustomQuestions, parseCustomQuestions, switchedOffStep, type CallSteps } from "../domain/call-steps.js";
 import { TRADES, tradeForShopName, tradeShortLabel } from "../domain/trades.js";
 import type { BusinessConfig, CallbackTask, CallRecord, OwnerAccount, PilotSignup, SubscriptionRecord, UsageSummary } from "../domain/models.js";
 import type { OwnerSession } from "../security/owner-auth.js";
-import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, PASSWORDLESS_HASH, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
+import { clearOwnerSessionCookie, createPasswordResetToken, hasUsablePassword, hashOwnerPassword, isPasswordless, hashPasswordResetToken, mintOwnerSession, ownerSessionCookie, ownerSessionIssuedAt, OWNER_APP_SESSION_TTL_SECONDS, PASSWORDLESS_HASH, renewedAppSession, sessionMatchesAccount, verifyOwnerCsrf, verifyOwnerPassword, verifyOwnerSession } from "../security/owner-auth.js";
 import { createOwnerSignIn, GOOGLE_SIGN_IN_CALLBACK, isSignInState, safeNext, verifiedSignupEmail, type PendingSignup } from "./owner-sign-in.js";
 import { audioRecordingEnabled, buildTelnyxAssistantUpdate, buildTelnyxGreeting, buildVoiceSystemPrompt, CALL_TIME_LIMIT_SECONDS, SPAM_CATEGORIES, TRANSFER_RECORDING_NOTICE, WRAP_UP_AFTER_SECONDS } from "../voice/system-prompt.js";
 import { isSpeechToSpeechTenant, speechToSpeechInstructionsFit, speechToSpeechSettings, voiceAscii } from "../voice/voice-mode.js";
@@ -71,13 +73,17 @@ import { buildSpeechToSpeechPrompt, speechToSpeechPrompts } from "../voice/s2s-p
 import { buildPipelinePrompt, buildPipelineTools, type PipelineCallContext } from "../voice/pipeline-prompt.js";
 import { buildLabS2sPrompt, labS2sToolNames, type LabS2sFacts } from "../voice/lab-s2s.js";
 import { isLeanVoiceTenant, leanToolNames, leanVoiceSettings } from "../voice/lean-voice.js";
+import { changedPrices, chargedPrices, createPriceGate, isAddOnRemoval, planForChange, type ExpectedPrice } from "../application/price-gate.js";
 import { isOttoVoice, ottoVoiceKeyFor } from "../voice/otto-voices.js";
 import { FIND_ADDRESS_NOT_FOUND, FIND_ADDRESS_OFF, FIND_ADDRESS_PATH, findAddressAnswer, placesQuery } from "../voice/find-address.js";
 import { searchPlacesText } from "../adapters/google-places.js";
 
 /** LAB ONLY: how long after the lab assistant's call-start webhook arrives its prompt's facts may take, in all. */
 const LAB_S2S_BUDGET_MS = 1_200;
+/** A Chase call's own call-control events (the assistant's events fall through to the usual handlers). */
+const CHASE_CONTROL_EVENTS = new Set(["call.initiated", "call.answered", "call.hangup", "call.machine.premium.detection.ended"]);
 import { pipelineMessage, pipelineSay } from "../voice/pipeline-say.js";
+import { ownerTextDraft } from "../domain/owner-text-draft.js";
 import { pipelineGreetings } from "../voice/pipeline-prompt.js";
 import { spokenOwnerName } from "../voice/owner-words.js";
 import { PipelineConductors } from "../application/pipeline-conductors.js";
@@ -165,6 +171,11 @@ import {
   verifyGoogleOAuthAttempt,
 } from "./security.js";
 import { ROBOTS_TXT, SITE_URL, sitemapXml } from "../admin/seo.js";
+import { chaseCallClientState, chaseCallState, TelnyxChaseCaller, type ChaseCallState } from "../adapters/telnyx-chase-call.js";
+import { Chase } from "../application/chase.js";
+import { CHASE_CALL_FLAG, chaseOpening } from "../domain/chase.js";
+import { buildChasePrompt, chaseToolNames, chaseTools } from "../voice/chase-prompt.js";
+import { chaseActive, chaseApi, chaseCard, chaseOnCall, syncChaseFromStripe, type ChaseContext } from "./chase-routes.js";
 
 /** Public pages that answer HEAD like GET. Everything else keeps HEAD off, so no GET handler with side effects runs. */
 const HEAD_AS_GET = new Set(["/", "/signup", "/login", "/privacy", "/terms", "/robots.txt", "/sitemap.xml"]);
@@ -683,6 +694,10 @@ export type FrontOfficeHandler = RequestListener & {
   runActivationJobs(): Promise<{ activated: number; blocked: number; optInConfirmations: number }>;
   /** Brock's follow-up email for shops whose forwarding still isn't confirmed 20 minutes after asking for setup help. */
   runFounderFollowups(): Promise<{ queued: number }>;
+  /** Chase: every shop's call backs that are due (nothing while CHASE_ENABLED is off). */
+  runChase(): Promise<{ dialed: number; stopped: number }>;
+  /** Chase's hook for a call finished elsewhere (the worker's recovery); null while CHASE_ENABLED is off. */
+  chaseAfterCall: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | null;
   /** Call recordings: pending assistant changes and the Stripe add-on kept in step with the switch. */
 
 };
@@ -713,16 +728,20 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const service = new CallService(dependencies.store, dependencies.calendar, dependencies.clock, dependencies.env.PUBLIC_BASE_URL, {
     ownerEmailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
+    nativePush: nativePushPlatforms(dependencies.env),
     urgentCallAvailable: urgentOwnerCallsConfigured(dependencies.env),
     // A speech-to-speech shop's tool answers follow its call plan; the standard voice's stay as they were.
     speechToSpeech: (tenantId) => isSpeechToSpeechTenant(speechToSpeechSettings(dependencies.env), tenantId),
     summarizeCall: dependencies.callSummarizer !== undefined ? dependencies.callSummarizer : defaultCallSummarizer(dependencies),
+    // Chase (off unless CHASE_ENABLED): a finished call may be called back. Off: no hook at all.
+    ...(dependencies.env.CHASE_ENABLED ? { afterCall: (call: CallRecord, how: "finished" | "repaired") => chase ? chase.afterCall(call, how) : Promise.resolve() } : {}),
   });
   /** Backup for emergencies: each emergency's wait, the backup's calls and who has it (application/emergency-backup.ts). */
   const emergencyBackup = new EmergencyBackup(dependencies.store, dependencies.clock, {
     publicBaseUrl: dependencies.env.PUBLIC_BASE_URL,
     emailAvailable: Boolean(dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL),
     pushAvailable: Boolean(dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY),
+    nativePush: nativePushPlatforms(dependencies.env),
     log: (entry) => log(entry),
   });
   /** Live custom-voice-pipeline calls' conductors (/pipeline/calls/utterance); only with PIPELINE_TOKEN set. */
@@ -738,6 +757,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     },
   });
   const vapid = dependencies.env.VAPID_PUBLIC_KEY && dependencies.env.VAPID_PRIVATE_KEY ? { publicKey: dependencies.env.VAPID_PUBLIC_KEY } : null;
+  /** The Call Otto phone app's pushes (PUSH_ENABLED, off by default): which platforms this server can reach. */
+  const nativePush = nativePushPlatforms(dependencies.env);
+  /** Every kind of phone a push can reach here: web push browsers and the app. */
+  const pushReach: PushReach = { web: Boolean(vapid), ...nativePush };
   /** Automated emergency calls to the owner: offered when configured; on only with recorded consent. */
   const urgentCallsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; disclosure: string; held: boolean }> => {
     const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary");
@@ -867,8 +890,45 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     ? new TelnyxVoiceRoutingClient({ apiKey: dependencies.env.TELNYX_API_KEY, phoneNumber: dependencies.env.TELNYX_FROM_NUMBER, assistantId: dependencies.env.TELNYX_ASSISTANT_ID })
     : null;
   const stripeClient = createStripeClient(dependencies.env, dependencies.fetcher ?? fetch);
+  /**
+   * Chase (off unless CHASE_ENABLED): Otto calls back callers who didn't get handled (application/chase.ts), from the
+   * shop's own number over the Call Control connection, on the shop's own lean voice assistant.
+   */
+  const chaseCaller = dependencies.env.CHASE_ENABLED && dependencies.env.TELNYX_API_KEY && dependencies.env.TELNYX_CHECK_CONNECTION_ID
+    ? new TelnyxChaseCaller({
+        apiKey: dependencies.env.TELNYX_API_KEY, connectionId: dependencies.env.TELNYX_CHECK_CONNECTION_ID,
+        webhookUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx`, fetcher: dependencies.fetcher,
+        allowedDestinations: dependencies.env.PROVIDER_TEST_MODE ? new Set(Object.values(parseOwnerDestinations(dependencies.env.OWNER_DESTINATIONS_JSON, false))) : undefined,
+      })
+    : null;
+  const chase: Chase | null = dependencies.env.CHASE_ENABLED
+    ? new Chase(dependencies.store, dependencies.clock, {
+        available: (tenantId) => chaseActive(chaseContext!, tenantId), log: (entry) => log(entry),
+        dial: chaseCaller ? (input) => chaseCaller.dial(input) : undefined,
+        hangUp: chaseCaller ? (callControlId, commandId) => chaseCaller.hangUp(callControlId, commandId) : undefined,
+      })
+    : null;
+  const chaseCents: Partial<Record<PlanId, number>> = { solo: dependencies.env.PLAN_SOLO_CHASE_CENTS, team: dependencies.env.PLAN_TEAM_CHASE_CENTS, fleet: dependencies.env.PLAN_FLEET_CHASE_CENTS };
+  const chaseContext: ChaseContext | null = chase ? {
+    store: dependencies.store, clock: dependencies.clock, chase, stripe: stripeClient,
+    planOf: async (tenantId) => normalizePlanId((await dependencies.store.getConfig(tenantId)).planId) ?? "solo",
+    priceCents: (plan) => (stripeClient?.chasePrice(plan) ? chaseCents[plan] ?? null : null),
+    leanVoice: (tenantId) => isLeanVoiceTenant(leanVoiceSettings(dependencies.env), tenantId),
+    log: (entry) => log(entry),
+  } : null;
+  // Review #173 (P1): checkout and plan changes only once Stripe charges exactly what the pages show (fail closed),
+  // checked before the first one (server.ts also checks at boot, for the log), so a wrong or old price id in env is
+  // logged and refused, never charged.
+  const priceGate = stripeClient ? createPriceGate({ read: (priceId) => stripeClient.priceFacts(priceId), log: (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry) }) : null;
+  /** Throws (nothing charged) unless every price this checkout or change adds matches Stripe. None: nothing to check. */
+  const requireMatchingPrices = async (prices: ExpectedPrice[]): Promise<void> => {
+    if (priceGate && prices.length > 0 && (await priceGate.problems(prices)).length > 0) throw new HttpError(503, PRICES_PAUSED);
+  };
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
-  const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock);
+  // Chase (only while CHASE_ENABLED): deleting a call from any route first stops (and hangs up) its call back.
+  const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock, {
+    ...(dependencies.env.CHASE_ENABLED ? { beforeCallDeleted: async (_tenantId: string, callId: string) => { await chase?.cancel({ callId }, "the call was deleted"); } } : {}),
+  });
   const dummyOwnerPasswordHash = hashOwnerPassword(`unregistered:${randomUUID()}`);
   const limiter = new RateLimiter();
   const websiteModel = dependencies.websiteReader?.model !== undefined ? dependencies.websiteReader.model : defaultWebsiteModel(dependencies);
@@ -974,7 +1034,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       else sendJson(response, status, { error: message, request_id: requestId });
     });
   };
-  return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce() });
+  return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce(), runChase: () => chase ? chase.runOnce() : Promise.resolve({ dialed: 0, stopped: 0 }),
+    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chase.afterCall(call, how) : null });
 
   /**
    * The provider only hands a tool's body to the model on 2xx, so every voice tool failure answers 200 with
@@ -1239,6 +1300,19 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.setHeader("cache-control", "public, max-age=86400");
       response.end(asset);
       return;
+    }
+    // The phone app's links: an emailed sign-in link or call link opens in the app when it's installed.
+    if (method === "GET" && url.pathname === "/.well-known/apple-app-site-association") {
+      const files = appLinkFiles(dependencies.env);
+      if (!files.apple) throw new HttpError(404, "Not found");
+      response.setHeader("cache-control", "public, max-age=3600");
+      return sendJson(response, 200, files.apple);
+    }
+    if (method === "GET" && url.pathname === "/.well-known/assetlinks.json") {
+      const files = appLinkFiles(dependencies.env);
+      if (!files.android) throw new HttpError(404, "Not found");
+      response.setHeader("cache-control", "public, max-age=3600");
+      return sendJson(response, 200, files.android);
     }
     if (method === "GET" && url.pathname === "/") {
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
@@ -1596,8 +1670,31 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return redirect(response, "/login");
     }
     if (method === "GET" && url.pathname === "/logout") {
-      response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
-      return redirect(response, "/");
+      // The phone app: this phone's alerts end with the session, in this same request (no second call to lose).
+      // The revoke is committed first (retried, else a durable "revoked at" every send checks); only then do the
+      // cookies go. If neither can be written, the sign-out doesn't happen and the owner is asked to try again.
+      const appDevice = readCookie(request, APP_DEVICE_COOKIE);
+      // This sign-in is marked signed out first, so a phone registration still in flight under it can't switch the
+      // phone back on after the revoke below (registerNativeDevice checks it under the phone's lock).
+      const ending = verifyOwnerSession(readCookie(request, "afo_owner"), dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
+      if (ending) {
+        try {
+          await markSessionSignedOut(dependencies.store, ending, dependencies.clock.now().toISOString());
+        } catch (error) {
+          log({ level: "error", event: "push_native_signout_failed", error: safeError(error) });
+          // The phone app can't sign out without it; a browser (no app pushes to stop) signs out all the same.
+          if (appDevice || isOwnerAppRequest(request.headers["user-agent"])) throw new HttpError(503, "We couldn’t sign this phone out. Check your connection and try again.");
+        }
+      }
+      if (appDevice && !await signOutPhone(dependencies.store, appDevice, dependencies.clock.now().toISOString())) {
+        log({ level: "error", event: "push_native_signout_failed" });
+        throw new HttpError(503, "We couldn’t sign this phone out. Check your connection and try again.");
+      }
+      response.setHeader("set-cookie", appDevice
+        ? [clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"), clearAppDeviceCookie(dependencies.env.NODE_ENV === "production")]
+        : clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
+      // The phone app has no homepage to show: back to its sign-in screen.
+      return redirect(response, isOwnerAppRequest(request.headers["user-agent"]) ? "/login" : "/");
     }
     // Google sign-in returns to the calendar-connect callback (its one registered redirect URI); its signed state routes it here.
     if (method === "GET" && url.pathname === GOOGLE_SIGN_IN_CALLBACK && isSignInState(url.searchParams.get("state"))) return signIn.googleCallback(request, response, url);
@@ -1898,7 +1995,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       preview: false,
     });
     // Opaque ids only, so the browser can identify the owner and group by shop without email or phone.
-    const push = { publicKey: vapid?.publicKey ?? null, devices: vapid ? (await listPushSubscriptions(dependencies.store, account.tenantId)).length : 0 };
+    // The app's own alerts (native) only when this server can send them; the shape is unchanged otherwise.
+    const push = nativePush.ios || nativePush.android
+      ? { publicKey: vapid?.publicKey ?? null, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()), native: nativePush }
+      : { publicKey: vapid?.publicKey ?? null, devices: vapid ? (await listPushSubscriptions(dependencies.store, account.tenantId)).length : 0 };
     // Backup for emergencies: the listed calls' follow-ups (their timelines), plus any still open on an older call.
     const followups = new Map((await dependencies.store.listEmergencyFollowupsForCalls(account.tenantId, model.calls.map((call) => call.id))).map((item) => [item.callId, item]));
     for (const open of await dependencies.store.listOpenEmergencyFollowups(account.tenantId, 20)) followups.set(open.callId, open);
@@ -1998,7 +2098,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const { session, account } = auth;
     const method = request.method ?? "GET";
     const owner = account.role !== "member";
-    if (method === "GET" && url.pathname === "/api/app/dashboard") return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+    if (method === "GET" && url.pathname === "/api/app/dashboard") {
+      // The phone app keeps the owner signed in while they use it (see renewedAppSession); the web is unchanged.
+      const renewed = isOwnerAppRequest(request.headers["user-agent"]) ? renewedAppSession(session, account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime()) : null;
+      if (renewed) response.setHeader("set-cookie", ownerSessionCookie(renewed, dependencies.env.NODE_ENV === "production", OWNER_APP_SESSION_TTL_SECONDS));
+      return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
+    }
     // Review 11-30: anything here that emails someone, places a call or spends our money (invitations, the
     // confirm-email link, emailed setup steps, a carrier lookup, a test call, the setup-help call, speech-to-text)
     // needs a shop on a plan. A signup that has not paid, or a lapsed shop, gets one plain line instead.
@@ -2012,6 +2117,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       maySend: async () => !stripeClient || maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status),
       log: (entry) => log(entry),
     })) return;
+    if (chaseContext && await chaseApi(request, response, url, account, (limit) => readApiJson(request, session, limit), chaseContext)) return;
     if (url.pathname === "/api/app/team" || url.pathname.startsWith("/api/app/team/")) {
       if (method === "POST" && url.pathname === "/api/app/team/invite" && !limiter.allow(`invite:${account.id}`, 10, 60 * 60_000)) throw new HttpError(429, "Too many invitations. Please try again later.");
       if (method === "POST" && url.pathname === "/api/app/team/confirm-email" && !limiter.allow(`email-confirm:${account.id}`, 3, 60 * 60_000)) throw new HttpError(429, "We just sent one. Check your email, or try again in an hour.");
@@ -2178,6 +2284,50 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (optedInPhone) await queueOwnerOptInConfirmation(account.tenantId, optedInPhone, `owner-optin:${account.tenantId}:${dependencies.clock.now().toISOString()}`);
       log({ level: "info", event: body.on ? "owner_texts_opted_in" : "owner_texts_opted_out", tenantId: account.tenantId, source: "settings" });
       return sendJson(response, 200, { texts: await textsState(account.tenantId, owner) });
+    }
+    // The Call Otto phone app (APNs on iPhone, FCM on Android): the same alerts as web push, to the app.
+    if (method === "POST" && url.pathname === "/api/app/push/native/register") {
+      const body = await readApiJson(request, session, 4_000) as { environment?: unknown };
+      const device = parseNativeDevice(body);
+      if (!device) throw new HttpError(400, "This phone couldn’t turn on alerts. Close the app and try again.");
+      if (!nativePush[device.platform]) throw new HttpError(404, "Alerts in the app aren’t available yet. Texts and emails still work.");
+      if (!limiter.allow(`push-native:${account.tenantId}`, 20, 60 * 60_000)) throw new HttpError(429, "Too many tries. Please try again in a bit.");
+      const now = dependencies.clock.now().toISOString();
+      // The phone now belongs to this account and shop only: whoever was signed in on it before stops getting pushes.
+      // The app reopening re-sends its token and keeps what sending already learned (a development build's sandbox).
+      const { known, signedOut } = await registerNativeDevice(dependencies.store, {
+        tenantId: account.tenantId, accountId: account.id, sessionVersion: account.sessionVersion ?? 0, now,
+        keepEnvironment: body.environment === undefined, device, session,
+      });
+      // This session signed out while the registration was on its way: the phone stays off.
+      if (signedOut) return sendJson(response, 401, { error: "Sign in again", login: "/login" });
+      const id = nativeDeviceId(device.token);
+      // Signing out on this phone (GET /logout) revokes it in the same request that clears the session.
+      response.setHeader("set-cookie", appDeviceCookie(id, dependencies.env.NODE_ENV === "production"));
+      // A first alert right away, to this phone only, so the owner sees it work. Not again each time the app opens.
+      if (!known) {
+        await dependencies.store.enqueueNotification(ownerPushNotification({
+          tenantId: account.tenantId, callId: null, destinationRef: `device:${id}`, now,
+          keyBase: `push-native-welcome:${account.tenantId}:${account.id}:${id}`,
+          message: { title: "Call alerts are on", body: "You’ll get an alert like this for every new call.", url: "/app", tag: "push-welcome" },
+        }));
+        log({ level: "info", event: "push_native_registered", tenantId: account.tenantId, device: id, platform: device.platform });
+        telemetry.capture("push_alerts_on", account.id, account.tenantId);
+      }
+      return sendJson(response, 200, { on: true, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) });
+    }
+    if (method === "POST" && url.pathname === "/api/app/push/native/unregister") {
+      const body = await readApiJson(request, session, 4_000) as { token?: unknown };
+      if (typeof body.token === "string") {
+        for (const token of new Set([body.token.toLowerCase(), body.token])) {
+          // Only this shop's phone: another shop's binding for the same token is left alone.
+          const binding = await readNativeBinding(dependencies.store, nativeDeviceId(token));
+          if (binding?.tenantId === account.tenantId) await revokeNativeDevice(dependencies.store, nativeDeviceId(token));
+        }
+        await removeNativeDevices(dependencies.store, account.tenantId, [body.token.toLowerCase(), body.token]);
+      }
+      response.setHeader("set-cookie", clearAppDeviceCookie(dependencies.env.NODE_ENV === "production"));
+      return sendJson(response, 200, { on: false, devices: await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) });
     }
     if (method === "POST" && url.pathname === "/api/app/push/unsubscribe") {
       const body = await readApiJson(request, session, 4_000) as { endpoint?: unknown };
@@ -2436,9 +2586,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "POST" && url.pathname === "/api/app/billing/preview") {
       if (!owner) throw new HttpError(403, "Only the owner can change the plan");
       const body = await readApiJson(request, session, 1_000) as { plan?: unknown; unlimited?: unknown };
-      const plan = plans.find((item) => item.id === normalizePlanId(body.plan));
+      const saved = await dependencies.store.getConfig(account.tenantId);
+      const unlimited = addOnAsked(body.unlimited, saved.unlimitedCalls === true);
+      // A plan for sale, or the shop's own (legacy-only) plan when it is just taking the add-on off (round 5).
+      const plan = planForChange(plans, known, saved, normalizePlanId(body.plan), unlimited);
       if (!plan) throw new HttpError(400, "Pick a plan");
-      const unlimited = addOnAsked(body.unlimited, (await dependencies.store.getConfig(account.tenantId)).unlimitedCalls === true);
       if (!limiter.allow(`plan-preview:${account.tenantId}`, 120, 60 * 60_000)) throw new HttpError(429, "Please try again in a bit.");
       return sendJson(response, 200, await quoteChange(account, plan, unlimited));
     }
@@ -2485,12 +2637,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const body = await readApiJson(request, session, 2_000) as { plan?: unknown; unlimited?: unknown; on?: unknown; confirm?: unknown };
       const config = await dependencies.store.getConfig(account.tenantId);
       // /plan and /unlimited are the older one-field forms; /change names both. All three need the confirmed quote once paying.
-      const plan = url.pathname.endsWith("/unlimited") ? currentPlan(known, config.planId) : plans.find((item) => item.id === normalizePlanId(body.plan));
-      if (!plan) throw new HttpError(400, "Pick a plan");
       // Left out, the add-on stays as it is; only an explicit off removes it.
       const keep = config.unlimitedCalls === true;
       if (url.pathname.endsWith("/unlimited") && body.on === undefined) throw new HttpError(400, "Say on or off");
       const unlimited = url.pathname.endsWith("/unlimited") ? addOnAsked(body.on, keep) : url.pathname.endsWith("/plan") ? keep : addOnAsked(body.unlimited, keep);
+      // A plan for sale, or the shop's own (legacy-only) plan when it is just taking the add-on off (round 5).
+      const plan = url.pathname.endsWith("/unlimited") ? currentPlan(known, config.planId) : planForChange(plans, known, config, normalizePlanId(body.plan), unlimited);
+      if (!plan) throw new HttpError(400, "Pick a plan");
       if (!limiter.allow(`plan-change:${account.tenantId}`, 10, 60 * 60_000)) throw new HttpError(429, "That’s a lot of plan changes. Please try again in a bit.");
       await applyChange(account, plan, unlimited, parseConfirm(body.confirm));
       return sendJson(response, 200, await ownerDashboardModel(account, session.csrf));
@@ -2539,6 +2692,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         recordings: await recordingsState(account.tenantId),
         backup: await backupSettings(dependencies.store, account.tenantId, urgentOwnerCallsConfigured(dependencies.env), owner),
         texts: await textsState(account.tenantId, owner),
+        // Chase: only while CHASE_ENABLED (off: the settings answer is exactly as before).
+        ...(chaseContext ? { chase: await chaseCard(chaseContext, account.tenantId) } : {}),
         values: apiSettings(config, dependencies.clock.now()),
         // Names and words: the words the owner said ("Say it"), for the green check and Play.
         wordClips: (await dependencies.store.listWordClips(account.tenantId)).map((clip) => ({ term: clip.term, heard: clip.heard, savedAt: clip.createdAt })),
@@ -2566,7 +2721,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         plan: (() => {
           const current = currentPlan(known, config.planId);
           // Already on Unlimited at a legacy price (Team at $179.99): its total is what Stripe charges, not today's.
-          const offer = config.unlimitedCalls === true ? billedPlan(known, config) : current;
+          const offer = config.unlimitedCalls === true ? billedPlan(known, config, { live: liveSubscription(subscription) }) : current;
           return {
             id: current.id, label: current.label, flatMonthlyPriceCents: config.flatMonthlyPriceCents, includedCalls: config.includedCalls, overageCentsPerCall: config.overageCentsPerCall,
             paid: hasPlanAccess(subscription?.status), plans: apiPlans(config.timezone, config.unlimitedCalls === true),
@@ -2660,8 +2815,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ]);
       const config = await dependencies.store.getConfig(account.tenantId);
       const recordingState = await callRecordingState(call, config);
+      // "Text them": drafted here so the words live in one place; the owner's own phone sends it, never us.
+      const textDraft = ownerTextDraft({
+        shop: config.businessName, timeZone: config.timezone, now: dependencies.clock.now(), phone: apiCall(call, config).phone, call,
+        booking, task: task && task.tenantId === account.tenantId ? task : null,
+      });
       const detail: ApiCallDetail = {
-        call: apiCall(call, config),
+        call: { ...apiCall(call, config), textDraft },
         recordingUrl: recordingState === "available" ? `/app/provider/telnyx/recordings/${encodeURIComponent(call.providerCallId)}?stream=1` : null,
         recordingState,
         booking: booking ? { status: booking.status, requestedStart: booking.requestedStart } : null,
@@ -2669,8 +2829,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         alerts: notifications.filter((item) => item.channel === "sms" && item.tenantId === account.tenantId).map((item) => ({ priority: item.priority, state: item.state })),
         canDelete: owner,
         path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
+        textDraft,
       };
-      return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null });
+      return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null, ...(chaseContext ? await chaseOnCall(chaseContext, call) : {}) });
     }
     const callPathMatch = /^\/api\/app\/calls\/([0-9a-f-]{36})\/path$/i.exec(url.pathname);
     if (callPathMatch?.[1] && method === "GET") {
@@ -3188,6 +3349,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Never throws; a release that fails is logged and the number is retried by hand. It runs before the store
       // delete because that removes the record of which number to give back.
       await releaseProvisionedLine(account.tenantId);
+      // Chase: any call back in flight for the shop is stopped and hung up first.
+      if (chase) await chase.cancel({ tenantId: account.tenantId }, "the shop was deleted").catch((error) => log({ level: "error", event: "chase_cancel_failed", tenantId: account.tenantId, error: safeError(error) }));
       await dependencies.store.deleteWorkspace(account.tenantId);
       log({ level: "warn", event: "owner_workspace_deleted", tenantId: account.tenantId });
       response.setHeader("set-cookie", clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
@@ -3340,35 +3503,63 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           return next;
         });
       }
-      // The open session is reused only for the same plan and Unlimited choice.
+      // Review #173: a new purchase only once Stripe charges what the page shows (paying, past-due and processing
+      // shops were sent on above, ungated, so nobody is kept from paying a bill they already have).
+      await requireMatchingPrices(chargedPrices(plan, unlimited));
+      // The open session is reused only for the same plan and Unlimited choice, at the same Stripe prices, coupon and
+      // trial (round 2: a session made before a price change was handed back after the new price was checked).
       const addOns = `${plan.id}${unlimited ? "+unlimited" : ""}`;
+      const charges = [plan.priceId ?? "", unlimited ? plan.unlimited?.priceId ?? "" : "", couponId ?? "", String(trialDays)].join("|");
       const now = dependencies.clock.now();
       const savedOpen = await dependencies.store.getIntegrationSecret(account.tenantId, "stripe", "open_checkout");
-      const open = savedOpen ? JSON.parse(savedOpen) as { id: string; url: string; expiresAt: string; addOns: string } : null;
-      if (open && Date.parse(open.expiresAt) > now.getTime() + 60_000) {
-        // One payable Checkout Session per shop: reuse it, or expire it if the add-ons changed.
-        if (open.addOns === addOns) return open.url;
+      const open = savedOpen ? JSON.parse(savedOpen) as { id: string; url: string; expiresAt: string; addOns: string; charges?: string } : null;
+      if (open) {
+        // One payable Checkout Session per shop. The 60 s margin only decides whether a matching one is reused; any
+        // other earlier session is expired before a new one is made, however little time it has left (round 3: one
+        // with under a minute to go could still be paid at its old price while the new one was open).
+        if (open.addOns === addOns && open.charges === charges && Date.parse(open.expiresAt) > now.getTime() + 60_000) return open.url;
         const expired = await stripeClient.expireCheckout(open.id).catch(() => { throw new HttpError(502, "Checkout could not be updated. Please retry."); });
         if (expired === "complete") return `${app}?checkout=processing`;
       }
       const base = dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "");
-      const created = await stripeClient.createCheckout({
+      const request = {
         tenantId: account.tenantId,
         email: account.email,
         customerId: subscription?.providerCustomerId ?? null,
         // Stripe fills in the session id, so the return page can confirm payment without waiting for the webhook.
         successUrl: returnTo === "start" ? `${base}/app/start?checkout=success&session_id={CHECKOUT_SESSION_ID}` : `${base}/app?checkout=success`,
         cancelUrl: returnTo === "start" ? `${base}/app/start?checkout=cancelled` : `${base}/app?checkout=cancelled`,
-        // A retry after a timeout in the same half hour gets the same session back from Stripe.
-        idempotencyKey: `checkout:${account.tenantId}:${addOns}:${Math.floor(now.getTime() / 1_800_000)}`,
-        now,
         trialDays,
         plan: plan.id,
         unlimited,
         couponId,
         submitMessage: planCharge(plan, config.timezone, unlimited),
+      };
+      // Each checkout attempt has its own idempotency key, stored with exactly what it sends (round 4: Solo, Team, then
+      // Solo again in one half hour reused the first key with another expires_at, and Stripe refused it). Only a retry
+      // that sends exactly the same request, before that attempt's session would expire, reuses the key; any change, or
+      // an attempt too close to its expiry, gets a new one.
+      const sent = createHash("sha256").update(JSON.stringify({ ...request, addOns, charges })).digest("hex");
+      const savedAttempt = await dependencies.store.getIntegrationSecret(account.tenantId, "stripe", "checkout_attempt");
+      const previous = savedAttempt ? JSON.parse(savedAttempt) as { id?: string; sent?: string; createdAt?: number; expiresAt?: number; done?: boolean } : null;
+      // Round 5: an attempt expires 35 minutes after it is made (Stripe's minimum is 30), and is retried under its key
+      // only within a minute of being made, so a retry never sends an expires_at under Stripe's minimum. An attempt that
+      // already made its session is spent: that session was reused above, or expired.
+      const freshAttempt = () => ({ id: randomUUID(), sent, createdAt: now.getTime(), expiresAt: Math.floor(now.getTime() / 1_000) + 35 * 60 });
+      let attempt = previous?.id && previous.done !== true && previous.sent === sent && typeof previous.createdAt === "number" && typeof previous.expiresAt === "number" && now.getTime() - previous.createdAt <= 60_000
+        ? { id: previous.id, sent, createdAt: previous.createdAt, expiresAt: previous.expiresAt }
+        : freshAttempt();
+      await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "checkout_attempt", JSON.stringify(attempt));
+      const send = (current: typeof attempt) => stripeClient.createCheckout({ ...request, idempotencyKey: `checkout:${account.tenantId}:${current.id}`, now, expiresAt: current.expiresAt });
+      const created = await send(attempt).catch(async (error: unknown) => {
+        // Stripe refused the expires_at (too soon, or a clock that drifted): a fresh attempt, once.
+        if (!(error instanceof Error && /HTTP 400/.test(error.message) && /expires_at/i.test(error.message))) throw error;
+        attempt = freshAttempt();
+        await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "checkout_attempt", JSON.stringify(attempt));
+        return send(attempt);
       });
-      await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "open_checkout", JSON.stringify({ ...created, addOns }));
+      await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "open_checkout", JSON.stringify({ ...created, addOns, charges, attempt: attempt.id }));
+      await dependencies.store.saveIntegrationSecret(account.tenantId, "stripe", "checkout_attempt", JSON.stringify({ ...attempt, done: true }));
       return created.url;
     });
   }
@@ -3433,13 +3624,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (unlimitedAsked && config.unlimitedCalls !== true) throw new HttpError(409, ADDON_RETIRED);
     if (unlimitedAsked && !plan.unlimited) throw new HttpError(409, plan.sold ? `${ADDON_NAME} isn’t available on this plan yet.` : `${ADDON_NAME} isn’t available on ${plan.label}. Switch to Solo, Team or Fleet to add it.`);
     const unlimited = wantsUnlimited(plan, unlimitedAsked);
-    const current = billedPlan(known, config);
-    const base = { plan: plan.id, unlimited, monthlyCents: monthlyCents(plan, unlimited), renewsAt: subscription?.currentPeriodEnd ?? null };
+    const current = billedPlan(known, config, { live: liveSubscription(subscription) });
+    // Taking the add-on off on the same plan keeps the plan item and its price (round 4): priced and charged that way.
+    const keepPlan = isAddOnRemoval(config, plan, unlimited);
+    const base = { plan: plan.id, unlimited, monthlyCents: keepPlan ? monthlyCents(current, false) : monthlyCents(plan, unlimited), renewsAt: subscription?.currentPeriodEnd ?? null };
     const noChange = isOnPlan(config, plan, unlimited);
     if (noChange || !liveSubscription(subscription) || !stripeClient) return { ...base, live: liveSubscription(subscription), noChange, todayCents: 0, creditCents: 0, estimated: false, prorationDate: null };
     const date = prorationDate ?? Math.floor(dependencies.clock.now().getTime() / 1_000);
     try {
-      const preview = await stripeClient.previewChange(subscription.providerSubscriptionId, plan.id, { unlimited, prorationDate: date });
+      const preview = await stripeClient.previewChange(subscription.providerSubscriptionId, plan.id, { unlimited, prorationDate: date, keepPlan });
       return { ...base, live: true, noChange: preview.noChange, todayCents: preview.chargeCents, creditCents: preview.creditCents, estimated: false, prorationDate: date };
     } catch (error) {
       log({ level: "warn", event: "plan_preview_failed", tenantId: account.tenantId, error: safeError(error) });
@@ -3472,23 +3665,29 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (live) {
         if (!stripeClient) throw new HttpError(503, "Plan changes aren’t available yet");
         if (!confirm) throw new HttpError(409, "Check the price first. Nothing was charged.");
+        // Only the prices this change adds or replaces (round 3): taking the add-on off checks nothing.
+        await requireMatchingPrices(changedPrices(config, plan, unlimited));
         const nowSeconds = Math.floor(dependencies.clock.now().getTime() / 1_000);
         if (confirm.prorationDate > nowSeconds + 60 || confirm.prorationDate < nowSeconds - 20 * 60) throw new HttpError(409, "That price is out of date. Check the new price. Nothing was charged.");
         const fresh = await quoteChange(account, plan, unlimitedAsked, confirm.prorationDate);
         if (fresh.estimated !== confirm.estimated || fresh.todayCents !== confirm.todayCents || fresh.creditCents !== confirm.creditCents) {
           throw new HttpError(409, "The price changed. Check the new price. Nothing was charged.");
         }
-        addOnItems = (await stripeClient.changePlan(subscription.providerSubscriptionId, plan.id, { unlimited, prorationDate: confirm.prorationDate }).catch((error) => {
+        addOnItems = (await stripeClient.changePlan(subscription.providerSubscriptionId, plan.id, { unlimited, prorationDate: confirm.prorationDate, keepPlan: isAddOnRemoval(config, plan, unlimited) }).catch((error) => {
           log({ level: "error", event: "plan_change_failed", tenantId: account.tenantId, plan: plan.id, unlimited, error: safeError(error) });
           throw new HttpError(502, "Your plan couldn’t be changed just now. Nothing was changed; please try again.");
         })).addOnItems;
       }
       await dependencies.store.withLock(`config:${account.tenantId}`, async () => {
-        await dependencies.store.saveConfig(onPlan(await dependencies.store.getConfig(account.tenantId), plan, unlimited));
+        const fresh = await dependencies.store.getConfig(account.tenantId);
+        // Taking the add-on off keeps the saved amount: the plan item stayed on its price (a $49.99 shop stays $49.99).
+        const next = onPlan(fresh, plan, unlimited);
+        await dependencies.store.saveConfig(isAddOnRemoval(config, plan, unlimited) ? { ...next, flatMonthlyPriceCents: fresh.flatMonthlyPriceCents } : next);
       });
       if (live) await observeOwnChange(account.tenantId, unlimited, addOnItems);
       // A plan in another tier: the recordings add-on moves to that tier's price.
-      if (live) await settleRecordings(account.tenantId).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId: account.tenantId, error: safeError(error) }));
+      // Taking the add-on off on the same plan touches nothing but the add-on item (round 5): no recordings settlement.
+      if (live && !isAddOnRemoval(config, plan, unlimited)) await settleRecordings(account.tenantId).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId: account.tenantId, error: safeError(error) }));
       log({ level: "info", event: "plan_changed", tenantId: account.tenantId, from: config.planId ?? "solo", to: plan.id, unlimited });
       telemetry.capture("plan_changed", account.id, account.tenantId, { from: config.planId ?? "solo", to: plan.id, unlimited });
     });
@@ -3497,7 +3696,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /** The top line of Plan and billing: what was last paid and what the next bill is, from Stripe. Read only. */
   async function billingSummary(account: OwnerAccount): Promise<{ lastPaid: { amountCents: number; paidAt: string } | null; next: { amountCents: number; at: string } | null; endsAt: string | null; monthlyCents: number }> {
     const [subscription, config] = await Promise.all([dependencies.store.getSubscription(account.tenantId), dependencies.store.getConfig(account.tenantId)]);
-    const monthly = monthlyCents(billedPlan(known, config), config.unlimitedCalls === true);
+    const monthly = monthlyCents(billedPlan(known, config, { live: liveSubscription(subscription) }), config.unlimitedCalls === true);
     if (!stripeClient || !liveSubscription(subscription) || isCompStatus(subscription.status)) return { lastPaid: null, next: null, endsAt: null, monthlyCents: monthly };
     const read = await stripeClient.billingSummary(subscription.providerSubscriptionId).catch((error) => {
       log({ level: "warn", event: "billing_summary_failed", tenantId: account.tenantId, error: safeError(error) });
@@ -3611,9 +3810,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /** Keep the shop's plan and price in step with what Stripe says it is paying for (e.g. a switch in the billing portal). */
-  async function syncPlan(tenantId: string, live: { id?: string; priceIds: string[]; addOnItems: UnlimitedItem[] }): Promise<void> {
+  async function syncPlan(tenantId: string, live: { id?: string; priceIds: string[]; priceAmounts?: Record<string, number>; addOnItems: UnlimitedItem[] }): Promise<void> {
     const { priceIds } = live;
-    const plan = planForPriceIds(known, priceIds);
+    // On a legacy price, the amount Stripe charges for it is saved (round 3: a separate legacy STRIPE_PRICE_ID has none
+    // configured, so a $49.99 subscriber was recorded at $49).
+    const plan = planForPriceIds(known, priceIds, live.priceAmounts);
     if (!plan) return;
     // Stripe is the truth for the add-on too: its item on the subscription means Unlimited is on...
     let unlimited = hasUnlimitedPrice(known, priceIds);
@@ -3627,7 +3828,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       unlimited = false;
       let removed = false;
       if (stripeClient && live.id) {
-        const result = await stripeClient.changePlan(live.id, plan.id, { unlimited: false }).catch((error: unknown) => {
+        // Only the add-on's own item is deleted: the plan item keeps whatever price it is on (round 2: a plan change
+        // here moved a legacy-price shop onto today's price, ungated).
+        const result = await stripeClient.removeAddOn(live.id).catch((error: unknown) => {
           log({ level: "error", event: "addon_drop_failed", tenantId, error: safeError(error) });
           return null;
         });
@@ -3646,6 +3849,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // The recordings add-on follows the plan's tier, and stops when Stripe dropped it (settleRecordings).
     await settleRecordings(tenantId).catch((error: unknown) => log({ level: "error", event: "recordings_settle_failed", tenantId, error: safeError(error) }));
     await recordUnlimitedObservation(dependencies.store, tenantId, { at: dependencies.clock.now().toISOString(), items: addOnItems, live: true });
+    // Chase off when Stripe no longer bills it (Stripe never turns it on).
+    if (chaseContext) await syncChaseFromStripe(chaseContext, tenantId, priceIds, live.id ?? null);
   }
 
   /** Void the shop's unpaid checkout if it includes the add-on (the same expiry path a changed pick uses). */
@@ -3833,7 +4038,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   async function announceLineLive(account: OwnerAccount, businessName: string, smsRefs: string[], inboundNumber: string, now: string): Promise<void> {
     try {
       const email = dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL ? account.email : null;
-      const pushOn = Boolean(vapid) && (await listPushSubscriptions(dependencies.store, account.tenantId)).length > 0;
+      const pushOn = await pushDeviceCount(dependencies.store, account.tenantId, pushReach, dependencies.clock.now()) > 0;
       for (const notification of lineLiveNotifications({ tenantId: account.tenantId, businessName, inboundNumber, baseUrl: dependencies.env.PUBLIC_BASE_URL, email, pushOn, smsRefs, now })) {
         await dependencies.store.enqueueNotification(notification);
       }
@@ -5203,6 +5408,16 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       return sendJson(response, 200, { received: true });
     }
+    const chaseCall = chaseCallState(envelope.data.payload.client_state);
+    if (chaseCall && CHASE_CONTROL_EVENTS.has(envelope.data.event_type)) {
+      // Otto's call back to a missed caller (Chase): its call-control steps only. The assistant's own events
+      // (conversation ended, insights) fall through and finish the call's record like any call's.
+      await continueChaseCall(chaseCall, envelope).catch((error) => {
+        log({ level: "error", event: "chase_call_step_failed", step: envelope.data.event_type, error: safeError(error) });
+        throw new HttpError(502, "Chase call step failed");
+      });
+      return sendJson(response, 200, { received: true, chaseCall: true });
+    }
     const ownerAlert = ownerAlertState(envelope.data.payload.client_state);
     if (ownerAlert) {
       // Our urgent call to an owner: speak when answered, hang up when done. Never a customer call record.
@@ -5260,21 +5475,39 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (envelope.data.event_type === "message.received") {
       const received = asTelnyxMessageReceived(envelope);
-      if (!await dependencies.store.claimWebhook(telnyxEventId(envelope, rawBody))) return sendJson(response, 200, { received: true, duplicate: true });
       const action = received.data.payload.autoresponse_type?.toUpperCase();
-      if ((action === "STOP" || action === "START") && /^\+1[2-9]\d{9}$/.test(received.data.payload.from.phone_number)) {
+      const phone = received.data.payload.from.phone_number;
+      if ((action === "STOP" || action === "START") && /^\+1[2-9]\d{9}$/.test(phone)) {
         const tenants = await dependencies.store.listTenantIds();
-        await Promise.all(tenants.map((tenantId) => dependencies.store.setSmsOptOut(tenantId, received.data.payload.from.phone_number, action === "STOP")));
-        // Re-subscribed: the next owner text tells them how to stop again.
-        if (action === "START") await dependencies.store.resetSmsStopNotice(received.data.payload.from.phone_number);
+        // Applied exactly once, atomically: an event already applied changes nothing (a redelivered START can never
+        // undo a later STOP), and a failure records nothing, so Telnyx's redelivery applies it.
+        if (!await dependencies.store.applySmsConsent({ eventId: telnyxEventId(envelope, rawBody), phone, optedOut: action === "STOP", tenantIds: tenants })) {
+          return sendJson(response, 200, { received: true, duplicate: true });
+        }
         log({ level: "info", event: "sms_consent_changed", action, tenantCount: tenants.length });
+        // Chase (only while CHASE_ENABLED): a call back to this number in flight or live is hung up (best effort; the
+        // checks at pick-up hang up anything it misses).
+        if (action === "STOP" && chase) {
+          await chase.cancel({ phone }, "they texted STOP").catch((error) => log({ level: "error", event: "chase_cancel_failed", error: safeError(error) }));
+        }
+        return sendJson(response, 200, { received: true });
       }
+      if (!await dependencies.store.claimWebhook(telnyxEventId(envelope, rawBody))) return sendJson(response, 200, { received: true, duplicate: true });
       return sendJson(response, 200, { received: true });
     }
     if (envelope.data.event_type === "assistant.initialization") {
       const initReceived = performance.now();
       const initialization = asTelnyxInitialization(envelope);
       const tenantId = await tenantForAssistant(initialization.data.payload.assistant_id);
+      // Chase (only while CHASE_ENABLED): Otto's own call back (its record was made when it was picked up) gets its
+      // chase variables, never an incoming call's admission (daily limit, forwarding check, a new record).
+      if (chase) {
+        const chaseRecord = await dependencies.store.getCallByProviderId(initialization.data.payload.call_control_id);
+        if (chaseRecord?.qualityFlags.includes(CHASE_CALL_FLAG) && chaseRecord.tenantId === tenantId) {
+          const variables = await chaseVariables(chaseRecord.tenantId, chaseRecord);
+          if (variables) return sendJson(response, 200, { dynamic_variables: variables, conversation: { metadata: { tenant_id: tenantId } } });
+        }
+      }
       const callerPhone = initialization.data.payload.telnyx_end_user_target ?? "unknown";
       // LAB ONLY: a call the lab assistant takes for the voice lab shop (null when LAB_S2S_ASSISTANT is unset).
       const labCall = await labTenantFor(initialization.data.payload.assistant_id) === tenantId;
@@ -6278,11 +6511,99 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
    * `budgetMs` (the rest of LAB_S2S_BUDGET_MS since the webhook arrived); past it the prompt goes without them and the
    * stragglers are not awaited.
    */
-  async function labS2sPrompt(config: BusinessConfig, access: PipelineCallContext["callAccess"], callerPhone: string, local: { date: string; time: string }, callId: string, budgetMs: number, toolNames: readonly string[]): Promise<string> {
+  /**
+   * Chase: one step of Otto's call back. Seen, picked up and hang-up move the chase on. Otto starts talking only once
+   * the provider's machine detection says it isn't voicemail: voicemail (or a fax) is hung up on, never left a
+   * message, and never becomes a call record or an owner alert. A chase that moved on meanwhile hangs up.
+   */
+  async function continueChaseCall(state: ChaseCallState, envelope: ReturnType<typeof parseTelnyxEnvelope>): Promise<void> {
+    const callControlId = envelope.data.payload.call_control_id;
+    if (typeof callControlId !== "string" || !chase) return;
+    const { tenantId, callId, attempt } = state;
+    // Every step is checked against this dial's generation (in client_state): an earlier dial's webhook moves nothing.
+    const ref = { tenantId, callId, attempt, generation: state.generation };
+    const type = envelope.data.event_type;
+    // Each step re-checks that this call may go on (STOP, off, do-not-call, deleted); one that may not is hung up
+    // before Otto says anything.
+    if (type === "call.initiated") {
+      if (!await chase.seen(ref, callControlId)) await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      return;
+    }
+    // Picked up (a person or voicemail): when, for the Do Not Disturb sign. Otto waits for machine detection.
+    if (type === "call.answered") {
+      if (!await chase.pickedUp(ref, callControlId)) await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      return;
+    }
+    if (type === "call.hangup") {
+      const cause = (envelope.data.payload as { hangup_cause?: unknown }).hangup_cause;
+      return chase.hungUp(ref, typeof cause === "string" ? cause : null);
+    }
+    const result = typeof envelope.data.payload.result === "string" ? envelope.data.payload.result : null;
+    if (result === "machine" || result === "fax_detected") {
+      await chase.voicemail(ref);
+      log({ level: "info", event: "chase_voicemail", tenantId, callId, attempt });
+      await chaseCaller?.hangUp(callControlId, `chase-voicemail:${envelope.data.id}`);
+      return;
+    }
+    if (!await chase.answered(ref, callControlId)) {
+      await chaseCaller?.hangUp(callControlId, `chase-stop:${envelope.data.id}`);
+      return;
+    }
+    await startChaseAssistant(state, callControlId, envelope.data.id, envelope.data.occurred_at ?? null).catch(async (error: unknown) => {
+      // Never a silent line: hang up (the chase records it as reached; the owner still has the missed call).
+      log({ level: "error", event: "chase_start_failed", tenantId, callId, error: safeError(error) });
+      await chaseCaller?.hangUp(callControlId, `chase-failed:${envelope.data.id}`).catch(() => undefined);
+    });
+  }
+
+  /**
+   * Picked up: the chase call gets its own record (so its tools, its end and the owner's summary work like any
+   * call's, linked to the missed call), then the shop's own assistant starts with the chase prompt, opening and tools.
+   */
+  async function startChaseAssistant(state: ChaseCallState, callControlId: string, eventId: string, occurredAt: string | null): Promise<void> {
+    const [item, route] = await Promise.all([dependencies.store.getChase(state.callId), dependencies.store.getProviderRouteForTenant("telnyx", state.tenantId)]);
+    if (!item || item.tenantId !== state.tenantId || !route || !chaseCaller || !chase) throw new Error("Chase call has no chase or assistant");
+    const config = await dependencies.store.getConfig(state.tenantId);
+    const record = await service.recordStarted({
+      eventId: `chase-call:${callControlId}`, tenantId: state.tenantId, providerCallId: callControlId, fromNumber: item.phone, fromNumberVerified: true,
+      startedAt: occurredAt ?? dependencies.clock.now().toISOString(), consentState: config.recordingDisclosure.trim() ? "disclosed" : "unknown", chase: true,
+    });
+    await chase.linkChaseCall({ tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, generation: state.generation }, record.id);
+    // Call recordings: the call back may be recorded like any call, so it is registered (kept 90 days, or deleted) first.
+    if (!await registerPotentialRecording(dependencies.store, record, config, dependencies.clock.now())) log({ level: "error", event: "recording_registration_failed", tenantId: state.tenantId });
+    const variables = await chaseVariables(state.tenantId, record);
+    if (!variables) throw new Error("Chase call has no chase");
+    const tools = chaseTools(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
+    const toolNames = chaseToolNames(config, dependencies.env.PUBLIC_BASE_URL, item.mode);
+    const times = item.mode === "book" && toolNames.includes("book_slot");
+    const local = formatLocalCallContext(dependencies.clock.now(), config.timezone);
+    const base = await labS2sPrompt(config, "allowed", item.phone, local, callControlId, LAB_S2S_BUDGET_MS, toolNames, { times });
+    const prompt = buildChasePrompt(base, { shop: config.businessName, owner: await ownerNameFor(state.tenantId).catch(() => null), opening: variables.opening_greeting!, mode: item.mode, openTimes: times && /\n# Open times \(already checked/.test(base) });
+    await chaseCaller.start({ callControlId, commandId: `chase-start:${eventId}`, clientState: chaseCallClientState(state), assistantId: route.externalId, instructions: prompt, greeting: variables.opening_greeting!, tools, dynamicVariables: variables });
+    log({ level: "info", event: "chase_call_started", tenantId: state.tenantId, callId: state.callId, attempt: state.attempt, mode: item.mode });
+  }
+
+  /** A chase call's variables (its opening among them), from its record and its chase; null when it has none. */
+  async function chaseVariables(tenantId: string, record: CallRecord): Promise<Record<string, string> | null> {
+    const item = await dependencies.store.getChaseByChaseCall(record.id);
+    const missed = item ? await dependencies.store.getCall(item.callId) : null;
+    if (!item || !missed || item.tenantId !== tenantId) return null;
+    const config = await dependencies.store.getConfig(tenantId);
+    const now = dependencies.clock.now();
+    const local = formatLocalCallContext(now, config.timezone);
+    // Call recordings on (or a change not yet confirmed by the assistant): the opening says so, like every greeting.
+    const opening = greetingWithNotice(config, chaseOpening({ shop: config.businessName, missedAt: missed.endedAt ?? missed.startedAt, now, mode: item.mode }));
+    return {
+      tenant_id: tenantId, business_name: config.businessName, call_direction: "outbound_chase", opening_greeting: opening, caller_phone: item.phone,
+      current_local_date: local.date, current_local_time: local.time, business_timezone: config.timezone, call_access: "allowed",
+    };
+  }
+
+  async function labS2sPrompt(config: BusinessConfig, access: PipelineCallContext["callAccess"], callerPhone: string, local: { date: string; time: string }, callId: string, budgetMs: number, toolNames: readonly string[], options: { times?: boolean } = {}): Promise<string> {
     const abort = new AbortController();
     const enrich = (async (): Promise<{ ownerName: string | null; openTimes: LabS2sFacts["openTimes"] }> => {
       const ownerName = await ownerNameFor(config.tenantId).catch(() => null);
-      if (access !== "allowed" || !callSteps(config).offerTimes || abort.signal.aborted) return { ownerName, openTimes: null };
+      if (access !== "allowed" || !callSteps(config).offerTimes || options.times === false || abort.signal.aborted) return { ownerName, openTimes: null };
       const now = dependencies.clock.now();
       const result = await service.checkAvailability({ tenantId: config.tenantId, providerCallId: callId, windowStart: now.toISOString(), windowEnd: new Date(now.getTime() + 7 * 24 * 60 * 60_000).toISOString(), signal: abort.signal });
       const openTimes = result.status === "available" && result.slots.length && result.spokenSummary ? { spoken: result.spokenSummary, starts: result.slots.map((slot) => slot.start) } : null;
@@ -6466,6 +6787,8 @@ export function createStripeClient(env: Environment, fetcher: typeof fetch): Str
     legacy: Object.values(legacyPlanPriceIds(env)).flat(),
     unlimited: Object.fromEntries(Object.entries(unlimitedPriceIds(env)).filter(([, price]) => Boolean(price))) as Partial<Record<PlanId, string>>,
     recordings: recordingsPriceIds(env),
+    // Chase: only while CHASE_ENABLED (off: never sold, never read from a subscription).
+    ...(env.CHASE_ENABLED ? { chase: Object.fromEntries(Object.entries({ solo: env.STRIPE_PRICE_ID_CHASE_SOLO, team: env.STRIPE_PRICE_ID_CHASE_TEAM, fleet: env.STRIPE_PRICE_ID_CHASE_FLEET }).filter(([, price]) => Boolean(price))) as Partial<Record<PlanId, string>> } : {}),
   }, fetcher);
 }
 
@@ -6591,6 +6914,9 @@ function serviceAreaMessage(errors: string[]): string {
 }
 
 /** Settings save: a change to "What Otto does on a call" would make Otto's instructions longer than the speaking voice reads. */
+/** Checkout or a plan change while a price for sale doesn't match Stripe (application/price-gate.ts): nothing is charged. */
+export const PRICES_PAUSED = "Checkout is paused for a few minutes while we check our prices. Nothing was charged. Please try again soon.";
+
 export const TOO_MUCH_FOR_A_CALL = "That’s more than Otto can keep in mind on a call. Shorten your questions, then save again.";
 /** The same, for a shop with no questions of its own: a step switched back on brought back long prices or answers. */
 export const TOO_MUCH_WITHOUT_QUESTIONS = "That’s more than Otto can keep in mind on a call. Shorten your prices or answers, then save again.";

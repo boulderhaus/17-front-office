@@ -43,6 +43,14 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect((lean.dynamic_variables as Record<string, unknown>).opening_greeting).toBe((standard.dynamic_variables as Record<string, unknown>).opening_greeting);
   });
 
+  it("the caller can't cut into the greeting on the lean voice; the rest of the turn-taking is the standard payload's, and a rollback puts it back", () => {
+    const config = createDemoConfig("shop");
+    const standard = buildTelnyxAssistantUpdate(config, BASE);
+    const lean = buildLeanAssistantPayload(config, BASE, leanVoiceSettings({ LEAN_VOICE_TENANT_IDS: "shop" }), null);
+    expect(lean.interruption_settings).toEqual({ ...(standard.interruption_settings as Record<string, unknown>), disable_greeting_interruption: true });
+    expect((standard.interruption_settings as { disable_greeting_interruption: boolean }).disable_greeting_interruption).toBe(false);
+  });
+
   it("configure-telnyx plans the listed shop lean with a before/after, everyone else as today, and never blind", async () => {
     const store = new InMemoryStore();
     for (const tenantId of ["demo", "shop_a", "shop_b"]) {

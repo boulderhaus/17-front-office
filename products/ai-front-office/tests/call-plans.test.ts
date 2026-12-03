@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { withCatalogPrices } from "./support/stripe-prices.js";
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
@@ -287,7 +288,7 @@ describe("plan changes and the guarantee over HTTP", () => {
       STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz",
       STRIPE_PRICE_ID_SOLO: "price_solo_synthetic", STRIPE_PRICE_ID_PRO: "price_pro_synthetic", STRIPE_PRICE_ID_TEAM: "price_team_synthetic", STRIPE_PRICE_ID_FLEET: "price_fleet_synthetic",
     });
-    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: stripe.fetcher }));
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(stripe.fetcher) }));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no address");
@@ -320,7 +321,7 @@ describe("plan changes and the guarantee over HTTP", () => {
     expect(response.status).toBe(200);
     const update = stripe.requests.find((request) => request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic"))!;
     expect(Object.fromEntries(update.body)).toMatchObject({ "items[0][id]": "si_plan", "items[0][price]": "price_team_synthetic", proration_behavior: "always_invoice", payment_behavior: "error_if_incomplete", proration_date: String(Math.floor(now.getTime() / 1_000)) });
-    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", flatMonthlyPriceCents: 14_999, includedCalls: 250 });
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "team", flatMonthlyPriceCents: 14_900, includedCalls: 250 });
     const dashboard = await response.json() as { billing: { planId: string }; usage: { includedCalls: number } };
     expect(dashboard.billing.planId).toBe("team");
     expect(dashboard.usage.includedCalls).toBe(250);
@@ -343,7 +344,7 @@ describe("plan changes and the guarantee over HTTP", () => {
     expect(settings.plan.plans).toHaveLength(3);
     const saved = await fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie: shop.cookie, "content-type": "application/json", "x-csrf-token": settings.csrf }, body: JSON.stringify({ ...settings.values, greeting: "Thanks for calling Synthetic Air." }) });
     expect(saved.status).toBe(200);
-    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "fleet", flatMonthlyPriceCents: 34_999, includedCalls: 500 });
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "fleet", flatMonthlyPriceCents: 29_900, includedCalls: 500 });
   });
 
   it("shows the refund only when the server finds zero real leads, and re-checks on the tap", async () => {
@@ -400,9 +401,9 @@ describe("scripts/create-stripe-plans.ts", () => {
     const setup = planStripeSetup({});
     expect(setup.products.map((product) => product.name)).toEqual(["Call Otto Solo", "Call Otto Team", "Call Otto Fleet", "Busy season boost"]);
     expect(setup.prices.filter((price) => price.kind === "plan").map((price) => [price.envName, price.label, price.unitAmount, price.includedCalls, price.lookupKey])).toEqual([
-      ["STRIPE_PRICE_ID_SOLO", "Solo", 4_999, 60, "front_office_solo_4999_monthly"],
-      ["STRIPE_PRICE_ID_TEAM", "Team", 14_999, 250, "front_office_team_14999_monthly"],
-      ["STRIPE_PRICE_ID_FLEET", "Fleet", 34_999, 500, "front_office_fleet_34999_monthly"],
+      ["STRIPE_PRICE_ID_SOLO", "Solo", 4_900, 60, "front_office_solo_4900_monthly"],
+      ["STRIPE_PRICE_ID_TEAM", "Team", 14_900, 250, "front_office_team_14900_monthly"],
+      ["STRIPE_PRICE_ID_FLEET", "Fleet", 29_900, 500, "front_office_fleet_29900_monthly"],
     ]);
     expect(setup.coupon).toEqual({ id: "front_office_first_month_50", percentOff: 50 });
     // A new price gets a new lookup key, so an old price is never reused for a new amount.
@@ -598,8 +599,8 @@ describe("money-path hardening (review fixes)", () => {
     expect(stripe.requests.at(-1)!.body.get("items[0][price]")).toBe("price_pro_new");
   });
 
-  it("Team is $149.99 and the old $179.99 Team price stays recognized as Team once the new one is set", async () => {
-    expect(DEFAULT_PLANS.team.priceCents).toBe(14_999);
+  it("Team is $149 (Dec 2) and the old $179.99 Team price stays recognized as Team once the new one is set", async () => {
+    expect(DEFAULT_PLANS.team.priceCents).toBe(14_900);
     expect(demoEnvironment().PLAN_TEAM_PRICE_CENTS).toBe(DEFAULT_PLANS.team.priceCents);
     const base = {
       STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz",
@@ -608,7 +609,7 @@ describe("money-path hardening (review fixes)", () => {
     const env = demoEnvironment({ ...base, STRIPE_PRICE_ID_TEAM_LEGACY: "price_team_old" });
     const plans = knownPlans(env);
     const team = plans.find((plan) => plan.id === "team")!;
-    expect([team.priceCents, team.firstMonthCents, team.priceId]).toEqual([14_999, 14_999, "price_team_new"]);
+    expect([team.priceCents, team.firstMonthCents, team.priceId]).toEqual([14_900, 14_900, "price_team_new"]);
     expect(planForPriceIds(plans, ["price_team_old"])?.id).toBe("team");
     const stripe = fakeStripe((request) => {
       if (request.method === "GET" && request.url.endsWith("/v1/subscriptions/sub_team_old")) return { json: { id: "sub_team_old", items: { data: [{ id: "si_team_old", price: { id: "price_team_old" } }] } } };

@@ -1,5 +1,5 @@
 import { renderOwnerApp } from "./owner-app.js";
-import { usageClass } from "../domain/usage.js";
+import { USAGE_EXCLUSION_NOTE, usageClass } from "../domain/usage.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, OutboxNotification, OwnerAccount, PilotSignup, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import type { ActivationReport } from "../application/readiness.js";
 import { SIMULATION_SCENARIOS, type SimulationResult } from "../application/simulator.js";
@@ -90,7 +90,7 @@ export function renderOwnerSignup(error = "", values: Record<string, string> = {
 .publicform .btnprice{display:none}
 .plan .intro{color:var(--red-strong);font-weight:800;font-size:13px}
 .whyotto{width:100%;max-width:520px;margin:4px auto 18px;padding:18px 20px;border-radius:14px;background:#fff;border:1px solid rgba(7,63,119,.12);box-shadow:0 1px 2px rgba(7,63,119,.06),0 6px 18px rgba(7,63,119,.06)}.whyotto .whyhead{margin:0 0 12px;font:800 17px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.01em;text-wrap:balance}.whyotto ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}.whyotto li{display:grid;grid-template-columns:22px 1fr;column-gap:10px;align-items:start;font:500 15px/1.45 ui-sans-serif,system-ui,-apple-system,sans-serif;text-wrap:pretty}.whyotto svg.tick{width:22px;height:22px;padding:4px;border-radius:50%;background:#e7f34b;color:#073f77;margin-top:0}
-.guarantee{margin:0 0 16px;text-align:center;text-wrap:balance;font:600 14px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}.guarantee b{font-weight:800}
+.countnote{margin:10px 0 0;color:#5d6676;text-align:center;text-wrap:balance;font:500 14px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}.guarantee{margin:0 0 16px;text-align:center;text-wrap:balance;font:600 14px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif}.guarantee b{font-weight:800}
 .quote{display:none;gap:2px;margin:0 0 14px}
 .quote .qlabel{font:600 14px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
 .quote .qbig{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}.quote .qbig b{font:700 34px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;letter-spacing:-.02em}.quote .qbig s{font:500 19px/1.1 ui-sans-serif,system-ui,-apple-system,sans-serif;color:#5d6676}
@@ -153,7 +153,7 @@ ${planCss}
   // Walk 11-30: the card shows the price they pay today, the same number as the summary and the button.
   const cardPrice = (quote: PriceQuote): string => `<span><span class="now"><b>${dollars(quote.todayCents)}</b>${quote.strikeCents ? `<s><span class="vh">Regular price </span>${dollars(quote.strikeCents)}</s>` : ""}</span><small>${quote.todayCents < quote.monthlyCents ? `then ${dollars(quote.monthlyCents)}/mo` : "a month"}</small></span>`;
   const planPicker = several
-    ? `<fieldset class="plans"><legend>Your plan</legend><div class="plancards">${plans.map((plan) => `<label class="plan" for="plan-${escapeHtml(plan.id)}">${radio(plan)}<strong>${escapeHtml(plan.label)}</strong><span class="price">${cardPrice(quoteOf(plan))}</span><span class="calls">${plan.includedCalls} answered calls a month</span><span class="who">${escapeHtml(plan.who)}</span></label>`).join("")}</div></fieldset>`
+    ? `<fieldset class="plans"><legend>Your plan</legend><div class="plancards">${plans.map((plan) => `<label class="plan" for="plan-${escapeHtml(plan.id)}">${radio(plan)}<strong>${escapeHtml(plan.label)}</strong><span class="price">${cardPrice(quoteOf(plan))}</span><span class="calls">${plan.includedCalls} answered calls a month</span><span class="who">${escapeHtml(plan.who)}</span></label>`).join("")}</div><p class="countnote">${USAGE_EXCLUSION_NOTE}</p></fieldset>`
     : plans[0] ? `<input type="hidden" name="plan" value="${escapeHtml(plans[0].id)}">` : "";
   // One summary, the same numbers as the card step and Stripe (priceQuote): today's price big, the full price struck.
   const renewal = (iso: string): string => {

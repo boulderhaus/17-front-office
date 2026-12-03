@@ -128,7 +128,7 @@ describe("homepage pricing", () => {
   });
 
   it("shows the price they pay now big, with the full price struck through next to it (SITE-06)", () => {
-    for (const [plan, now, full] of [["solo", "$24.99", "$49.99"], ["team", "$74.99", "$149.99"], ["fleet", "$174.99", "$349.99"]]) {
+    for (const [plan, now, full] of [["solo", "$24.50", "$49"], ["team", "$74.50", "$149"], ["fleet", "$149.50", "$299"]]) {
       expect(pricing).toContain(`href="/signup?plan=${plan}">`);
       expect(pricing).toContain(`<span class="plan-price"><b>${now}</b><s><span class="vh">Regular price </span>${full}</s><small>first month, then ${full}/mo</small></span>`);
     }
@@ -138,11 +138,11 @@ describe("homepage pricing", () => {
     // Nothing is struck through when there is no offer: the one price is the price.
     const plain = section(noOffer, '<section class="price-section" id="pricing"');
     expect(plain).not.toContain("<s>");
-    expect(plain).toContain('<span class="plan-price"><b>$49.99</b><i>/mo</i></span>');
+    expect(plain).toContain('<span class="plan-price"><b>$49</b><i>/mo</i></span>');
     // The hero leads with what they pay now too.
         // "Keep your number" is already the intro's last sentence; repeating it here left "your number" alone on a phone.
-    expect(withOffer).toContain('<p class="hero-price"><strong>$24.99 first month</strong>, then $49.99/month</p>');
-    expect(noOffer).toContain('<p class="hero-price"><strong>$49.99/month</strong></p>');
+    expect(withOffer).toContain('<p class="hero-price"><strong>$24.50 first month</strong>, then $49/month</p>');
+    expect(noOffer).toContain('<p class="hero-price"><strong>$49/month</strong></p>');
     expect(renderMarketing(config, [], { plans: planCatalog(demoEnvironment({})), trialDays: 7 })).toMatch(/<p class="hero-price"><strong>\$[\d.]+\/month<\/strong> · 7 days free<\/p>|<p class="hero-price"><strong>\$24\.99 first month<\/strong>, then \$49\.99\/month<\/p>/);
   });
 
@@ -202,9 +202,10 @@ describe("homepage pricing", () => {
     const order = ['<ul class="plan-list"', '<ul class="perks">', '<p class="price-caption">', '<div class="included">'].map((part) => pricing.indexOf(part));
     expect(order.every((index) => index > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // What a visitor reads: it was 289 words before the rebuild.
+    // What a visitor reads: it was 289 words before the rebuild. Dec 2 final pricing added the free-extras line
+    // (15 words) and "Otto never shuts off." under the plans.
     const read = text(pricing).trim().split(" ").length;
-    expect(read).toBeLessThanOrEqual(215);
+    expect(read).toBeLessThanOrEqual(220);
   });
 });
 
@@ -217,9 +218,9 @@ describe("homepage math, compare and FAQ", () => {
     // A week of calls becomes a month on screen: 3 a week is about 13 a month, and 1 in 10 of those is about one job.
     expect([...math.matchAll(/<li><b>(.*?)<\/b><span>(.*?)<\/span><\/li>/g)].map((match) => `${match[1]} ${match[2]!.replace(/&nbsp;/g, " ")}`)).toEqual(["3 calls a week", "1 in 10 becomes a job", "$100 1 job a month"]);
     expect(Math.floor(3 * 52 / 12 / 10)).toBe(1);
-    expect(math).toContain('<span class="math-otto" style="width:50%"><small>Otto’s month</small><b>$49.99</b></span><span class="math-kept"><i class="math-check" aria-hidden="true">');
+    expect(math).toContain('<span class="math-otto" style="width:49%"><small>Otto’s month</small><b>$49</b></span><span class="math-kept"><i class="math-check" aria-hidden="true">');
     // Left over carries a check mark: the shop came out ahead. Decorative only (screen readers hear the numbers).
-    expect(math).toContain('</svg></i><small>Left over</small><b>$50.01</b></span>');
+    expect(math).toContain('</svg></i><small>Left over</small><b>$51</b></span>');
     expect(text(math)).toContain("Get more calls than that? More left over.");
     expect(text(math)).not.toMatch(/already ahead/i);
     expect(text(withOffer)).not.toMatch(/number that matters|size of the invoice|25% conversion|profit calculator/i);
@@ -250,7 +251,7 @@ describe("homepage math, compare and FAQ", () => {
 
   it("opens and closes FAQ rows with a short transition (SITE-17)", () => {
     const faq = section(withOffer, '<section class="wrap section faq" id="faq"');
-    expect(faq.match(/<details><summary>[^<]+<\/summary><div class="faq-a"><p>/g)).toHaveLength(7);
+    expect(faq.match(/<details><summary>[^<]+<\/summary><div class="faq-a"><p>/g)).toHaveLength(8);
     expect(css).toContain("@supports selector(::details-content){.faq details::details-content{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .28s ease,opacity .28s ease,content-visibility .28s allow-discrete}.faq details[open]::details-content{grid-template-rows:1fr;opacity:1}.faq-a{min-height:0;overflow:hidden}}");
     // Older browsers still ease the answer in.
     expect(css).toContain("@supports not selector(::details-content){.faq details[open] .faq-a{animation:faqOpen .28s ease}}");

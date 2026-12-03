@@ -30,8 +30,9 @@ import { OWNER_ALERT_RANK, ownerAlertKind, ownerCallNews, ownerCallSms, ownerCal
 import { ownerCallLink } from "./call-links.js";
 import { hasOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { ownerCallEmailNotification, ownerCallPushMessage, ownerPushNotification, urgentCallSpeech, urgentOwnerCallNotification } from "./owner-alerts.js";
-import { listPushSubscriptions } from "../adapters/web-push.js";
+import { anyPush, pushDeviceCount, type PushReach } from "../adapters/native-push.js";
 import { EmergencyBackup } from "./emergency-backup.js";
+import { CHASE_CALL_FLAG } from "../domain/chase.js";
 import { emailAlertWords } from "../adapters/resend.js";
 import { callSummaryFacts, callSummaryMessages, cleanCallSummary, hasSomethingToSummarize, type CallSummarizer } from "../domain/call-summary.js";
 
@@ -206,11 +207,12 @@ export class CallService {
   readonly #booking: BookingCoordinator;
   readonly #usageAlerts: UsageAlertService;
   readonly #ownerEmailAvailable: boolean;
-  readonly #pushAvailable: boolean;
+  readonly #push: PushReach;
   readonly #urgentCallAvailable: boolean;
   readonly #speechToSpeech: (tenantId: string) => boolean;
   readonly #summarize: CallSummarizer | null;
   readonly #summaryTimeoutMs: number;
+  readonly #afterCall: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | null;
 
   constructor(
     private readonly store: Store,
@@ -219,6 +221,7 @@ export class CallService {
     private readonly publicBaseUrl: string,
     /** ownerEmailAvailable: email delivery is configured, so owners without text alerts can be emailed. */
     /** pushAvailable: web push (VAPID) is configured, so phones with call alerts on get every lead. */
+    /** nativePush: the Call Otto app can be reached on iPhone (APNs) and/or Android (FCM); PUSH_ENABLED, off by default. */
     /** urgentCallAvailable: urgent and life-safety calls ring the owner's mobile with a spoken summary. */
     /**
      * speechToSpeech: the shop's calls run on the speech-to-speech voice, whose tool answers follow the conductor's
@@ -229,13 +232,19 @@ export class CallService {
      * summarizeCall: writes the call's short summary when it ends (domain/call-summary.ts), given summaryTimeoutMs
      * (4 s) to answer. Without one, or when it fails or is late, the owner's text and email show the saved problem.
      */
-    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number } = {},
+    /**
+     * afterCall: runs once a call is finished and its owner alerts are queued ("finished"), or its record repaired from
+     * the provider ("repaired") (Chase, off unless CHASE_ENABLED: it may queue a call back, or keep a "don't call me").
+     * Never in the way of the call itself: a failure is swallowed. Absent: nothing runs.
+     */
+    options: { ownerEmailAvailable?: boolean; pushAvailable?: boolean; nativePush?: { ios: boolean; android: boolean }; urgentCallAvailable?: boolean; speechToSpeech?: (tenantId: string) => boolean; summarizeCall?: CallSummarizer | null; summaryTimeoutMs?: number; afterCall?: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | undefined } = {},
   ) {
+    this.#afterCall = options.afterCall ?? null;
     this.#speechToSpeech = options.speechToSpeech ?? (() => false);
     this.#summarize = options.summarizeCall ?? null;
     this.#summaryTimeoutMs = options.summaryTimeoutMs ?? 4_000;
     this.#ownerEmailAvailable = options.ownerEmailAvailable === true;
-    this.#pushAvailable = options.pushAvailable === true;
+    this.#push = { web: options.pushAvailable === true, ios: options.nativePush?.ios === true, android: options.nativePush?.android === true };
     this.#urgentCallAvailable = options.urgentCallAvailable === true;
     this.#booking = new BookingCoordinator(store, calendar, clock);
     this.#usageAlerts = new UsageAlertService(store, clock, publicBaseUrl, options.ownerEmailAvailable === true);
@@ -260,6 +269,8 @@ export class CallService {
     consentState?: CallRecord["consentState"];
     /** Answered by the custom voice pipeline: the new record carries PIPELINE_CALL_FLAG. */
     pipeline?: boolean;
+    /** Otto's call back to a missed caller (Chase): the new record carries CHASE_CALL_FLAG. */
+    chase?: boolean;
   }): Promise<CallRecord> {
     const claimed = await this.store.claimWebhook(input.eventId);
     if (!claimed) {
@@ -271,7 +282,7 @@ export class CallService {
       if (await this.store.isProviderCallDeleted(input.providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
       const existing = await this.store.getCallByProviderId(input.providerCallId);
       if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
-      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown", input.pipeline === true);
+      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown", input.pipeline === true, input.chase === true);
     });
   }
 
@@ -551,7 +562,10 @@ export class CallService {
       if (!current || current.tenantId !== input.tenantId || current.endedAt !== null) return null;
       return this.finalizeClaimed(input, null, true, summary);
     });
-    if (call) await this.#usageAlerts.check(call.tenantId);
+    if (call) {
+      await this.#usageAlerts.check(call.tenantId);
+      await this.runAfterCall(call, "finished");
+    }
     return call;
   }
 
@@ -1066,6 +1080,7 @@ export class CallService {
     // Usage only changes when a call finalizes, so this is where the minutes alert is checked.
     // A missed check (crash between the two) is caught by the next finalized call.
     await this.#usageAlerts.check(call.tenantId);
+    await this.runAfterCall(call, "finished");
     return call;
   }
 
@@ -1089,7 +1104,12 @@ export class CallService {
       return needsIt ? this.finalizeClaimed(input, PROVIDER_HISTORY_FLAG, options.mode === "recover", summary) : null;
     });
     // A repair tells the owner nothing new; the next finalized call checks usage.
-    if (call && options.mode === "recover") await this.#usageAlerts.check(call.tenantId);
+    if (call && options.mode === "recover") {
+      await this.#usageAlerts.check(call.tenantId);
+      await this.runAfterCall(call, "finished");
+    }
+    // A repaired record may now show "don't call me" in the caller's words: kept, and no call back is started.
+    if (call && options.mode === "repair") await this.runAfterCall(call, "repaired");
     return call;
   }
 
@@ -1158,6 +1178,8 @@ export class CallService {
       ...(repair && !takenOver ? [REPAIRED_BLIND_FLAG] : []),
       // A pipeline call stays one after it ends.
       ...(isPipelineCall(existing) ? [PIPELINE_CALL_FLAG] : []),
+      // So does Otto's call back (Chase): never chased itself, never a plan call.
+      ...(existing?.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : []),
       ...(takenOver ? [PIPELINE_FALLBACK_FLAG] : []),
     ])];
     let call = existing ?? await this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, false);
@@ -1208,7 +1230,8 @@ export class CallService {
       transcript: input.transcript?.trim() ? input.transcript : call.transcript,
       recordingUrl: input.recordingUrl ?? call.recordingUrl,
       consentState: input.consentState === "unknown" ? call.consentState : input.consentState,
-      billingDisposition: spamExcluded ? "spam_excluded" : "billable",
+      // Otto's call back (Chase) is never one of the plan's calls.
+      billingDisposition: spamExcluded ? "spam_excluded" : call.qualityFlags.includes(CHASE_CALL_FLAG) ? "not_billable" : "billable",
       qualityFlags: [],
       updatedAt: this.clock.now().toISOString(),
     };
@@ -1281,7 +1304,9 @@ export class CallService {
     }
 
     let confirmationQueued = false;
-    if (booking?.status === "confirmed" && config.customerSmsEnabled) {
+    // Otto's call back (Chase) never texts the caller: the shop's texting campaign covers owner notifications only.
+    const callerTexts = config.customerSmsEnabled && !provenanceFlags.includes(CHASE_CALL_FLAG);
+    if (booking?.status === "confirmed" && callerTexts) {
       // A repair never texts the caller: it only counts a confirmation that already went out.
       const confirmation = repair
         ? (await this.store.listNotifications(call.id)).find((item) => item.idempotencyKey === `customer-confirmation:${call.id}`)?.id ?? null
@@ -1294,7 +1319,7 @@ export class CallService {
     }
     const qualityFlags = call.fields.humanRequested || emergency.emergency
       ? this.handoffQualityFlags(call, config)
-      : this.bookingQualityFlags(call, booking, config, confirmationQueued);
+      : this.bookingQualityFlags(call, booking, callerTexts === config.customerSmsEnabled ? config : { ...config, customerSmsEnabled: false }, confirmationQueued);
     if (booking) {
       booking = { ...booking, verificationFailures: qualityFlags, updatedAt: this.clock.now().toISOString() };
       await this.store.saveBooking(booking);
@@ -1342,9 +1367,9 @@ export class CallService {
       // One more look at the provider's history first: a call it still has is finished properly, never closed blind.
       // Not for a pipeline call: Telnyx keeps no assistant conversation for it.
       if (lastChance && !isPipelineCall(candidate) && await lastChance(candidate).catch(() => false)) continue;
-      await this.store.withLock(`call:${candidate.providerCallId}`, async () => {
+      const closed = await this.store.withLock(`call:${candidate.providerCallId}`, async (): Promise<CallRecord | null> => {
         const current = await this.store.getCall(candidate.id);
-        if (!current || current.outcome !== "in_progress") return;
+        if (!current || current.outcome !== "in_progress") return null;
         const emergency = triageEmergency(current.fields.problemDescription, config);
         const now = this.clock.now().toISOString();
         const call: CallRecord = {
@@ -1353,13 +1378,14 @@ export class CallService {
           emergency,
           outcome: "handoff_queued",
           billingDisposition: "not_billable",
-          qualityFlags: [BLIND_CLOSURE_FLAG, ...(isPipelineCall(current) ? [PIPELINE_CALL_FLAG] : [])],
+          qualityFlags: [BLIND_CLOSURE_FLAG, ...(isPipelineCall(current) ? [PIPELINE_CALL_FLAG] : []), ...(current.qualityFlags.includes(CHASE_CALL_FLAG) ? [CHASE_CALL_FLAG] : [])],
           updatedAt: now,
         };
         await this.store.saveCall(call);
         await this.ensureCallbackTask(call, config, "Provider call ended without a final payload", emergency.emergency);
         const callerNumber = call.fields.callbackNumber ?? call.fromNumber;
-        if (config.customerSmsEnabled && isAllowedCustomerNumber(callerNumber)) {
+        // Otto's call back (Chase) never texts the caller.
+        if (config.customerSmsEnabled && !current.qualityFlags.includes(CHASE_CALL_FLAG) && isAllowedCustomerNumber(callerNumber)) {
           await this.store.enqueueNotification({
             id: randomUUID(), tenantId: call.tenantId, callId: call.id, channel: "sms", destinationRef: `tel:${callerNumber}`,
             body: `${config.businessName}: We may have been disconnected. Your request was saved and the owner will follow up. Reply STOP to opt out.`,
@@ -1369,9 +1395,18 @@ export class CallService {
         }
         await this.enqueueOwnerNotifications(call, call.fields.requestedStart, config, "recovery-summary");
         recovered += 1;
+        return call;
       });
+      // A dropped call may be called back (Chase).
+      if (closed) await this.runAfterCall(closed, "finished");
     }
     return recovered;
+  }
+
+  /** The afterCall hook (Chase), never in the way of the call: a failure is swallowed. */
+  private async runAfterCall(call: CallRecord, how: "finished" | "repaired"): Promise<void> {
+    if (!this.#afterCall) return;
+    await this.#afterCall(call, how).catch(() => undefined);
   }
 
   private async queuePendingBooking(call: CallRecord, requestedStart: string, config: BusinessConfig, reason: string): Promise<BookingRecord> {
@@ -1567,10 +1602,11 @@ export class CallService {
       const speech = urgentCallSpeech(call, this.wantsLine(call.fields.requestedStart, config.timezone));
       await this.store.enqueueNotification(urgentOwnerCallNotification({ tenantId: call.tenantId, callId: call.id, speech, now }));
     }
-    const push = this.#pushAvailable && (await listPushSubscriptions(this.store, call.tenantId)).length > 0 ? await copyFor(":push") : null;
+    const push = anyPush(this.#push) && await pushDeviceCount(this.store, call.tenantId, this.#push, this.clock.now()) > 0 ? await copyFor(":push") : null;
     if (push) {
       // A follow-up sits beside the urgent alert on the lock screen instead of replacing it.
-      const message = ownerCallPushMessage(push.body, call.id, high, push.update ? `call-update:${call.id}` : undefined);
+      // A life-safety call says so on the phone app's lock screen ("Emergency call - call now"), with no caller details.
+      const message = ownerCallPushMessage(push.body, call.id, high, push.update ? `call-update:${call.id}` : undefined, call.emergency?.severity === "life_safety");
       await this.store.enqueueNotification(ownerPushNotification({ tenantId: call.tenantId, callId: call.id, message, keyBase, now }));
     }
     if (!this.#ownerEmailAvailable || !emailAllowed) return;
@@ -1612,7 +1648,7 @@ export class CallService {
     });
   }
 
-  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown", pipeline = false): Promise<CallRecord> {
+  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown", pipeline = false, chase = false): Promise<CallRecord> {
     const now = this.clock.now().toISOString();
     // "Ask every caller": the questions as they are now stay with the call, so its answers (sent by position) are
     // paired with the questions that were asked even if the owner edits the list before the call is finished. A
@@ -1639,7 +1675,8 @@ export class CallService {
         : {}),
       consentState,
       billingDisposition: "not_billable",
-      qualityFlags: pipeline ? [PIPELINE_CALL_FLAG] : [],
+      // Chase: the call back's flag is in its very first write, so no retry or recovery ever sees it unflagged.
+      qualityFlags: [...(pipeline ? [PIPELINE_CALL_FLAG] : []), ...(chase ? [CHASE_CALL_FLAG] : [])],
       createdAt: now,
       updatedAt: now,
     };
