@@ -498,7 +498,7 @@ export const DETAILS_IN_THE_CALL = "Details in the call.";
 export function fitSentences(text: string, max: number, fallback = ""): string {
   if (text.length <= max) return text;
   let kept = "";
-  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+  for (const sentence of sentencesOf(text)) {
     const joined = kept ? `${kept} ${sentence}` : sentence;
     if (joined.length > max) break;
     kept = joined;
@@ -514,8 +514,34 @@ export function fitSentences(text: string, max: number, fallback = ""): string {
  */
 function noTrailOff(raw: string, cleaned: string): string {
   if (!/(?:\.{2,}|\u2026)\s*$/.test(raw.trim()) || !cleaned) return cleaned;
-  const end = Math.max(cleaned.lastIndexOf(". "), cleaned.lastIndexOf("! "), cleaned.lastIndexOf("? "));
-  return end > 0 ? cleaned.slice(0, end + 1) : "";
+  const sentences = sentencesOf(cleaned);
+  return sentences.length > 1 ? sentences.slice(0, -1).join(" ") : "";
+}
+
+/** Words a full stop ends without ending the sentence ("3 p.m.", "Dr. Lee", "41 Palm Ave."): lower case, no last stop. */
+const ABBREVIATIONS = new Set(["a.m", "p.m", "mr", "mrs", "ms", "dr", "st", "ave", "rd", "blvd", "apt", "e.g", "i.e", "etc", "vs"]);
+
+/**
+ * The sentences of `text`, split only where one really ends: after ".", "!" or "?" and a space, when the next word
+ * starts a new sentence (a capital, a digit or a quote), and never after an abbreviation ("at 3 p.m. only if the power
+ * is off" and "Dr. Lee" stay whole; "No." only before a number, "No. 5"), or a single capital letter ("J. Smith").
+ */
+export function sentencesOf(text: string): string[] {
+  const sentences: string[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/([.!?])\s+(?=\S)/g)) {
+    const next = text.charAt(match.index + match[0].length);
+    if (!/[A-Z0-9"'(]/.test(next)) continue;
+    if (match[1] === ".") {
+      const word = (text.slice(start, match.index).split(/\s+/).at(-1) ?? "").replace(/^["'(]+/, "");
+      if (ABBREVIATIONS.has(word.toLowerCase()) || /^[A-Z]$/.test(word) || (/^no$/i.test(word) && /\d/.test(next))) continue;
+    }
+    sentences.push(text.slice(start, match.index + 1).trim());
+    start = match.index + match[0].length;
+  }
+  const last = text.slice(start).trim();
+  if (last) sentences.push(last);
+  return sentences;
 }
 
 /** The start of `value` up to a word boundary at or before `max`; "" when the first word alone is longer (never mid-word). */
@@ -715,13 +741,15 @@ const NAMED_HAZARDS: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /**
- * The first hazard `words` name (in the table's order), only from a sentence with no negation anywhere in it (Codex on
- * #183, round 3): "Sewage is not backing up. A pipe burst in the kitchen." is a burst pipe. The hazard's own words
+ * The first hazard `words` name (in the table's order), only from a sentence (or a part between semicolons) with no
+ * negation anywhere in it (Codex on #183): "Sewage is not backing up. A pipe burst in the kitchen." is a burst pipe;
+ * "The gas leak was repaired; smoke is coming out." is smoke. The hazard's own words
  * ("no heat", "no AC") aren't a negation. Null when every mention is negated: the caller falls back to triage's own
  * category.
  */
 function hazardIn(words: string, table: ReadonlyArray<readonly [RegExp, string]> = NAMED_HAZARDS): string | null {
-  const sentences = words.split(/(?<=[.!?])\s+|\n+/).filter((sentence) => sentence.trim());
+  // A semicolon ends the thought here too: "The gas leak was repaired; smoke is coming out." is smoke.
+  const sentences = words.split(/\n+/).flatMap((line) => sentencesOf(line)).flatMap((sentence) => sentence.split(/;\s*/)).filter((sentence) => sentence.trim());
   for (const [pattern, name] of table) {
     const plain = sentences.find((sentence) => pattern.test(sentence) && !NEGATION.test(withoutHazards(sentence)));
     if (plain) return name;
@@ -730,7 +758,7 @@ function hazardIn(words: string, table: ReadonlyArray<readonly [RegExp, string]>
 }
 
 /** A sentence that says a thing isn't so, or isn't so any more. */
-const NEGATION = /\b(?:no|not|never|without|none|nothing|stopped(?!\s+up)|fixed|gone|cannot|isnt|arent|wasnt|werent|dont|doesnt|didnt|wont|cant|hasnt|havent|hadnt)\b|n't\b/i;
+const NEGATION = /\b(?:no|not|never|without|none|nothing|no longer|taken care of|stopped(?!\s+up)|fixed|gone|repaired|resolved|replaced|cannot|isnt|arent|wasnt|werent|dont|doesnt|didnt|wont|cant|hasnt|havent|hadnt)\b|n't\b/i;
 
 /** The sentence without the hazards it names, so "no heat" itself isn't read as a negation. */
 function withoutHazards(sentence: string): string {

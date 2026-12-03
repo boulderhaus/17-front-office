@@ -11,10 +11,10 @@ import WebKit
 /// - a file (the calls spreadsheet, anything sent as an attachment or that isn't a web page) goes to the share sheet;
 /// - "app-settings:" opens this app's notification settings, not the top of the Settings app.
 ///
-/// From JavaScript, `OttoShell.openSecure({ url, callbackScheme })` opens a page (Stripe Checkout, billing) in a
-/// private sign-in sheet that closes itself when the page sends the browser to `callbackScheme://...`; it resolves
-/// with that URL, or `{ cancelled: true }` when the owner closes the sheet. Private (ephemeral), so iOS never asks
-/// "wants to use callotto.co to sign in" and nothing is left in Safari.
+/// From JavaScript, `OttoShell.openSecure({ url })` opens Checkout or billing in a private sign-in sheet (ephemeral,
+/// so iOS never asks "wants to use callotto.co to sign in" and nothing is left in Safari). Locked down (Codex review
+/// of #188): see SecureSheet. It resolves `{ url, cancelled: false }` for a valid return and `{ cancelled: true }`
+/// for anything else.
 @objc(OttoShellPlugin)
 public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPresentationContextProviding {
     public let identifier = "OttoShellPlugin"
@@ -30,18 +30,20 @@ public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
 
     let downloads = DownloadCoordinator()
 
-    static func staysInApp(_ url: URL, serverHost: String?) -> Bool {
-        guard let host = url.host, host == serverHost else { return false }
+    /// Same origin (scheme, host and port) as the app, and one of its paths. Host alone isn't enough:
+    /// https://callotto.co:8443 is another origin (Codex review of #190).
+    static func staysInApp(_ url: URL, trusted: [Origin]) -> Bool {
+        guard let origin = Origin(url), trusted.contains(origin) else { return false }
         let path = url.path.isEmpty ? "/" : url.path
         return appPaths.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 
-    static func isAppRoute(_ url: URL?, serverHost: String?) -> Bool {
-        guard let url = url, let host = url.host, host == serverHost else { return false }
+    static func isAppRoute(_ url: URL?, trusted: [Origin]) -> Bool {
+        guard let url = url, let origin = Origin(url), trusted.contains(origin) else { return false }
         return url.path == "/app" || url.path.hasPrefix("/app/")
     }
 
-    var serverHost: String? { bridge?.config.serverURL.host }
+    var trusted: [Origin] { AppOrigins.trusted(serverURL: bridge?.config.serverURL) }
 
     @objc override public func shouldOverrideLoad(_ navigationAction: WKNavigationAction) -> NSNumber? {
         guard let url = navigationAction.request.url else { return nil }
@@ -57,24 +59,35 @@ public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         }
         // New windows and frames (Stripe's card form, a map preview) keep Capacitor's own rules.
         guard scheme == "http" || scheme == "https", navigationAction.targetFrame?.isMainFrame == true else { return nil }
-        if Self.staysInApp(url, serverHost: serverHost) { return false }
+        if Self.staysInApp(url, trusted: trusted) { return false }
         openInAppBrowser(url)
         return true
     }
 
     @objc func openSecure(_ call: CAPPluginCall) {
-        guard let raw = call.getString("url"), let url = URL(string: raw), url.scheme == "https" || url.host == serverHost else {
-            call.reject("An https address is required", "BAD_URL")
-            return
-        }
-        let scheme = call.getString("callbackScheme") ?? "callotto"
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] callback, error in
+            // Only the app's own top-level page asks (MainFrameGate already drops calls from frames).
+            guard SecureSheet.callerAllowed(self.bridge?.webView?.url, trusted: self.trusted) else {
+                call.reject("Not available on this page", "NOT_ALLOWED")
+                return
+            }
+            guard self.secureSession == nil else {
+                call.reject("A page is already open", "BUSY")
+                return
+            }
+            guard let raw = call.getString("url"), let target = URL(string: raw), SecureSheet.destinationAllowed(target, trusted: self.trusted) else {
+                call.reject("That address can't open here", "BAD_URL")
+                return
+            }
+            let state = SecureSheet.newState()
+            let url = SecureSheet.adding(state: state, to: target)
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: SecureSheet.scheme) { [weak self] callback, error in
                 self?.secureSession = nil
-                if let callback = callback {
+                if let callback = callback, SecureSheet.validReturn(callback, state: state) {
                     call.resolve(["url": callback.absoluteString, "cancelled": false])
-                } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                } else if callback != nil || (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                    // A return that isn't ours (wrong place or wrong state) counts as closing the sheet.
                     call.resolve(["cancelled": true])
                 } else {
                     call.reject(error?.localizedDescription ?? "The page couldn't open", "FAILED")
@@ -229,5 +242,122 @@ final class NavigationProxy: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         inner?.webView?(webView, didFinish: navigation)
         onLoaded?()
+    }
+}
+
+/// The rules for the private Checkout and billing sheet:
+/// - it opens only callotto.co, checkout.stripe.com or billing.stripe.com, over https on the default port (a Debug
+///   build may also open the server it loads, for local tests; a Release build never does);
+/// - it returns only to callotto://checkout/... or callotto://billing/... (the scheme is fixed, never the caller's);
+/// - the return must carry `state`, a random value made for this one opening and sent to the page as `?state=`
+///   (the server echoes it into the return link), so no other page or app can fake a return;
+/// - only the app's own top-level page (an /app or /signup page at https://callotto.co) may open it.
+enum SecureSheet {
+    static let scheme = "callotto"
+    static let hosts: Set<String> = ["callotto.co", "checkout.stripe.com", "billing.stripe.com"]
+    static let returnHosts: Set<String> = ["checkout", "billing"]
+
+    static func destinationAllowed(_ url: URL, trusted: [Origin]) -> Bool {
+        guard let origin = Origin(url) else { return false }
+        if origin.scheme == "https", origin.port == 443, hosts.contains(origin.host) { return true }
+        #if DEBUG
+        // Debug only: the server this build loads (a local test server). Compiled out of every Release build.
+        return trusted.contains(origin)
+        #else
+        return false
+        #endif
+    }
+
+    static func callerAllowed(_ page: URL?, trusted: [Origin]) -> Bool {
+        guard let page = page, let origin = Origin(page), trusted.contains(origin) else { return false }
+        return ["/app", "/signup"].contains { page.path == $0 || page.path.hasPrefix($0 + "/") }
+    }
+
+    static func newState() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            bytes = (0..<16).map { _ in UInt8.random(in: 0...255) }
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func adding(state: String, to url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "state" } + [URLQueryItem(name: "state", value: state)]
+        return parts.url ?? url
+    }
+
+    static func validReturn(_ url: URL, state: String) -> Bool {
+        guard url.scheme?.lowercased() == scheme, let host = url.host?.lowercased(), returnHosts.contains(host),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let echoed = parts.queryItems?.first(where: { $0.name == "state" })?.value else { return false }
+        // Same length and same bytes, compared without stopping early.
+        let a = Array(echoed.utf8), b = Array(state.utf8)
+        guard a.count == b.count else { return false }
+        return zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+}
+
+/// Capacitor's message channel is reachable from every frame on the page (its JavaScript is only injected into the
+/// top frame, but the channel itself isn't). This gate sits in front of it and passes on only messages from the top
+/// frame of the app's own origin (exactly https://callotto.co on the default port) or the bundled offline page's
+/// origin, so no frame and no other origin can call a plugin.
+final class MainFrameGate: NSObject, WKScriptMessageHandler {
+    private weak var inner: WKScriptMessageHandler?
+    private let allowed: [Origin]
+
+    init(inner: WKScriptMessageHandler, trusted: [Origin], bundled: URL?) {
+        self.inner = inner
+        self.allowed = trusted + [Origin(bundled)].compactMap { $0 }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, allowed.contains(Origin(message.frameInfo.securityOrigin)) else { return }
+        inner?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+/// A web origin: scheme, host and port (the scheme's default port filled in), compared exactly.
+struct Origin: Equatable {
+    let scheme: String
+    let host: String
+    let port: Int
+
+    init(scheme: String, host: String, port: Int) {
+        self.scheme = scheme.lowercased()
+        self.host = host.lowercased()
+        self.port = port
+    }
+
+    init?(_ url: URL?) {
+        guard let url = url, let scheme = url.scheme, let host = url.host, !host.isEmpty else { return nil }
+        self.init(scheme: scheme, host: host, port: url.port ?? Origin.defaultPort(scheme))
+    }
+
+    init(_ origin: WKSecurityOrigin) {
+        // WebKit reports a scheme's default port as 0.
+        self.init(scheme: origin.protocol, host: origin.host, port: origin.port == 0 ? Origin.defaultPort(origin.protocol) : origin.port)
+    }
+
+    static func defaultPort(_ scheme: String) -> Int {
+        switch scheme.lowercased() {
+        case "https": return 443
+        case "http": return 80
+        default: return 0
+        }
+    }
+}
+
+/// The origins the app trusts as itself. A Release build trusts exactly https://callotto.co; a Debug build also
+/// trusts the server it was synced to (npm run sync:local), for simulator tests. The exception is compiled out of
+/// Release, so no archive can carry it.
+enum AppOrigins {
+    static let production = Origin(scheme: "https", host: "callotto.co", port: 443)
+
+    static func trusted(serverURL: URL?) -> [Origin] {
+        #if DEBUG
+        if let configured = Origin(serverURL), configured != production { return [production, configured] }
+        #endif
+        return [production]
     }
 }

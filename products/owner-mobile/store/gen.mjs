@@ -22,9 +22,10 @@ const SW = 852, SH = 1879;
 const BEZEL = 14, PW = SW + 2 * BEZEL, PH = SH + 2 * BEZEL;
 const SCREEN_RADIUS = Math.round(SW * 55 / 393);
 const FRAME_RADIUS = SCREEN_RADIUS + BEZEL;
-// Callouts are at 1:1 of the raw 1206-wide screen, so the screen's own corner at that scale, capped at 30% of the
-// crop's height so a short strip doesn't turn into a pill.
-const RAW_RADIUS = 1206 * 55 / 393;
+// A callout is a piece of UI lifted off the screen, so it gets an app card's corner, not the display's (Brock 12-03:
+// display corners made them pills): the app's cards are 12 to 17 pt (rounded-lg to rounded-xl), about 36 px at the
+// raw 3x scale the callouts are drawn at, and never more than 10% of the callout's shorter side.
+const CARD_RADIUS = 36;
 // Layout, measured in the page once the font has loaded: the phone's top edge sits 48 px under the subtitle's last
 // line, it grows to use the height (centred, never wider than the canvas), and each callout keeps its place on it.
 const LAYOUT = `<script>
@@ -43,7 +44,7 @@ fs.mkdirSync(HERE + "src", { recursive: true });
 D.forEach((d, i) => {
   const [img, cx, cy, cw, ch, x, y, rot] = d.pop;
   const k = 1.0; // callouts at 1:1 of the raw screen, larger than the phone's own scale
-  const r = Math.round(Math.min(RAW_RADIUS, ch * 0.3));
+  const r = Math.round(Math.min(CARD_RADIUS, Math.min(cw, ch) * 0.1));
   const pop = `<div class=pop data-y="${y}" style="left:${x}px;top:${y}px;width:${cw * k}px;height:${ch * k}px;border-radius:${r}px;transform:rotate(${rot}deg)"><img src="file://${RAW}${img}" style="width:${1206 * k}px;height:${2622 * k}px;left:${-cx * k}px;top:${-cy * k}px"></div>`;
   const html = `<!doctype html><meta charset=utf-8><style>
 @font-face{font-family:Geist;src:url("file://${FONT}") format("woff2");font-weight:100 900}
