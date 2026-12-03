@@ -1,10 +1,11 @@
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { CallService } from "../src/application/call-service.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
-import { ownerTextDraft, type OwnerTextDraftInput } from "../src/domain/owner-text-draft.js";
+import { cleanDraftField, draftProblems, ownerTextDraft, type OwnerTextDraftInput } from "../src/domain/owner-text-draft.js";
 import { createRequestHandler } from "../src/http/app.js";
 
 const now = new Date("2026-12-02T15:00:00.000Z");
@@ -61,6 +62,34 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
     }
   });
 
+  it("cleans every field it uses: no phone numbers, prices or links from a name, problem, shop or street (review round 2)", () => {
+    // What the review reproduced: numbers and "USD 500" in the problem, and a shop name skipping the price filter.
+    const result = draft({
+      shop: "Cool Co (941) 555-0100 $49 www.coolco.example",
+      fields: { callerName: "Maria 941-555-0199", serviceCategory: null, problemDescription: "Call me at 941.555.0142, budget is USD 500", address: "41 Palm Ave call 941 555 0142, Sarasota" },
+    })!;
+    expect(result.body).toBe("Hi, this is Cool Co. Sorry we missed you. What can we help with?");
+    for (const problem of ["Quote was 500 USD", "Wants it under 500 dollars", "Paid 300 bucks last time", "Price $ 1,200.50", "text 9415550142", "see https://x.example/a"]) {
+      const body = draft({ fields: { serviceCategory: null, problemDescription: problem } })!.body;
+      expect(body, problem).toBe("Hi Maria, this is Bright Coast Heating & Air. When's a good time to call you back?");
+    }
+    expect(draft({ fields: { requestedStart: "2026-12-04T14:00:00.000Z", address: "41 Palm Ave (941) 555-0142" }, task: { status: "open" } })!.body)
+      .toBe("Hi Maria, this is Bright Coast Heating & Air. Confirming Fri 9am. Reply here if anything changes.");
+    expect(cleanDraftField("Joe's HVAC — 941-555-0101")).toEqual({ text: "Joe's HVAC", dirty: true });
+    expect(cleanDraftField("Bright Coast Heating & Air")).toEqual({ text: "Bright Coast Heating & Air", dirty: false });
+  });
+
+  it("checks the whole text last, and nothing hostile ever gets through", () => {
+    expect(draftProblems("Hi, call 941-555-0142 for $50 at coolco.com — thanks")).toEqual(["link", "phone number", "price", "dash"]);
+    expect(draftProblems("Hi Maria, this is Bright Coast Heating & Air. Confirming Dec 12 2:30pm at 1200 Main St. Reply here if anything changes.")).toEqual([]);
+    const hostile = ["+1 (941) 555-0142", "USD500", "500USD", "$", "dollars", "bucks", "http://a.b", "www.x.y", "x.com", "—", "–", "9415550142", "555-0142", "Maria $5 — call 555 0142"];
+    for (const a of hostile) for (const b of hostile) {
+      const body = ownerTextDraft({ shop: `Shop ${a}`, timeZone: "America/New_York", now, phone: "+19415550142",
+        call: { outcome: "handoff_queued", durationSeconds: 90, emergency: null, fields: fields({ callerName: `${b} Lee`, serviceCategory: a, problemDescription: `${b} leak`, address: `${a} Main St` }) } })!.body;
+      expect(draftProblems(body), `${a} | ${b} -> ${body}`).toEqual([]);
+    }
+  });
+
   it("comes with the call's detail in the owner app", async () => {
     const store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
@@ -79,8 +108,18 @@ describe("Text them: the owner's own reply, drafted on the server", () => {
       });
       const detail = await (await fetch(`${base}/api/app/calls/${call.id}`, { headers: { cookie } })).json() as { textDraft: { to: string; body: string; kind: string } | null };
       expect(detail.textDraft).toEqual({ to: "+19415550142", kind: "callback", body: expect.stringMatching(/^Hi Maria, this is Bright Coast Heating & Air about your HVAC repair\. /) });
+      // The list has the same draft on every call, so its Text button never writes its own (review round 2).
+      const dashboard = await (await fetch(`${base}/api/app/dashboard`, { headers: { cookie } })).json() as { calls: Array<{ id: string; textDraft: unknown }> };
+      expect(dashboard.calls.find((item) => item.id === call.id)?.textDraft).toEqual(detail.textDraft);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("has one generator: the web app only turns the server's words into a link or the Messages sheet", () => {
+    const web = (path: string) => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
+    expect(web("lib/sms-draft.ts")).not.toMatch(/export function smsDraft|Saw you called/);
+    for (const page of ["components/app/call-parts.tsx", "pages/today.tsx"]) expect(web(page)).not.toMatch(/smsDraft|textHref/);
+    expect(web("components/app/call-parts.tsx")).toContain("const reply = draft ?? call.textDraft ?? null");
   });
 });

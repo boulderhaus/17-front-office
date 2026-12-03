@@ -1,12 +1,13 @@
 import type { BookingRecord, CallRecord } from "./models.js";
-import { callerFirstName, shortWhen } from "./owner-sms.js";
+import { shortWhen } from "./owner-sms.js";
 
 /**
  * "Text them" on a call: the reply the owner sends from their own phone (the iPhone app's Messages sheet, or an sms:
  * link). We only write the draft; nothing is ever sent from here. Person to person, so no carrier registration, and
- * none of the 10DLC wording (opt-in, HELP, STOP) belongs in it.
+ * none of the 10DLC wording (opt-in, HELP, STOP) belongs in it. This is the only place drafts are written.
  *
- * Plain text: the shop's name first, no links, no prices, no em dashes. The owner can edit it before sending.
+ * Plain text: the shop's name first, no phone numbers, no links, no prices, no em dashes. Every field put into it is
+ * cleaned first and the whole text checked last; anything still off falls back to the plain "sorry we missed you".
  */
 export type OwnerTextDraftKind = "missed" | "callback" | "confirm" | "emergency";
 
@@ -32,26 +33,76 @@ export interface OwnerTextDraftInput {
 /** Under this long, with nothing captured, the caller hung up before Otto could help. */
 const HUNG_UP_SECONDS = 15;
 
+const LINK = /\bhttps?:\/\/\S+|\bwww\.\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|co|io|us|biz|info|app)\b\S*/gi;
+/** Ten-digit and seven-digit numbers in any common spelling, with or without +1. */
+const PHONE = /(?:\+?1[\s.-]*)?(?:\(\s*\d{3}\s*\)|\b\d{3})[\s.-]*\d{3}[\s.-]*\d{4}\b|\b\d{3}[\s.-]\d{4}\b|\d{7,}/g;
+/** A price in any spelling: $500, 500$, USD 500, 500 USD, 500 dollars, 500 bucks, and the bare words. */
+const PRICE = /(?:\$|\bUSD\b)\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*(?:\$|\bUSD\b|\bdollars?\b|\bbucks\b)|\$|\bUSD\b|\bdollars?\b|\bbucks\b/gi;
+const DASH = /[‒-―−]/g;
+
+/** Anything a draft must never carry; checked on the finished text. */
+export function draftProblems(text: string): string[] {
+  const found: string[] = [];
+  if (new RegExp(LINK.source, "i").test(text)) found.push("link");
+  if (new RegExp(PHONE.source).test(text)) found.push("phone number");
+  if (new RegExp(PRICE.source, "i").test(text)) found.push("price");
+  if (new RegExp(DASH.source).test(text)) found.push("dash");
+  return found;
+}
+
+/**
+ * One field, safe to put in a draft: links, phone numbers, prices and long dashes taken out, control characters and
+ * runs of spaces collapsed. `dirty` says something was taken out, so a caller-supplied field can be dropped whole
+ * (half a sentence about a price reads worse than no sentence).
+ */
+export function cleanDraftField(value: string | null | undefined): { text: string; dirty: boolean } {
+  const original = (value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(DASH, "-").replace(/\s+/g, " ").trim();
+  const text = original.replace(LINK, " ").replace(PHONE, " ").replace(PRICE, " ")
+    .replace(/\s+([,.;:!?])/g, "$1").replace(/\(\s*\)/g, " ").replace(/\s+/g, " ").replace(/^[\s,.;:-]+|[\s,;:-]+$/g, "").trim();
+  return { text, dirty: text !== original };
+}
+
 export function ownerTextDraft(input: OwnerTextDraftInput): OwnerTextDraft | null {
   const to = input.phone && /^\+[1-9]\d{7,14}$/.test(input.phone) ? input.phone : null;
   if (!to || input.call.outcome === "ignored_spam") return null;
-  const shop = plain(input.shop) || "us";
-  const first = callerFirstName(input.call.fields.callerName);
-  const hi = first ? `Hi ${plain(first)}` : "Hi";
+  // The shop's own name: what's left once cleaned (a name with a phone or price in it loses only that part).
+  const shop = cleanDraftField(input.shop).text || null;
+  const fallback = (): OwnerTextDraft => ({ to, kind: "missed", body: shop ? `Hi, this is ${shop}. Sorry we missed you. What can we help with?` : "Hi, sorry we missed you. What can we help with?" });
+  const draft = writeDraft(input, to, shop, fallback);
+  // Last check on the whole text: a draft that still carries a number, price, link or dash is never offered.
+  if (draftProblems(draft.body).length > 0) {
+    const safe = fallback();
+    return draftProblems(safe.body).length > 0 ? { to, kind: "missed", body: "Hi, sorry we missed you. What can we help with?" } : safe;
+  }
+  return draft;
+}
+
+function writeDraft(input: OwnerTextDraftInput, to: string, shop: string | null, fallback: () => OwnerTextDraft): OwnerTextDraft {
+  if (!shop) return fallback();
+  const first = firstName(input.call.fields.callerName);
+  const hi = first ? `Hi ${first}` : "Hi";
   // A safety call never gets "when's a good time" (walk 12): the owner is calling now.
   if (input.call.emergency?.emergency) return { to, kind: "emergency", body: `${hi}, this is ${shop}. Got your urgent call. Are you safe? I'm calling you now.` };
   const visit = visitStart(input);
   if (visit) {
     const street = streetOf(input.call.fields.address);
-    const when = shortWhen(visit, input.now, input.timeZone);
-    return { to, kind: "confirm", body: `${hi}, this is ${shop}. Confirming ${when}${street ? ` at ${street}` : ""}. Reply here if anything changes.` };
+    const when = cleanDraftField(shortWhen(visit, input.now, input.timeZone));
+    if (when.dirty || !when.text) return fallback();
+    return { to, kind: "confirm", body: `${hi}, this is ${shop}. Confirming ${when.text}${street ? ` at ${street}` : ""}. Reply here if anything changes.` };
   }
-  const about = aboutWhat(input.call.fields.serviceCategory, input.call.fields.problemDescription);
-  const captured = Boolean(about) || Boolean(first);
-  if (!captured || (input.call.durationSeconds !== null && input.call.durationSeconds < HUNG_UP_SECONDS && !about)) {
-    return { to, kind: "missed", body: `Hi, this is ${shop}. Sorry we missed you. What can we help with?` };
-  }
+  const about = aboutWhat(input.call.fields.serviceCategory, input.call.fields.problemDescription, first);
+  if ((!about && !first) || (input.call.durationSeconds !== null && input.call.durationSeconds < HUNG_UP_SECONDS && !about)) return fallback();
   return { to, kind: "callback", body: `${hi}, this is ${shop}${about ? ` about your ${about}` : ""}. When's a good time to call you back?` };
+}
+
+/** The caller's first name, only when it is a plain name (letters, apostrophe, hyphen); never "unknown caller". */
+function firstName(name: string | null): string | null {
+  const cleaned = cleanDraftField(name);
+  if (cleaned.dirty) return null;
+  const first = cleaned.text.split(/\s+/)[0] ?? "";
+  if (!/^[A-Za-z][A-Za-z'-]{0,19}$/.test(first)) return null;
+  if (/^(?:unknown|anonymous|caller|customer|client|homeowner|none|n\/?a|na|private|blocked|restricted|unnamed|the|a|an|no|not)$/i.test(first)) return null;
+  return first;
 }
 
 /** A booked visit, or a time the caller asked for that still waits on the owner's yes. */
@@ -65,26 +116,32 @@ function visitStart(input: OwnerTextDraftInput): string | null {
   return input.task && input.task.status !== "completed" && input.task.status !== "cancelled" ? asked : null;
 }
 
-/** "HVAC repair", "water heater", or the problem's first few words; nothing with a price in it. */
-function aboutWhat(category: string | null, problem: string | null): string | null {
+/**
+ * "HVAC repair", "water heater", or the problem's first few words. A field that had a number, price or link in it is
+ * left out whole, and so is a summary written about the caller ("Caller reports...", "She says...").
+ */
+function aboutWhat(category: string | null, problem: string | null, first: string | null): string | null {
   const tidy = (value: string | null) => {
-    const text = plain(value ?? "").split(/[.;,!?]/)[0]!.trim();
-    if (!text || /\$|\b\d+\s*(?:dollars?|bucks)\b/i.test(text)) return null;
-    const words = text.split(/\s+/).slice(0, 6).join(" ");
-    const clipped = words.length > 40 ? words.slice(0, 40).replace(/\s+\S*$/, "") : words;
+    const cleaned = cleanDraftField(value);
+    if (cleaned.dirty || !cleaned.text) return null;
+    const text = cleaned.text.split(/[.;,!?]/)[0]!.trim();
+    if (!text || /^(?:the )?(?:caller|customer|client|homeowner|he|she|they)\b/i.test(text)) return null;
+    // "Linda's AC stopped cooling" to Linda reads "about your AC stopped cooling".
+    const own = first && text.split(/\s+/)[0]!.replace(/'s$/i, "") === first ? text.split(/\s+/).slice(1).join(" ") : text;
+    if (!own) return null;
+    const words = own.split(/\s+/).slice(0, 6).join(" ");
+    // Never end on a dangling little word ("leaking from the").
+    const clipped = (words.length > 40 ? words.slice(0, 40).replace(/\s+\S*$/, "") : words)
+      .replace(/(?:\s+(?:the|a|an|from|of|to|and|or|in|on|at|with|for|is|are|was|by))+$/i, "");
     // "Water heater" reads "about your water heater"; an acronym (HVAC, AC) keeps its capitals.
     return /^[A-Z]{2,}\b/.test(clipped) ? clipped : clipped.charAt(0).toLowerCase() + clipped.slice(1);
   };
   return tidy(category) ?? tidy(problem);
 }
 
-/** "41 Palm Ave" from "41 Palm Ave, Sarasota, FL 34236". */
+/** "41 Palm Ave" from "41 Palm Ave, Sarasota, FL 34236"; nothing when that part isn't a plain street. */
 function streetOf(address: string | null): string | null {
-  const street = plain(address ?? "").split(",")[0]!.trim();
-  return street && /\d/.test(street) ? street : null;
-}
-
-/** One line of plain text: no em or en dashes, no links, no control characters. */
-function plain(value: string): string {
-  return value.replace(/[–—]/g, "-").replace(/https?:\/\/\S+/gi, "").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
+  const first = (address ?? "").split(",")[0]!;
+  const cleaned = cleanDraftField(first);
+  return !cleaned.dirty && /^\d{1,6}[A-Za-z]? [A-Za-z0-9 .'#-]{2,60}$/.test(cleaned.text) ? cleaned.text : null;
 }

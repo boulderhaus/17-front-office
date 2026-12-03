@@ -472,4 +472,63 @@ describe("native push (the Call Otto phone app)", () => {
     expect(await listNativeDevices(store, owner.tenantId)).toEqual([]);
     expect(await readNativeBinding(store, nativeDeviceId(ios.token))).toBeNull();
   });
+
+  it("signs a phone out only once its alerts are off: the revoke is retried, then marked, and the cookies wait for it", async () => {
+    /** A store whose writes for some push records fail (a database blip during sign-out). */
+    class FlakyStore extends InMemoryStore {
+      failing = new Set<string>();
+      failOnce = new Set<string>();
+      private blip(provider: string): void {
+        if (this.failOnce.delete(provider) || this.failing.has(provider)) throw new Error("database unavailable");
+      }
+      override async deleteIntegrationSecret(tenantId: string, provider: string, key: string): Promise<void> {
+        this.blip(provider);
+        return super.deleteIntegrationSecret(tenantId, provider, key);
+      }
+      override async saveIntegrationSecret(tenantId: string, provider: string, key: string, value: string): Promise<void> {
+        this.blip(provider);
+        return super.saveIntegrationSecret(tenantId, provider, key, value);
+      }
+    }
+    const store = new FlakyStore();
+    await store.saveConfig(createDemoConfig());
+    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", PUSH_ENABLED: "true", APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "3D8C673T25", APNS_PRIVATE_KEY: apns.pem });
+    server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock, integrations: {}, logger: () => undefined }));
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const email = `owner-${randomUUID().slice(0, 6)}@push.example`;
+    const signup = await fetch(`${base}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ businessName: "Gulf Air", email, password: "synthetic-password-42", consent: "yes", phone: "9415550199" }) });
+    const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
+    const account = (await store.getOwnerAccountByEmail(email))!;
+    const phones = [ios, { ...ios, token: randomBytes(32).toString("hex") }, { ...ios, token: randomBytes(32).toString("hex") }];
+    for (const phone of phones) await register(store, account.tenantId, account.id, phone);
+    const logout = (phone: typeof ios) => fetch(`${base}/logout`, { redirect: "manual", headers: { cookie: `${cookie}; afo_app_device=${nativeDeviceId(phone.token)}`, "user-agent": "Mozilla/5.0 (iPhone) CallOttoApp/1.0" } });
+    const sendable = async () => (await eligibleNativeDevices(store, account.tenantId, await listNativeDevices(store, account.tenantId), now)).map((item) => item.token);
+
+    // One failed write: the retry finishes the revoke, then the cookies go.
+    store.failOnce.add("push-device");
+    const first = await logout(phones[0]!);
+    expect(first.status).toBe(303);
+    expect(first.headers.getSetCookie().some((item) => item.startsWith("afo_owner=;"))).toBe(true);
+    expect(await sendable()).not.toContain(phones[0]!.token);
+
+    // The revoke keeps failing: a durable "revoked at" goes on the phone instead, which every send honors.
+    store.failing = new Set(["push", "push-device"]);
+    const second = await logout(phones[1]!);
+    expect(second.status).toBe(303);
+    store.failing = new Set();
+    expect((await listNativeDevices(store, account.tenantId)).map((item) => item.token)).toContain(phones[1]!.token);
+    expect(await sendable()).not.toContain(phones[1]!.token);
+    // Signing in again on that phone clears the mark.
+    await register(store, account.tenantId, account.id, phones[1]!, new Date(now.getTime() + 60_000));
+    expect(await eligibleNativeDevices(store, account.tenantId, await listNativeDevices(store, account.tenantId), new Date(now.getTime() + 60_000))).toEqual(expect.arrayContaining([expect.objectContaining({ token: phones[1]!.token })]));
+
+    // Nothing can be written: no sign-out at all. The session and the phone stay as they were; the owner tries again.
+    store.failing = new Set(["push", "push-device", "push-device-revoked"]);
+    const third = await logout(phones[2]!);
+    expect(third.status).toBe(503);
+    expect(third.headers.getSetCookie()).toEqual([]);
+    store.failing = new Set();
+    expect(await sendable()).toContain(phones[2]!.token);
+  });
 });

@@ -2,6 +2,8 @@
 export type Outcome = "in_progress" | "booked" | "pending_confirmation" | "handoff_queued" | "ignored_spam" | "failed"
 
 export interface ApiCall {
+  /** "Text": the owner's own reply, drafted on the server (src/domain/owner-text-draft.ts); null when there's no number to text. */
+  textDraft?: { to: string; body: string; kind: "missed" | "callback" | "confirm" | "emergency" } | null
   id: string
   startedAt: string
   endedAt: string | null

@@ -13,11 +13,13 @@ import { CALL_STEP_KEYS, callSteps, normalizeCallSteps, normalizeCustomQuestions
 import { isOttoVoice } from "../voice/otto-voices.js";
 import type { GuaranteeStatus } from "../application/billing-jobs.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, OutboxNotification, OwnerAccount, SubscriptionRecord, UsageSummary } from "../domain/models.js";
-import type { OwnerTextDraft } from "../domain/owner-text-draft.js";
+import { ownerTextDraft, type OwnerTextDraft } from "../domain/owner-text-draft.js";
 
 /** What the owner app may see about a call. No tenant ids, provider ids or internal flags. */
 export interface ApiCall {
   id: string;
+  /** "Text": the owner's own reply, drafted on the server (domain/owner-text-draft.ts); null when there's no number to text. */
+  textDraft?: OwnerTextDraft | null;
   startedAt: string;
   endedAt: string | null;
   durationSeconds: number | null;
@@ -347,7 +349,12 @@ export function apiDashboard(input: {
       unlimited: c.unlimitedCalls === true,
       fairUseCalls: c.unlimitedCalls ? fairUseCalls(c.includedCalls) : null,
     },
-    calls: input.calls.map((call) => apiCall(call, c)),
+    // Each call's "Text" draft, written here so the list, the call page and the phone app all say the same words.
+    calls: input.calls.map((call) => {
+      const api = apiCall(call, c);
+      const task = input.tasks.find((item) => item.callId === call.id) ?? null;
+      return { ...api, textDraft: ownerTextDraft({ shop: c.businessName, timeZone: c.timezone, now: new Date(input.now), phone: api.phone, call, task }) };
+    }),
     tasks: input.tasks.map(apiTask),
   };
 }

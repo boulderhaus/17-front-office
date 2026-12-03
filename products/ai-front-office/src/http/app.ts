@@ -9,7 +9,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
-import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, type PushReach } from "../adapters/native-push.js";
+import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
 import { readFile } from "node:fs/promises";
@@ -1608,8 +1608,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (method === "GET" && url.pathname === "/logout") {
       // The phone app: this phone's alerts end with the session, in this same request (no second call to lose).
+      // The revoke is committed first (retried, else a durable "revoked at" every send checks); only then do the
+      // cookies go. If neither can be written, the sign-out doesn't happen and the owner is asked to try again.
       const appDevice = readCookie(request, APP_DEVICE_COOKIE);
-      if (appDevice) await revokeNativeDevice(dependencies.store, appDevice).catch((error: unknown) => log({ level: "warn", event: "push_native_revoke_failed", error: safeError(error) }));
+      if (appDevice && !await signOutPhone(dependencies.store, appDevice, dependencies.clock.now().toISOString())) {
+        log({ level: "error", event: "push_native_signout_failed" });
+        throw new HttpError(503, "We couldn’t sign this phone out. Check your connection and try again.");
+      }
       response.setHeader("set-cookie", appDevice
         ? [clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"), clearAppDeviceCookie(dependencies.env.NODE_ENV === "production")]
         : clearOwnerSessionCookie(dependencies.env.NODE_ENV === "production"));
@@ -2727,8 +2732,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       ]);
       const config = await dependencies.store.getConfig(account.tenantId);
       const recordingState = await callRecordingState(call, config);
+      // "Text them": drafted here so the words live in one place; the owner's own phone sends it, never us.
+      const textDraft = ownerTextDraft({
+        shop: config.businessName, timeZone: config.timezone, now: dependencies.clock.now(), phone: apiCall(call, config).phone, call,
+        booking, task: task && task.tenantId === account.tenantId ? task : null,
+      });
       const detail: ApiCallDetail = {
-        call: apiCall(call, config),
+        call: { ...apiCall(call, config), textDraft },
         recordingUrl: recordingState === "available" ? `/app/provider/telnyx/recordings/${encodeURIComponent(call.providerCallId)}?stream=1` : null,
         recordingState,
         booking: booking ? { status: booking.status, requestedStart: booking.requestedStart } : null,
@@ -2736,11 +2746,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         alerts: notifications.filter((item) => item.channel === "sms" && item.tenantId === account.tenantId).map((item) => ({ priority: item.priority, state: item.state })),
         canDelete: owner,
         path: buildCallPath({ call, events, booking, callbackTask: task?.tenantId === account.tenantId ? task : null, notifications: notifications.filter((item) => item.tenantId === account.tenantId), now: dependencies.clock.now(), off: hiddenCallPathSteps(config) }),
-        // "Text them": drafted here so the words live in one place; the owner's own phone sends it, never us.
-        textDraft: ownerTextDraft({
-          shop: config.businessName, timeZone: config.timezone, now: dependencies.clock.now(), phone: apiCall(call, config).phone, call,
-          booking, task: task && task.tenantId === account.tenantId ? task : null,
-        }),
+        textDraft,
       };
       return sendJson(response, 200, { ...detail, emergency: followup ? apiFollowup(followup) : null });
     }

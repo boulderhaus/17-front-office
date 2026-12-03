@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { OFFER_TIMES_AREA_HINT, STEP_ROWS, stepState } from "../web/src/lib/call-steps.js";
 import { jobColumns } from "../web/src/lib/jobs.js";
-import { smsDraft } from "../web/src/lib/sms-draft.js";
+import { ownerTextDraft } from "../src/domain/owner-text-draft.js";
 
 describe("walk 12 round 2: what the verification walk found", () => {
   it("never asks a gas caller when's a good time to come by", () => {
-    const text = smsDraft({ callerName: "Jordan Lee", problem: "smells gas near the furnace and the pilot light is out", shop: "Sample Plumbing", emergency: true });
+    const text = ownerTextDraft({ shop: "Sample Plumbing", timeZone: "America/New_York", now: new Date("2026-11-30T15:00:00.000Z"), phone: "+15555550142",
+      call: { outcome: "handoff_queued", durationSeconds: 80, emergency: { emergency: true, severity: "life_safety", category: "gas", confidence: 0.9, evidence: ["gas"], immediateInstruction: "Leave now" } as never,
+        fields: { callerName: "Jordan Lee", companyName: null, callbackNumber: "+15555550142", address: null, serviceCategory: null, serviceCategoryConfidence: 0.5, problemDescription: "smells gas near the furnace and the pilot light is out", equipmentDetails: null, accessNotes: null, requestedStart: null, explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.9 } } })!.body;
     expect(text).toBe("Hi Jordan, this is Sample Plumbing. Got your urgent call. Are you safe? I'm calling you now.");
     expect(text).not.toMatch(/good time|smells gas/);
   });

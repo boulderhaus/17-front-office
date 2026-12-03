@@ -5,11 +5,11 @@ import { useMode } from "@/lib/mode"
 import { ToneBadge } from "./bits"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Tone } from "@/lib/derive"
-import { callerLabel, formatPhone, mapsUrl, visitWords } from "@/lib/format"
+import { callerLabel, formatPhone, mapsUrl } from "@/lib/format"
 import { nativePlatform } from "@/lib/native"
 import { openAddressInMaps } from "@/lib/maps-native"
 import { textFromThisPhone } from "@/lib/sms-native"
-import { smsDraft, smsHref } from "@/lib/sms-draft"
+import { smsHref } from "@/lib/sms-draft"
 import type { ApiCall } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -69,20 +69,6 @@ export function ConfirmNote({ call, when }: { call: ApiCall; when: string }) {
   )
 }
 
-/**
- * The Text button's link: the phone's message app on a draft written from the call (lib/sms-draft). A booked visit's
- * draft confirms its time; `confirming` (a time the caller asked for that nobody has confirmed yet) asks whether that
- * time still works.
- */
-export function textHref(call: ApiCall, shop: string | null, tz: string, confirming = false): string | null {
-  if (!call.phone) return null
-  const start = call.fields.requestedStart
-  const bookedFor = call.outcome === "booked" && start ? visitWords(start, tz) : null
-  const askedFor = !bookedFor && confirming && start ? visitWords(start, tz) : null
-  const draft = smsDraft({ callerName: call.fields.callerName, problem: call.fields.problemDescription, shop, bookedFor, askedFor, emergency: Boolean(call.emergency?.emergency) })
-  const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
-  return smsHref(call.phone, draft, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac)
-}
 
 /**
  * A time the caller asked for is still waiting on the owner's yes: it isn't booked and the follow-up is still open.
@@ -114,6 +100,13 @@ export function CallBackNote({ call }: { call: ApiCall }) {
   )
 }
 
+/** What Text does with the server's draft: the iPhone app's Messages sheet, or an sms: link everywhere else. */
+export function textAction(reply: { to: string; body: string }): { onClick: () => void } | { href: string } {
+  if (nativePlatform() === "ios") return { onClick: () => void textFromThisPhone({ to: reply.to, body: reply.body }) }
+  const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
+  return { href: smsHref(reply.to, reply.body, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac) }
+}
+
 export interface Action {
   key: string; label: string; icon: ReactNode; href?: string; external?: boolean; onClick?: () => void; primary?: boolean; disabled?: boolean
   /**
@@ -135,8 +128,9 @@ export interface Action {
  * (StatusBar): a gray-outline Done (or Reopen) and a quiet Later. Call back, Text and Map never show for likely spam.
  * The call's own page passes no status here and shows StatusBar after the call's details instead (walk 12).
  */
-export function ActionBar({ call, extra = [], reachNote, confirming = false, draft }: { call: ApiCall; extra?: Action[]; reachNote?: ReactNode; confirming?: boolean; draft?: { to: string; body: string } | null }) {
-  const { preview, dashboard } = useMode()
+// `confirming`: kept for the pages that pass it; the server's draft already confirms an asked-for time.
+export function ActionBar({ call, extra = [], reachNote, draft }: { call: ApiCall; extra?: Action[]; reachNote?: ReactNode; confirming?: boolean; draft?: { to: string; body: string } | null }) {
+  const { preview } = useMode()
   const address = call.fields.address?.trim() || null
   const spam = call.outcome === "ignored_spam"
   const actions: Action[] = []
@@ -145,17 +139,12 @@ export function ActionBar({ call, extra = [], reachNote, confirming = false, dra
     const demo = (what: string) => () => toast(`In your account, this ${what} ${call.fields.callerName?.split(" ")[0] ?? "the caller"} from your phone.`)
     // Three equal buttons in a phone row leave no room for a name: "Call" there, "Call Linda" when it's Call and Text.
     actions.push({ key: "call", label: address ? "Call" : callLabel(call), icon: <Phone />, ...(preview ? { onClick: demo("calls") } : { href: `tel:${call.phone}` }), primary: true, group: "reach" })
-    // A draft written from the call ("Hi Linda, this is ... Saw you called about ..."): the owner only taps Send.
-    // A booked visit: the draft confirms its time instead of asking for one; an asked-for time: whether it still works.
-    // The call's page brings the server's draft (domain/owner-text-draft.ts); elsewhere the draft is written here.
+    // The draft comes from the server (domain/owner-text-draft.ts) on every call, list or page: one set of words.
     // The iPhone app opens the Messages sheet with it; a browser opens Messages with an sms: link. Either way the
-    // owner taps Send: it goes from their own phone.
-    const touchMac = typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1
-    const href = draft ? smsHref(draft.to, draft.body, typeof navigator === "undefined" ? "" : navigator.userAgent, touchMac) : textHref(call, dashboard?.shop.businessName ?? null, dashboard?.shop.timezone ?? "America/New_York", confirming)!
-    const text = preview ? { onClick: demo("texts") }
-      : nativePlatform() === "ios" && draft ? { onClick: () => void textFromThisPhone({ to: draft.to, body: draft.body }) }
-      : { href }
-    actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...text, group: "reach" })
+    // owner taps Send: it goes from their own phone. No draft (no number to text): no Text button.
+    const reply = draft ?? call.textDraft ?? null
+    const text = !reply ? null : preview ? { onClick: demo("texts") } : textAction(reply)
+    if (text) actions.push({ key: "text", label: "Text", icon: <MessageSquare />, ...text, group: "reach" })
   }
   // Map: the iPhone app asks once which maps app (Google Maps, Waze, Apple Maps) and remembers it; Android opens
   // the phone's default maps app (geo:); a browser opens Google Maps.

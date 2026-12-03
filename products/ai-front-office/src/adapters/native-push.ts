@@ -124,12 +124,44 @@ export async function registerNativeDevice(store: Store, input: {
   return store.withLock(`push-device:${id}`, async () => {
     const previous = await readNativeBinding(store, id);
     await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device", id, JSON.stringify({ tenantId: input.tenantId, accountId: input.accountId } satisfies NativeDeviceBinding));
+    // Signed in again on this phone: an earlier sign-out's marker no longer applies.
+    await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, "push-device-revoked", id);
     if (previous && previous.tenantId !== input.tenantId) await removeNativeDevices(store, previous.tenantId, [input.device.token]);
     const existing = (await listNativeDevices(store, input.tenantId)).find((item) => item.token === input.device.token);
     const environment = input.keepEnvironment && existing ? existing.environment : input.device.environment;
     await saveNativeDevice(store, input.tenantId, { ...input.device, environment, accountId: input.accountId, sv: input.sessionVersion }, input.now);
     return { known: Boolean(existing && existing.accountId === input.accountId && previous?.accountId === input.accountId) };
   });
+}
+
+/** When a phone was signed out but its revoke couldn't finish: no push reaches it until it registers again. */
+async function revokedAt(store: Store, deviceId: string): Promise<number | null> {
+  const raw = await store.getIntegrationSecret(PLATFORM_TENANT_ID, "push-device-revoked", deviceId);
+  const at = raw ? Date.parse(raw) : Number.NaN;
+  return Number.isNaN(at) ? null : at;
+}
+
+/**
+ * GET /logout on the phone: the phone's alerts end before the session does. The revoke is tried twice; if it still
+ * can't finish, a durable "revoked at" goes on the phone instead, which every send checks. False only when neither
+ * could be written, and then the sign-out must not go ahead (the session stays, the owner tries again).
+ */
+export async function signOutPhone(store: Store, deviceId: string, now: string): Promise<boolean> {
+  if (!/^[0-9a-f]{16}$/.test(deviceId)) return true;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await revokeNativeDevice(store, deviceId);
+      return true;
+    } catch {
+      // try again, then fall back to the marker
+    }
+  }
+  try {
+    await store.saveIntegrationSecret(PLATFORM_TENANT_ID, "push-device-revoked", deviceId, now);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Sign-out on the phone (or the app turning alerts off): the phone leaves its shop and its binding goes. */
@@ -162,8 +194,12 @@ export async function eligibleNativeDevices(store: Store, tenantId: string, devi
   const out: NativeDeviceRecord[] = [];
   for (const device of devices) {
     if (!(now.getTime() - Date.parse(device.createdAt) <= NATIVE_DEVICE_STALE_MS)) continue;
-    const binding = await readNativeBinding(store, nativeDeviceId(device.token));
+    const id = nativeDeviceId(device.token);
+    const binding = await readNativeBinding(store, id);
     if (!binding || binding.tenantId !== tenantId || binding.accountId !== device.accountId) continue;
+    // Signed out on the phone after it last registered (a revoke that couldn't finish left this mark).
+    const revoked = await revokedAt(store, id);
+    if (revoked !== null && revoked >= Date.parse(device.createdAt)) continue;
     if (!accounts.has(device.accountId)) accounts.set(device.accountId, await store.getOwnerAccountById(device.accountId));
     const account = accounts.get(device.accountId);
     if (!account || account.tenantId !== tenantId || account.status === "suspended") continue;
