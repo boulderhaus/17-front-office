@@ -107,7 +107,8 @@ export function CallPage() {
   const status = statusFacts({ call, task, nowMs: dashboard ? Date.parse(dashboard.now) : Date.now(), date: (iso) => compactDate(iso, tz), marked: (mark) => outcomeLabel(mark as OwnerOutcome | null | undefined) })
   // Walk 12-02: a caller who hung up early has no job type and no message, so the page doesn't make one up.
   const hungUp = hungUpEarly(call)
-  if (hungUp && status.outcome[0] === "Outcome") status.outcome = ["Outcome", HUNG_UP_EARLY]
+  // Not once the owner has put it off: "Waiting" is the page's status then, as on Calls and Jobs.
+  if (hungUp && status.outcome[0] === "Outcome" && status.outcome[1] !== "Waiting") status.outcome = ["Outcome", HUNG_UP_EARLY]
   const facts: Array<[string, string]> = [
     phoneFact(call),
     ...addressFact(call, dashboard?.shop.asksAddress),
