@@ -346,10 +346,10 @@ function TaskRow({ task, call, due, nowMs, selected, open, wide, calls = 1 }: { 
       </div>
     )
   }
-  // A time to confirm: Text sits beside Call, on a draft asking whether that time still works (walk 13: "sometimes
-  // calling doesn't work"). Same row, so the card stays the same height; Call drops the name to make room.
-  // Text's words come from the server's draft for this call (it confirms the asked-for time); none: no Text button.
-  const text = !preview && call?.textDraft && badge.label === "Confirm time" && confirmingTime(call, task) ? textAction(call.textDraft) : null
+  // Text sits beside Call wherever the call page has it (walk 12-02: only "Confirm time" cards had it on a phone):
+  // the server's draft for this call, so a time to confirm asks whether that time still works (walk 13). Same row,
+  // so the card stays the same height; Call drops the name to make room. No draft (no number to text): no Text.
+  const text = !preview && call?.textDraft && call.outcome !== "ignored_spam" ? textAction(call.textDraft) : null
   return (
     <article className="grid min-w-0 gap-3 px-4 py-4">
       <CallLink callId={task.callId} className="grid grid-cols-1 gap-1.5">{body}</CallLink>
