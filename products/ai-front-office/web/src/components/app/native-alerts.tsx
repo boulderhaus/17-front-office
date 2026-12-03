@@ -8,7 +8,7 @@ import { useMode } from "@/lib/mode"
 import { nativeAlertsState, nativePlatform, turnOffNativeAlerts, turnOnNativeAlerts } from "@/lib/native"
 import { cn } from "@/lib/utils"
 
-type State = "checking" | "off" | "on" | "blocked"
+type State = "checking" | "off" | "ready" | "on" | "blocked"
 
 /**
  * "Alerts on this phone" inside the Call Otto app: the phone's own notifications (APNs / FCM), one tap, no Home
@@ -79,9 +79,10 @@ export function NativeAlertsCard({ className, reach }: { className?: string; com
         </div>
       </div>
       {state === "checking" && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Checking this phone…</p>}
-      {state === "off" && (
+      {(state === "off" || state === "ready") && (
         <>
-          <p className="text-[14px]">Your phone will ask. Tap <strong className="font-semibold">Allow</strong>.</p>
+          {/* Walk 12-02: allowed in the phone's Settings already, the phone won't ask, so don't say it will. */}
+          {state === "off" && <p className="text-[14px]">Your phone will ask. Tap <strong className="font-semibold">Allow</strong>.</p>}
           <Button type="button" size="tap" variant="outline" className="h-12 w-full bg-card text-base" disabled={busy} onClick={() => void turnOn()}>{busy ? <Loader2 className="animate-spin" /> : <BellRing />}Turn on alerts</Button>
         </>
       )}

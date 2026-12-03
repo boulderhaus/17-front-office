@@ -15,7 +15,8 @@ import { forwardingOn, provenTestLine, setupProven } from "@/lib/line-status"
 import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
-import { isNativeApp } from "@/lib/native"
+import { openSheet, usesSheet } from "@/lib/handoff"
+import { toast } from "sonner"
 
 // Three steps (walk 11-30: "Three steps to go live"): Your shop (the signup form) · Your card · Forward and test.
 // Dialing the code and the test call are one step on one screen, so the header never flips while the owner scrolls
@@ -178,6 +179,8 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
   // The add-on (Busy season boost): on only for a shop that already has it (not sold to new shops since 2026-12-02;
   // the server leaves it out of the plans otherwise). Solo without it is the default.
   const [unlimited, setUnlimited] = useState(dashboard.billing.unlimited)
+  // The app's checkout sheet was closed without paying: the same note as coming back from Stripe's own back link.
+  const [closed, setClosed] = useState(false)
   if (confirming) {
     return <Card><CardContent className="flex items-center gap-3 text-[15px] font-medium"><Loader2 className="size-5 animate-spin" />Confirming your card…</CardContent></Card>
   }
@@ -191,8 +194,8 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
   return (
     <>
       <Heading title={<span className="marker">Add a card to turn on your line</span>}>Your Call Otto line turns on the moment you’re back here. No extra button.</Heading>
-      {note && !cancelled && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{note}</p>}
-      {cancelled && <p role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">No charge was made. Add a card whenever you’re ready.</p>}
+      {note && !cancelled && !closed && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{note}</p>}
+      {(cancelled || closed) && <p role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">No charge was made. Add a card whenever you’re ready.</p>}
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
         <CardContent className="grid gap-4 pt-2">
@@ -203,7 +206,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
             <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Cancel anytime in Settings</li>
           </ul>
           <p className="border-l-4 border-brand-yellow pl-3 text-[13px] text-brand-ink"><strong className="font-semibold">Lead guarantee.</strong> {LEAD_GUARANTEE}</p>
-          <p className="text-[13px] text-muted-foreground">Secure checkout by Stripe{isNativeApp() ? ", in your browser" : ""}. We never see your card number.</p>
+          <p className="text-[13px] text-muted-foreground">Secure checkout by Stripe. We never see your card number.</p>
         </CardContent>
       </Card>
       {dashboard.checkoutConfigured && quote ? (
@@ -213,31 +216,71 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
           struck={quote.strikeCents ? cents(quote.strikeCents) : null}
           line={<>then {cents(quote.monthlyCents)} a month from {shortDay(quote.renewsAt, dashboard.shop.timezone)}</>}
         >
-          <form method="post" action="/app/billing/checkout">
-            <input type="hidden" name="csrf" value={dashboard.csrf} />
-            <input type="hidden" name="from" value="start" />
-            {plan && <input type="hidden" name="plan" value={plan.id} />}
-            <input type="hidden" name="unlimited" value={withUnlimited ? "yes" : "no"} />
-            <Button size="tap" variant="brand" className="h-14 w-full text-base md:w-52 lg:h-12">{quote.todayCents > 0 ? `Pay ${cents(quote.todayCents)}` : "Add card"}<ArrowRight /></Button>
-          </form>
+          <CheckoutButton csrf={dashboard.csrf} plan={plan?.id} unlimited={withUnlimited} onClosed={() => setClosed(true)} className="h-14 w-full text-base md:w-52 lg:h-12">
+            {quote.todayCents > 0 ? `Pay ${cents(quote.todayCents)}` : "Add card"}
+          </CheckoutButton>
         </PriceSummary>
       ) : dashboard.checkoutConfigured ? (
-        <form method="post" action="/app/billing/checkout">
-          <input type="hidden" name="csrf" value={dashboard.csrf} />
-          <input type="hidden" name="from" value="start" />
-          <Button size="tap" variant="brand" className={cn(tapWidth, "h-14 text-base lg:h-12")}>Add card<ArrowRight /></Button>
-        </form>
+        <CheckoutButton csrf={dashboard.csrf} onClosed={() => setClosed(true)} className={cn(tapWidth, "h-14 text-base lg:h-12")}>Add card</CheckoutButton>
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}
       {/* Never a dead end: fix step 1 (the shop name or the mobile, where alerts and the help call go) or leave. The
           app itself opens once the card is in (walk 11-30); Settings stays open before it (walk 12: no way back). */}
       <nav aria-label="Your shop" className="flex flex-wrap items-center gap-x-6 px-1">
+        {/* Walk 12-02: from Calls' "Continue setup" there was no way back. A brand-new shop that hasn't paid has no
+            Calls yet (the app keeps it on this step), so only a shop that can open Calls gets the link. */}
+        {!dashboard.needsCard && <Link to="/app" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Back to Calls</Link>}
         <Link to="/app/settings/business" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Edit shop name</Link>
         <Link to="/app/settings/alerts" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Edit mobile</Link>
         <a href="/logout" className="inline-flex min-h-11 items-center text-[15px] font-semibold text-brand-ink underline underline-offset-4">Sign out</a>
       </nav>
     </>
+  )
+}
+
+/**
+ * The card step's button. In a browser (and the Android app) it posts to Stripe Checkout as before. In the iPhone app
+ * Checkout opens in the app's sheet (lib/handoff.ts): paid comes back here to turn the line on, closed or Stripe's
+ * back link stays on the card step with "No charge was made", and anything with nothing to pay goes where it says.
+ */
+function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }: { csrf: string; plan?: PlanId; unlimited?: boolean; onClosed: () => void; className: string; children: ReactNode }) {
+  const [busy, setBusy] = useState(false)
+  if (!usesSheet()) {
+    return (
+      <form method="post" action="/app/billing/checkout">
+        <input type="hidden" name="csrf" value={csrf} />
+        <input type="hidden" name="from" value="start" />
+        {plan && <input type="hidden" name="plan" value={plan} />}
+        {unlimited !== undefined && <input type="hidden" name="unlimited" value={unlimited ? "yes" : "no"} />}
+        <Button size="tap" variant="brand" className={className}>{children}<ArrowRight /></Button>
+      </form>
+    )
+  }
+  const pay = async () => {
+    setBusy(true)
+    try {
+      const result = await openSheet("checkout", { ...(plan ? { plan } : {}), ...(unlimited !== undefined ? { unlimited } : {}) })
+      if (result.status === "success" && result.sessionId) {
+        // The same return as Stripe's own success page: this screen confirms the payment and turns the line on.
+        window.location.assign(`/app/start?checkout=success&session_id=${encodeURIComponent(result.sessionId)}`)
+        return
+      }
+      if (result.status === "done") {
+        window.location.assign(result.to ?? "/app/start")
+        return
+      }
+      onClosed()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Checkout couldn’t open. Please try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Button size="tap" variant="brand" className={className} disabled={busy} onClick={() => void pay()}>
+      {busy && <Loader2 className="animate-spin" />}{children}<ArrowRight />
+    </Button>
   )
 }
 

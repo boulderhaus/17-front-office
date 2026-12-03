@@ -1023,7 +1023,7 @@ describe("HTTP boundary", () => {
     expect(await store.getConfig(account!.tenantId)).toMatchObject({ bookingMode: "confirm", warmTransferEnabled: false });
   });
 
-  it("lets an owner export their data and delete the whole workspace after billing ends", async () => {
+  it("lets an owner export their data and delete the whole workspace (a live plan is cancelled by the delete itself)", async () => {
     const signup = await fetch(`${baseUrl}/signup`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ phone: "5555550123", businessName: "Synthetic Exit", email: "exit@synthetic.example", password: "long-password-for-tests", consent: "yes" }) });
     const cookie = signup.headers.get("set-cookie")!.split(";")[0]!;
     const account = (await store.getOwnerAccountByEmail("exit@synthetic.example"))!;
@@ -1036,9 +1036,10 @@ describe("HTTP boundary", () => {
     expect((await remove("wrong-password-entirely")).status).toBe(403);
     const now = new Date().toISOString();
     await store.saveSubscription({ tenantId: account.tenantId, providerCustomerId: "cus_x", providerSubscriptionId: "sub_x", status: "active", currentPeriodEnd: null, providerEventCreatedAt: now, createdAt: now, updatedAt: now });
-    expect((await remove("long-password-for-tests")).status).toBe(409);
+    expect((await remove("long-password-for-tests")).status).toBe(503);
+    // Walk 12-02: the delete cancels a live plan itself; with Stripe unreachable (none in this test) nothing is deleted.
     await store.saveSubscription({ tenantId: account.tenantId, providerCustomerId: "cus_x", providerSubscriptionId: "sub_x", status: "incomplete", currentPeriodEnd: null, providerEventCreatedAt: now, createdAt: now, updatedAt: now });
-    expect((await remove("long-password-for-tests")).status).toBe(409);
+    expect((await remove("long-password-for-tests")).status).toBe(503);
     await store.saveSubscription({ tenantId: account.tenantId, providerCustomerId: "cus_x", providerSubscriptionId: "sub_x", status: "canceled", currentPeriodEnd: null, providerEventCreatedAt: now, createdAt: now, updatedAt: now });
     const deleted = await remove("long-password-for-tests");
     expect(deleted.status).toBe(303);

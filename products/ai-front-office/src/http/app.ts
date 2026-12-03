@@ -10,6 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
+import { HANDOFF_NEXTS, HANDOFF_PAGES, createHandoff, handoffDoneUrl, handoffReturn, isHandoffState, renderHandoffExpired, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
 import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
 import { SERVICE_WORKER, WEB_MANIFEST } from "./pwa.js";
@@ -1425,6 +1426,54 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         preview: true,
       }));
     }
+    // The iPhone app's checkout and billing sheet (app-handoff.ts): spend the one-time handoff, then Stripe Checkout
+    // (returning to /handoff/done with the app's state) or the billing page, signed in inside the sheet only.
+    if (method === "GET" && url.pathname === "/handoff") {
+      response.setHeader("cache-control", "no-store");
+      response.setHeader("referrer-policy", "no-referrer");
+      const state = url.searchParams.get("state");
+      const now = dependencies.clock.now();
+      if (!limiter.allow(`${ip}:handoff`, 30, 60 * 60_000)) throw new HttpError(429, "Too many requests");
+      const handoff = isHandoffState(state) ? await spendHandoff(dependencies.store, url.searchParams.get("token") ?? "", now) : null;
+      const owner = handoff ? await dependencies.store.getOwnerAccountById(handoff.accountId) : null;
+      if (!handoff || !owner || owner.tenantId !== handoff.tenantId || owner.status === "suspended" || !isHandoffState(state)) {
+        return sendHtml(response, 410, renderHandoffExpired());
+      }
+      if (handoff.next === "checkout") {
+        const base = dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "");
+        // Nothing to pay here (checkout off, already paid, a payment still processing, no mobile yet): back to the
+        // app, which goes to the page that says so.
+        const back = (to: string) => redirect(response, handoffReturn({ kind: "checkout", status: "done", state, to: to.startsWith(base) ? to.slice(base.length) : to }));
+        if (!stripeClient || isCompStatus((await dependencies.store.getSubscription(owner.tenantId))?.status)) return back("/app/start");
+        const requested = normalizePlanId(handoff.plan ?? null);
+        const target = await startCheckout(owner, "start", requested && plans.some((plan) => plan.id === requested) ? requested : undefined, handoff.unlimited ?? undefined, {
+          successUrl: handoffDoneUrl(base, "checkout", "success", state),
+          cancelUrl: handoffDoneUrl(base, "checkout", "cancel", state),
+        }).catch((error: unknown) => {
+          if (error instanceof HttpError && error.message === CHECKOUT_PHONE_FIRST) return "/app/settings/alerts?mobile=required";
+          throw error;
+        });
+        // Only Stripe's own pages stay in the sheet. One of our pages (already paid, a payment still processing) goes
+        // back to the app: the sheet isn't signed in, so it would only show a sign-in page there.
+        const toStripe = target.startsWith("https://") && target !== base && !target.startsWith(`${base}/`);
+        telemetry.capture("checkout_started", owner.id, owner.tenantId, { result: toStripe ? "stripe" : "not_needed", via: "app_sheet" });
+        return toStripe ? redirect(response, target) : back(target);
+      }
+      const page = HANDOFF_PAGES[handoff.next as Exclude<HandoffNext, "checkout">];
+      response.setHeader("set-cookie", ownerSessionCookie(mintOwnerSession(owner, dependencies.env.SESSION_SIGNING_KEY!, now.getTime()), dependencies.env.NODE_ENV === "production"));
+      return redirect(response, page);
+    }
+    if (method === "GET" && url.pathname === "/handoff/done") {
+      response.setHeader("cache-control", "no-store");
+      response.setHeader("referrer-policy", "no-referrer");
+      const kind = url.searchParams.get("kind");
+      const status = url.searchParams.get("status");
+      const state = url.searchParams.get("state");
+      if ((kind !== "checkout" && kind !== "billing") || (status !== "success" && status !== "cancel" && status !== "done") || !isHandoffState(state)) {
+        return sendHtml(response, 400, renderHandoffExpired());
+      }
+      return redirect(response, handoffReturn({ kind: kind as HandoffKind, status: status as HandoffStatus, state, sessionId: url.searchParams.get("session_id") }));
+    }
     // The call-back link from an owner text: a short stored code (or, from texts sent before 11-30, a token signed for
     // the call and its shop), one call, 7 days, no sign-in needed.
     const callbackLink = /^\/c\/([A-Za-z0-9_.-]{10,80})$/.exec(url.pathname);
@@ -1618,7 +1667,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           const again = mintOwnerSession(existing, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
           response.setHeader("set-cookie", [ownerSessionCookie(again, dependencies.env.NODE_ENV === "production"), signIn.clearPendingIdentity()]);
           // A double tap on the last button: land where the first tap did (the card), not past it.
-          if (stripeClient && existing.status === "pending_activation") {
+          // The iPhone app pays in its own sheet from the card step, never in this web view.
+          if (stripeClient && existing.status === "pending_activation" && !isOwnerAppRequest(request.headers["user-agent"])) {
             const target = await startCheckout(existing, "start", plan.id).catch(() => null);
             if (target) return redirect(response, target);
           }
@@ -1678,7 +1728,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         }
       }
       // Straight to the card: one tap from "Continue" to Stripe. If Stripe is slow, the next screen has the button.
-      if (stripeClient) {
+      // In the iPhone app, the card step is that next screen: it opens Checkout in the app's sheet (app-handoff.ts).
+      if (stripeClient && !isOwnerAppRequest(request.headers["user-agent"])) {
         const target = await startCheckout(account, "start", plan.id).catch((error) => {
           log({ level: "warn", event: "signup_checkout_failed", tenantId, error: safeError(error) });
           return null;
@@ -2381,6 +2432,21 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (optedInPhone) await queueOwnerOptInConfirmation(account.tenantId, optedInPhone, `owner-optin:${account.tenantId}:${dependencies.clock.now().toISOString()}`);
       log({ level: "info", event: body.on ? "owner_texts_opted_in" : "owner_texts_opted_out", tenantId: account.tenantId, source: "settings" });
       return sendJson(response, 200, { texts: await textsState(account.tenantId, owner) });
+    }
+    // The iPhone app's checkout and billing sheet: a one-time handoff address for it to open (app-handoff.ts).
+    if (method === "POST" && url.pathname === "/api/app/handoff") {
+      // Owners only: a teammate can't buy or change the plan (app-handoff.ts).
+      if (account.role === "member") throw new HttpError(403, "Only the owner manages the plan.");
+      const body = await readApiJson(request, session, 2_000) as { next?: unknown; plan?: unknown; unlimited?: unknown };
+      const next = typeof body.next === "string" && HANDOFF_NEXTS.has(body.next as HandoffNext) ? body.next as HandoffNext : null;
+      if (!next) throw new HttpError(400, "Unknown page");
+      if (!limiter.allow(`handoff:${account.tenantId}`, 20, 15 * 60_000)) throw new HttpError(429, "Too many tries. Please wait a minute.");
+      const token = await createHandoff(dependencies.store, {
+        accountId: account.id, tenantId: account.tenantId, next, now: dependencies.clock.now(),
+        plan: next === "checkout" && typeof body.plan === "string" ? body.plan : null,
+        unlimited: next === "checkout" && typeof body.unlimited === "boolean" ? body.unlimited : null,
+      });
+      return sendJson(response, 200, { url: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/handoff?token=${token}` });
     }
     // The Call Otto phone app (APNs on iPhone, FCM on Android): the same alerts as web push, to the app.
     if (method === "POST" && url.pathname === "/api/app/push/native/register") {
@@ -3438,9 +3504,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (!await verifyOwnerPassword(typed, account.passwordHash)) return refuse(403, "password", "That password isn’t right");
       }
       const subscription = await dependencies.store.getSubscription(account.tenantId);
-      // Only once billing has fully ended: anything but a cancelled subscription may still charge.
-      if (subscription?.providerSubscriptionId && subscription.status !== "canceled") {
-        return refuse(409, "plan", "Cancel your subscription in Billing first. You can delete your account once it has ended.");
+      // Deleting cancels the plan itself, at once, before anything is deleted (walk 12-02, App Review 5.1.1(v): never
+      // "cancel first", which only the browser could do). If Stripe won't cancel, nothing is deleted.
+      if (subscription?.providerSubscriptionId && subscription.status !== "canceled" && !isCompStatus(subscription.status)) {
+        if (!stripeClient) return refuse(503, "plan", "We couldn’t cancel your plan just now. Nothing was deleted; please try again.");
+        try {
+          await stripeClient.cancelNow(subscription.providerSubscriptionId);
+        } catch (error) {
+          log({ level: "error", event: "account_delete_cancel_failed", tenantId: account.tenantId, error: withoutNumbers(safeError(error)) });
+          return refuse(502, "plan", "We couldn’t cancel your plan. Nothing was deleted; please try again.");
+        }
+        await dependencies.store.saveSubscription({ ...subscription, status: "canceled", updatedAt: dependencies.clock.now().toISOString() });
+        log({ level: "info", event: "account_delete_cancelled_plan", tenantId: account.tenantId });
       }
       try { await pauseLiveRoute(account.tenantId); } catch (error) {
         log({ level: "error", event: "account_delete_pause_failed", tenantId: account.tenantId, error: withoutNumbers(safeError(error)) });
@@ -3579,7 +3654,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   }
 
   /** Stripe Checkout for this shop, or where to go instead (already paid, payment processing, fix billing). */
-  async function startCheckout(account: OwnerAccount, returnTo: "start" | "app", planChoice?: PlanId, unlimitedChoice?: boolean): Promise<string> {
+  async function startCheckout(account: OwnerAccount, returnTo: "start" | "app", planChoice?: PlanId, unlimitedChoice?: boolean, returns?: { successUrl: string; cancelUrl: string }): Promise<string> {
     if (!stripeClient) throw new HttpError(503, "Checkout is not configured yet");
     // Same lock as the billing webhook, so a payment cannot land between this read and a new session.
     return dependencies.store.withLock(`billing:${account.tenantId}`, async () => {
@@ -3614,7 +3689,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // The open session is reused only for the same plan and Unlimited choice, at the same Stripe prices, coupon and
       // trial (round 2: a session made before a price change was handed back after the new price was checked).
       const addOns = `${plan.id}${unlimited ? "+unlimited" : ""}`;
-      const charges = [plan.priceId ?? "", unlimited ? plan.unlimited?.priceId ?? "" : "", couponId ?? "", String(trialDays)].join("|");
+      // The app's sheet returns to its own pages (with that opening's state), so its session is never handed to the web
+      // card step or another opening, nor theirs to it.
+      const charges = [plan.priceId ?? "", unlimited ? plan.unlimited?.priceId ?? "" : "", couponId ?? "", String(trialDays), ...(returns ? [`${returns.successUrl}|${returns.cancelUrl}`] : [])].join("|");
       const now = dependencies.clock.now();
       const savedOpen = await dependencies.store.getIntegrationSecret(account.tenantId, "stripe", "open_checkout");
       const open = savedOpen ? JSON.parse(savedOpen) as { id: string; url: string; expiresAt: string; addOns: string; charges?: string } : null;
@@ -3632,8 +3709,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         email: account.email,
         customerId: subscription?.providerCustomerId ?? null,
         // Stripe fills in the session id, so the return page can confirm payment without waiting for the webhook.
-        successUrl: returnTo === "start" ? `${base}/app/start?checkout=success&session_id={CHECKOUT_SESSION_ID}` : `${base}/app?checkout=success`,
-        cancelUrl: returnTo === "start" ? `${base}/app/start?checkout=cancelled` : `${base}/app?checkout=cancelled`,
+        successUrl: returns?.successUrl ?? (returnTo === "start" ? `${base}/app/start?checkout=success&session_id={CHECKOUT_SESSION_ID}` : `${base}/app?checkout=success`),
+        cancelUrl: returns?.cancelUrl ?? (returnTo === "start" ? `${base}/app/start?checkout=cancelled` : `${base}/app?checkout=cancelled`),
         trialDays,
         plan: plan.id,
         unlimited,

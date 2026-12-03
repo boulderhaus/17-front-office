@@ -105,7 +105,7 @@ describe("D2, P4: an address outside the service area shows on the Calls card an
     expect(apiCall(record("near"), config).outsideArea).toBe(false);
   });
   it("says so on the card, the board and the call page", () => {
-    expect(web("pages/today.tsx")).toContain('{call?.outsideArea && <Meta icon={<MapPinOff />}><span className="font-semibold text-amber-800">Outside your area</span></Meta>}');
+    expect(web("pages/today.tsx")).toContain('{call?.outsideArea && <Meta icon={<MapPinOff />} keep><span className="font-semibold text-amber-800">Outside your area</span></Meta>}');
     expect(web("pages/jobs.tsx")).toContain("if (!card.call.outsideArea || card.action !== \"call\") return null");
     expect(web("components/app/call-parts.tsx")).toContain("call.outsideArea ? `${address} (outside your area)` : address");
   });

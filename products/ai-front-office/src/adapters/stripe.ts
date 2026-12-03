@@ -769,6 +769,21 @@ export class StripeBillingClient {
     return { customerUpdated: customer?.ok === true };
   }
 
+  /**
+   * Cancel now, for account deletion (walk 12-02: deleting must never send the owner off to cancel first). Stripe
+   * stops billing at once; nothing is refunded or prorated. A subscription Stripe says is already gone counts as done.
+   */
+  async cancelNow(subscriptionId: string): Promise<void> {
+    const response = await withTimeout(this.fetcher(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${this.secretKey}`, "idempotency-key": `cancel-now:${subscriptionId}` },
+    }), 8_000);
+    if (response.ok) return;
+    const payload = await response.json().catch(() => ({})) as { error?: { code?: string; message?: string } };
+    if (response.status === 404 || payload.error?.code === "resource_missing") return;
+    throw new Error(`Stripe cancel failed with HTTP ${response.status}${payload.error?.message ? `: ${payload.error.message}` : ""}`);
+  }
+
   /** Cancel at the end of the paid period (true), or undo that (false). Nothing is charged or refunded. */
   async setCancelAtPeriodEnd(subscriptionId: string, cancel: boolean): Promise<void> {
     const update = await this.post(`subscriptions/${encodeURIComponent(subscriptionId)}`, new URLSearchParams({ cancel_at_period_end: cancel ? "true" : "false" }));

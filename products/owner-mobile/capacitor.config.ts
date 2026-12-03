@@ -41,9 +41,6 @@ const config: CapacitorConfig = {
     PushNotifications: { presentationOptions: ["badge", "sound", "alert"] },
     SplashScreen: { launchShowDuration: 800, launchAutoHide: true, backgroundColor: "#faf8f1", showSpinner: false, androidScaleType: "CENTER_INSIDE" },
     StatusBar: { style: "LIGHT", backgroundColor: "#faf8f1", overlaysWebView: false },
-    // Hides the form bar over the keyboard (on by default when the plugin loads); the web view keeps its own
-    // scroll-to-the-field behaviour (resize "none") and the keyboard stays light like the rest of the app.
-    Keyboard: { resize: "none", style: "LIGHT" },
   },
 };
 

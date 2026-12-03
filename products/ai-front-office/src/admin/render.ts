@@ -148,7 +148,7 @@ ${planCss}
       : chosenQuote.todayCents > 0 && chosenQuote.todayCents < chosenQuote.monthlyCents ? `, ${dollars(chosenQuote.todayCents)} first month, then ${dollars(chosenQuote.monthlyCents)}/mo`
       : chosenQuote.todayCents === chosenQuote.monthlyCents ? `, ${dollars(chosenQuote.monthlyCents)}/mo` : "";
     const chosenLine = chosen ? `<p class="pickedplan">Your plan: <b>${escapeHtml(chosen.label)}</b>${chosenPrice}. <a href="/#pricing">Change plan</a></p>` : "";
-    return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro"><h1>Get your calls covered.</h1><p>Start with Google or your email.</p></section>${chosenLine}${summary}${SIGNUP_PROMISE}<div class="publicform signupstart">${providers}${providers ? `<p class="ordivider">or</p>` : ""}${email}</div>${agree}<p class="authnote">Already have an account? <a class="textlink" href="/login">Sign in</a></p></main>`, SIGNUP_HEAD);
+    return publicLayout("Get started", `${style}${authHeader("login")}<main class="publicmain formpage authpage"><section class="formintro"><h1>Get your calls covered.</h1><p>${providers ? "Start with Google or your email." : "Start with your email."}</p></section>${chosenLine}${summary}${SIGNUP_PROMISE}<div class="publicform signupstart">${providers}${providers ? `<p class="ordivider">or</p>` : ""}${email}</div>${agree}<p class="authnote">Already have an account? <a class="textlink" href="/login">Sign in</a></p></main>`, SIGNUP_HEAD);
   }
 
   // Screen 2, the shop: they're in. Shop name and mobile, the text opt-in, the plan, then the card.
