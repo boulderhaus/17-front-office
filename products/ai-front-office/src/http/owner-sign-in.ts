@@ -68,6 +68,11 @@ export interface SignInDependencies {
   fetcher: typeof fetch;
   limiter: RateLimiter;
   log: (entry: Record<string, unknown>) => void;
+  /**
+   * Runs once an existing account is signed in with a proven email (Google, Microsoft or an email link), before the
+   * session is made: free creator access is applied here. Never in the way of the sign-in: a failure is logged.
+   */
+  afterSignIn?: (account: OwnerAccount) => Promise<void>;
 }
 
 class SignInError extends Error {
@@ -369,6 +374,9 @@ export function createOwnerSignIn(deps: SignInDependencies) {
       if (account.status === "suspended") {
         response.setHeader("set-cookie", cookies);
         return loginPage(request, response, 403, `This account is switched off.${env.SUPPORT_EMAIL ? ` Email ${env.SUPPORT_EMAIL} for help.` : ""}`);
+      }
+      if (deps.afterSignIn) {
+        await deps.afterSignIn(account).catch((error: unknown) => log({ level: "error", event: "owner_after_sign_in_failed", method: identity.provider, accountId: account.id, error: error instanceof Error ? error.message.slice(0, 200) : "failed" }));
       }
       cookies.push(ownerSessionCookie(mintOwnerSession(account, key, clock.now().getTime()), env.NODE_ENV === "production"));
       response.setHeader("set-cookie", cookies);

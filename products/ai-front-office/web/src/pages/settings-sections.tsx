@@ -1845,6 +1845,11 @@ function CancelCard({ summary, tz, onSummary }: { summary: BillingSummary | null
   )
 }
 
+/** "Jan 27, 2027": free creator access runs through this day (it ends at the midnight after it). */
+function creatorDay(endsAt: string, tz: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric", year: "numeric" }).format(new Date(Date.parse(endsAt) - 1))
+}
+
 export function PlanSection() {
   const native = isNativeApp()
   const { settings, reload } = useSettings()
@@ -1865,10 +1870,15 @@ export function PlanSection() {
   const [params, setParams] = useSearchParams()
   const billing = params.get("billing")
   const usage = dashboard?.usage
-  const comp = dashboard?.billing.status === "comp"
-  // A complimentary shop has no card, bills or cancel: say so up front, not only after a trip to billing (walk 11-26).
-  const billingNote = comp ? "Complimentary account: no card, no bills, nothing to cancel." : billing === "none" ? "There’s no paid plan to manage yet." : billing === "unavailable" ? "Billing couldn’t open just now. Nothing changed. Try again in a minute." : null
   const tz = dashboard?.shop.timezone ?? "America/New_York"
+  // Free creator access: on the plan with no card, until its end date. No billing, no card prompt, no plan change.
+  const creatorUntil = dashboard?.billing.status === "creator" ? dashboard.billing.creatorUntil : null
+  const creator = dashboard?.billing.status === "creator"
+  // Complimentary (the review account) or creator access: no card, bills or cancel, and the same free plan card.
+  const comp = dashboard?.billing.status === "comp" || creator
+  // A complimentary shop has no card, bills or cancel: say so up front, not only after a trip to billing (walk 11-26).
+  const billingNote = creator ? (creatorUntil ? `Free creator access until ${creatorDay(creatorUntil, tz)}. No card needed.` : "Free creator access. No card needed.")
+    : comp ? "Complimentary account: no card, no bills, nothing to cancel." : billing === "none" ? "There’s no paid plan to manage yet." : billing === "unavailable" ? "Billing couldn’t open just now. Nothing changed. Try again in a minute." : null
   const leads = dashboard?.guarantee.state === "watching" ? dashboard.guarantee.leads : null
   const monthly = plan.unlimited && plan.unlimitedOffer ? plan.unlimitedOffer.priceCents : plan.flatMonthlyPriceCents
   const target = plan.plans.find((item) => item.id === proposal.plan) ?? null
@@ -1967,7 +1977,8 @@ export function PlanSection() {
   const renewLine = summary?.endsAt ? `Ends ${shortDay(summary.endsAt, tz)}` : summary?.next ? `Renews ${shortDay(summary.next.at, tz)}` : periodEnd ? `Period ends ${periodEnd}` : null
   const facts: Array<[string, string]> = [
     ...(used === null ? [[plan.unlimited ? "Calls with no extra charge" : "Answered calls included", allowance.toLocaleString("en-US")] as [string, string]] : []),
-    ["Each extra call", perCall(plan.overageCentsPerCall)],
+    // Free creator access never bills an extra call.
+    ...(creator ? [] : [["Each extra call", perCall(plan.overageCentsPerCall)] as [string, string]]),
     ...(leads !== null ? [["Real leads so far", String(leads)] as [string, string]] : []),
   ]
   const topLine = plan.paid && !comp ? paidLine(summary, tz) : null
@@ -2023,7 +2034,7 @@ export function PlanSection() {
           <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/settings/plan" target="_blank" rel="noreferrer"><ExternalLink />Open in browser</a></Button>
         </SettingsCard>
       )}
-      {!native && plan.plans.length > 0 && (
+      {!native && !creator && plan.plans.length > 0 && (
         <SettingsCard title="Change plan" description={plan.paid ? "Your team shares the plan’s calls. You see the price before anything is charged." : "Your team shares the plan’s calls. We’ll use this plan when you add your card."}>
           <PlanCards compact plans={plan.plans} picked={proposal.plan} currentId={plan.id} disabled={busy} onPick={(id) => setProposal((current) => ({ ...current, plan: id }))} />
           {shownUnlimitedPlan?.unlimited && <UnlimitedAddOn id="settings-unlimited" plan={shownUnlimitedPlan} checked={proposalUnlimited} disabled={busy} onCheckedChange={flipUnlimited} />}

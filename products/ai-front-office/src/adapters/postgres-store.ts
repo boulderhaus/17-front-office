@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type CallRecordingTrack, type RecordingDeletionJob, type Store, type ToolClaim, type WordClip } from "../ports.js";
-import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
+import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary, CreatorGrant } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
 import type { ChaseItem } from "../domain/chase.js";
@@ -1145,6 +1145,48 @@ export class PostgresStore implements Store {
     } : null;
   }
 
+  async upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant> {
+    const result = await this.#pool.query(
+      `INSERT INTO creator_access_grants(id,email_normalized,plan,ends_at,note,created_at) VALUES($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (email_normalized) DO UPDATE SET plan=EXCLUDED.plan, ends_at=EXCLUDED.ends_at, note=EXCLUDED.note, revoked_at=NULL
+       RETURNING *`,
+      [input.id, input.email, input.plan, input.endsAt, input.note, input.at],
+    );
+    return creatorGrantRow(result.rows[0] as Row);
+  }
+
+  async listCreatorGrants(limit: number): Promise<CreatorGrant[]> {
+    const result = await this.#pool.query("SELECT * FROM creator_access_grants ORDER BY created_at DESC LIMIT $1", [limit]);
+    return result.rows.map((row) => creatorGrantRow(row as Row));
+  }
+
+  async getCreatorGrant(id: string): Promise<CreatorGrant | null> {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+    const result = await this.#pool.query("SELECT * FROM creator_access_grants WHERE id=$1", [id]);
+    return result.rows[0] ? creatorGrantRow(result.rows[0] as Row) : null;
+  }
+
+  async getCreatorGrantByEmail(email: string): Promise<CreatorGrant | null> {
+    const result = await this.#pool.query("SELECT * FROM creator_access_grants WHERE email_normalized=$1", [email]);
+    return result.rows[0] ? creatorGrantRow(result.rows[0] as Row) : null;
+  }
+
+  async claimCreatorGrant(email: string, tenantId: string, at: string): Promise<CreatorGrant | null> {
+    const result = await this.#pool.query(
+      `UPDATE creator_access_grants SET claimed_tenant_id=$2, claimed_at=COALESCE(claimed_at,$3)
+       WHERE email_normalized=$1 AND revoked_at IS NULL AND ends_at > $3 AND (claimed_tenant_id IS NULL OR claimed_tenant_id=$2)
+       RETURNING *`,
+      [email, tenantId, at],
+    );
+    return result.rows[0] ? creatorGrantRow(result.rows[0] as Row) : null;
+  }
+
+  async revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null> {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+    const result = await this.#pool.query("UPDATE creator_access_grants SET revoked_at=COALESCE(revoked_at,$2) WHERE id=$1 RETURNING *", [id, at]);
+    return result.rows[0] ? creatorGrantRow(result.rows[0] as Row) : null;
+  }
+
   async saveSubscription(subscription: SubscriptionRecord): Promise<void> {
     await this.#pool.query(
       `INSERT INTO tenant_subscriptions(tenant_id,provider_customer_id,provider_subscription_id,status,current_period_end,provider_event_created_at,created_at,updated_at)
@@ -1364,4 +1406,18 @@ async function acquireAdvisoryLock(client: pg.PoolClient, key: string): Promise<
 async function releaseAdvisoryLock(client: pg.PoolClient, key: string): Promise<void> {
   const result = await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked", [key]);
   if (result.rows[0]?.unlocked !== true) throw new Error("Advisory lock was not held");
+}
+
+function creatorGrantRow(row: Row): CreatorGrant {
+  return {
+    id: String(row.id),
+    email: String(row.email_normalized),
+    plan: String(row.plan) as CreatorGrant["plan"],
+    endsAt: iso(row.ends_at),
+    note: String(row.note ?? ""),
+    createdAt: iso(row.created_at),
+    revokedAt: row.revoked_at === null || row.revoked_at === undefined ? null : iso(row.revoked_at),
+    claimedTenantId: row.claimed_tenant_id === null || row.claimed_tenant_id === undefined ? null : String(row.claimed_tenant_id),
+    claimedAt: row.claimed_at === null || row.claimed_at === undefined ? null : iso(row.claimed_at),
+  };
 }

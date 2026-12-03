@@ -18,15 +18,15 @@ import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type SignupFieldErrors } from "../admin/render.js";
+import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderCreatorConfirmSent, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type CreatorAccessSection, type SignupFieldErrors } from "../admin/render.js";
 import { buildActivationReport, shopActivationBlockers, type ActivationReport } from "../application/readiness.js";
 import { runAllSimulations, runSimulation, SIMULATION_SCENARIOS, type SimulationScenarioId } from "../application/simulator.js";
 import { CallService, ToolWriteInProgressError } from "../application/call-service.js";
 import { approvedTransferTargets } from "../application/transfer-policy.js";
-import { joinTeam, teamApi } from "./team-routes.js";
+import { joinTeam, queueEmailConfirmation, teamApi } from "./team-routes.js";
 import { CALL_PATH_SCRIPT, renderCallPath, renderOwnerCallRecord, renderOwnerSettings } from "../admin/owner-app.js";
 import { buildCallPath, type CallPath } from "../domain/call-path.js";
-import { chargeSentence, hasPlanAccess, isCompStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
+import { chargeSentence, hasPlanAccess, isCompStatus, isCreatorStatus, isPaidStatus, isUnpaidSignup, maySendAsShop } from "../domain/billing.js";
 import { ADDON_NAME, ADDON_RETIRED, ADDON_RETIRED_AT, addOneMonth, billedPlan, currentPlan, oneMonthBefore, hasUnlimitedPrice, introCouponId, knownPlans, legacyPlanPriceIds, monthlyCents, normalizePlanId, pickPlan, planCatalog, planForPriceIds, planPriceIds, priceQuote, prorationEstimateCents, unlimitedPriceIds, withoutAddOn, type Plan, type PlanId } from "../domain/plans.js";
 import { GuaranteeError, LeadGuaranteeService, recordFirstPaid, recordUnlimitedObservation, type UnlimitedItem } from "../application/billing-jobs.js";
 import { callbackLinkMatches, OWNER_SMS_OPT_IN_CONFIRMATION, pausedVoicemailNote, readCallbackLinkToken, voicemailSms } from "../domain/owner-sms.js";
@@ -173,6 +173,8 @@ import {
 import { ROBOTS_TXT, SITE_URL, sitemapXml } from "../admin/seo.js";
 import { chaseCallClientState, chaseCallState, TelnyxChaseCaller, type ChaseCallState } from "../adapters/telnyx-chase-call.js";
 import { Chase } from "../application/chase.js";
+import { CreatorAccess, type CreatorAccessVia } from "../application/creator-access.js";
+import { creatorEndsAt, creatorGrantState, defaultCreatorEndDate, parseCreatorPlan } from "../domain/creator-access.js";
 import { CHASE_CALL_FLAG, chaseOpening } from "../domain/chase.js";
 import { buildChasePrompt, chaseToolNames, chaseTools } from "../voice/chase-prompt.js";
 import { chaseActive, chaseApi, chaseCard, chaseOnCall, syncChaseFromStripe, type ChaseContext } from "./chase-routes.js";
@@ -698,6 +700,8 @@ export type FrontOfficeHandler = RequestListener & {
   runChase(): Promise<{ dialed: number; stopped: number }>;
   /** Chase's hook for a call finished elsewhere (the worker's recovery); null while CHASE_ENABLED is off. */
   chaseAfterCall: ((call: CallRecord, how: "finished" | "repaired") => Promise<void>) | null;
+  /** Free creator access, hourly: shops whose grant ended or was removed go to the paywall (a no-op with no grants). */
+  runCreatorAccess(): Promise<{ ended: number; failed: number }>;
   /** Call recordings: pending assistant changes and the Stripe add-on kept in step with the switch. */
 
 };
@@ -735,6 +739,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     summarizeCall: dependencies.callSummarizer !== undefined ? dependencies.callSummarizer : defaultCallSummarizer(dependencies),
     // Chase (off unless CHASE_ENABLED): a finished call may be called back. Off: no hook at all.
     ...(dependencies.env.CHASE_ENABLED ? { afterCall: (call: CallRecord, how: "finished" | "repaired") => chase ? chase.afterCall(call, how) : Promise.resolve() } : {}),
+    log: (entry) => log(entry),
   });
   /** Backup for emergencies: each emergency's wait, the backup's calls and who has it (application/emergency-backup.ts). */
   const emergencyBackup = new EmergencyBackup(dependencies.store, dependencies.clock, {
@@ -945,7 +950,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     : dependencies.env.TELNYX_API_KEY && dependencies.env.TELNYX_STT_MODEL && !dependencies.env.PROVIDER_TEST_MODE && !dependencies.env.DEMO_MODE
       ? new TelnyxTranscriber(dependencies.env.TELNYX_API_KEY, dependencies.env.TELNYX_STT_MODEL, dependencies.fetcher ?? fetch) : null;
   const log = dependencies.logger ?? ((entry) => console.log(JSON.stringify(entry)));
-  const signIn = createOwnerSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, fetcher: (input, init) => (dependencies.fetcher ?? globalThis.fetch)(input, init), limiter, log });
+  const signIn = createOwnerSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, fetcher: (input, init) => (dependencies.fetcher ?? globalThis.fetch)(input, init), limiter, log,
+    afterSignIn: async (account) => { await applyCreatorAccess(account, "sign_in"); } });
   /** A passwordless account re-confirms risky changes by having signed in within this long. */
   const RECENT_SIGN_IN_MS = 10 * 60_000;
   const signedInRecently = (session: OwnerSession): boolean => {
@@ -966,6 +972,48 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const plans = planCatalog(dependencies.env);
   /** Plans for sale plus legacy Pro: what an existing subscription can be on. Never offered. */
   const known = knownPlans(dependencies.env);
+  /**
+   * Free creator access (off unless CREATOR_ACCESS_ENABLED): emails added on /admin/owners get a plan with no card until
+   * an end date, claimed at sign-up or sign-in by the shop whose owner proves the email. Ending it is the normal lapse.
+   */
+  const creatorAccess = new CreatorAccess(dependencies.store, dependencies.clock, {
+    enabled: dependencies.env.CREATOR_ACCESS_ENABLED, plans,
+    lapse: (tenantId, status, eventId) => handleBillingLapse(tenantId, status, eventId),
+    restore: (tenantId, eventId) => handleBillingRestored(tenantId, eventId),
+    log,
+  });
+  /** The admin's Creator access section: every grant, where it stands, and the shop that has it. */
+  async function creatorSection(result: string | null): Promise<CreatorAccessSection> {
+    const now = dependencies.clock.now();
+    const grants = await dependencies.store.listCreatorGrants(500);
+    const shops = new Map<string, string | null>();
+    for (const grant of grants) {
+      if (grant.claimedTenantId && !shops.has(grant.claimedTenantId)) {
+        shops.set(grant.claimedTenantId, await dependencies.store.getConfig(grant.claimedTenantId).then((config) => config.businessName, () => null));
+      }
+    }
+    const added = /^added_(\d+)_(\d+)_(\d+)$/.exec(result ?? "");
+    const notice = added
+      ? `Added ${added[1]}${Number(added[2]) > 0 ? `; ${added[2]} already had an account and ${Number(added[2]) === 1 ? "is" : "are"} on it now` : ""}${Number(added[3]) > 0 ? `; ${added[3]} skipped (not an email)` : ""}.`
+      : result === "removed" ? "Removed. Its shop, if any, is on the normal paywall now."
+      : result === "removed_pending" ? "Removed. The shop's line couldn't be moved just now; the hourly pass will finish it."
+      : result === "bad_date" ? "Pick an end date after today." : null;
+    return {
+      grants: grants.map((grant) => ({ grant, state: creatorGrantState(grant, now), shop: grant.claimedTenantId ? shops.get(grant.claimedTenantId) ?? null : null })),
+      defaultEnds: defaultCreatorEndDate(now),
+      notice,
+    };
+  }
+  /** Apply a grant at sign-up or sign-in; never in the way of either (a failure is logged, and the next sign-in retries). */
+  async function applyCreatorAccess(account: OwnerAccount, via: CreatorAccessVia): Promise<boolean> {
+    if (!creatorAccess.enabled) return false;
+    try {
+      return Boolean(await creatorAccess.apply(account, via));
+    } catch (error) {
+      log({ level: "error", event: "creator_access_apply_failed", tenantId: account.tenantId, via, error: safeError(error) });
+      return false;
+    }
+  }
   /** The plans as a shop without the add-on sees them: the public site, sign-up, and that shop's own app. */
   const plansForSale = withoutAddOn(plans);
   const couponId = introCouponId(dependencies.env);
@@ -1035,7 +1083,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     });
   };
   return Object.assign(listener, { runActivationJobs, runFounderFollowups: () => founder.runOnce(), runChase: () => chase ? chase.runOnce() : Promise.resolve({ dialed: 0, stopped: 0 }),
-    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chase.afterCall(call, how) : null });
+    chaseAfterCall: chase ? (call: CallRecord, how: "finished" | "repaired") => chase.afterCall(call, how) : null,
+    runCreatorAccess: () => creatorAccess.runOnce() });
 
   /**
    * The provider only hands a tool's body to the model on 2xx, so every voice tool failure answers 200 with
@@ -1582,6 +1631,17 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.setHeader("set-cookie", identity ? [sessionCookie, signIn.clearPendingIdentity()] : sessionCookie);
       log({ level: "info", event: "owner_workspace_created", accountId: account.id, tenantId, ...(identity ? { signInMethod: identity.provider } : {}) });
       telemetry.capture("owner_signed_up", account.id, tenantId, { operation_mode: config.operationMode });
+      // Free creator access (off unless CREATOR_ACCESS_ENABLED): a proven email with a grant skips the card entirely,
+      // no Checkout and no Stripe customer, straight to setup. A password sign-up proves nothing about the email, so its
+      // grant waits for the emailed confirmation link (opened signed in, it claims it).
+      if (creatorAccess.enabled) {
+        if (await applyCreatorAccess(account, "signup")) return redirect(response, "/app/start");
+        if (!account.emailVerifiedAt && dependencies.env.RESEND_API_KEY && dependencies.env.RESEND_FROM_EMAIL && await creatorAccess.hasUsableGrant(account.email, tenantId)) {
+          await queueEmailConfirmation(dependencies.store, dependencies.env, dependencies.clock, account);
+          log({ level: "info", event: "creator_access_confirm_sent", tenantId });
+          return sendHtml(response, 200, renderCreatorConfirmSent(account.email));
+        }
+      }
       // Straight to the card: one tap from "Continue" to Stripe. If Stripe is slow, the next screen has the button.
       if (stripeClient) {
         const target = await startCheckout(account, "start", plan.id).catch((error) => {
@@ -1617,6 +1677,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const passwordHash = account && hasUsablePassword(account.passwordHash) ? account.passwordHash : null;
       const valid = await verifyOwnerPassword(parsed.data.password, passwordHash ?? await dummyOwnerPasswordHash) && passwordHash !== null;
       if (!account || !valid || account.status === "suspended") return sendHtml(response, 401, renderOwnerLogin("Email or password is incorrect.", signIn.loginOptions(request, { errorField: "password", email: parsed.data.email, next })));
+      // Free creator access: only when this account's email is already proven (a password proves nothing about it).
+      await applyCreatorAccess(account, "sign_in");
       const session = mintOwnerSession(account, dependencies.env.SESSION_SIGNING_KEY!, dependencies.clock.now().getTime());
       response.setHeader("set-cookie", ownerSessionCookie(session, dependencies.env.NODE_ENV === "production"));
       return redirect(response, next ?? "/app");
@@ -2635,6 +2697,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (method === "POST" && (url.pathname === "/api/app/billing/change" || url.pathname === "/api/app/billing/plan" || url.pathname === "/api/app/billing/unlimited")) {
       if (!owner) throw new HttpError(403, url.pathname.endsWith("/unlimited") ? `Only the owner can change ${ADDON_NAME}` : "Only the owner can change the plan");
       const body = await readApiJson(request, session, 2_000) as { plan?: unknown; unlimited?: unknown; on?: unknown; confirm?: unknown };
+      // Free creator access is on the plan its grant names; it changes only on the admin page.
+      if (isCreatorStatus((await dependencies.store.getSubscription(account.tenantId))?.status)) throw new HttpError(409, "You’re on free creator access. Your plan stays as it is until it ends.");
       const config = await dependencies.store.getConfig(account.tenantId);
       // /plan and /unlimited are the older one-field forms; /change names both. All three need the confirmed quote once paying.
       // Left out, the add-on stays as it is; only an explicit off removes it.
@@ -3142,6 +3206,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       }
       await dependencies.store.markOwnerEmailVerified(account.id, dependencies.clock.now().toISOString(), null);
       log({ level: "info", event: "owner_email_confirmed", accountId });
+      // A creator's password sign-up: the proven email claims its free access, and setup opens with no card step.
+      const proven = creatorAccess.enabled ? await dependencies.store.getOwnerAccountById(account.id) : null;
+      if (proven && await applyCreatorAccess(proven, "email_confirmed")) return redirect(response, "/app/start");
       return redirect(response, "/app/team?confirm=done");
     }
     // /app/team is the owner app's Team screen (below); its data and changes are /api/app/team.
@@ -3210,6 +3277,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (isCompStatus(subscription?.status)) {
         if (wantsPage(request)) return redirect(response, "/app/settings/plan?billing=comp");
         throw new HttpError(409, "This is a complimentary review account. There’s no billing to manage.");
+      }
+      if (isCreatorStatus(subscription?.status)) {
+        if (wantsPage(request)) return redirect(response, "/app/settings/plan");
+        throw new HttpError(409, "You’re on free creator access. There’s no billing to manage.");
       }
       if (!stripeClient || !subscription?.providerCustomerId) {
         if (wantsPage(request)) return redirect(response, "/app/settings/plan?billing=none");
@@ -5291,6 +5362,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         } else {
           record = subscriptionFromStripeEvent(event, existing, now);
         }
+        if (record && isCreatorStatus(existing?.status) && record.status !== "active" && record.status !== "trialing") {
+          // Free creator access is ended by its grant, never by Stripe: an old checkout or subscription for this shop
+          // (expired, cancelled) is ignored. A payment that does go through makes it a paying shop, as it should.
+          log({ level: "warn", event: "stripe_event_for_creator_shop_ignored", tenantId, stripeEventType: event.type, status: record.status });
+          record = null;
+        }
         if (record) {
           if (record.status !== existing?.status) telemetry.capture("subscription_status_changed", tenantId, tenantId, { status: record.status, stripe_event_type: event.type });
           // Pause or resume first: if Telnyx fails, nothing is saved and Stripe's retry sees the same transition.
@@ -6178,7 +6255,30 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return sendHtml(response, 200, renderPilotSignups(await dependencies.store.listPilotSignups(200)));
     }
     if (method === "GET" && url.pathname === "/admin/owners") {
-      return sendHtml(response, 200, renderOwnerAccounts(await dependencies.store.listOwnerAccounts(200), csrf));
+      return sendHtml(response, 200, renderOwnerAccounts(await dependencies.store.listOwnerAccounts(200), csrf, creatorAccess.enabled ? await creatorSection(url.searchParams.get("creators")) : null));
+    }
+    // Free creator access (only while CREATOR_ACCESS_ENABLED): add emails, or remove one, on /admin/owners. Same admin
+    // session and CSRF as the rest; emails never go into logs.
+    const creatorRemove = /^\/admin\/creators\/([0-9a-f-]{36})\/remove$/i.exec(url.pathname);
+    if (method === "POST" && creatorAccess.enabled && (url.pathname === "/admin/creators" || creatorRemove)) {
+      const form = parseForm(await readBody(request, 64_000));
+      if (!bearer && (!session || !verifyCsrf(session, form.get("csrf"), dependencies.env.SESSION_SIGNING_KEY!))) throw new HttpError(403, "Invalid CSRF token");
+      if (creatorRemove?.[1]) {
+        let notice = "removed";
+        try {
+          if (!await creatorAccess.remove(creatorRemove[1])) throw new HttpError(404, "Creator access not found");
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 404) throw error;
+          // Removed: the hourly pass moves the shop's line once the provider answers.
+          log({ level: "error", event: "creator_access_remove_failed", error: safeError(error) });
+          notice = "removed_pending";
+        }
+        return redirect(response, `/admin/owners?creators=${notice}#creator-access`);
+      }
+      const endsAt = creatorEndsAt(form.get("ends"), dependencies.clock.now());
+      if (!endsAt) return redirect(response, "/admin/owners?creators=bad_date#creator-access");
+      const result = await creatorAccess.add({ text: form.get("emails") ?? "", plan: parseCreatorPlan(form.get("plan")), endsAt, note: form.get("note") ?? "" });
+      return redirect(response, `/admin/owners?creators=added_${result.added}_${result.applied}_${result.invalid}#creator-access`);
     }
     const resetLinkMatch = /^\/admin\/owners\/([0-9a-f-]+)\/reset-link$/i.exec(url.pathname);
     if (method === "POST" && resetLinkMatch?.[1]) {

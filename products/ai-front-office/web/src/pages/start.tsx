@@ -322,6 +322,8 @@ function DoneStep({ dashboard, activation, toForward }: { dashboard: ApiDashboar
     { icon: MessageSquareText, label: "It answers", value: `“${dashboard.shop.greeting}”` },
     { icon: CalendarClock, label: "Jobs", value: <>{dashboard.shop.hours}. Callers pick a time; you confirm it. <Link className="py-3 font-semibold whitespace-nowrap text-brand-ink underline underline-offset-4" to="/app/settings/calendar">Change hours</Link></> },
     ...(trialEnds ? [{ icon: CheckCircle2, label: "Free trial", value: `Free until ${trialEnds}, then ${money(dashboard.shop.flatMonthlyPriceCents)}/month` }] : []),
+    // Free creator access runs through its last day (it ends at the midnight after it).
+    ...(dashboard.billing.creatorUntil ? [{ icon: CheckCircle2, label: "Free creator access", value: `Until ${new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: dashboard.shop.timezone }).format(new Date(Date.parse(dashboard.billing.creatorUntil) - 1))}. No card needed.` }] : []),
   ]
   return (
     <>

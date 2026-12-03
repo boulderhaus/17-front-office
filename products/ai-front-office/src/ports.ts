@@ -12,6 +12,7 @@ import type {
   PilotSignup,
   ProviderRoute,
   SubscriptionRecord,
+  CreatorGrant,
   ToolEvent,
   UsageSummary,
 } from "./domain/models.js";
@@ -259,6 +260,21 @@ export interface Store {
   listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]>;
   /** This shop's follow-ups nobody has said they've got yet, newest first. */
   listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]>;
+  /**
+   * Free creator access (migration 031). Add or renew a grant by email (normalized): a new row, or the existing one
+   * with this plan, end date and note, and no longer removed. A claimed grant keeps its shop.
+   */
+  upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant>;
+  listCreatorGrants(limit: number): Promise<CreatorGrant[]>;
+  getCreatorGrant(id: string): Promise<CreatorGrant | null>;
+  getCreatorGrantByEmail(email: string): Promise<CreatorGrant | null>;
+  /**
+   * Claim the email's grant for this shop, atomically: only while it is not removed, not past its end, and unclaimed
+   * or already this shop's. Returns the claimed grant, or null.
+   */
+  claimCreatorGrant(email: string, tenantId: string, at: string): Promise<CreatorGrant | null>;
+  /** Remove a grant now (idempotent: the first removal time stays). Returns it, or null when there is none. */
+  revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null>;
   /** Chase (migration 028): start one missed call's chase. False when the call already has one. Deleted with its call. */
   insertChase(item: ChaseItem): Promise<boolean>;
   saveChase(item: ChaseItem): Promise<void>;

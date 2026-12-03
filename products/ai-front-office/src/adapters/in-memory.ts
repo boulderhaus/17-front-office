@@ -16,6 +16,7 @@ import type {
   PilotSignup,
   ProviderRoute,
   SubscriptionRecord,
+  CreatorGrant,
   ToolEvent,
   UsageSummary,
 } from "../domain/models.js";
@@ -79,6 +80,8 @@ export class InMemoryStore implements Store {
   /** Not removed with the call or the shop: it must outlive them. */
   readonly recordingDeletions = new Map<string, RecordingDeletionJob>();
   readonly chases = new Map<string, ChaseItem>();
+  /** Free creator access grants, by id. */
+  readonly creatorGrants = new Map<string, CreatorGrant>();
   /** Chase's do-not-call list: "tenantId:phone". Kept when calls are deleted; gone with the shop. */
   readonly chaseDoNotCall = new Set<string>();
   readonly #mutex = new KeyedMutex();
@@ -737,6 +740,45 @@ export class InMemoryStore implements Store {
 
   async getProviderRouteForTenant(provider: ProviderRoute["provider"], tenantId: string): Promise<ProviderRoute | null> {
     return structuredClone([...this.providerRoutes.values()].find((route) => route.provider === provider && route.tenantId === tenantId) ?? null);
+  }
+
+  async upsertCreatorGrant(input: { id: string; email: string; plan: CreatorGrant["plan"]; endsAt: string; note: string; at: string }): Promise<CreatorGrant> {
+    const existing = [...this.creatorGrants.values()].find((grant) => grant.email === input.email);
+    const grant: CreatorGrant = existing
+      ? { ...existing, plan: input.plan, endsAt: input.endsAt, note: input.note, revokedAt: null }
+      : { id: input.id, email: input.email, plan: input.plan, endsAt: input.endsAt, note: input.note, createdAt: input.at, revokedAt: null, claimedTenantId: null, claimedAt: null };
+    this.creatorGrants.set(grant.id, grant);
+    return structuredClone(grant);
+  }
+
+  async listCreatorGrants(limit: number): Promise<CreatorGrant[]> {
+    return [...this.creatorGrants.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit).map((grant) => structuredClone(grant));
+  }
+
+  async getCreatorGrant(id: string): Promise<CreatorGrant | null> {
+    const grant = this.creatorGrants.get(id);
+    return grant ? structuredClone(grant) : null;
+  }
+
+  async getCreatorGrantByEmail(email: string): Promise<CreatorGrant | null> {
+    const grant = [...this.creatorGrants.values()].find((item) => item.email === email);
+    return grant ? structuredClone(grant) : null;
+  }
+
+  async claimCreatorGrant(email: string, tenantId: string, at: string): Promise<CreatorGrant | null> {
+    const grant = [...this.creatorGrants.values()].find((item) => item.email === email);
+    if (!grant || grant.revokedAt || grant.endsAt <= at || (grant.claimedTenantId !== null && grant.claimedTenantId !== tenantId)) return null;
+    const claimed = { ...grant, claimedTenantId: tenantId, claimedAt: grant.claimedAt ?? at };
+    this.creatorGrants.set(grant.id, claimed);
+    return structuredClone(claimed);
+  }
+
+  async revokeCreatorGrant(id: string, at: string): Promise<CreatorGrant | null> {
+    const grant = this.creatorGrants.get(id);
+    if (!grant) return null;
+    const revoked = { ...grant, revokedAt: grant.revokedAt ?? at };
+    this.creatorGrants.set(id, revoked);
+    return structuredClone(revoked);
   }
 
   async saveSubscription(subscription: SubscriptionRecord): Promise<void> {

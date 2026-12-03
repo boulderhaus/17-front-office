@@ -233,6 +233,12 @@ const schema = z.object({
    * Settings card, no call backs, nothing changes for any shop. Calls go out over TELNYX_CHECK_CONNECTION_ID.
    */
   CHASE_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  /**
+   * Free creator access (src/application/creator-access.ts): emails added on the founder admin page get a plan with no
+   * card until an end date. "false" (the default): no admin section, nothing is claimed, sign-up and sign-in are
+   * unchanged for everyone.
+   */
+  CREATOR_ACCESS_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
   /** Each answered call past the plan's included calls, billed at the end of the billing period. */
   OVERAGE_CENTS_PER_CALL: z.preprocess((value) => value === "" ? undefined : value, z.coerce.number().int().min(0).max(1_000).default(75)),
   /** Web push for owner call alerts (scripts/generate-vapid-keys.ts). Both or neither; unset hides "Turn on call alerts". */
