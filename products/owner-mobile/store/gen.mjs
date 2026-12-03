@@ -9,14 +9,16 @@ const ICON = HERE + "../assets/icon-1024.png";
 const RAW = HERE + "raw/";
 // Where the pages go (default src/; scenes-1203/build.sh writes its own copy).
 const SRC = process.env.CARDS_SRC || HERE + "src/";
-// pop: [screen, cropX, cropY, cropW, cropH, left, top (against the old phone top of 700), rotateDeg]
+// pop: [screen, cropX, cropY, cropW, cropH, left, top (against the old phone top of 700), rotateDeg, fill, innerRadius]
+// fill is the colour around the lifted piece (the screen's own background, or white inside a white card), or "grow"
+// to take the margin from the screen itself (the lock-screen banner sits on the wallpaper).
 const D = [
-  { h: "Every call answered,<br>even when you <em>can’t</em>", s: "Otto picks up, takes the job details and tells you who needs you.", scr: "calls.png", pop: ["calls.png", 51, 799, 1104, 514, 104, 1980, -2] },
-  { h: "Know the second<br>Otto takes a <em>call</em>", s: "Alerts on your phone. Emergencies break through.", scr: "lock.png", pop: ["lock.png", 44, 2038, 1122, 200, 104, 2217, 2] },
-  { h: "The whole job<br>before you <em>call back</em>", s: "Who called, what’s wrong, where, and what Otto told them.", scr: "call-card.png", pop: ["call-card.png", 49, 656, 1108, 192, 106, 2060, -2] },
-  { h: "One tap to call,<br>text or <em>drive there</em>", s: "Your dialer, your messages, your maps app.", scr: "maps-choice.png", pop: ["call-card.png", 49, 1222, 1108, 166, 106, 2110, 2] },
-  { h: "Every job, by<br>where it <em>stands</em>", s: "Needs reply, waiting, booked, done.", scr: "jobs.png", pop: ["jobs.png", 49, 660, 1108, 191, 106, 2080, -2] },
-  { h: "Your phone,<br>your <em>rules</em>", s: "Pick how Otto reaches you and which maps app opens.", scr: "settings-alerts.png", pop: ["settings-alerts.png", 47, 840, 1112, 740, 104, 1900, 2] },
+  { h: "Every call answered,<br>even when you <em>can’t</em>", s: "Otto picks up, takes the job details and tells you who needs you.", scr: "calls.png", pop: ["calls.png", 54, 804, 1098, 509, 107, 1983, -2, "#fff", 44] },
+  { h: "Know the second<br>Otto takes a <em>call</em>", s: "Alerts on your phone. Emergencies break through.", scr: "lock.png", pop: ["lock.png", 44, 2038, 1122, 200, 104, 2217, 2, "grow"] },
+  { h: "The whole job<br>before you <em>call back</em>", s: "Who called, what’s wrong, where, and what Otto told them.", scr: "call-card.png", pop: ["call-card.png", 49, 656, 1108, 192, 106, 2060, -2, "#FAF8F1"] },
+  { h: "One tap to call,<br>text or <em>drive there</em>", s: "Your dialer, your messages, your maps app.", scr: "maps-choice.png", pop: ["call-card.png", 49, 1222, 1108, 166, 106, 2110, 2, "#FAF8F1"] },
+  { h: "Track every job.<br>See where it <em>stands</em>", s: "Needs reply, waiting, booked, done.", scr: "jobs.png", pop: ["jobs.png", 49, 660, 1108, 191, 106, 2080, -2, "#FAF8F1"] },
+  { h: "Your phone,<br>your <em>rules</em>", s: "Pick how Otto reaches you and which maps app opens.", scr: "settings-alerts.png", pop: ["settings-alerts.png", 47, 840, 1112, 740, 104, 1900, 2, "#FAF8F1"] },
 ];
 const SW = 852, SH = 1879;
 // The phone frame: screen corners are the real display's (about 14% of the screen width: 55 pt of 393 pt), and the
@@ -28,6 +30,8 @@ const FRAME_RADIUS = SCREEN_RADIUS + BEZEL;
 // display corners made them pills): the app's cards are 12 to 17 pt (rounded-lg to rounded-xl), about 36 px at the
 // raw 3x scale the callouts are drawn at, and never more than 10% of the callout's shorter side.
 const CARD_RADIUS = 36;
+// Room between a callout's content and its own edge (Brock 12-03: tight crops looked cut out and cheap).
+const POP_PAD = 34;
 // Layout, measured in the page once the font has loaded: the phone's top edge sits 48 px under the subtitle's last
 // line, it grows to use the height (centred, never wider than the canvas), and each callout keeps its place on it.
 const LAYOUT = `<script>
@@ -42,12 +46,20 @@ document.fonts.ready.then(() => {
   for (const pop of document.querySelectorAll(".pop")) pop.style.top = Math.round(top + (Number(pop.dataset.y) - BASE_TOP) * scale / BASE_SCALE) + "px";
 });
 </script>`;
+// A callout: the lifted piece of screen at 1:1, with POP_PAD of room on every side, an app card's corner (never more
+// than 10% of its shorter side) and a slight tilt. scenes-1203/scenes.mjs draws its callouts the same way.
+function popHtml([img, cx, cy, cw, ch, x, y, rot, fill, inner = 0], scale = 1) {
+  const P = POP_PAD, k = scale, w = cw + 2 * P, h = ch + 2 * P;
+  const r = Math.round(Math.min(CARD_RADIUS, Math.min(w, h) * 0.1));
+  const shot = (ox, oy) => `<img src="file://${RAW}${img}" style="width:${1206 * k}px;height:${2622 * k}px;left:${-ox * k}px;top:${-oy * k}px">`;
+  const body = fill === "grow" ? shot(cx - P, cy - P)
+    : `<div class=popin style="left:${P * k}px;top:${P * k}px;width:${cw * k}px;height:${ch * k}px;border-radius:${inner * k}px">${shot(cx, cy)}</div>`;
+  const bg = fill === "grow" ? "#fff" : fill;
+  return `<div class=pop data-y="${y - P}" style="left:${x - P}px;top:${y - P}px;width:${w * k}px;height:${h * k}px;border-radius:${r}px;background:${bg};transform:rotate(${rot}deg)">${body}</div>`;
+}
 fs.mkdirSync(SRC, { recursive: true });
 D.forEach((d, i) => {
-  const [img, cx, cy, cw, ch, x, y, rot] = d.pop;
-  const k = 1.0; // callouts at 1:1 of the raw screen, larger than the phone's own scale
-  const r = Math.round(Math.min(CARD_RADIUS, Math.min(cw, ch) * 0.1));
-  const pop = `<div class=pop data-y="${y}" style="left:${x}px;top:${y}px;width:${cw * k}px;height:${ch * k}px;border-radius:${r}px;transform:rotate(${rot}deg)"><img src="file://${RAW}${img}" style="width:${1206 * k}px;height:${2622 * k}px;left:${-cx * k}px;top:${-cy * k}px"></div>`;
+  const pop = popHtml(d.pop);
   const html = `<!doctype html><meta charset=utf-8><style>
 @font-face{font-family:Geist;src:url("file://${FONT}") format("woff2");font-weight:100 900}
 *{margin:0;box-sizing:border-box}html,body{width:1320px;height:2868px;overflow:hidden}
@@ -62,6 +74,7 @@ p{position:absolute;left:90px;top:490px;width:1140px;text-align:center;font-size
 .isl{position:absolute;left:286px;top:22px;width:280px;height:82px;border-radius:41px;background:#05080F}
 .pop{position:absolute;overflow:hidden;background:#fff;box-shadow:0 24px 60px rgba(11,37,69,.30);outline:3px solid rgba(11,37,69,.08)}
 .pop img{position:absolute;max-width:none}
+.popin{position:absolute;overflow:hidden}
 </style><div class=b><img class=logo src="file://${ICON}"><h1>${d.h}</h1><p>${d.s}</p><div class=ph><div class=scr><img src="file://${RAW}${d.scr}"><div class=isl></div></div></div>${pop}</div>${LAYOUT}`;
   fs.writeFileSync(`${SRC}${String(i + 1).padStart(2, "0")}.html`, html);
 });

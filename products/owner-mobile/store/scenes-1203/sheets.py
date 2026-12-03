@@ -6,9 +6,9 @@ font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 4
 small = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 30)
 W, H = 660, 1434
 # Position in the review set -> (card it was in the current set, what changed).
-WAS = {"01": ("01", "Photo scene: Ray on the ladder (co-18 S09)"), "02": ("02", "Bigger subtitle"), "03": ("03", "Bigger subtitle"),
-       "04": ("04", "Bigger subtitle"), "05": ("09", "Moved from 09; photo scene: caller at night (co-ps S04)"),
-       "06": ("05", "Moved from 05; bigger subtitle"), "07": ("06", "Moved from 06; bigger subtitle"),
+WAS = {"01": ("01", "Photo scene: Ray on the ladder, Calls screen in an iPhone frame, padded pop-out"), "02": ("02", "Bigger subtitle, padded pop-out"), "03": ("03", "Bigger subtitle, padded pop-out"),
+       "04": ("04", "Bigger subtitle, padded pop-out"), "05": ("09", "Moved from 09; photo scene: caller at night (co-ps S04); new title"),
+       "06": ("05", "Moved from 05; new title, bigger subtitle, padded pop-out"), "07": ("06", "Moved from 06; bigger subtitle, padded pop-out"),
        "08": ("08", "Photo scene: Ray in the crawlspace (co-ps S05)"), "09": ("07", "Moved from 07; bigger subtitle")}
 for new in sorted(after.glob("iphone69-0*.png")):
     n = new.stem.split("-")[1]

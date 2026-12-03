@@ -112,7 +112,7 @@ const chase = page(`
 .chip.text b{font-weight:800}
 .you{background:#0B2545;color:#fff;border-radius:56px;padding:52px 60px;font-size:48px;line-height:64px;font-weight:650;letter-spacing:-.6px;text-wrap:balance}
 .you b{color:#E9F447;font-weight:800}
-`, `<h1>Hung up early?<br>Otto calls them <em>back</em></h1><p class=lede>Chase turns a call that dropped into a job.</p>
+`, `<h1>They hung up early?<br>Otto calls them <em>back</em></h1><p class=lede>Chase turns a call that dropped into a job.</p>
 <div class=column><div class=timeline>
 ${step("2:14 PM", "Caller hangs up before leaving details", `<div class="chip gray">Call ended, no details left</div>`)}${step("2:16 PM", "Otto calls them back", `<div class="chip say">“Hi, this is Otto from Gulf Coast Air, returning your call from a few minutes ago, what can we help with?”</div>`)}${step("2:19 PM", "Job details land in your texts", `<div class="chip text"><b>Otto: New call - Maria</b><br>Kitchen sink is backing up. Wants someone tomorrow morning.</div>`, true)}
 </div><div class=you>You pick how many tries, <b>1 to 3</b>. Otto only calls within your business hours.</div></div>`,

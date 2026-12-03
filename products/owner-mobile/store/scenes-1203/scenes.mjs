@@ -24,17 +24,18 @@ const W = 1320, H = 2868;
 const CARD_RADIUS = 36; // the app card corner, as gen.mjs's callouts
 
 // photo: [file, width, height]. The still fills the width and sits on the bottom edge; the band above it is the
-// still's top EXT rows stretched up and blurred, so the header reads as the same place.
-const scene = ({ photo: [file, pw, ph], h, sub, css, body, scrim = 1080 }) => {
-  const height = Math.round(W * ph / pw), top = H - height, EXT = 150;
+// still's top EXT rows stretched up and blurred, so the header reads as the same place. `frame` can draw it wider
+// (width), shifted left (left, negative) and with its bottom rows below the canvas (drop), to place the person.
+const scene = ({ photo: [file, pw, ph], frame: { width = W, left = 0, drop = 0 } = {}, h, sub, css, body, scrim = 1080 }) => {
+  const height = Math.round(width * ph / pw), top = H - height + drop, EXT = 150;
   const band = top + 160;
   return `<!doctype html><meta charset=utf-8><style>
 @font-face{font-family:Geist;src:url("file://${FONT}") format("woff2");font-weight:100 900}
 *{margin:0;box-sizing:border-box}html,body{width:${W}px;height:${H}px;overflow:hidden;background:#0B1424}
 .b{position:relative;width:${W}px;height:${H}px;overflow:hidden;font-family:Geist,-apple-system,sans-serif;color:#0B2545;background:#0B1424}
 .ext{position:absolute;left:-60px;top:-60px;width:${W + 120}px;height:${band + 60}px;overflow:hidden;filter:blur(26px) saturate(1.05)}
-.ext img{position:absolute;left:0;top:0;width:${W + 120}px;height:${Math.round(height * (band + 60) / EXT)}px}
-.photo{position:absolute;left:0;top:${top}px;width:${W}px;height:${height}px;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 170px)}
+.ext img{position:absolute;left:${left + 60}px;top:0;width:${width}px;height:${Math.round(height * (band + 60) / EXT)}px}
+.photo{position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 170px)}
 .scrim{position:absolute;left:0;top:0;width:${W}px;height:${scrim}px;background:linear-gradient(180deg,rgba(8,14,26,.86) 0%,rgba(8,14,26,.72) 45%,rgba(8,14,26,.30) 80%,rgba(8,14,26,0) 100%)}
 .logo{position:absolute;left:606px;top:144px;width:108px;height:108px;border-radius:28px;border:5px solid #0B2545;box-shadow:0 8px 24px rgba(0,0,0,.35)}
 h1{position:absolute;left:40px;top:282px;width:1240px;text-align:center;font-weight:800;font-size:80px;line-height:90px;letter-spacing:-2.4px;color:#fff;text-wrap:balance;text-shadow:0 2px 22px rgba(4,8,16,.5)}
@@ -48,21 +49,32 @@ ${css}
 ${body}</div>`;
 };
 
-// 01: every call answered. The Calls screen as one floated app card beside Ray (the status bar left off), and the
-// emergency call lifted off it at full size, as on gen.mjs's card 01, so it reads at thumbnail size.
-// crop: [screen, x, y, w, h] on the 1206x2622 raw screen, drawn at `scale`.
-const crop = ([img, cx, cy, cw, ch], x, y, scale, rot, cls) => `<div class="card crop ${cls}" style="left:${x}px;top:${y}px;width:${Math.round(cw * scale)}px;height:${Math.round(ch * scale)}px;transform:rotate(${rot}deg)"><img src="file://${RAW}${img}" style="width:${Math.round(1206 * scale)}px;height:${Math.round(2622 * scale)}px;left:${Math.round(-cx * scale)}px;top:${Math.round(-cy * scale)}px"></div>`;
-const CALLS_SCREEN = ["calls.png", 0, 183, 1206, 2439];
-const CALLS_X = Number(process.env.CALLS_X || 712), CALLS_Y = Number(process.env.CALLS_Y || 690), CALLS_SCALE = Number(process.env.CALLS_SCALE || 0.48);
-const POP_X = 108, POP_Y = Number(process.env.POP_Y || 2180), POP_SCALE = 1;
+// 01: every call answered. Ray on the ladder, drawn larger and shifted left so all of him and the ladder show
+// (Brock 12-03); the Calls screen in the same iPhone frame the other cards use (bezel, display corners, island,
+// status bar), standing to his right; and the emergency call lifted off it at full size with room around it, as on
+// gen.mjs's card 01, so it reads at thumbnail size.
+const SW = 852, SH = 1879, BEZEL = 14, PW = SW + 2 * BEZEL, PH = SH + 2 * BEZEL;
+const SCREEN_RADIUS = Math.round(SW * 55 / 393), FRAME_RADIUS = SCREEN_RADIUS + BEZEL;
+const POP_PAD = 34; // as gen.mjs
+const pop = ([img, cx, cy, cw, ch, x, y, rot, fill, inner = 0]) => {
+  const P = POP_PAD, w = cw + 2 * P, h = ch + 2 * P, r = Math.round(Math.min(CARD_RADIUS, Math.min(w, h) * 0.1));
+  return `<div class=pop style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;border-radius:${r}px;background:${fill};transform:rotate(${rot}deg)"><div class=popin style="left:${P}px;top:${P}px;width:${cw}px;height:${ch}px;border-radius:${inner}px"><img src="file://${RAW}${img}" style="left:${-cx}px;top:${-cy}px"></div></div>`;
+};
+const env = (name, fallback) => Number(process.env[name] || fallback);
 const answered = scene({
   photo: ["ladder-co18-S09.jpg", 1536, 2720],
+  frame: { width: env("PHOTO_W", 1580), left: env("PHOTO_L", -250), drop: env("PHOTO_DROP", 125) },
   h: "Every call answered,<br>even when you <em>can’t</em>",
   sub: "Otto picks up, takes the job details and tells you who needs you.",
-  css: `.crop{overflow:hidden;outline:3px solid rgba(11,37,69,.08)}
-.crop img{position:absolute;max-width:none}`,
-  body: `${crop(CALLS_SCREEN, CALLS_X, CALLS_Y, CALLS_SCALE, 0, "screen")}
-${crop(["calls.png", 51, 799, 1104, 514], POP_X, POP_Y, POP_SCALE, -2, "pop")}`,
+  css: `.ph{position:absolute;width:${PW}px;height:${PH}px;border-radius:${FRAME_RADIUS}px;background:#0B1424;padding:${BEZEL}px;transform-origin:0 0;box-shadow:0 34px 90px rgba(4,8,16,.55),0 0 0 3px rgba(255,255,255,.10)}
+.scr{width:${SW}px;height:${SH}px;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:#FAF8F1;position:relative}
+.scr img{position:absolute;left:0;top:0;width:${SW}px;height:${SH}px;object-fit:cover;object-position:50% 0}
+.isl{position:absolute;left:286px;top:22px;width:280px;height:82px;border-radius:41px;background:#05080F}
+.pop{position:absolute;overflow:hidden;box-shadow:0 34px 90px rgba(4,8,16,.50),0 6px 18px rgba(4,8,16,.22);outline:3px solid rgba(11,37,69,.08)}
+.popin{position:absolute;overflow:hidden}
+.popin img{position:absolute;width:1206px;height:2622px;max-width:none}`,
+  body: `<div class=ph style="left:${env("PH_X", 742)}px;top:${env("PH_Y", 690)}px;transform:scale(${env("PH_SCALE", 0.6)})"><div class=scr><img src="file://${RAW}calls.png"><div class=isl></div></div></div>
+${pop(["calls.png", 54, 804, 1098, 509, env("POP_X", 74), env("POP_Y", 2228), -2, "#fff", 44])}`,
 });
 
 // 08 (was 08): the two CallRail numbers as cards, the promise, the set's one big mascot and the source line.
@@ -91,7 +103,7 @@ ${stat(640, 1160, 640, "78%", "have abandoned a business after an unanswered cal
 const step = (x, y, w, time, what, chip) => `<div class="card step" style="left:${x}px;top:${y}px;width:${w}px"><div class=time><i></i>${time}</div><div class=what>${what}</div>${chip}</div>`;
 const chase = scene({
   photo: ["caller-coPS-S04.jpg", 1536, 2720],
-  h: "Hung up early?<br>Otto calls them <em>back</em>",
+  h: "They hung up early?<br>Otto calls them <em>back</em>",
   sub: "Chase turns a call that dropped into a job.",
   scrim: 1000,
   css: `.step{padding:34px 38px 38px}
