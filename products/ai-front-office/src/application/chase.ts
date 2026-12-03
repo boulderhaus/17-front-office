@@ -285,6 +285,27 @@ export class Chase {
     return false;
   }
 
+  /** Why this claimed try may not be dialed at `now`: the shop is closed, or its DND redial is past the window. */
+  private closedFor(claim: Claimed, current: ChaseItem, now: Date): "closed" | "expired" | null {
+    if (claim.redial && current.redial && Date.parse(current.redial.expiresAt) < now.getTime()) return "expired";
+    return mayCallAt(claim.config, now) ? null : "closed";
+  }
+
+  /**
+   * Under the chase's lock, with the claim still current: when the shop has closed (or the DND window ended) since the
+   * claim, un-claim it (back to waiting for the next open time, or the try fails for an expired redial). True when
+   * un-claimed, and then nothing is dialed.
+   */
+  private async unclaimIfClosed(claim: Claimed, current: ChaseItem, now: Date): Promise<boolean> {
+    const why = this.closedFor(claim, current, now);
+    if (!why) return false;
+    const generation = current.dial!.generation;
+    const back: ChaseItem = { ...current, status: "waiting", dial: null, dials: generation, attempts: claim.redial ? current.attempts : current.attempts - 1 };
+    if (why === "expired") await this.save(await this.attemptFailed({ ...back, redial: back.redial ? { ...back.redial, pending: false } : null }, now, "no_answer"));
+    else await this.deferOrStop(back, claim.config, now);
+    return true;
+  }
+
   /**
    * Dial a claimed try, with no lock held. The clock is read once more right before the request (a slow claim never
    * dials after closing or past the DND window). The provider's answer is saved under the lock; a try that was
@@ -305,18 +326,20 @@ export class Chase {
         await this.stop(current, suppressed);
         return false;
       }
-      const now = this.clock.now();
-      const expired = claim.redial && current.redial && Date.parse(current.redial.expiresAt) < now.getTime();
-      if (!mayCallAt(config, now) || expired) {
-        // Closed (or out of the DND window) between the claim and now: un-claim, never dial.
-        const back: ChaseItem = { ...current, status: "waiting", dial: null, dials: generation, attempts: claim.redial ? current.attempts : current.attempts - 1 };
-        if (expired) await this.save(await this.attemptFailed({ ...back, redial: back.redial ? { ...back.redial, pending: false } : null }, now, "no_answer"));
-        else await this.deferOrStop(back, config, now);
-        return false;
-      }
-      return true;
+      return !(await this.unclaimIfClosed(claim, current, this.clock.now()));
     });
     if (!go) return false;
+    // Releasing the lock is itself a round trip (Postgres): the clock may have crossed closing time, or the end of the
+    // DND window, while it ran. Read it again right before the request; if it did, take the lock back and un-claim.
+    const late = this.clock.now();
+    if (this.closedFor(claim, item, late)) {
+      await this.store.withLock(chaseCallLock(item.callId), async () => {
+        const current = await this.store.getChase(item.callId);
+        if (!current || current.status !== "calling" || current.dial?.generation !== generation || current.dial.callControlId) return;
+        await this.unclaimIfClosed(claim, current, this.clock.now());
+      });
+      return false;
+    }
     const outcome = await this.options.dial!({ tenantId: item.tenantId, callId: item.callId, attempt: item.dial!.attempt, generation, to: item.phone, from })
       .catch((error: unknown): ChaseDialOutcome => ({ kind: "unknown", reason: error instanceof Error ? error.message.slice(0, 120) : "request failed" }));
     const after = this.clock.now();

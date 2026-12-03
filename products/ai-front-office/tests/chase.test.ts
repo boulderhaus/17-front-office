@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { chaseCallClientState, chaseCallState, TelnyxChaseCaller } from "../src/adapters/telnyx-chase-call.js";
-import { addDoNotCall, Chase, readChaseSettings, saveChaseSettings, type ChaseDialInput, type ChaseDialOutcome } from "../src/application/chase.js";
+import { addDoNotCall, Chase, chaseCallLock, readChaseSettings, saveChaseSettings, type ChaseDialInput, type ChaseDialOutcome } from "../src/application/chase.js";
 import { DataDeletionService } from "../src/application/data-deletion.js";
 import { boundedRequest } from "../src/adapters/telnyx-chase-call.js";
 import { CallService } from "../src/application/call-service.js";
@@ -1617,5 +1617,49 @@ describe("Chase review round 5: dispatch and cancellation take turns on the same
     release();
     await sweep;
     expect(hangups).toEqual(["v3:late"]);
+  });
+});
+
+describe("Chase review round 6: the clock is read again after the lock is released", () => {
+  it("closing time passes while the pre-dial lock is being released: the claim goes back to waiting for the morning and nothing is dialed (r6 P2)", async () => {
+    // Open till 11 p.m., so Otto's 9 p.m. quiet hour is the limit. Wednesday 8:55 p.m. in New York.
+    nowMs = Date.parse("2026-12-03T01:55:00.000Z");
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...shopConfig("shop"), bookableHours: { weekdayStart: "08:00", weekdayEnd: "23:00", weekends: false } });
+    await store.saveIntegrationSecret("shop", "telnyx", "inbound_number", LINE);
+    await saveChaseSettings(store, "shop", ON);
+    const dials: ChaseDialInput[] = [];
+    const chase = new Chase(store, clock, {
+      available: async () => true, hangUp: async () => {},
+      dial: async (input) => { dials.push(input); return { kind: "placed", callControlId: "v3:late-night" }; },
+    });
+    const call = missedCall("shop");
+    await store.saveCall(call);
+    await chase.afterCall(call);
+    minutes(3);
+    // The last check before the request passes at 8:58 p.m.; releasing its lock (a Postgres round trip) takes long
+    // enough that it is 9:00:30 p.m. when it returns.
+    const lock = store.withLock.bind(store);
+    let crossed = false;
+    store.withLock = (async (key: string, task: () => Promise<unknown>) => {
+      const result = await lock(key, task);
+      if (key === chaseCallLock(call.id) && result === true && !crossed) {
+        crossed = true;
+        nowMs = Date.parse("2026-12-03T02:00:30.000Z");
+      }
+      return result;
+    }) as typeof store.withLock;
+    await chase.runOnce();
+    expect(crossed).toBe(true);
+    expect(dials).toHaveLength(0);
+    const item = (await store.getChase(call.id))!;
+    // Un-claimed, not spent: the try is still to come, at 8 a.m. Thursday.
+    expect(item).toMatchObject({ status: "waiting", attempts: 0, dial: null, dueAt: "2026-12-03T13:00:00.000Z" });
+    expect(item.timeline.at(-1)).toMatchObject({ kind: "deferred" });
+    // And the morning sweep dials it.
+    nowMs = Date.parse("2026-12-03T13:00:00.000Z");
+    await chase.runOnce();
+    expect(dials).toHaveLength(1);
+    expect((await store.getChase(call.id))!).toMatchObject({ status: "calling", attempts: 1 });
   });
 });

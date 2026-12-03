@@ -577,10 +577,13 @@ export class PostgresStore implements Store {
   }
 
   async listActiveChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
-    const result = await this.#pool.query(
-      `SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE status IN ('waiting','calling') AND ($1::text IS NULL OR tenant_id=$1) AND ($2::text IS NULL OR phone_hash=$2) LIMIT 2000`,
-      [filter.tenantId ?? null, filter.phone ? this.cryptoBox.hashLookup(filter.phone) : null],
-    );
+    // Each filter is its own condition (no "$n IS NULL OR"), so a lookup by number plainly uses chase_queue_active_idx
+    // (migration 030) and one by shop uses chase_queue_number_idx.
+    const where = ["status IN ('waiting','calling')"];
+    const values: string[] = [];
+    if (filter.tenantId) where.push(`tenant_id=$${values.push(filter.tenantId)}`);
+    if (filter.phone) where.push(`phone_hash=$${values.push(this.cryptoBox.hashLookup(filter.phone))}`);
+    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE ${where.join(" AND ")} LIMIT 2000`, values);
     return result.rows.map((row) => this.#chaseRow(row));
   }
 
