@@ -57,6 +57,9 @@ export function createDemoConfig(tenantId = "demo"): BusinessConfig {
     includedCalls: DEFAULT_PLANS.solo.includedCalls,
     overageCentsPerCall: DEFAULT_OVERAGE_CENTS_PER_CALL,
     unlimitedCalls: false,
+    // Call recordings: a paid add-on, off until the owner turns it on (domain/recordings.ts).
+    callRecordings: false,
+    callRecordingsSyncPending: false,
     usageAlertPercent: DEFAULT_USAGE_ALERT_PERCENT,
     customerSmsEnabled: false,
     // Morning recap text and Sunday email: on at 9 AM shop time for new shops (walk 11-30). The recap still goes

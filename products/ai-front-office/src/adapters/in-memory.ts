@@ -145,7 +145,9 @@ export class InMemoryStore implements Store {
   }
 
   async saveCall(call: CallRecord): Promise<void> {
-    this.calls.set(call.id, structuredClone(call));
+    // Like the column: once a call may be recorded, it stays so.
+    const expected = this.calls.get(call.id)?.recordingExpected === true || call.recordingExpected === true;
+    this.calls.set(call.id, structuredClone(expected ? { ...call, recordingExpected: true } : call));
   }
 
   async listCalls(tenantId: string, limit: number): Promise<CallRecord[]> {
@@ -224,7 +226,7 @@ export class InMemoryStore implements Store {
   }
 
   async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {
-    return [...this.calls.values()].filter((call) => call.startedAt >= startedAfter && !this.callRecordingTracks.has(call.id))
+    return [...this.calls.values()].filter((call) => call.recordingExpected === true && call.startedAt >= startedAfter && !this.callRecordingTracks.has(call.id))
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt)).slice(0, limit).map((call) => structuredClone(call));
   }
 

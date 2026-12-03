@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { StripeBillingClient } from "../src/adapters/stripe.js";
 import { DataDeletionService } from "../src/application/data-deletion.js";
+import { CallService } from "../src/application/call-service.js";
 import { recordingLink } from "../src/application/call-recovery.js";
 import { runRetentionCycle } from "../src/application/retention.js";
 import { loadEnvironment } from "../src/config/environment.js";
@@ -494,22 +495,45 @@ describe("call recordings add-on: audio is tracked apart from its link", () => {
 });
 
 describe("call recordings add-on: a failed registration is recovered from the call", () => {
-  it("registers recent calls with no row, in shops recording (or with a change pending), on the hourly pass", async () => {
+  it("marks a call as maybe recorded in the write that creates it, from the switch at that moment", async () => {
     const store = new InMemoryStore();
-    for (const [tenantId, on] of [["shop", true], ["quiet", false]] as const) {
-      await store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId, email: `${tenantId}@example.test`, displayName: "Sam Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() }, config: { ...createDemoConfig(tenantId), callRecordings: on }, ownerPhone: "+15555550100" });
-    }
-    // Both calls started while registration was failing: no row.
-    const recorded = call("shop", 0, false);
-    const quiet = call("quiet", 0, false);
-    const old = call("shop", 10, false);
-    for (const item of [recorded, quiet, old]) await store.saveCall(item);
+    await store.saveConfig({ ...createDemoConfig("shop"), callRecordings: true });
+    const service = new CallService(store, new InMemoryCalendar(), { now: () => now }, "https://front-office.example");
+    const recorded = await service.recordStarted({ eventId: "e1", tenantId: "shop", providerCallId: "v3:on", fromNumber: "+15555550142", startedAt: now.toISOString() });
+    expect(recorded.recordingExpected).toBe(true);
+    await store.saveConfig({ ...(await store.getConfig("shop")), callRecordings: false });
+    const plain = await service.recordStarted({ eventId: "e2", tenantId: "shop", providerCallId: "v3:off", fromNumber: "+15555550142", startedAt: now.toISOString() });
+    expect(plain.recordingExpected).toBeUndefined();
+    // Never cleared by a later save (finalizing rewrites the record).
+    await store.saveCall({ ...(await store.getCall(recorded.id))!, recordingExpected: false });
+    expect((await store.getCall(recorded.id))!.recordingExpected).toBe(true);
+  });
+
+  it("registers calls recorded when they happened, even after the owner turned recordings off, and nothing else", async () => {
+    const store = new InMemoryStore();
+    await store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId: "shop", email: "shop@example.test", displayName: "Sam Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() }, config: { ...createDemoConfig("shop"), callRecordings: false }, ownerPhone: "+15555550100" });
+    // Recorded while the switch was on (registration failed then); the owner has since turned it off.
+    const recorded = { ...call("shop", 0, false), recordingExpected: true };
+    const never = call("shop", 0, false);
+    const old = { ...call("shop", 10, false), recordingExpected: true };
+    for (const item of [recorded, never, old]) await store.saveCall(item);
     const deletion = new DataDeletionService(store, { deleteForCall: async () => undefined, getDownloadUrl: async () => null });
     await runRetentionCycle(store, now, deletion);
     expect(await store.getCallRecordingTrack(recorded.id)).toMatchObject({ state: "open", keepUntil: new Date(Date.parse(recorded.startedAt) + 90 * 86_400_000).toISOString() });
-    expect(await store.getCallRecordingTrack(quiet.id)).toBeNull();
-    // Beyond the lookback, never touched (calls from long before, or before the add-on).
+    expect(await store.getCallRecordingTrack(never.id)).toBeNull();
+    // Beyond the lookback, never touched.
     expect(await store.getCallRecordingTrack(old.id)).toBeNull();
+  });
+
+  it("is never starved by calls that don't qualify: a recorded call after 600 others is registered on the first pass", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    for (let index = 0; index < 600; index += 1) await store.saveCall({ ...call("shop", 0, false), startedAt: new Date(now.getTime() - 2 * 86_400_000 + index * 1_000).toISOString() });
+    const late = { ...call("shop", 0, false), recordingExpected: true };
+    await store.saveCall(late);
+    const deletion = new DataDeletionService(store, { deleteForCall: async () => undefined, getDownloadUrl: async () => null });
+    expect(await deletion.recoverRecordingRegistrations(now, 500)).toBe(1);
+    expect(await store.getCallRecordingTrack(late.id)).toMatchObject({ state: "open" });
   });
 });
 

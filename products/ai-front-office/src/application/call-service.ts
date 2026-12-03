@@ -1610,7 +1610,8 @@ export class CallService {
     // "Ask every caller": the questions as they are now stay with the call, so its answers (sent by position) are
     // paired with the questions that were asked even if the owner edits the list before the call is finished. A
     // config that can't be read keeps no list, and the call falls back to the shop's list when an answer arrives.
-    const asked = normalizeCustomQuestions((await this.store.getConfig(tenantId).catch(() => null))?.customQuestions);
+    const config = await this.store.getConfig(tenantId).catch(() => null);
+    const asked = normalizeCustomQuestions(config?.customQuestions);
     const call: CallRecord = {
       id: randomUUID(),
       tenantId,
@@ -1625,6 +1626,8 @@ export class CallService {
       outcome: "in_progress",
       transcript: null,
       recordingUrl: null,
+      // Call recordings: whether this call may be recorded, in the same write that creates it (recovery reads it).
+      ...(config && (config.callRecordings === true || config.callRecordingsSyncPending === true) ? { recordingExpected: true } : {}),
       consentState,
       billingDisposition: "not_billable",
       qualityFlags: pipeline ? [PIPELINE_CALL_FLAG] : [],

@@ -80,17 +80,15 @@ export class DataDeletionService {
    */
   /**
    * A call whose registration failed at its start (the Telnyx assistant records regardless) is registered from the
-   * call's own record: every recent call without a call_recordings row, in a shop with recordings on or a change not
-   * yet confirmed, is registered now, so its audio is kept for 90 days or deleted like any other.
+   * call's own record: every recent call marked recording_expected with no call_recordings row, so its audio is kept
+   * for 90 days and then deleted like any other.
    */
   async recoverRecordingRegistrations(now = new Date(), limit = 500): Promise<number> {
-    const configs = new Map<string, Awaited<ReturnType<Store["getConfig"]>> | null>();
     let registered = 0;
+    // Only calls that were recorded when they happened (recording_expected), whatever the switch says today: one
+    // recorded before the owner turned recordings off is still kept 90 days and then deleted like any other.
     for (const call of await this.store.listCallsWithoutRecordingTrack(new Date(now.getTime() - RECORDING_REGISTRATION_LOOKBACK_MS).toISOString(), limit)) {
-      if (!configs.has(call.tenantId)) configs.set(call.tenantId, await this.store.getConfig(call.tenantId).catch(() => null));
-      const config = configs.get(call.tenantId);
-      if (!config || (config.callRecordings !== true && config.callRecordingsSyncPending !== true)) continue;
-      if (await registerPotentialRecording(this.store, call, config, now)) registered += 1;
+      if (await registerPotentialRecording(this.store, call, { callRecordings: true }, now)) registered += 1;
     }
     return registered;
   }

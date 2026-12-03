@@ -76,6 +76,11 @@ export interface CallRecord {
   outcome: CallOutcome;
   transcript: string | null;
   recordingUrl: string | null;
+  /**
+   * Call recordings: the shop was recording (or a change to it wasn't confirmed yet) when this call started, so the
+   * provider may hold audio for it. Set with the call's first write and never cleared (migration 026).
+   */
+  recordingExpected?: boolean;
   consentState: "unknown" | "disclosed" | "declined";
   billingDisposition: "not_billable" | "billable" | "spam_excluded";
   qualityFlags: string[];

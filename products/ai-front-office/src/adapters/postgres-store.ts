@@ -201,8 +201,8 @@ export class PostgresStore implements Store {
       `INSERT INTO calls(
          id, tenant_id, provider_call_id, from_number_hash, from_number_ciphertext, from_number_verified, started_at, ended_at,
          duration_seconds, fields_ciphertext, emergency, outcome, transcript_ciphertext,
-         recording_url_ciphertext, consent_state, billing_disposition, quality_flags, created_at, updated_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         recording_url_ciphertext, consent_state, billing_disposition, quality_flags, created_at, updated_at, recording_expected
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        ON CONFLICT (id) DO UPDATE SET
          from_number_hash = EXCLUDED.from_number_hash,
          from_number_ciphertext = EXCLUDED.from_number_ciphertext,
@@ -218,7 +218,8 @@ export class PostgresStore implements Store {
          consent_state = EXCLUDED.consent_state,
          billing_disposition = EXCLUDED.billing_disposition,
          quality_flags = EXCLUDED.quality_flags,
-         updated_at = EXCLUDED.updated_at`,
+         updated_at = EXCLUDED.updated_at,
+         recording_expected = calls.recording_expected OR EXCLUDED.recording_expected`,
       [
         call.id,
         call.tenantId,
@@ -239,6 +240,7 @@ export class PostgresStore implements Store {
         JSON.stringify(call.qualityFlags),
         call.createdAt,
         call.updatedAt,
+        call.recordingExpected === true,
       ],
     );
   }
@@ -327,7 +329,7 @@ export class PostgresStore implements Store {
   async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {
     const result = await this.#pool.query(
       `SELECT c.* FROM calls c LEFT JOIN call_recordings r ON r.call_id = c.id
-        WHERE c.started_at >= $1 AND r.call_id IS NULL ORDER BY c.started_at LIMIT $2`,
+        WHERE c.recording_expected AND c.started_at >= $1 AND r.call_id IS NULL ORDER BY c.started_at LIMIT $2`,
       [startedAfter, limit],
     );
     return result.rows.map((row) => this.mapCall(row as Row));
@@ -1090,6 +1092,7 @@ export class PostgresStore implements Store {
       outcome: row.outcome as CallRecord["outcome"],
       transcript: this.cryptoBox.decrypt(row.transcript_ciphertext === null ? null : String(row.transcript_ciphertext)),
       recordingUrl: this.cryptoBox.decrypt(row.recording_url_ciphertext === null ? null : String(row.recording_url_ciphertext)),
+      ...(row.recording_expected === true ? { recordingExpected: true } : {}),
       consentState: row.consent_state as CallRecord["consentState"],
       billingDisposition: row.billing_disposition as CallRecord["billingDisposition"],
       qualityFlags: Array.isArray(row.quality_flags) ? row.quality_flags.map(String) : [],
