@@ -414,8 +414,8 @@ export function renderResetPassword(token: string, error = "", supportEmail: str
   return authPage("Choose a new password", { header: "login", eyebrow: "Your calls. Your rules.", heading: "Choose a new password", body: `${summary}<form class="publicform" method="post" action="/reset"><input type="hidden" name="token" value="${escapeHtml(token)}">${field({ id: "reset-password", name: "password", label: "New password", attrs: `type="password" autocomplete="new-password" minlength="${PASSWORD_MIN_LENGTH}" maxlength="200" required`, hint: PASSWORD_HINT, error: fieldError("password"), autofocus: errorField === "password", password: true })}${field({ id: "reset-confirm", name: "confirm", label: "Type it again", attrs: `type="password" autocomplete="new-password" minlength="${PASSWORD_MIN_LENGTH}" maxlength="200" required`, error: fieldError("confirm"), autofocus: errorField === "confirm", password: true })}<button>Save and sign in again</button><p class="hint">This signs you out on every device.</p></form>${help}` });
 }
 
-export function renderAdminResetLink(email: string, link: string): string {
-  return layout("Reset link", `<header><div><p class="eyebrow">Customer operations</p><h1>One-time reset link</h1></div><nav><a href="/admin/owners">Owner accounts</a></nav></header><main><section><p>Send this to <strong>${escapeHtml(email)}</strong> only, from the address on file. It works once and expires in 30 minutes.</p><pre>${escapeHtml(link)}</pre></section></main>`);
+export function renderAdminResetLink(email: string, link: string, chrome?: AdminChrome): string {
+  return adminPage({ title: "Reset link", heading: "One-time reset link", sub: "Customer operations", current: "owners", chrome, back: { href: "/admin/owners", label: "Back to owner accounts" }, body: `<section><p>Send this to <strong>${escapeHtml(email)}</strong> only, from the address on file. It works once and expires in 30 minutes.</p><pre>${escapeHtml(link)}</pre></section>` });
 }
 
 export function renderOwnerDashboard(input: Parameters<typeof renderOwnerApp>[0]): string {
@@ -434,11 +434,15 @@ export function renderStartReceived(checkoutUrl: string | null): string {
   return publicLayout("Setup received", `<div class="announcement">Setup received <span aria-hidden="true">✓</span></div><main class="publicmain"><section class="received"><p class="eyebrow">You’re on the list</p><h1>Your shop is in the queue.</h1><p>Nothing has been turned on or charged. We’ll confirm the call flow, service area, recording notice, and owner alert path before your line handles customers.</p><div class="actions">${checkout}<a class="textlink" href="/">Back home</a></div></section></main>`);
 }
 
-export function renderPilotSignups(signups: PilotSignup[]): string {
+const PILOT_TRADE_WORDS: Record<PilotSignup["trade"], string> = { hvac: "HVAC", plumbing: "Plumbing", electrical: "Electrical", other: "Other" };
+const PILOT_STATUS_TONE: Record<PilotSignup["status"], AdminTone> = { new: "warn", contacted: "neutral", approved: "ok", declined: "bad", activated: "ok" };
+
+export function renderPilotSignups(signups: PilotSignup[], chrome?: AdminChrome): string {
+  const words = (value: string): string => { const text = value.replace(/_/g, " "); return text.charAt(0).toUpperCase() + text.slice(1); };
   const rows = signups.length === 0
     ? `<tr><td colspan="8">No founding-pilot applications yet.</td></tr>`
-    : signups.map((item) => `<tr><td>${escapeHtml(formatDate(item.createdAt, "America/New_York"))}</td><td><strong>${escapeHtml(item.businessName)}</strong><br>${escapeHtml(item.ownerName)}</td><td>${escapeHtml(item.trade.toUpperCase())}</td><td>${escapeHtml(item.serviceArea)}</td><td><a href="mailto:${escapeHtml(item.email)}">${escapeHtml(item.email)}</a><br><a href="tel:${escapeHtml(item.phone)}">${escapeHtml(item.phone)}</a></td><td>${escapeHtml(item.desiredMode.replace("_", " "))}</td><td>${item.missedCallsPerWeek ?? "unknown"}</td><td>${escapeHtml(item.status)}</td></tr>`).join("");
-  return layout("Pilot applications", `<header><div><p class="eyebrow">Founding pilot</p><h1>Applications</h1></div><nav><a href="/admin">Calls</a><a href="/admin/config">Configuration</a></nav></header><main><section><div class="table"><table><thead><tr><th>Received</th><th>Shop</th><th>Trade</th><th>Service area</th><th>Contact</th><th>Mode</th><th>Missed/week</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></section></main>`);
+    : signups.map((item) => `<tr>${adminCell("Received", escapeHtml(formatDate(item.createdAt, "America/New_York")), "when")}${adminCell("Shop", `<strong>${escapeHtml(item.businessName)}</strong><small>${escapeHtml(item.ownerName)}</small>`)}${adminCell("Trade", escapeHtml(PILOT_TRADE_WORDS[item.trade] ?? item.trade))}${adminCell("Service area", escapeHtml(item.serviceArea))}${adminCell("Contact", `<a href="mailto:${escapeHtml(item.email)}">${escapeHtml(item.email)}</a><br><a href="tel:${escapeHtml(item.phone)}">${escapeHtml(item.phone)}</a>`)}${adminCell("Mode", escapeHtml(words(item.desiredMode)))}${adminCell("Missed a week", item.missedCallsPerWeek === null ? "Unknown" : String(item.missedCallsPerWeek))}${adminCell("Status", adminBadge(words(item.status), PILOT_STATUS_TONE[item.status] ?? "neutral"))}</tr>`).join("");
+  return adminPage({ title: "Pilot applications", heading: "Pilot applications", sub: "Founding pilot", current: "signups", chrome, body: `<section aria-label="Applications"><div class="tablewrap flush"><table class="stack"><thead><tr><th scope="col">Received</th><th scope="col">Shop</th><th scope="col">Trade</th><th scope="col">Service area</th><th scope="col">Contact</th><th scope="col">Mode</th><th scope="col">Missed a week</th><th scope="col">Status</th></tr></thead><tbody>${rows}</tbody></table></div></section>` });
 }
 
 /** The founder admin's "Creator access" section on /admin/owners (only while CREATOR_ACCESS_ENABLED). */
@@ -451,24 +455,69 @@ export interface CreatorAccessSection {
 function renderCreatorAccess(section: CreatorAccessSection, csrf: string): string {
   const csrfField = `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">`;
   const plan = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
-  const status = (row: CreatorAccessSection["grants"][number]): string => row.state === "active"
-    ? `active on ${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`
-    : row.state === "paid" ? `paying (converted) on ${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`
-    : row.state === "pending" && row.billingHistory ? "pending: has billing history (never applies)"
-    : row.state;
+  type Row = CreatorAccessSection["grants"][number];
+  const where = (row: Row): string => `${row.shop ? `<strong>${escapeHtml(row.shop)}</strong> ` : ""}<code>${escapeHtml(row.grant.claimedTenantId ?? "")}</code>`;
+  // Where each grant stands, in plain words: a badge, then the shop it is on or why it will not start.
+  const status = (row: Row): string => row.state === "active" ? `${adminBadge("Active", "ok")}<small>On ${where(row)}</small>`
+    : row.state === "paid" ? `${adminBadge("Paying now", "ok")}<small>Converted to a paid plan on ${where(row)}</small>`
+    : row.state === "pending" && row.billingHistory ? `${adminBadge("Won’t start", "bad")}<small>This email already has billing history.</small>`
+    : row.state === "pending" ? adminBadge("Waiting for sign-in", "warn")
+    : row.state === "ended" ? adminBadge("Ended")
+    : adminBadge("Removed");
   const rows = section.grants.length === 0
     ? `<tr><td colspan="5">No creators yet.</td></tr>`
-    : section.grants.map((row) => `<tr><td>${escapeHtml(row.grant.email)}${row.grant.note ? `<br><small>${escapeHtml(row.grant.note)}</small>` : ""}</td><td>${escapeHtml(plan(row.grant.plan))}</td><td>${escapeHtml(creatorUntil(row.grant.endsAt))}</td><td>${status(row)}</td><td>${row.state === "removed" ? "" : `<form method="post" action="/admin/creators/${encodeURIComponent(row.grant.id)}/remove">${csrfField}<button>Remove</button></form>`}</td></tr>`).join("");
-  return `<section id="creator-access"><h2>Creator access</h2><p>Free plans for UGC creators: no card and no Stripe. It starts when the creator proves the email by signing up or in with Google, Microsoft or an email link (or our confirmation email). Only for an account with no billing history. Remove cuts it off now; the shop gets the normal paywall.</p>${section.notice ? `<p class="status" role="status">${escapeHtml(section.notice)}</p>` : ""}<form method="post" action="/admin/creators">${csrfField}<label>Emails (one per line, or separated by commas)<textarea name="emails" rows="4" required></textarea></label><label>Plan<select name="plan"><option value="solo" selected>Solo</option><option value="team">Team</option><option value="fleet">Fleet</option></select></label><label>Free through<input type="date" name="ends" value="${escapeHtml(section.defaultEnds)}" required></label><label>Note (optional)<input name="note" maxlength="200"></label><button>Add</button></form><div class="table"><table><thead><tr><th>Email</th><th>Plan</th><th>Free through</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+    : section.grants.map((row) => `<tr>${adminCell("Email", `${escapeHtml(row.grant.email)}${row.grant.note ? `<small>${escapeHtml(row.grant.note)}</small>` : ""}`)}${adminCell("Plan", escapeHtml(plan(row.grant.plan)))}${adminCell("Free through", escapeHtml(creatorUntil(row.grant.endsAt)), "when")}${adminCell("Status", status(row))}<td>${row.state === "removed" ? "" : `<form method="post" action="/admin/creators/${encodeURIComponent(row.grant.id)}/remove">${csrfField}<button class="quiet">Remove</button></form>`}</td></tr>`).join("");
+  const form = `<form class="creatorform" method="post" action="/admin/creators">${csrfField}<div class="formgrid"><div class="field span"><label for="creator-emails">Emails</label><textarea id="creator-emails" name="emails" rows="4" required autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="creator-emails-hint"></textarea><span class="hint" id="creator-emails-hint">Paste one per line, or separate them with commas.</span></div><div class="field"><label for="creator-plan">Plan</label><select id="creator-plan" name="plan"><option value="solo" selected>Solo</option><option value="team">Team</option><option value="fleet">Fleet</option></select></div><div class="field"><label for="creator-ends">Free through</label><input id="creator-ends" type="date" name="ends" value="${escapeHtml(section.defaultEnds)}" required></div><div class="field span"><label for="creator-note">Note (optional)</label><input id="creator-note" name="note" maxlength="200"></div></div><button>Add creators</button></form>`;
+  return `<section id="creator-access" aria-labelledby="creator-access-title"><h2 id="creator-access-title">Creator access</h2><p>Free plans for UGC creators: no card and no Stripe. It starts when the creator proves the email by signing up or in with Google, Microsoft or an email link (or our confirmation email). Only for an account with no billing history. Remove cuts it off now; the shop gets the normal paywall.</p>${section.notice ? `<p class="notice" role="status">${escapeHtml(section.notice)}</p>` : ""}${form}<div class="tablewrap spaced"><table class="stack"><thead><tr><th scope="col">Email</th><th scope="col">Plan</th><th scope="col">Free through</th><th scope="col">Status</th><th scope="col"><span class="vh">Remove</span></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
-export function renderOwnerAccounts(accounts: OwnerAccount[], csrf: string, creators: CreatorAccessSection | null = null): string {
-  const rows = accounts.length === 0 ? `<tr><td colspan="5">No owner accounts yet.</td></tr>` : accounts.map((account) => `<tr><td><strong>${escapeHtml(account.displayName)}</strong><br>${escapeHtml(account.email)}</td><td><code>${escapeHtml(account.tenantId)}</code></td><td>${escapeHtml(account.status.replace("_", " "))}</td><td>${escapeHtml(formatDate(account.createdAt, "America/New_York"))}</td><td><form method="post" action="/admin/owners/${encodeURIComponent(account.id)}/reset-link"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button>Create reset link</button></form><form method="post" action="/admin/owners/${encodeURIComponent(account.id)}/status"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label>Status<select name="status"><option value="pending_activation" ${account.status === "pending_activation" ? "selected" : ""}>pending activation</option><option value="active" ${account.status === "active" ? "selected" : ""}>active</option><option value="suspended" ${account.status === "suspended" ? "selected" : ""}>suspended</option></select></label><label>Dedicated Telnyx number<input name="inboundNumber" type="tel" placeholder="+15555550100"></label><label>Existing Telnyx assistant ID<input name="assistantId" placeholder="Required to activate"></label><button>Save</button></form></td></tr>`).join("");
-  return layout("Owner accounts", `<header><div><p class="eyebrow">Customer operations</p><h1>Owner accounts</h1></div><nav><a href="/admin">Calls</a><a href="/admin/signups">Pilot applications</a></nav></header><main><section><p>Activation is fail-closed. An account cannot be activated until its Telnyx assistant route, Google Calendar, owner alert phone, and service area are configured.</p><div class="table"><table><thead><tr><th>Owner</th><th>Tenant</th><th>Status</th><th>Created</th><th>Activation</th></tr></thead><tbody>${rows}</tbody></table></div></section>${creators ? renderCreatorAccess(creators, csrf) : ""}</main>`);
+const OWNER_STATUS_WORDS: Record<OwnerAccount["status"], { label: string; tone: AdminTone }> = {
+  pending_activation: { label: "Pending activation", tone: "warn" },
+  active: { label: "Active", tone: "ok" },
+  suspended: { label: "Suspended", tone: "bad" },
+};
+
+export function renderOwnerAccounts(accounts: OwnerAccount[], csrf: string, creators: CreatorAccessSection | null = null, chrome?: AdminChrome): string {
+  const csrfField = `<input type="hidden" name="csrf" value="${escapeHtml(csrf)}">`;
+  const rows = accounts.length === 0 ? `<tr><td colspan="5">No owner accounts yet.</td></tr>` : accounts.map((account) => {
+    const state = OWNER_STATUS_WORDS[account.status] ?? { label: String(account.status).replace(/_/g, " "), tone: "neutral" as AdminTone };
+    const id = encodeURIComponent(account.id);
+    const actions = `<form method="post" action="/admin/owners/${id}/reset-link">${csrfField}<button class="quiet">Create reset link</button></form><details class="rowedit"><summary>Change status or line</summary><form method="post" action="/admin/owners/${id}/status">${csrfField}<label>Status<select name="status"><option value="pending_activation" ${account.status === "pending_activation" ? "selected" : ""}>Pending activation</option><option value="active" ${account.status === "active" ? "selected" : ""}>Active</option><option value="suspended" ${account.status === "suspended" ? "selected" : ""}>Suspended</option></select></label><label>Dedicated Telnyx number<input name="inboundNumber" type="tel" placeholder="+15555550100"></label><label>Existing Telnyx assistant ID<input name="assistantId" placeholder="Required to activate"></label><button>Save</button></form></details>`;
+    return `<tr>${adminCell("Owner", `<strong>${escapeHtml(account.displayName)}</strong><small>${escapeHtml(account.email)}</small>`)}${adminCell("Tenant", `<code>${escapeHtml(account.tenantId)}</code>`)}${adminCell("Status", adminBadge(state.label, state.tone))}${adminCell("Created", escapeHtml(formatDate(account.createdAt, "America/New_York")), "when")}${adminCell("Activation", actions)}</tr>`;
+  }).join("");
+  return adminPage({ title: "Owner accounts", heading: "Owner accounts", sub: "Customer operations", current: "owners", chrome: chrome ?? { creatorAccess: creators !== null }, body: `<section aria-labelledby="owners-title"><h2 id="owners-title" class="vh">Accounts</h2><p>Activation is fail-closed. An account cannot be activated until its Telnyx assistant route, Google Calendar, owner alert phone, and service area are configured.</p><div class="tablewrap"><table class="stack"><thead><tr><th scope="col">Owner</th><th scope="col">Tenant</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Activation</th></tr></thead><tbody>${rows}</tbody></table></div></section>${creators ? renderCreatorAccess(creators, csrf) : ""}` });
 }
 
-export function renderLogin(error = ""): string {
-  return layout("Sign in", `<main class="narrow"><h1>Call Otto</h1><p>Enter the admin token configured on the server.</p>${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}<form method="post" action="/admin/login"><label>Admin token<input name="token" type="password" autocomplete="current-password" required></label><button>Sign in</button></form></main>`);
+/** The admin sign-in card: the token box, and "Email me a sign-in link" when ADMIN_SIGN_IN_EMAIL is set up. */
+function adminLoginCard(heading: string, body: string): string {
+  return adminDocument(heading, `<main class="loginwrap" id="main"><div class="logincard"><span class="adminbrand">${ADMIN_BRAND}</span><h1>${escapeHtml(heading)}</h1>${body}</div></main>`);
+}
+
+/** `about: "link"`: the error is about an emailed link, so the token box is not marked wrong. */
+export function renderLogin(error = "", options: { emailLink?: boolean; about?: "token" | "link" } = {}): string {
+  const alert = error ? `<p class="alert" role="alert" id="admin-login-error">${escapeHtml(error)}</p>` : "";
+  // No input: the link only ever goes to the address in ADMIN_SIGN_IN_EMAIL.
+  const emailLink = options.emailLink ? `<p class="or">or</p><form method="post" action="/admin/login/email"><button class="quiet">Email me a sign-in link</button><p class="hint">It goes to the admin email on file. It works once, for 15 minutes.</p></form>` : "";
+  return adminLoginCard("Admin sign in", `<p class="pagesub">Enter the admin token configured on the server.</p>${alert}<form method="post" action="/admin/login"><label for="admin-token">Admin token</label><input id="admin-token" name="token" type="password" autocomplete="current-password" required${error && options.about !== "link" ? ` aria-invalid="true" aria-describedby="admin-login-error"` : ""}><button>Sign in</button></form>${emailLink}`);
+}
+
+/** After "Email me a sign-in link" on the admin page: the same answer whether or not a link went out. */
+export function renderAdminSignInLinkSent(): string {
+  return adminLoginCard("Check your email", `<p role="status">If email sign-in is set up, a link is on its way.</p><p class="pagesub">It works once, for 15 minutes.</p><a class="back" href="/admin">Back to sign in</a>`);
+}
+
+/** The page behind the emailed admin link. Signing in takes a tap, so link scanners that open it don't use it up. */
+export function renderAdminSignInLinkConfirm(token: string): string {
+  return adminLoginCard("One tap and you’re in.", `<form method="post" action="/admin/login/link"><input type="hidden" name="token" value="${escapeHtml(token)}"><button>Sign me in</button></form>`);
+}
+
+/** GO / NO-GO: the state word, what it means, and (NO-GO) each blocker in plain words with a link to its check. */
+function activationGate(activation: ActivationReport, note: string, headings: { go: string; nogo: (count: number) => string }, listBlockers = true): string {
+  if (activation.go) return `<div class="gate go" role="region" aria-labelledby="gate-title"><span class="gate-word">${ADMIN_CHECK}GO</span><h2 id="gate-title">${escapeHtml(headings.go)}</h2><p class="gate-meta">${note}</p></div>`;
+  const shown = listBlockers ? activation.blocking.slice(0, 4) : [];
+  const more = activation.blocking.length - shown.length;
+  const blockers = `${shown.map((item) => `<li><a href="/admin/readiness#check-${encodeURIComponent(item.id)}">${escapeHtml(item.label)}</a>: ${escapeHtml(item.detail)}</li>`).join("")}${listBlockers && more > 0 ? `<li><a href="/admin/readiness">And ${more} more on Readiness</a></li>` : ""}`;
+  return `<div class="gate nogo" role="region" aria-labelledby="gate-title"><span class="gate-word">${ADMIN_STOP}NO-GO</span><h2 id="gate-title">${escapeHtml(headings.nogo(activation.blocking.length))}</h2>${blockers ? `<ul>${blockers}</ul>` : ""}<p class="gate-meta">${note}</p></div>`;
 }
 
 export function renderDashboard(input: {
@@ -477,6 +526,7 @@ export function renderDashboard(input: {
   csrf: string;
   integrations: Record<string, boolean>;
   activation: ActivationReport;
+  chrome?: AdminChrome | undefined;
 }): string {
   const completedCalls = input.calls.filter((call) => call.endedAt !== null && call.billingDisposition !== "spam_excluded");
   const verifiedBookings = input.calls.filter((call) => call.outcome === "booked").length;
@@ -484,9 +534,16 @@ export function renderDashboard(input: {
   const excludedSpam = input.calls.filter((call) => call.billingDisposition === "spam_excluded").length;
   const rows = input.calls.length === 0
     ? `<tr><td colspan="5">No calls yet. Use the simulator or connect Telnyx.</td></tr>`
-    : input.calls.map((call) => `<tr><td><a href="/admin/calls/${encodeURIComponent(call.id)}">${escapeHtml(formatDate(call.startedAt, input.config.timezone))}</a></td><td>${escapeHtml(call.fields.callerName ?? "Unknown")}</td><td>${escapeHtml(call.fields.problemDescription || "No summary")}</td><td><span class="pill ${call.emergency?.emergency ? "danger" : ""}">${escapeHtml(call.emergency?.severity ?? "pending")}</span></td><td>${escapeHtml(call.outcome)}</td></tr>`).join("");
-  const integrationItems = Object.entries(input.integrations).map(([name, ready]) => `<li>${escapeHtml(name)} <strong class="${ready ? "good" : "error"}">${ready ? "ready" : "missing"}</strong></li>`).join("");
-  return layout("Calls", `<header><div><p class="eyebrow">${escapeHtml(input.config.businessName)}</p><h1>Call Otto</h1></div><nav><a href="/admin/config">Configuration</a><a href="/admin/readiness">Readiness</a><a href="/admin/owners">Owner accounts</a><a href="/admin/founder-calendars">Founder calendars</a><a href="/admin/signups">Pilot applications</a><a href="/admin/simulator">Simulator</a><a href="/admin/prompt">Telnyx setup</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/admin/logout">Sign out</a></nav></header><main><section class="status ${input.activation.go ? "goodbox" : "badbox"}"><h2>${input.activation.go ? "GO: first-customer activation gate passed" : `NO-GO: ${input.activation.blocking.length} launch blocker(s)`}</h2><p>Mode: ${escapeHtml(input.activation.mode.replace("_", " "))}. ${input.config.paused ? "Service is paused." : "Service is accepting eligible provider traffic."} <a href="/admin/readiness">Review gate</a></p></section><section class="grid"><article><h2>Calls captured</h2><p>${completedCalls.length}</p></article><article><h2>Verified bookings</h2><p>${verifiedBookings}</p></article><article><h2>Urgent escalations</h2><p>${urgentEscalations}</p></article></section><section class="grid"><article><h2>Coverage</h2><p>${escapeHtml(input.config.operationMode.replace("_", " "))} · ${input.config.answerAfterRings} rings</p></article><article><h2>Plan</h2><p>${money(input.config.flatMonthlyPriceCents)}/month · ${input.config.includedCalls} answered calls · ${excludedSpam} spam excluded</p></article><article><h2>Integrations</h2><ul>${integrationItems}</ul></article></section><section><h2>Recent calls</h2><div class="table"><table><thead><tr><th>When</th><th>Caller</th><th>Problem</th><th>Priority</th><th>Outcome</th></tr></thead><tbody>${rows}</tbody></table></div></section></main>`);
+    : input.calls.map((call) => `<tr>${adminCell("When", `<a href="/admin/calls/${encodeURIComponent(call.id)}">${escapeHtml(formatCallTime(call.startedAt, input.config.timezone))}</a>`, "when")}${adminCell("Caller", escapeHtml(call.fields.callerName ?? "Unknown"))}${adminCell("Problem", escapeHtml(call.fields.problemDescription || "No summary"), "clip")}${adminCell("Priority", callPriorityBadge(call))}${adminCell("Outcome", escapeHtml(callOutcomeWords(call.outcome)))}</tr>`).join("");
+  const integrationItems = Object.entries(input.integrations).map(([name, ready]) => ready
+    ? `<li class="ready">${ADMIN_CHECK.replace("<svg", `<svg class="ico"`)}<span class="name">${escapeHtml(name)}</span><span class="state good">Ready</span></li>`
+    : `<li class="missing">${ADMIN_BANG.replace("<svg", `<svg class="ico"`)}<span class="name">${escapeHtml(name)}</span><span class="state">Missing</span><span class="todo">${integrationFix(name)}</span></li>`).join("");
+  const note = `Mode: ${escapeHtml(input.activation.mode.replace(/_/g, " "))}. ${input.config.paused ? "Service is paused." : "Service is accepting eligible provider traffic."} <a href="/admin/readiness">Review gate</a>`;
+  const gate = activationGate(input.activation, note, { go: "First-customer activation gate passed", nogo: (count) => count === 1 ? "1 thing blocks the first customer" : `${count} things block the first customer` });
+  const stats = `<h2 class="vh">Call totals</h2><dl class="stats"><div><dt>Calls captured</dt><dd>${completedCalls.length}</dd></div><div><dt>Verified bookings</dt><dd>${verifiedBookings}</dd></div><div><dt>Urgent escalations</dt><dd>${urgentEscalations}</dd></div></dl>`;
+  const rings = input.config.answerAfterRings;
+  const setup = `<div class="duo"><section aria-labelledby="setup-title"><h2 id="setup-title">Coverage and plan</h2><dl class="facts"><dt>Coverage</dt><dd>${escapeHtml(COVERAGE_WORDS[input.config.operationMode] ?? input.config.operationMode.replace(/_/g, " "))}, answers after ${rings} ${rings === 1 ? "ring" : "rings"}</dd><dt>Plan</dt><dd>${money(input.config.flatMonthlyPriceCents)} a month, ${input.config.includedCalls} answered calls</dd><dt>Spam</dt><dd>${excludedSpam} excluded</dd></dl></section><section aria-labelledby="integrations-title"><h2 id="integrations-title">Integrations</h2><ul class="statuslist">${integrationItems}</ul></section></div>`;
+  return adminPage({ title: "Dashboard", heading: "Dashboard", sub: input.config.businessName, current: "dashboard", chrome: input.chrome, body: `${gate}${stats}${setup}<section aria-labelledby="calls-title"><h2 id="calls-title">Recent calls</h2><div class="tablewrap"><table class="stack calls"><thead><tr><th scope="col">When</th><th scope="col">Caller</th><th scope="col">Problem</th><th scope="col">Priority</th><th scope="col">Outcome</th></tr></thead><tbody>${rows}</tbody></table></div></section>` });
 }
 
 export function renderConfig(
@@ -494,6 +551,7 @@ export function renderConfig(
   csrf: string,
   integrations: { googleAvailable: boolean; googleConnected: boolean; ownerPhoneConfigured: boolean; weeklyEmailAvailable?: boolean; directBookingAvailable?: boolean },
   surface: "platform" | "owner" = "platform",
+  chrome?: AdminChrome,
 ): string {
   const base = surface === "owner" ? "/app" : "/admin";
   const googleAction = integrations.googleConnected
@@ -509,7 +567,9 @@ export function renderConfig(
   const hourOptions = Array.from({ length: 24 }, (_, hour) => `<option value="${hour}" ${config.ownerDailySmsHour === hour ? "selected" : ""}>${new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(2026, 0, 1, hour)))}</option>`).join("");
   const disabled = (available: boolean | undefined): string => available ? "" : " disabled";
   const notificationSettings = `<section class="notification-options"><p class="eyebrow">Owner updates</p><h2>Choose how Call Otto keeps you on track</h2><label class="notification-option"><input name="ownerWeeklyEmailEnabled" type="checkbox" ${config.ownerWeeklyEmailEnabled ? "checked" : ""}${disabled(integrations.weeklyEmailAvailable)}><span><strong>Sunday week-ahead email <em>Included</em></strong><small>Open callbacks and the next seven days of appointments.</small>${integrations.weeklyEmailAvailable ? "" : "<small class=error>Email delivery is awaiting setup.</small>"}</span></label><label class="notification-option"><input name="ownerDailySmsEnabled" type="checkbox" ${config.ownerDailySmsEnabled ? "checked" : ""}><span><strong>Daily text recap <em>Included</em></strong><small>Follow-ups and appointments, once each morning.</small></span></label><label>Daily recap time<select name="ownerDailySmsHour">${hourOptions}</select></label><label class="notification-option"><input name="ownerRealtimeSmsEnabled" type="checkbox" ${config.ownerRealtimeSmsEnabled ? "checked" : ""}><span><strong>Instant lead texts <em>Included</em></strong><small>Routine new leads as they arrive. Emergency and handoff texts are always on.</small></span></label></section>`;
-  return layout("Configuration", `<header><div><p class="eyebrow">Owner setup</p><h1>Configuration</h1></div><nav><a href="${base}">Calls</a>${platformNav}</nav></header><main><section><h2>Calendar</h2><p>${googleAction}</p><p>A booking counts only after a system-of-record write is read back, the recording and transcript exist, and intake is complete.</p></section><form method="post" action="${base}/config"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="status ${config.paused ? "badbox" : "goodbox"}"><h2>${config.paused ? "Service paused" : "Service enabled"}</h2><label>Service state<select name="serviceState"><option value="paused" ${config.paused ? "selected" : ""}>paused—disconnect the AI line</option><option value="active" ${!config.paused ? "selected" : ""}>active—connect the AI line</option></select></label><p class="small">Paused means the AI cannot answer. New accounts stay paused until assisted activation is complete.</p></div><div class="grid two"><label>Business name<input name="businessName" value="${escapeHtml(config.businessName)}" required></label><label>Timezone<input name="timezone" value="${escapeHtml(config.timezone)}" required></label></div><label>Greeting<textarea name="greeting" required>${escapeHtml(config.greeting)}</textarea></label><div class="grid two"><label>Owner alert phone<input name="ownerPhone" type="tel" placeholder="${integrations.ownerPhoneConfigured ? "Configured—enter a replacement only" : "+15555550100"}"></label>${surface === "platform" || integrations.directBookingAvailable ? `<label>Booking mode<select name="bookingMode"><option value="confirm" ${config.bookingMode === "confirm" ? "selected" : ""}>confirm first</option><option value="direct" ${config.bookingMode === "direct" ? "selected" : ""}>direct booking</option></select></label>` : `<input type="hidden" name="bookingMode" value="confirm">`}</div><div class="grid two"><label>Coverage mode<select name="operationMode">${option("always", config.operationMode)}${option("after_hours", config.operationMode)}${option("overflow", config.operationMode)}</select></label><label>Answer after rings<input name="answerAfterRings" type="number" min="2" max="12" step="0.5" value="${config.answerAfterRings}"></label></div><div class="grid two">${planField}<label>Data retention (days)<input name="dataRetentionDays" type="number" min="7" max="365" step="1" value="${config.dataRetentionDays}"></label></div>${notificationSettings}<div class="grid two"><label>Default job duration (minutes)<input name="defaultServiceDurationMinutes" type="number" min="15" max="480" step="15" value="${config.defaultServiceDurationMinutes}"></label><label>Emergency score threshold<input name="emergencyThreshold" type="number" min="0.5" max="0.9" step="0.05" value="${config.emergencyThreshold}"></label></div><div class="grid two"><label>Calls allowed per caller per 24 hours<input name="maxCallsPerCallerPerDay" type="number" min="1" max="20" step="1" value="${config.maxCallsPerCallerPerDay}"></label><label>Support/cancellation email<input name="supportEmail" type="email" value="${escapeHtml(config.supportEmail ?? "")}" placeholder="support@example.com"></label></div>${customerSms}<label class="check"><input name="requireDiagnosticFeeAcceptance" type="checkbox" ${config.requireDiagnosticFeeAcceptance ? "checked" : ""}> Require diagnostic-fee acceptance</label><div class="grid two"><label>Covered city + state pairs and ZIP codes<textarea name="serviceAreaTerms" placeholder="Albany NY, 12207, 12208">${escapeHtml(config.serviceAreaTerms.join(", "))}</textarea><span class="small">Use city and state together. The agent never infers a radius.</span></label><label>Service categories (comma separated)<textarea name="serviceCategories">${escapeHtml(config.serviceCategories.join(", "))}</textarea></label></div><label>Emergency keywords (comma separated)<textarea name="emergencyKeywords">${escapeHtml(config.emergencyKeywords.join(", "))}</textarea></label><div class="grid two"><label>Approved price/script snippets (one Label: Exact wording per line)<textarea name="priceSnippets">${escapeHtml(config.priceSnippets.map((item) => `${item.label}: ${item.text}`).join("\n"))}</textarea></label><label>Owner-approved knowledge (one Topic: Answer per line)<textarea name="approvedKnowledge">${escapeHtml(config.approvedKnowledge.map((item) => `${item.topic}: ${item.text}`).join("\n"))}</textarea></label></div><label>Pronunciations (one Term: Spoken as per line)<textarea name="pronunciations">${escapeHtml(config.pronunciations.map((item) => `${item.term}: ${item.spokenAs}`).join("\n"))}</textarea></label><div class="grid two"><label>Weekday coverage starts<input name="weekdayStart" type="time" value="${escapeHtml(config.afterHours.weekdayStart)}"></label><label>Weekday coverage ends<input name="weekdayEnd" type="time" value="${escapeHtml(config.afterHours.weekdayEnd)}"></label></div><label>Holiday coverage dates (comma separated YYYY-MM-DD)<textarea name="holidayDates">${escapeHtml(config.afterHours.holidayDates.join(", "))}</textarea></label><label class="check"><input name="weekends" type="checkbox" ${config.afterHours.weekends ? "checked" : ""}> Cover weekends</label><h2>Appointments the agent may offer</h2><div class="grid two"><label>Bookable day starts<input name="bookableWeekdayStart" type="time" value="${escapeHtml(config.bookableHours.weekdayStart)}"></label><label>Bookable day ends<input name="bookableWeekdayEnd" type="time" value="${escapeHtml(config.bookableHours.weekdayEnd)}"></label></div><div class="grid two"><label>Minimum notice (minutes)<input name="minimumLeadTimeMinutes" type="number" min="0" max="10080" step="30" value="${config.minimumLeadTimeMinutes}"></label><label class="check"><input name="bookableWeekends" type="checkbox" ${config.bookableHours.weekends ? "checked" : ""}> Offer weekend appointments</label></div><label>Recording/AI disclosure<textarea name="recordingDisclosure" required>${escapeHtml(config.recordingDisclosure)}</textarea></label><button>Save configuration</button></form>${surface === "owner" ? `<section><h2>Your data</h2><p><a href="/app/account/export">Download all your call records and settings</a> (JSON).</p><form method="post" action="/app/account/sign-out-everywhere"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button>Sign out on every device</button></form><form method="post" action="/app/account/delete"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><h3>Delete your account</h3><p class="small">Cancel your subscription in Billing first. This disconnects your Call Otto line and permanently deletes every call record, transcript, recording, task and setting. Appointments already on your calendar stay there.</p><label>Type DELETE to confirm<input name="confirm" autocomplete="off" required></label><label>Your password<input name="password" type="password" autocomplete="current-password" required></label><button class="dangerbutton">Delete my account</button></form></section>` : ""}</main>`);
+  const inner = `<section><h2>Calendar</h2><p>${googleAction}</p><p>A booking counts only after a system-of-record write is read back, the recording and transcript exist, and intake is complete.</p></section><form method="post" action="${base}/config"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="status ${config.paused ? "badbox" : "goodbox"}"><h2>${config.paused ? "Service paused" : "Service enabled"}</h2><label>Service state<select name="serviceState"><option value="paused" ${config.paused ? "selected" : ""}>paused—disconnect the AI line</option><option value="active" ${!config.paused ? "selected" : ""}>active—connect the AI line</option></select></label><p class="small">Paused means the AI cannot answer. New accounts stay paused until assisted activation is complete.</p></div><div class="grid two"><label>Business name<input name="businessName" value="${escapeHtml(config.businessName)}" required></label><label>Timezone<input name="timezone" value="${escapeHtml(config.timezone)}" required></label></div><label>Greeting<textarea name="greeting" required>${escapeHtml(config.greeting)}</textarea></label><div class="grid two"><label>Owner alert phone<input name="ownerPhone" type="tel" placeholder="${integrations.ownerPhoneConfigured ? "Configured—enter a replacement only" : "+15555550100"}"></label>${surface === "platform" || integrations.directBookingAvailable ? `<label>Booking mode<select name="bookingMode"><option value="confirm" ${config.bookingMode === "confirm" ? "selected" : ""}>confirm first</option><option value="direct" ${config.bookingMode === "direct" ? "selected" : ""}>direct booking</option></select></label>` : `<input type="hidden" name="bookingMode" value="confirm">`}</div><div class="grid two"><label>Coverage mode<select name="operationMode">${option("always", config.operationMode)}${option("after_hours", config.operationMode)}${option("overflow", config.operationMode)}</select></label><label>Answer after rings<input name="answerAfterRings" type="number" min="2" max="12" step="0.5" value="${config.answerAfterRings}"></label></div><div class="grid two">${planField}<label>Data retention (days)<input name="dataRetentionDays" type="number" min="7" max="365" step="1" value="${config.dataRetentionDays}"></label></div>${notificationSettings}<div class="grid two"><label>Default job duration (minutes)<input name="defaultServiceDurationMinutes" type="number" min="15" max="480" step="15" value="${config.defaultServiceDurationMinutes}"></label><label>Emergency score threshold<input name="emergencyThreshold" type="number" min="0.5" max="0.9" step="0.05" value="${config.emergencyThreshold}"></label></div><div class="grid two"><label>Calls allowed per caller per 24 hours<input name="maxCallsPerCallerPerDay" type="number" min="1" max="20" step="1" value="${config.maxCallsPerCallerPerDay}"></label><label>Support/cancellation email<input name="supportEmail" type="email" value="${escapeHtml(config.supportEmail ?? "")}" placeholder="support@example.com"></label></div>${customerSms}<label class="check"><input name="requireDiagnosticFeeAcceptance" type="checkbox" ${config.requireDiagnosticFeeAcceptance ? "checked" : ""}> Require diagnostic-fee acceptance</label><div class="grid two"><label>Covered city + state pairs and ZIP codes<textarea name="serviceAreaTerms" placeholder="Albany NY, 12207, 12208">${escapeHtml(config.serviceAreaTerms.join(", "))}</textarea><span class="small">Use city and state together. The agent never infers a radius.</span></label><label>Service categories (comma separated)<textarea name="serviceCategories">${escapeHtml(config.serviceCategories.join(", "))}</textarea></label></div><label>Emergency keywords (comma separated)<textarea name="emergencyKeywords">${escapeHtml(config.emergencyKeywords.join(", "))}</textarea></label><div class="grid two"><label>Approved price/script snippets (one Label: Exact wording per line)<textarea name="priceSnippets">${escapeHtml(config.priceSnippets.map((item) => `${item.label}: ${item.text}`).join("\n"))}</textarea></label><label>Owner-approved knowledge (one Topic: Answer per line)<textarea name="approvedKnowledge">${escapeHtml(config.approvedKnowledge.map((item) => `${item.topic}: ${item.text}`).join("\n"))}</textarea></label></div><label>Pronunciations (one Term: Spoken as per line)<textarea name="pronunciations">${escapeHtml(config.pronunciations.map((item) => `${item.term}: ${item.spokenAs}`).join("\n"))}</textarea></label><div class="grid two"><label>Weekday coverage starts<input name="weekdayStart" type="time" value="${escapeHtml(config.afterHours.weekdayStart)}"></label><label>Weekday coverage ends<input name="weekdayEnd" type="time" value="${escapeHtml(config.afterHours.weekdayEnd)}"></label></div><label>Holiday coverage dates (comma separated YYYY-MM-DD)<textarea name="holidayDates">${escapeHtml(config.afterHours.holidayDates.join(", "))}</textarea></label><label class="check"><input name="weekends" type="checkbox" ${config.afterHours.weekends ? "checked" : ""}> Cover weekends</label><h2>Appointments the agent may offer</h2><div class="grid two"><label>Bookable day starts<input name="bookableWeekdayStart" type="time" value="${escapeHtml(config.bookableHours.weekdayStart)}"></label><label>Bookable day ends<input name="bookableWeekdayEnd" type="time" value="${escapeHtml(config.bookableHours.weekdayEnd)}"></label></div><div class="grid two"><label>Minimum notice (minutes)<input name="minimumLeadTimeMinutes" type="number" min="0" max="10080" step="30" value="${config.minimumLeadTimeMinutes}"></label><label class="check"><input name="bookableWeekends" type="checkbox" ${config.bookableHours.weekends ? "checked" : ""}> Offer weekend appointments</label></div><label>Recording/AI disclosure<textarea name="recordingDisclosure" required>${escapeHtml(config.recordingDisclosure)}</textarea></label><button>Save configuration</button></form>${surface === "owner" ? `<section><h2>Your data</h2><p><a href="/app/account/export">Download all your call records and settings</a> (JSON).</p><form method="post" action="/app/account/sign-out-everywhere"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><button>Sign out on every device</button></form><form method="post" action="/app/account/delete"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><h3>Delete your account</h3><p class="small">Cancel your subscription in Billing first. This disconnects your Call Otto line and permanently deletes every call record, transcript, recording, task and setting. Appointments already on your calendar stay there.</p><label>Type DELETE to confirm<input name="confirm" autocomplete="off" required></label><label>Your password<input name="password" type="password" autocomplete="current-password" required></label><button class="dangerbutton">Delete my account</button></form></section>` : ""}`;
+  if (surface === "owner") return layout("Configuration", `<header><div><p class="eyebrow">Owner setup</p><h1>Configuration</h1></div><nav><a href="${base}">Calls</a>${platformNav}</nav></header><main>${inner}</main>`);
+  return adminPage({ title: "Configuration", heading: "Configuration", sub: "Owner setup", current: "config", chrome, body: inner });
 }
 
 export function renderCallDetail(input: {
@@ -522,6 +582,7 @@ export function renderCallDetail(input: {
   csrf: string;
   surface?: "platform" | "owner";
   canDelete?: boolean;
+  chrome?: AdminChrome | undefined;
 }): string {
   const call = input.call;
   const eventRows = input.events.map((event) => `<tr><td>${escapeHtml(event.tool)}</td><td>${escapeHtml(event.result)}</td><td>${event.latencyMs} ms</td><td>${escapeHtml(event.redactedError ?? "")}</td></tr>`).join("") || `<tr><td colspan="4">No tool events.</td></tr>`;
@@ -529,18 +590,33 @@ export function renderCallDetail(input: {
   const storedRecording = safeHttpsUrl(call.recordingUrl);
   const recording = input.surface === "owner" ? storedRecording?.replace("/admin/provider/", "/app/provider/") ?? null : storedRecording;
   const base = input.surface === "owner" ? "/app" : "/admin";
+  if (input.surface !== "owner") {
+    const words = (value: string): string => { const text = value.replace(/_/g, " "); return text.charAt(0).toUpperCase() + text.slice(1); };
+    const eventTable = input.events.length === 0 ? `<p class="small">No tool events.</p>` : `<div class="tablewrap"><table class="stack"><thead><tr><th scope="col">Tool</th><th scope="col">Result</th><th scope="col">Time taken</th><th scope="col">Error</th></tr></thead><tbody>${input.events.map((event) => `<tr>${adminCell("Tool", escapeHtml(event.tool))}${adminCell("Result", escapeHtml(event.result))}${adminCell("Time taken", `${event.latencyMs} ms`)}${adminCell("Error", escapeHtml(event.redactedError ?? ""))}</tr>`).join("")}</tbody></table></div>`;
+    const alertTable = input.notifications.length === 0 ? `<p class="small">No notifications.</p>` : `<div class="tablewrap"><table class="stack"><thead><tr><th scope="col">Channel</th><th scope="col">Priority</th><th scope="col">State</th><th scope="col">Sent</th></tr></thead><tbody>${input.notifications.map((item) => `<tr>${adminCell("Channel", escapeHtml(words(item.channel)))}${adminCell("Priority", escapeHtml(words(item.priority)))}${adminCell("State", escapeHtml(words(item.state)))}${adminCell("Sent", escapeHtml(item.sentAt ? formatDate(item.sentAt, input.config.timezone) : item.lastError ?? "Queued"))}</tr>`).join("")}</tbody></table></div>`;
+    const body = `<div class="grid"><article><h2>Outcome</h2><p>${escapeHtml(callOutcomeWords(call.outcome))}</p></article><article><h2>Priority</h2><p>${callPriorityBadge(call)}</p></article><article><h2>Booking</h2><p>${escapeHtml(input.booking ? words(input.booking.status) : "None")}</p></article></div>${input.callbackTask ? `<section><h2>Owned callback</h2><p>${escapeHtml(input.callbackTask.ownerRef)}, due ${escapeHtml(formatDate(input.callbackTask.dueAt, input.config.timezone))}. ${escapeHtml(input.callbackTask.reason)}</p></section>` : ""}<div class="grid two"><article><h2>Caller</h2><dl class="detail"><dt>Phone</dt><dd>${escapeHtml(call.fields.callbackNumber ?? call.fromNumber)}</dd><dt>Address</dt><dd>${escapeHtml(call.fields.address ?? "Not confirmed")}</dd><dt>Category</dt><dd>${escapeHtml(call.fields.serviceCategory ?? "Not classified")}</dd><dt>Problem</dt><dd>${escapeHtml(call.fields.problemDescription || "Not captured")}</dd></dl></article><article><h2>Evidence</h2><dl class="detail"><dt>Verification gaps</dt><dd>${escapeHtml(call.qualityFlags.join(", ") || "None")}</dd><dt>Emergency evidence</dt><dd>${escapeHtml(call.emergency?.evidence.join(", ") || "None")}</dd><dt>Consent</dt><dd>${escapeHtml(words(call.consentState))}</dd><dt>Billing</dt><dd>${escapeHtml(words(call.billingDisposition))}${usageClass(call) === "short" ? " (under 15 seconds, not counted)" : ""}</dd><dt>Recording</dt><dd>${recording ? `<a href="${escapeHtml(recording)}" rel="noreferrer">Open recording</a>` : "Unavailable"}</dd></dl></article></div><section><h2>Transcript</h2><pre class="plain">${escapeHtml(call.transcript ?? "Transcript unavailable")}</pre></section><section><h2>Tool events</h2>${eventTable}</section><section><h2>Owner alerts</h2>${alertTable}</section>${input.canDelete === false ? "" : `<form method="post" action="${base}/calls/${encodeURIComponent(call.id)}/delete"><input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}"><h2>Delete call data</h2><p>This permanently removes the call record, transcript, recording, callback, tool events, notifications, and any customer record whose latest call is this one. Appointments already on your calendar stay on your calendar.</p><label class="check"><input name="confirm" type="checkbox" value="delete" required> I understand this cannot be undone.</label><button class="dangerbutton">Delete permanently</button></form>`}`;
+    return adminPage({ title: "Call", heading: call.fields.callerName ?? "Unknown caller", sub: formatDate(call.startedAt, input.config.timezone), current: "dashboard", chrome: input.chrome, back: { href: "/admin", label: "Back to the dashboard" }, body });
+  }
   return layout("Call", `<header><div><p class="eyebrow">${escapeHtml(formatDate(call.startedAt, input.config.timezone))}</p><h1>${escapeHtml(call.fields.callerName ?? "Unknown caller")}</h1></div><nav><a href="${base}">Calls</a></nav></header><main><section class="grid"><article><h2>Outcome</h2><p>${escapeHtml(call.outcome)}</p></article><article><h2>Priority</h2><p>${escapeHtml(call.emergency?.severity ?? "not classified")}</p></article><article><h2>Booking</h2><p>${escapeHtml(input.booking?.status ?? "none")}</p></article></section>${input.callbackTask ? `<section><h2>Owned callback</h2><p>${escapeHtml(input.callbackTask.ownerRef)} · due ${escapeHtml(formatDate(input.callbackTask.dueAt, input.config.timezone))} · ${escapeHtml(input.callbackTask.reason)}</p></section>` : ""}<section class="grid two"><article><h2>Caller</h2><dl><dt>Phone</dt><dd>${escapeHtml(call.fields.callbackNumber ?? call.fromNumber)}</dd><dt>Address</dt><dd>${escapeHtml(call.fields.address ?? "Not confirmed")}</dd><dt>Category</dt><dd>${escapeHtml(call.fields.serviceCategory ?? "Not classified")}</dd><dt>Problem</dt><dd>${escapeHtml(call.fields.problemDescription || "Not captured")}</dd></dl></article><article><h2>Evidence</h2><dl><dt>Verification gaps</dt><dd>${escapeHtml(call.qualityFlags.join(", ") || "None")}</dd><dt>Emergency evidence</dt><dd>${escapeHtml(call.emergency?.evidence.join(", ") || "None")}</dd><dt>Consent</dt><dd>${escapeHtml(call.consentState)}</dd><dt>Billing</dt><dd>${escapeHtml(call.billingDisposition)}${usageClass(call) === "short" ? " (under 15 seconds, not counted)" : ""}</dd><dt>Recording</dt><dd>${recording ? `<a href="${escapeHtml(recording)}" rel="noreferrer">Open recording</a>` : "Unavailable"}</dd></dl></article></section><section><h2>Transcript</h2><pre>${escapeHtml(call.transcript ?? "Transcript unavailable")}</pre></section><section><h2>Tool events</h2><div class="table"><table><tbody>${eventRows}</tbody></table></div></section><section><h2>Owner alerts</h2><div class="table"><table><tbody>${notificationRows}</tbody></table></div></section>${input.canDelete === false ? "" : `<form method="post" action="${base}/calls/${encodeURIComponent(call.id)}/delete"><input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}"><h2>Delete call data</h2><p>This permanently removes the call record, transcript, recording, callback, tool events, notifications, and any customer record whose latest call is this one. Appointments already on your calendar stay on your calendar.</p><label class="check"><input name="confirm" type="checkbox" value="delete" required> I understand this cannot be undone.</label><button class="dangerbutton">Delete permanently</button></form>`}</main>`);
 }
 
-export function renderReadiness(report: ActivationReport, config: BusinessConfig): string {
-  const rows = report.checks.map((item) => `<tr><td><strong class="${item.status === "pass" ? "good" : item.status === "block" ? "error" : ""}">${escapeHtml(item.status.toUpperCase())}</strong></td><td>${escapeHtml(item.label)}</td><td>${escapeHtml(item.detail)}</td></tr>`).join("");
-  return layout("Readiness", `<header><div><p class="eyebrow">Commercial activation</p><h1>${report.go ? "GO" : "NO-GO"}</h1></div><nav><a href="/admin">Calls</a><a href="/admin/config">Configuration</a><a href="/admin/simulator">Simulator</a></nav></header><main><section class="status ${report.go ? "goodbox" : "badbox"}"><h2>${report.go ? "First-customer gate passed" : `${report.blocking.length} blocking requirement(s)`}</h2><p>Runtime mode: ${escapeHtml(report.mode.replace("_", " "))}. Service state: ${config.paused ? "paused" : "enabled"}. Warnings remain visible but do not turn a proven live system into NO-GO.</p></section><section><h2>Activation checks</h2><div class="table"><table><thead><tr><th>Status</th><th>Check</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></div></section></main>`);
+const READINESS_WORDS: Record<ActivationReport["checks"][number]["status"], { label: string; tone: AdminTone }> = {
+  pass: { label: "Pass", tone: "ok" },
+  warn: { label: "Warning", tone: "warn" },
+  block: { label: "Blocked", tone: "bad" },
+};
+
+export function renderReadiness(report: ActivationReport, config: BusinessConfig, chrome?: AdminChrome): string {
+  const rows = report.checks.map((item) => `<tr id="check-${escapeHtml(item.id)}">${adminCell("Status", adminBadge(READINESS_WORDS[item.status].label, READINESS_WORDS[item.status].tone))}${adminCell("Check", `<strong>${escapeHtml(item.label)}</strong>`)}${adminCell("Evidence", escapeHtml(item.detail))}</tr>`).join("");
+  const note = `Runtime mode: ${escapeHtml(report.mode.replace(/_/g, " "))}. Service state: ${config.paused ? "paused" : "enabled"}. Warnings remain visible but do not turn a proven live system into NO-GO.`;
+  const gate = activationGate(report, note, { go: "First-customer gate passed", nogo: (count) => count === 1 ? "1 blocking requirement" : `${count} blocking requirements` }, false);
+  return adminPage({ title: "Readiness", heading: "Readiness", sub: "Commercial activation", current: "readiness", chrome, body: `${gate}<section aria-labelledby="checks-title"><h2 id="checks-title">Activation checks</h2><div class="tablewrap"><table class="stack bare"><thead><tr><th scope="col">Status</th><th scope="col">Check</th><th scope="col">Evidence</th></tr></thead><tbody>${rows}</tbody></table></div></section>` });
 }
 
-export function renderSimulator(results: SimulationResult[] | null, csrf: string): string {
+export function renderSimulator(results: SimulationResult[] | null, csrf: string, chrome?: AdminChrome): string {
   const options = SIMULATION_SCENARIOS.map(([id, label]) => `<option value="${id}">${escapeHtml(label)}</option>`).join("");
-  const output = results === null ? "" : `<section><h2>${results.every((item) => item.passed) ? "All selected scenarios passed" : "One or more scenarios failed"}</h2><div class="table"><table><thead><tr><th>Result</th><th>Scenario</th><th>Expected</th><th>Observed</th></tr></thead><tbody>${results.map((item) => `<tr><td><strong class="${item.passed ? "good" : "error"}">${item.passed ? "PASS" : "FAIL"}</strong></td><td>${escapeHtml(item.label)}</td><td>${escapeHtml(item.expected)}</td><td>${escapeHtml(item.observed)}</td></tr>`).join("")}</tbody></table></div></section>`;
-  return layout("Simulator", `<header><div><p class="eyebrow">Credential-free test bench</p><h1>Launch simulator</h1></div><nav><a href="/admin">Calls</a><a href="/admin/readiness">Readiness</a></nav></header><main><section><p>Runs synthetic data in an isolated in-memory store. It never calls Telnyx, Google, or the production database.</p><form method="post" action="/admin/simulator"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><label>Scenario<select name="scenario"><option value="all">Run all 15 launch scenarios</option>${options}</select></label><button>Run simulator</button></form></section>${output}</main>`);
+  const output = results === null ? "" : `<section aria-labelledby="results-title"><h2 id="results-title">${results.every((item) => item.passed) ? "All selected scenarios passed" : "One or more scenarios failed"}</h2><div class="tablewrap"><table class="stack"><thead><tr><th scope="col">Result</th><th scope="col">Scenario</th><th scope="col">Expected</th><th scope="col">Observed</th></tr></thead><tbody>${results.map((item) => `<tr>${adminCell("Result", adminBadge(item.passed ? "PASS" : "FAIL", item.passed ? "ok" : "bad"))}${adminCell("Scenario", `<strong>${escapeHtml(item.label)}</strong>`)}${adminCell("Expected", escapeHtml(item.expected))}${adminCell("Observed", escapeHtml(item.observed))}</tr>`).join("")}</tbody></table></div></section>`;
+  return adminPage({ title: "Simulator", heading: "Launch simulator", sub: "Credential-free test bench", current: "simulator", chrome, body: `<section><p>Runs synthetic data in an isolated in-memory store. It never calls Telnyx, Google, or the production database.</p><form method="post" action="/admin/simulator"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><div class="field narrowfield"><label for="sim-scenario">Scenario</label><select id="sim-scenario" name="scenario"><option value="all">Run all 15 launch scenarios</option>${options}</select></div><button>Run simulator</button></form></section>${output}` });
 }
 
 /** Google's policy that the Limited Use statement on the Privacy page points to. */
@@ -610,8 +686,8 @@ export function renderTerms(config: BusinessConfig, plans: Plan[] = []): string 
   return legalDocument({ title: "Terms", path: "/terms", description: `Service terms for Call Otto, an AI answering service made by ${COMPANY.legalName}.`, heading: "Service terms", eyebrow: config.businessName, other: { href: "/privacy", label: "Privacy" }, body: `<h2>Who we are</h2><p>${companyStatementHtml()}</p><h2>Scope</h2><p>This service is an AI-assisted receptionist. It is not emergency dispatch, a licensed trade professional, or a guarantee that an appointment is booked. Only a verified system write and explicit confirmation count as booked.</p><h2>Owner authorization</h2><p>By creating an account, activating service, or paying for a subscription, the owner authorizes Call Otto and its service providers to answer eligible calls with an automated assistant and to record and transcribe those calls. Call recording, monitoring and caller-notice rules vary by state. Call Otto offers an optional recording notice; the owner decides whether to use it, is solely responsible for giving any notice and obtaining any consent their callers' jurisdictions require, and agrees to indemnify and hold Call Otto harmless from claims arising from that choice.</p><h2>Caller recordings</h2><p>If a caller objects to being recorded, the recording of that call is deleted after the call; the transcript of the request is kept so the owner can follow up.</p>${pricing}<h2>Account text notifications</h2><p>Call Otto, a product of Dutchworks LLC, sends account notifications (new-call, urgent-call and booking notifications, an optional daily recap, and service messages) by text to the owner number that opted in. Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. Contact ${support} for help.</p><h2>Other account notifications</h2><p>Call Otto also sends account notifications by app notification to phones where the owner turns them on, by email to the account email, and, for emergency calls, by an automated call to the owner mobile number (see Automated emergency calls). Turn app notifications off in Settings on each phone; ask ${support} to stop emails.</p><h2>Automated emergency calls</h2><p>Only if the owner agrees (an unchecked box at signup, or a switch in Settings), Call Otto by Dutchworks LLC calls the owner mobile number with an automated, artificial-voice message when a caller has an emergency or life-safety problem. Each call reads a short summary and is limited to emergencies, at most three an hour. Agreeing is not a condition of purchase. To stop, press 9 during any of these calls, turn the switch off in Settings, or contact ${support}. We record when and how the owner agreed.</p><h2>Google Calendar</h2><p>Connecting Google Calendar is optional. By connecting it, the owner or team member authorizes Call Otto to check when that calendar is busy and to add booked jobs to it, as described in the <a href="/privacy">Privacy notice</a>. Remove access anytime at <a href="${GOOGLE_PERMISSIONS_URL}">myaccount.google.com/permissions</a> or through ${support}. Jobs already added stay on the calendar.</p><h2>Cancellation and support</h2><p>Cancel anytime in the app: Settings → Plan and billing, then Cancel plan. Pause anytime in Settings. You can also cancel or pause through ${support}. Pausing rejects new provider traffic; data follows the published retention/deletion process.</p><h2>Availability</h2><p>Voice, carrier, SMS, calendar, and hosting providers can fail. The product records failures and creates follow-up work, but it cannot guarantee uninterrupted delivery.</p>` });
 }
 
-export function renderPrompt(config: BusinessConfig, publicBaseUrl: string, voice?: string): string {
-  return layout("Telnyx setup", `<header><div><p class="eyebrow">Provider setup</p><h1>Telnyx assistant configuration</h1></div><nav><a href="/admin">Calls</a></nav></header><main><p>This is the exact idempotent assistant update generated from the owner configuration. Apply it with <code>npm run configure:telnyx -- --apply</code>; never paste secrets into this page.</p><pre>${escapeHtml(JSON.stringify(buildTelnyxAssistantUpdate(config, publicBaseUrl, { voice }), null, 2))}</pre></main>`);
+export function renderPrompt(config: BusinessConfig, publicBaseUrl: string, voice?: string, chrome?: AdminChrome): string {
+  return adminPage({ title: "Telnyx setup", heading: "Telnyx assistant configuration", sub: "Provider setup", current: "prompt", chrome, body: `<section><p>This is the exact idempotent assistant update generated from the owner configuration. Apply it with <code>npm run configure:telnyx -- --apply</code>; never paste secrets into this page.</p><pre>${escapeHtml(JSON.stringify(buildTelnyxAssistantUpdate(config, publicBaseUrl, { voice }), null, 2))}</pre></section>` });
 }
 
 /** `head` adds tags for a page search engines should list (see seo.ts); call-back and form-result pages pass none. */
@@ -782,6 +858,296 @@ export function layout(title: string, body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Call Otto</title><style>:root{color-scheme:light;--ink:#14221b;--muted:#627067;--line:#dfe7e1;--paper:#f6f8f5;--accent:#176b45;--danger:#a42b2b}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif}header,main,.narrow{max-width:1120px;margin:auto;padding:28px}header{display:flex;align-items:end;justify-content:space-between;gap:20px}footer{display:flex;gap:18px;padding:12px 4px 40px}nav{display:flex;gap:16px;flex-wrap:wrap}a{color:var(--accent)}h1{font-size:clamp(28px,5vw,48px);line-height:1.05;margin:0}h2{font-size:clamp(18px,2.3vw,28px);line-height:1.2;margin:0 0 10px}.eyebrow{color:var(--muted);margin:0 0 4px;text-transform:uppercase;letter-spacing:.08em}.hero{padding:clamp(24px,6vw,64px)}.lede{font-size:clamp(18px,3vw,25px);max-width:820px}.actions{display:flex;gap:12px;flex-wrap:wrap;margin:24px 0}.button{display:inline-block;background:var(--accent);color:white;text-decoration:none;font-weight:750;padding:12px 18px;border-radius:10px}.button.secondary{background:var(--ink)}.small{color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:24px}.grid.two{grid-template-columns:repeat(2,1fr)}article,form,section{background:white;border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:18px}.status{border-width:2px}.goodbox{border-color:#74b58f;background:#f1fbf5}.badbox{border-color:#d99b9b;background:#fff6f6}.narrow{max-width:560px;padding-top:12vh}label{display:block;font-weight:650;margin-bottom:16px}input,textarea,select{display:block;width:100%;margin-top:7px;padding:11px;border:1px solid #aebbb2;border-radius:8px;font:inherit}input:disabled{opacity:.58}textarea{min-height:92px}button{background:var(--ink);color:white;border:0;border-radius:9px;padding:12px 18px;font-weight:700}.dangerbutton{background:var(--danger)}.check{display:flex;gap:8px;align-items:flex-start}.check input{width:auto;margin:5px 0 0}.notification-options{background:#f8fbf9;border:1px solid var(--line);padding:18px;margin:4px 0 22px}.notification-option{display:grid;grid-template-columns:24px 1fr;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.notification-option input{width:20px;height:20px;margin:2px 0}.notification-option span{display:grid;gap:2px}.notification-option em{float:right;color:var(--accent);font-style:normal}.notification-option small{color:var(--muted);font-weight:400}.table{overflow:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}.pill{display:inline-block;background:#e7eee9;border-radius:99px;padding:2px 8px}.danger,.error,.formerror{color:var(--danger)}.formerror{max-width:1120px;margin:0 auto 18px;padding:14px 20px;background:#fff6f6;border:1px solid #d99b9b;border-radius:10px}.good{color:var(--accent)}.trap{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#102019;color:#e9f4ed;border-radius:10px;padding:16px}dt{font-weight:700}dd{margin:0 0 10px}@media(max-width:720px){header{align-items:start;flex-direction:column}.grid,.grid.two{grid-template-columns:1fr}header,main{padding:14px}.notification-options{padding:14px}}</style></head><body>${body}</body></html>`;
 }
 
+/**
+ * The founder admin pages (/admin): one compact ink header with the nav, the brand's paper, ink and yellow, and
+ * plain-word states. Server-rendered HTML and CSS only (strict CSP: no inline script). Customer pages never use this.
+ */
+export interface AdminChrome {
+  /** Free creator access is switched on, so the nav links to its section on Owner accounts. */
+  creatorAccess?: boolean | undefined;
+}
+
+export type AdminNavKey = "dashboard" | "owners" | "config" | "readiness" | "founder" | "signups" | "simulator" | "prompt";
+
+const ADMIN_NAV: ReadonlyArray<{ key: AdminNavKey | "creators" | "signout"; href: string; label: string }> = [
+  { key: "dashboard", href: "/admin", label: "Dashboard" },
+  { key: "owners", href: "/admin/owners", label: "Owner accounts" },
+  { key: "creators", href: "/admin/owners#creator-access", label: "Creator access" },
+  { key: "config", href: "/admin/config", label: "Configuration" },
+  { key: "readiness", href: "/admin/readiness", label: "Readiness" },
+  { key: "founder", href: "/admin/founder-calendars", label: "Founder calendars" },
+  { key: "signups", href: "/admin/signups", label: "Pilot applications" },
+  { key: "simulator", href: "/admin/simulator", label: "Simulator" },
+  { key: "prompt", href: "/admin/prompt", label: "Telnyx setup" },
+  { key: "signout", href: "/admin/logout", label: "Sign out" },
+];
+
+const ADMIN_FONT = `ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif`;
+
+const ADMIN_CSS = `
+:root{color-scheme:light;--ink:#0b2545;--ink-2:#16365e;--paper:#faf8f1;--card:#fff;--line:#e4e0d4;--field:#857f6a;--muted:#5d6676;--yellow:#e9f447;--tint:#f4f1e6;--green:#1f7a4d;--green-bg:#e9f5ee;--amber:#8a4a06;--amber-bg:#fdf3e1;--red:#b42318;--red-bg:#fdeeec}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:500 16px/1.5 ${ADMIN_FONT}}
+a{color:var(--ink);text-underline-offset:3px}
+h1,h2,h3{text-wrap:balance}
+h2{margin:0 0 10px;font:650 19px/1.25 ${ADMIN_FONT};letter-spacing:-.01em}
+h3{margin:18px 0 8px;font:650 16px/1.3 ${ADMIN_FONT}}
+p{margin:0 0 12px}
+code{font:500 13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+pre{margin:0;padding:16px;border-radius:10px;background:var(--ink);color:#f3f5fa;font:500 14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+pre.plain{border:1px solid var(--line);background:var(--paper);color:var(--ink);font:500 16px/1.55 ${ADMIN_FONT}}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.skip{position:absolute;left:-9999px;top:8px;z-index:100;padding:10px 14px;border-radius:8px;background:#fff;color:var(--ink);font-weight:650}
+.skip:focus{left:8px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+.adminbar{position:relative;background:var(--ink);color:#fff}
+.adminbar-in{display:flex;align-items:center;gap:12px;max-width:1280px;margin:0 auto;padding:0 20px;min-height:56px}
+.adminbrand{display:inline-flex;align-items:center;gap:9px;min-height:44px;flex:none;color:inherit;text-decoration:none;white-space:nowrap;font:600 18px/1 ${ADMIN_FONT};letter-spacing:-.01em}
+.adminbrand .mark{display:block;width:30px;height:30px;border-radius:8px;overflow:hidden;background:var(--yellow)}
+.adminbrand .mark img{display:block;width:100%;height:100%}
+.adminbrand em{font-family:Georgia,serif;font-style:italic}
+.admintag{padding:4px 8px;border-radius:6px;background:var(--yellow);color:var(--ink);font:700 12px/1.1 ${ADMIN_FONT}}
+.adminnav{display:flex;align-items:stretch;margin-left:auto;min-width:0}
+.adminnav a{display:inline-flex;align-items:center;min-height:56px;padding:0 7px;border-block:3px solid transparent;color:#d7deeb;text-decoration:none;white-space:nowrap;font:550 14px/1.2 ${ADMIN_FONT}}
+.adminnav a:hover{color:#fff;border-bottom-color:rgba(255,255,255,.4)}
+.adminnav a[aria-current=page]{color:#fff;font-weight:700;border-bottom-color:var(--yellow)}
+.adminnav a.signout{margin-left:6px;padding-left:13px;border-left:1px solid rgba(255,255,255,.22)}
+.adminbar a:focus-visible,.adminbar summary:focus-visible{outline:3px solid var(--yellow);outline-offset:-3px}
+.adminmenu{display:none;margin-left:auto}
+.adminmenu summary{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border:1px solid rgba(255,255,255,.5);border-radius:10px;cursor:pointer;list-style:none;color:#fff;font:650 15px/1 ${ADMIN_FONT}}
+.adminmenu summary::-webkit-details-marker{display:none}
+.adminmenu summary svg{width:18px;height:18px}
+.adminmenu nav{position:absolute;z-index:50;left:0;right:0;top:100%;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px;padding:10px 12px 16px;background:var(--ink);border-top:1px solid rgba(255,255,255,.18);box-shadow:0 14px 24px rgba(11,37,69,.25)}
+.adminmenu nav a{display:flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;border-left:3px solid transparent;color:#e3e8f2;text-decoration:none;font:550 15px/1.2 ${ADMIN_FONT}}
+.adminmenu nav a[aria-current=page]{background:rgba(255,255,255,.1);border-left-color:var(--yellow);color:#fff;font-weight:700}
+@media(max-width:1259px){.adminnav{display:none}.adminmenu{display:block}}
+
+.adminmain{max-width:1280px;margin:0 auto;padding:26px 20px 40px}
+.pagehead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 20px;margin:0 0 18px}
+.pagetitle{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;min-width:0}
+.pagehead h1{margin:0;font:650 clamp(26px,4vw,32px)/1.15 ${ADMIN_FONT};letter-spacing:-.02em}
+.pagesub{margin:0;color:var(--muted);font-size:15px}
+.backlink{display:inline-flex;align-items:center;min-height:44px;font-weight:650}
+.adminfoot{display:flex;gap:18px;max-width:1280px;margin:0 auto;padding:0 20px 40px;font-size:14px}
+.adminfoot a{display:inline-flex;align-items:center;min-height:44px;color:var(--muted)}
+
+.adminmain>section,.adminmain>form,.adminmain>.grid>article,.panel{margin:0 0 18px;padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.adminmain>section>:last-child:not(.tablewrap),.duo>section>:last-child,.adminmain>form>:last-child,.grid>article>:last-child{margin-bottom:0}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.adminmain>.grid{margin:0 0 4px}
+.adminmain>.grid>article>p{font-size:17px;font-weight:650}
+.small,.hint{color:var(--muted);font-size:14px;font-weight:500}
+.eyebrow{margin:0 0 2px;color:var(--muted);font-size:14px;font-weight:650}
+.good{color:var(--green)}.error,.danger{color:var(--red)}
+
+label{display:block;margin:0 0 16px;font:650 15px/1.35 ${ADMIN_FONT}}
+input,select,textarea{display:block;width:100%;min-height:44px;margin:6px 0 0;padding:9px 12px;border:1px solid var(--field);border-radius:10px;background:#fff;color:var(--ink);font:500 17px/1.35 ${ADMIN_FONT}}
+textarea{min-height:96px;resize:vertical}
+input[type=checkbox],input[type=radio]{display:inline-block;flex:none;width:20px;height:20px;min-height:0;margin:1px 0 0;padding:0;accent-color:var(--ink)}
+input:disabled{background:var(--tint);color:var(--muted)}
+::placeholder{color:#6a7181;opacity:1}
+button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border:1px solid var(--ink);border-radius:10px;background:var(--ink);color:#fff;cursor:pointer;text-decoration:none;font:650 16px/1.2 ${ADMIN_FONT}}
+button:hover,.button:hover{background:var(--ink-2)}
+button.quiet,.button.quiet{background:#fff;color:var(--ink);border-color:var(--field)}
+button.quiet:hover,.button.quiet:hover{background:var(--tint)}
+button.dangerbutton{background:var(--red);border-color:var(--red)}
+button.dangerbutton:hover{background:#8f1c13}
+label.check{display:flex;gap:10px;align-items:flex-start;font-weight:550}
+.field{margin:0 0 16px}.field label{margin:0}.field .hint{display:block;margin:6px 0 0}
+
+.notice,.alert{margin:0 0 16px;padding:12px 14px;border-radius:10px;border:1px solid;font-weight:600}
+.notice{border-color:var(--green);background:var(--green-bg)}
+.alert{border-color:var(--red);background:var(--red-bg);color:#7a1a10}
+.status{border-width:2px;border-style:solid;border-radius:14px;padding:18px 20px;margin:0 0 18px}
+.status>:last-child{margin-bottom:0}
+.adminmain>section.status{border-width:2px}
+.goodbox,.adminmain>section.goodbox{border-color:var(--green);background:var(--green-bg)}
+.badbox,.adminmain>section.badbox{border-color:var(--red);background:var(--red-bg)}
+
+.badge,.pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;background:var(--tint);color:var(--ink);white-space:nowrap;font:650 13px/1.35 ${ADMIN_FONT}}
+.badge svg{width:13px;height:13px;flex:none}
+.badge.ok{background:var(--green-bg);color:var(--green)}
+.badge.warn{background:var(--amber-bg);color:var(--amber)}
+.badge.bad{background:var(--red-bg);color:var(--red)}
+.badge.alarm{background:var(--red);color:#fff}
+
+.gate{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 20px;align-items:start;margin:0 0 18px;padding:20px 22px;border:2px solid;border-radius:14px}
+.gate.go{border-color:var(--green);background:var(--green-bg)}
+.gate.nogo{border-color:var(--red);background:var(--red-bg)}
+.gate-word{grid-row:1/4;display:inline-flex;align-items:center;gap:9px;padding:12px 16px;border-radius:12px;color:#fff;white-space:nowrap;font:800 24px/1 ${ADMIN_FONT};letter-spacing:.01em}
+.gate-word svg{width:22px;height:22px}
+.go .gate-word{background:var(--green)}.nogo .gate-word{background:var(--red)}
+.gate h2{margin:2px 0 0;font-size:21px}
+.gate ul{display:grid;gap:6px;margin:8px 0 0;padding:0;list-style:none}
+.gate li a{font-weight:700}
+.gate-meta{margin:10px 0 0;font-size:15px}
+@media(max-width:600px){.gate{grid-template-columns:1fr;gap:10px;padding:16px}.gate-word{grid-row:auto;justify-self:start;font-size:20px;padding:10px 14px}}
+
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 18px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.stats>div{display:grid;gap:2px;align-content:start;padding:16px 20px;border-left:1px solid var(--line)}
+.stats>div:first-child{border-left:0}
+.stats dt{color:var(--muted);font:600 14px/1.3 ${ADMIN_FONT}}
+.stats dd{margin:0;font:650 36px/1.1 ${ADMIN_FONT};letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.stats>div{padding:12px}.stats dt{font-size:13px}.stats dd{font-size:28px}}
+
+.duo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:18px;align-items:start}
+.duo>section{margin:0 0 18px;padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 18px;margin:0}
+.facts dt{color:var(--muted);font-weight:600}.facts dd{margin:0;font-weight:600}
+.statuslist{display:grid;margin:0;padding:0;list-style:none}
+.statuslist li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:2px 10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.statuslist li:first-child{border-top:0;padding-top:2px}
+.statuslist li:last-child{padding-bottom:0}
+.statuslist svg.ico{width:22px;height:22px;padding:4px;border-radius:50%}
+.statuslist .ready svg.ico{background:var(--green-bg);color:var(--green)}
+.statuslist .missing svg.ico{background:var(--amber-bg);color:var(--amber)}
+.statuslist .name{font-weight:650}
+.statuslist .state{font:650 14px/1.3 ${ADMIN_FONT};color:var(--amber)}
+.statuslist .state.good{color:var(--green)}
+.statuslist .todo{grid-column:2/4;color:var(--muted);font-size:14px}
+@media(max-width:860px){.duo{grid-template-columns:1fr;gap:0}}
+
+.tablewrap,.table{margin:14px -20px -20px;border-top:1px solid var(--line);border-radius:0 0 13px 13px;overflow-x:auto}
+.tablewrap.flush{margin-top:-20px;border-top:0;border-radius:13px}
+.tablewrap.spaced{margin-top:20px}
+.tablewrap.mid{margin-bottom:16px;border-bottom:1px solid var(--line);border-radius:0}
+.narrowfield{max-width:520px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{padding:10px 14px;border-bottom:1px solid var(--line);background:var(--tint);color:var(--muted);text-align:left;white-space:nowrap;font:650 13px/1.3 ${ADMIN_FONT}}
+td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
+th:first-child,td:first-child{padding-left:20px}th:last-child,td:last-child{padding-right:20px}
+tbody tr:last-child td{border-bottom:0}
+td.when{white-space:nowrap}td.clip{max-width:48ch}
+td small{display:block;color:var(--muted);font-size:14px}
+td.when a,.gate li a,.gate-meta a,.statuslist .todo a{padding-block:8px}
+td form{margin:0}td form+form,td form+details,td details+form{margin-top:10px}
+.rowedit summary{display:inline-flex;align-items:center;min-height:44px;cursor:pointer;font-weight:650;text-decoration:underline;text-underline-offset:3px}
+.rowedit form{min-width:240px;margin:6px 0 4px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.rowedit form>:last-child{margin-bottom:0}
+@media(max-width:760px){
+table.stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+table.stack,table.stack tbody,table.stack tr,table.stack td{display:block;width:100%}
+table.stack tr{padding:12px 16px;border-bottom:1px solid var(--line)}
+table.stack tbody tr:last-child{border-bottom:0}
+table.stack td,table.stack td:first-child,table.stack td:last-child{padding:3px 0;border:0;max-width:none;white-space:normal}
+table.stack td[data-label]::before{content:attr(data-label);display:block;margin-top:6px;color:var(--muted);font:650 12px/1.4 ${ADMIN_FONT}}
+table.stack td:empty{display:none}
+table.bare td[data-label]::before{display:none}
+table.bare td{padding:4px 0}
+table.calls tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:baseline}
+table.calls td[data-label]::before{display:none}
+table.calls td[data-label=Caller]{order:1;font-weight:650}
+table.calls td.when{order:2;width:auto;text-align:right;font-size:14px}
+table.calls td.clip{order:3;grid-column:1/-1}
+table.calls td[data-label=Priority]{order:4;width:auto;padding-top:5px}
+table.calls td[data-label=Outcome]{order:5;width:auto;text-align:right;color:var(--muted);font-size:14px;font-weight:600}
+table.calls td[colspan]{grid-column:1/-1}
+}
+
+.formgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
+.formgrid .span{grid-column:1/-1}
+.notification-options{margin:4px 0 20px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.notification-option{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;margin:0;padding:12px 0;border-bottom:1px solid var(--line)}
+.notification-option span{display:grid;gap:2px}
+.notification-option em{float:right;color:var(--green);font-style:normal;font-size:14px}
+.notification-option small{color:var(--muted);font-weight:500;font-size:14px}
+dl.detail{margin:0}dl.detail dt{color:var(--muted);font-weight:600;font-size:14px}dl.detail dd{margin:0 0 10px;overflow-wrap:anywhere}
+
+.loginwrap{display:grid;place-items:center;min-height:100dvh;padding:24px 16px}
+.logincard{width:100%;max-width:420px;padding:28px 24px;border:1px solid var(--line);border-radius:16px;background:var(--card)}
+.logincard .adminbrand{color:var(--ink);margin:0 0 14px}
+.logincard h1{margin:0 0 6px;font:650 28px/1.15 ${ADMIN_FONT};letter-spacing:-.02em}
+.logincard form{margin:18px 0 0}
+.logincard .alert{margin:14px 0 0}
+.logincard label{margin:0}
+.logincard input{margin:6px 0 16px}
+.logincard button{width:100%;min-height:48px}
+.logincard .or{display:flex;align-items:center;gap:12px;margin:18px 0 0;color:var(--muted);font-size:15px;font-weight:600}
+.logincard .or::before,.logincard .or::after{content:"";flex:1;border-top:1px solid var(--line)}
+.logincard .hint{margin:8px 0 0;text-align:center}
+.logincard .back{display:inline-flex;align-items:center;min-height:44px;margin-top:8px;font-weight:650}
+
+@media(max-width:720px){.tablewrap.flush{margin-top:-16px}.adminbar-in{padding:0 16px}.adminmain{padding:18px 16px 28px}.adminfoot{padding:0 16px 28px}.grid,.grid.two,.formgrid{grid-template-columns:1fr}.adminmain>section,.adminmain>form,.adminmain>.grid>article,.duo>section{padding:16px}.tablewrap,.table{margin:14px -16px -16px}th:first-child,td:first-child{padding-left:16px}th:last-child,td:last-child{padding-right:16px}.creatorform button{width:100%}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+`;
+
+const ADMIN_BRAND = `<b class="mark" aria-hidden="true"><img src="/assets/otto-head.png" alt="" width="30" height="30"></b><span>Call <em>Otto</em></span><span class="admintag">Admin</span>`;
+const ADMIN_CHECK = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+const ADMIN_BANG = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v9"/><path d="M12 19h.01"/></svg>`;
+const ADMIN_STOP = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
+const ADMIN_MENU_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>`;
+
+function adminDocument(title: string, body: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Call Otto</title><style>${ADMIN_CSS}</style></head><body>${body}</body></html>`;
+}
+
+/**
+ * One admin page: the header (brand, "Admin", the nav with the current page marked), one h1, then the page's own
+ * sections. `nav: false` is a page opened by a signed link with no admin session (founder calendars): no links into
+ * pages that would only ask for the token.
+ */
+export function adminPage(input: { title: string; heading: string; sub?: string; current?: AdminNavKey | null; body: string; chrome?: AdminChrome | undefined; nav?: boolean; back?: { href: string; label: string } }): string {
+  const links = ADMIN_NAV
+    .filter((item) => item.key !== "creators" || input.chrome?.creatorAccess === true)
+    .map((item) => `<a href="${item.href}"${item.key === input.current ? ` aria-current="page"` : ""}${item.key === "signout" ? ` class="signout"` : ""}>${item.label}</a>`).join("");
+  const header = input.nav === false
+    ? `<header class="adminbar"><div class="adminbar-in"><span class="adminbrand">${ADMIN_BRAND}</span></div></header>`
+    : `<a class="skip" href="#main">Skip to content</a><header class="adminbar"><div class="adminbar-in"><a class="adminbrand" href="/admin" aria-label="Call Otto admin, dashboard">${ADMIN_BRAND}</a><nav class="adminnav" aria-label="Admin">${links}</nav><details class="adminmenu"><summary>${ADMIN_MENU_ICON}Menu</summary><nav aria-label="Admin">${links}</nav></details></div></header>`;
+  const back = input.back ? `<a class="backlink" href="${escapeHtml(input.back.href)}">${escapeHtml(input.back.label)}</a>` : "";
+  const footer = input.nav === false ? "" : `<footer class="adminfoot"><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>`;
+  return adminDocument(input.title, `${header}<main class="adminmain" id="main"><div class="pagehead"><div class="pagetitle"><h1>${escapeHtml(input.heading)}</h1>${input.sub ? `<p class="pagesub">${escapeHtml(input.sub)}</p>` : ""}</div>${back}</div>${input.body}</main>${footer}`);
+}
+
+type AdminTone = "ok" | "warn" | "bad" | "alarm" | "neutral";
+
+function adminBadge(label: string, tone: AdminTone = "neutral", withIcon = true): string {
+  const icon = !withIcon ? "" : tone === "ok" ? ADMIN_CHECK : tone === "warn" ? ADMIN_BANG : tone === "bad" ? ADMIN_STOP : "";
+  return `<span class="badge${tone === "neutral" ? "" : ` ${tone}`}">${icon}${escapeHtml(label)}</span>`;
+}
+
+/** A table cell that carries its column name, shown above the value when the table stacks on a phone. */
+function adminCell(label: string, html: string, className = ""): string {
+  return `<td data-label="${escapeHtml(label)}"${className ? ` class="${className}"` : ""}>${html}</td>`;
+}
+
+/** A call's outcome in plain words ("Waiting on confirmation", never pending_confirmation). */
+const CALL_OUTCOME_WORDS: Record<CallRecord["outcome"], string> = {
+  in_progress: "In progress",
+  booked: "Booked",
+  pending_confirmation: "Waiting on confirmation",
+  handoff_queued: "Callback queued for the owner",
+  ignored_spam: "Spam, ignored",
+  failed: "Failed",
+};
+
+function callOutcomeWords(outcome: CallRecord["outcome"]): string {
+  return CALL_OUTCOME_WORDS[outcome] ?? String(outcome).replace(/_/g, " ");
+}
+
+/** The priority badge: red when the call was an emergency, with the severity in words. */
+function callPriorityBadge(call: CallRecord): string {
+  const severity = call.emergency?.severity;
+  if (!severity) return adminBadge("Not rated yet");
+  const label = severity === "life_safety" ? "Life safety" : severity === "urgent" ? "Urgent" : "Routine";
+  return adminBadge(label, call.emergency?.emergency ? (severity === "life_safety" ? "alarm" : "bad") : "neutral", false);
+}
+
+const COVERAGE_WORDS: Record<BusinessConfig["operationMode"], string> = { always: "Every call", after_hours: "After hours", overflow: "Overflow" };
+
+/** What to do about an integration that isn't set up, by the name the server reports it under. */
+function integrationFix(name: string): string {
+  if (name === "Google Calendar") return `<a href="/admin/config">Connect it in Configuration</a>`;
+  if (name === "Telnyx Voice" || name === "Telnyx SMS") return `Add the Telnyx settings on the server. <a href="/admin/readiness">See Readiness</a>`;
+  if (name === "Weekly Email") return "Set RESEND_API_KEY and RESEND_FROM_EMAIL on the server.";
+  if (name === "Web Push") return "Set the VAPID keys on the server.";
+  if (name === "App Push") return "Set the app push keys on the server.";
+  if (name === "Urgent owner calls") return "Set TELNYX_CHECK_CONNECTION_ID on the server.";
+  return `Not set up on this server. <a href="/admin/readiness">See Readiness</a>`;
+}
+
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character] ?? character);
 }
@@ -809,6 +1175,13 @@ function dashboardIcon(name: "today" | "pipeline" | "calendar" | "calls" | "sett
 
 function formatDate(value: string, timezone: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+/** A call's time the way a person reads it: "Wed, Dec 3, 2:14 PM" (with the year once it isn't this year's). */
+function formatCallTime(value: string, timezone: string): string {
+  const date = new Date(value);
+  const sameYear = new Intl.DateTimeFormat("en-US", { timeZone: timezone, year: "numeric" }).format(date) === new Intl.DateTimeFormat("en-US", { timeZone: timezone, year: "numeric" }).format(new Date());
+  return new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...(sameYear ? {} : { year: "numeric" }) }).format(date);
 }
 
 function formatCompactDate(value: string, timezone: string): string {

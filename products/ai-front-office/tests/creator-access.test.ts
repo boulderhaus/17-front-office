@@ -171,7 +171,7 @@ describe("free creator access: claimed only at a proof of the email, by a shop w
     const model = await dashboard(app, cookieOf(made, "afo_owner")!);
     expect(model).toMatchObject({ paid: true, needsCard: false, billing: { status: "creator", creatorUntil: ENDS } });
     // The admin list says which shop has it; the email is never in a log line.
-    expect(await app.adminPage()).toContain(`active on <strong>Synthetic Air</strong> <code>${account.tenantId}</code>`);
+    expect(await app.adminPage()).toContain(`Active</span><small>On <strong>Synthetic Air</strong> <code>${account.tenantId}</code></small>`);
     expect(JSON.stringify(app.logs)).not.toContain("creator.example");
     expect(app.logs.some((entry) => entry.event === "creator_access_claimed" && entry.via === "sign_up:email_link")).toBe(true);
   });
@@ -253,7 +253,7 @@ describe("free creator access: claimed only at a proof of the email, by a shop w
       expect((await app.store.getSubscription(account.tenantId))?.status ?? null, email).not.toBe("creator");
     }
     expect(app.logs.filter((entry) => entry.event === "creator_access_billing_history")).toHaveLength(histories.length);
-    expect((await app.adminPage()).match(/pending: has billing history \(never applies\)/g)).toHaveLength(histories.length);
+    expect((await app.adminPage()).match(/Won’t start<\/span><small>This email already has billing history\.<\/small>/g)).toHaveLength(histories.length);
   });
 
   it("a card page already paid when the grant would apply: not claimed (the payment makes it a paying shop)", async () => {
@@ -318,7 +318,7 @@ describe("free creator access: ending it", () => {
     const { csrf } = await dashboard(app, again);
     const checkout = await app.form("/app/billing/checkout", { csrf, plan: "solo" }, { cookie: again });
     expect(checkout.headers.get("location")).toBe("https://checkout.stripe.com/c/pay/cs_synthetic");
-    expect(await app.adminPage()).toMatch(/<td>ended<\/td>/);
+    expect(await app.adminPage()).toMatch(/<td data-label="Status"><span class="badge">Ended<\/span><\/td>/);
   });
 
   it("ending it never starts the cancelled-shop data deletion: the retention job deletes nothing, however long after", async () => {
@@ -422,7 +422,7 @@ describe("free creator access: Stripe", () => {
     expect(await app.store.getIntegrationSecret(account.tenantId, "billing", "first_paid_at")).not.toBeNull();
     expect(await app.store.getCreatorGrantByEmail("maya@creator.example")).toMatchObject({ endedReason: "converted_to_paid" });
     expect(app.logs.some((entry) => entry.event === "creator_access_converted_to_paid")).toBe(true);
-    expect(await app.adminPage()).toContain(`paying (converted) on <strong>Synthetic Air</strong> <code>${account.tenantId}</code>`);
+    expect(await app.adminPage()).toContain(`Paying now</span><small>Converted to a paid plan on <strong>Synthetic Air</strong> <code>${account.tenantId}</code></small>`);
     // At the grant's end date the pass doesn't touch a paying shop.
     app.setNow(ENDS);
     expect(await app.handler.runCreatorAccess()).toEqual({ ended: 0, failed: 0 });
@@ -769,7 +769,7 @@ describe("free creator access: the founder admin page", () => {
     expect(added.headers.get("location")).toBe("/admin/owners?creators=added_2_1#creator-access");
     const listed = await (await fetch(`${app.baseUrl}/admin/owners?creators=added_2_1`, { headers: { authorization: `Bearer ${ADMIN}` } })).text();
     expect(listed).toContain("Added 2; 1 skipped (not an email). Each creator signs in with Google, Microsoft or an email link to start.");
-    expect(listed.match(/<td>pending<\/td>/g)).toHaveLength(2);
+    expect(listed.match(/Waiting for sign-in<\/span><\/td>/g)).toHaveLength(2);
     expect(listed).toContain("TikTok batch 1");
     const login = await app.form("/admin/login", { token: ADMIN });
     const adminCookie = cookieOf(login, "afo_admin")!;

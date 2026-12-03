@@ -1,7 +1,7 @@
 import type { FounderAccount } from "../adapters/founder-calendar.js";
 import { maskEmail, slotDayLabel, slotFullLabel, slotTimeLabel, zoneLabel, type FounderSlot } from "../domain/founder-booking.js";
 import { COMPANY } from "./footer.js";
-import { authPage, escapeHtml, layout } from "./render.js";
+import { adminPage, authPage, escapeHtml, type AdminChrome } from "./render.js";
 
 const BOOKING_STYLE = `<style>
 .booking .zone{font:700 16px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif;margin:0 0 14px}
@@ -108,6 +108,8 @@ export interface FounderCalendarsView {
   perAccount?: Record<string, number> | undefined;
   notice?: string | undefined;
   error?: string | undefined;
+  /** The admin header's nav (only shown with an admin session; a signed link gets the bare header). */
+  chrome?: AdminChrome | undefined;
 }
 
 /** /admin/founder-calendars: Brock's Google accounts for setup calls, which one takes bookings, and his windows. */
@@ -129,5 +131,5 @@ export function renderFounderCalendars(view: FounderCalendarsView): string {
     : view.preview.length === 0
       ? `<p class="small">${view.accounts.length === 0 ? "Connect a calendar to see open times." : "Nothing open in the next five business days."}</p>`
       : `<ul>${view.preview.slice(0, 9).map((slot) => `<li>${escapeHtml(slotFullLabel(slot.start, view.timeZone))}</li>`).join("")}</ul>`;
-  return layout("Founder calendars", `<header><div><p class="eyebrow">Setup calls with Brock</p><h1>Founder calendars</h1></div><nav>${"csrf" in view.auth ? `<a href="/admin">Admin</a>` : ""}</nav></header><main>${view.notice ? `<section class="status goodbox"><p>${escapeHtml(view.notice)}</p></section>` : ""}${view.error ? `<section class="status badbox"><p>${escapeHtml(view.error)}</p></section>` : ""}<section><h2>Google accounts</h2><p>Owners can only book times that are free on every account here. Calls go on the account marked "Takes bookings", with no guests, so no email address is shared.</p><table><tbody>${rows}</tbody></table><p><a class="button" href="${escapeHtml(view.connectHref)}">Connect a Google account</a></p></section><section><h2>When owners can book</h2><p>${escapeHtml(view.windows)} (${escapeHtml(view.timeZone)}). 10-minute calls, at least 1 hour out, 5 minutes clear of anything on your calendars, about three choices a day over the next five business days. Change with FOUNDER_BOOKING_WINDOWS and FOUNDER_TIMEZONE.</p><h3>Next open times</h3>${preview}</section></main>`);
+  return adminPage({ title: "Founder calendars", heading: "Founder calendars", sub: "Setup calls with Brock", current: "founder", nav: "csrf" in view.auth, chrome: view.chrome, body: `${view.notice ? `<p class="notice" role="status">${escapeHtml(view.notice)}</p>` : ""}${view.error ? `<p class="alert" role="alert">${escapeHtml(view.error)}</p>` : ""}<section><h2>Google accounts</h2><p>Owners can only book times that are free on every account here. Calls go on the account marked "Takes bookings", with no guests, so no email address is shared.</p><div class="tablewrap mid"><table class="stack"><thead><tr><th scope="col">Account</th><th scope="col">Bookings</th><th scope="col"><span class="vh">Disconnect</span></th></tr></thead><tbody>${rows}</tbody></table></div><p><a class="button" href="${escapeHtml(view.connectHref)}">Connect a Google account</a></p></section><section><h2>When owners can book</h2><p>${escapeHtml(view.windows)} (${escapeHtml(view.timeZone)}). 10-minute calls, at least 1 hour out, 5 minutes clear of anything on your calendars, about three choices a day over the next five business days. Change with FOUNDER_BOOKING_WINDOWS and FOUNDER_TIMEZONE.</p><h3>Next open times</h3>${preview}</section>` });
 }
