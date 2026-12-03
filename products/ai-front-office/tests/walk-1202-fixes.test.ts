@@ -115,7 +115,8 @@ describe("2. a caller who hung up early reads \"Hung up early\" everywhere (walk
 
   it("on the call page: Outcome Hung up early, no made-up job type, and the bell's line under the name", () => {
     const page = web("pages/call.tsx");
-    expect(page).toContain('if (hungUp && status.outcome[0] === "Outcome") status.outcome = ["Outcome", HUNG_UP_EARLY]');
+    // A call the owner put off keeps "Waiting", as on Calls and Jobs (review #187).
+    expect(page).toContain('if (hungUp && status.outcome[0] === "Outcome" && status.outcome[1] !== "Waiting") status.outcome = ["Outcome", HUNG_UP_EARLY]');
     expect(page).toContain('...(spam || hungUp ? [] : [["Job type"');
     expect(web("components/app/call-parts.tsx")).toContain("hungUpEarly(call) ? HUNG_UP_EARLY_LINE");
     expect(web("pages/today.tsx")).toContain('hungUpEarly(call) ? HUNG_UP_EARLY_LINE : "No summary"');
