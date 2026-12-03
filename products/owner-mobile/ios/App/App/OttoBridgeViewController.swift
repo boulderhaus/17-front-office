@@ -8,7 +8,9 @@ import WebKit
 /// - a paper-coloured band behind the status bar, so pages never scroll under the clock;
 /// - the back swipe between the app's own screens, and only there;
 /// - pull to refresh on Calls, Jobs and Calendar;
-/// - no form bar (the arrows and checkmark) over the keyboard, which covered the field being typed in.
+/// - plugin calls only from the top frame of the app's own pages (MainFrameGate).
+/// The keyboard's form bar (the arrows and checkmark that covered the field being typed in) is hidden by
+/// @capacitor/keyboard, which does it by default when it loads.
 class OttoBridgeViewController: CAPBridgeViewController {
     static let paper = UIColor(red: 0xFA / 255, green: 0xF8 / 255, blue: 0xF1 / 255, alpha: 1)
     static let ink = UIColor(red: 0x0B / 255, green: 0x25 / 255, blue: 0x45 / 255, alpha: 1)
@@ -17,6 +19,7 @@ class OttoBridgeViewController: CAPBridgeViewController {
 
     private let shell = OttoShellPlugin()
     private var navigationProxy: NavigationProxy?
+    private var messageGate: MainFrameGate?
     private let statusBand = UIView()
     private let cover = LoadingCover()
     private let refresh = UIRefreshControl()
@@ -25,6 +28,13 @@ class OttoBridgeViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(SmsComposerPlugin())
         bridge?.registerPluginInstance(shell)
+        // Capacitor's "bridge" channel answers every frame; put the top-frame gate in front of it.
+        if let handler = (bridge as? CapacitorBridge)?.webViewDelegationHandler {
+            let gate = MainFrameGate(inner: handler, trusted: AppOrigins.trusted(serverURL: bridge?.config.serverURL), bundled: bridge?.config.localURL)
+            handler.contentController.removeScriptMessageHandler(forName: "bridge")
+            handler.contentController.add(gate, name: "bridge")
+            messageGate = gate
+        }
         // Capacitor keeps its own delegate; the proxy forwards everything to it and adds downloads and the first-load signal.
         guard let webView = webView else { return }
         let proxy = NavigationProxy(inner: webView.navigationDelegate, downloads: shell.downloads)
@@ -42,7 +52,6 @@ class OttoBridgeViewController: CAPBridgeViewController {
         view.backgroundColor = Self.paper
         webView.backgroundColor = Self.paper
         webView.scrollView.backgroundColor = Self.paper
-        hideFormBar(webView)
 
         statusBand.backgroundColor = Self.paper
         statusBand.isUserInteractionEnabled = false
@@ -73,7 +82,7 @@ class OttoBridgeViewController: CAPBridgeViewController {
         view.bringSubviewToFront(cover)
     }
 
-    private var serverHost: String? { bridge?.config.serverURL.host }
+    private var trusted: [Origin] { AppOrigins.trusted(serverURL: bridge?.config.serverURL) }
 
     /// Back swipe only from one app screen to another (never back into sign-in or a finished page), and pull to
     /// refresh only on the lists.
@@ -81,9 +90,9 @@ class OttoBridgeViewController: CAPBridgeViewController {
         guard let webView = webView else { return }
         let here = webView.url
         let back = webView.backForwardList.backItem?.url
-        webView.allowsBackForwardNavigationGestures = OttoShellPlugin.isAppRoute(here, serverHost: serverHost)
-            && OttoShellPlugin.isAppRoute(back, serverHost: serverHost)
-        let listed = OttoShellPlugin.isAppRoute(here, serverHost: serverHost) && Self.refreshablePaths.contains(here?.path ?? "")
+        webView.allowsBackForwardNavigationGestures = OttoShellPlugin.isAppRoute(here, trusted: trusted)
+            && OttoShellPlugin.isAppRoute(back, trusted: trusted)
+        let listed = OttoShellPlugin.isAppRoute(here, trusted: trusted) && Self.refreshablePaths.contains(here?.path ?? "")
         // Capacitor turns the web view's bounce off; the lists need it for the pull.
         if listed, webView.scrollView.refreshControl == nil {
             webView.scrollView.bounces = true
@@ -101,22 +110,6 @@ class OttoBridgeViewController: CAPBridgeViewController {
     @objc private func pulled() {
         webView?.evaluateJavaScript("window.dispatchEvent(new Event('otto:refresh'))", completionHandler: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.refresh.endRefreshing() }
-    }
-
-    /// The keyboard's form bar sat over the field being typed in. WebKit has no switch for it, so the web view's
-    /// content view gets a subclass whose inputAccessoryView is nil (the same approach as Capacitor's Keyboard plugin).
-    private func hideFormBar(_ webView: WKWebView) {
-        guard let content = webView.scrollView.subviews.first(where: { String(describing: type(of: $0)).hasPrefix("WKContent") }) else { return }
-        let original: AnyClass = type(of: content)
-        let name = "\(original)_OttoNoFormBar"
-        var subclass: AnyClass? = NSClassFromString(name)
-        if subclass == nil, let made = objc_allocateClassPair(original, name, 0) {
-            let block: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
-            class_addMethod(made, #selector(getter: UIResponder.inputAccessoryView), imp_implementationWithBlock(block), "@@:")
-            objc_registerClassPair(made)
-            subclass = made
-        }
-        if let subclass = subclass { object_setClass(content, subclass) }
     }
 }
 

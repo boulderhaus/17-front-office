@@ -3,7 +3,7 @@
 //                prices or links)
 //   08           missed calls are missed jobs: two sourced numbers (final: no Chase, which is built but off; Apple
 //                wants screenshots to match what a reviewer sees)
-//   08-chase     the same with the Chase line, for when Chase is on
+//   09           Chase: a caller who hangs up gets a call back (a made-up timeline, no app screen, no big mascot)
 // Every number is quoted as its source words it; the source is printed on the card. Render: node cards.mjs && sh render.sh
 import fs from "node:fs";
 const HERE = new URL(".", import.meta.url).pathname;
@@ -23,16 +23,16 @@ h1 em{font-family:Georgia,serif;font-style:italic;font-weight:600;letter-spacing
 const page = (css, body, script = "") => `<!doctype html><meta charset=utf-8><style>${base}\n${css}</style><div class=b><img class=logo src="file://${ICON}">${body}</div>${script}`;
 
 // Measured in the page once the font has loaded (Brock 12-03, same rule as the phone cards): the content starts
-// 48 px under the subtitle's last line and ends at `bottom`; the type scale --f (1 to 1.6) grows until the content
+// 48 px under the subtitle's last line and ends at `bottom`; the scale --f (1 to `most`) grows until the content
 // fills that space. `used` returns the content's height for a given --f.
-const fit = (stage, bottom, used) => `<script>
+const fit = (stage, bottom, used, most = 1.6) => `<script>
 document.fonts.ready.then(() => {
   const root = document.documentElement, box = document.querySelector("${stage}");
   const top = Math.round(document.querySelector(".lede").getBoundingClientRect().bottom + 48);
   box.style.top = top + "px";
   box.style.height = (${bottom} - top) + "px";
   const used = ${used};
-  let lo = 1, hi = 1.6;
+  let lo = 1, hi = ${most};
   for (let i = 0; i < 24; i++) {
     const mid = (lo + hi) / 2;
     root.style.setProperty("--f", mid);
@@ -88,7 +88,36 @@ const missed = (promise) => page(`
 
 fs.mkdirSync(HERE + "src", { recursive: true });
 fs.writeFileSync(HERE + "src/07.html", texts);
-// 08 is final without Chase (Chase is built but off); 08-chase keeps the Chase wording for when it's on.
+// 09: Chase. Three made-up moments on a timeline, then what the owner controls. Wording follows the product
+// (src/domain/chase.ts: the first try about 2 minutes after, 1 to 3 tries, always within business hours).
+const step = (time, text, chip, last) => `<div class="step${last ? " last" : ""}"><div class=rail><span class=dot></span></div><div><div class=time>${time}</div><div class=what>${text}</div>${chip}</div></div>`;
+const chase = page(`
+:root{--f:1}
+.column{position:absolute;left:96px;top:700px;width:1128px;height:1950px;display:flex;flex-direction:column;justify-content:space-between}
+:root{--t:min(var(--f), 1.3)}
+.timeline{background:#fff;border-radius:64px;box-shadow:0 24px 60px rgba(11,37,69,.14);padding:76px 64px 76px}
+.step{display:grid;grid-template-columns:64px 1fr;gap:36px;padding-bottom:calc(44px * var(--f))}
+.rail{position:relative;display:flex;justify-content:center}
+.rail::after{content:"";position:absolute;top:64px;bottom:calc(-44px * var(--f) + 8px);width:6px;border-radius:3px;background:#E3E7EC}
+.step.last{padding-bottom:0}
+.step.last .rail::after{display:none}
+.dot{width:48px;height:48px;margin-top:6px;border-radius:50%;background:#E9F447;border:8px solid #0B2545;flex:none}
+.time{font-size:calc(40px * var(--t));line-height:calc(52px * var(--t));font-weight:700;color:#5A6B80;letter-spacing:-.4px}
+.what{font-size:calc(60px * var(--t));line-height:calc(72px * var(--t));font-weight:750;letter-spacing:-1.2px;text-wrap:balance}
+.chip{margin-top:calc(22px * var(--t));border-radius:36px;padding:calc(26px * var(--t)) calc(32px * var(--t));font-size:calc(38px * var(--t));line-height:calc(50px * var(--t));font-weight:550;color:#26405F}
+.chip.gray{background:#F1F2F4;color:#5A6B80}
+.chip.say{background:#F4F8B5;color:#0B2545;font-style:italic}
+.chip.text{background:#E9E9EB;color:#0B2545;font-style:normal}
+.chip.text b{font-weight:800}
+.you{background:#0B2545;color:#fff;border-radius:56px;padding:52px 60px;font-size:48px;line-height:64px;font-weight:650;letter-spacing:-.6px;text-wrap:balance}
+.you b{color:#E9F447;font-weight:800}
+`, `<h1>Hung up early?<br>Otto calls them <em>back</em></h1><p class=lede>Chase turns a call that dropped into a job.</p>
+<div class=column><div class=timeline>
+${step("2:14 PM", "Caller hangs up before leaving details", `<div class="chip gray">Call ended, no details left</div>`)}${step("2:16 PM", "Otto calls them back", `<div class="chip say">“Hi, this is Otto from Gulf Coast Air, returning your call from a few minutes ago, what can we help with?”</div>`)}${step("2:19 PM", "Job details land in your texts", `<div class="chip text"><b>Otto: New call - Maria</b><br>Kitchen sink is backing up. Wants someone tomorrow morning.</div>`, true)}
+</div><div class=you>You pick how many tries, <b>1 to 3</b>. Otto only calls within your business hours.</div></div>`,
+  fit(".column", 2868 - 110, '() => document.querySelector(".timeline").getBoundingClientRect().height + 60 + document.querySelector(".you").getBoundingClientRect().height', 3));
+
+// 08 has no Chase line (Chase has its own card, 09), so no two cards say the same thing.
 fs.writeFileSync(HERE + "src/08.html", missed("Otto answers every call you can’t, <em>day and night</em>."));
-fs.writeFileSync(HERE + "src/08-chase.html", missed("Otto answers when you can’t. Hung up early? <em>Chase</em> calls them back."));
-console.log("src/07.html, src/08.html, src/08-chase.html");
+fs.writeFileSync(HERE + "src/09.html", chase);
+console.log("src/07.html, src/08.html, src/09.html");

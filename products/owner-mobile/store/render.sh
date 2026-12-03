@@ -15,11 +15,12 @@ for f in "$HERE"/src/*.html; do
   sips -s format png -s formatOptions default "$HERE/out/iphone69-$n.png" >/dev/null
 done
 rm -rf "$PROFILE"
-python3 - "$HERE/out" <<'PY'
+"${PYTHON:-python3}" - "$HERE/out" <<'PY'
 import sys, pathlib
 from PIL import Image
 out = pathlib.Path(sys.argv[1])
-shots = sorted(out.glob("iphone69-*.png"))
+# The sheet shows the numbered cards only (01, 02, ...), never a variant.
+shots = sorted(p for p in out.glob("iphone69-*.png") if p.stem.split("-", 1)[1].isdigit())
 for p in shots:
     im = Image.open(p)
     if im.mode != "RGB": im.convert("RGB").save(p)
