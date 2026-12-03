@@ -7,6 +7,7 @@ export type JobColumnId = "reply" | "waiting" | "booked" | "done"
 export type JobTone = "danger" | "warn" | "good" | "neutral"
 
 interface JobCall { id: string; startedAt: string; outcome: string; fields: { requestedStart: string | null } }
+type RankCall = Parameters<typeof replyRank>[1]
 interface JobTask { callId: string; priority: string; dueAt: string; completedAt: string | null; updatedAt: string; ownerOutcome?: string | null }
 
 /** A closed job's word: what the owner said happened (walk 11-30), or Done. Same words as lib/outcome. */
@@ -31,6 +32,16 @@ export function agoLabel(iso: string, nowMs: number): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
+}
+
+/**
+ * Where an open call sits in Needs reply (walk 12-02: a gas smell sat under a no-heat call): emergencies first, then
+ * urgent calls, then everything else. Calls, Jobs, the bell and All calls all put an emergency on top.
+ */
+export function replyRank(task: { priority: string }, call: { emergency?: { emergency?: boolean; severity?: string } | null } | undefined): number {
+  if (call?.emergency?.severity === "life_safety") return 0
+  if (task.priority === "high" || call?.emergency?.emergency) return 1
+  return 2
 }
 
 /** The first `cap` cards, unless the owner asked for all; `hidden` is what "Show all" would add. */
@@ -58,12 +69,15 @@ export function jobColumns<C extends JobCall, T extends JobTask>(input: {
     const call = input.callsById.get(task.callId)
     return call ? [make(task, call)] : []
   })
+  const taskOf = new Map(input.actionable.map((task) => [task.callId, task]))
+  const rankTask = (card: JobCard<C>) => taskOf.get(card.call.id) ?? { priority: "normal" }
   const reply = cards(input.actionable, (task, call) => {
-    const urgent = task.priority === "high"
-    const lifeSafety = (call as { emergency?: { severity?: string } | null }).emergency?.severity === "life_safety"
+    const rank = replyRank(task, call as RankCall)
+    const urgent = rank <= 1
+    const lifeSafety = rank === 0
     // Always how long the caller has waited (walk 11-26 sim): a due time beside "6h ago" read like a call time.
     return { call, label: lifeSafety ? "Emergency" : urgent ? "Urgent" : call.fields.requestedStart ? "Confirm time" : "Call back", tone: urgent ? "danger" : call.fields.requestedStart ? "warn" : "neutral", whenLabel: "Called", when: agoLabel(call.startedAt, input.nowMs), action: "call", sortAt: call.startedAt } as JobCard<C>
-  }).sort((left, right) => Number(right.tone === "danger") - Number(left.tone === "danger") || right.sortAt.localeCompare(left.sortAt))
+  }).sort((left, right) => replyRank(rankTask(left), left.call as RankCall) - replyRank(rankTask(right), right.call as RankCall) || right.sortAt.localeCompare(left.sortAt))
   // Walk 12: a bare date on a Waiting card didn't say it comes back then.
   const waiting = cards(input.snoozed, (task, call) => ({ call, label: "Waiting", tone: "neutral", whenLabel: "Back", when: input.back ? input.back(task.dueAt) : `Back ${input.date(task.dueAt)}`, action: "call", sortAt: task.dueAt }))
     .sort((left, right) => left.sortAt.localeCompare(right.sortAt))

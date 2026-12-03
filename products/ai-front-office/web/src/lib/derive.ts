@@ -1,6 +1,6 @@
 import type { ApiCall, ApiDashboard, ApiTask } from "./types"
 import { compactDate, dateKey, timeOnly } from "./format"
-import { oneJobPerCaller } from "./jobs"
+import { oneJobPerCaller, replyRank } from "./jobs"
 import { outcomeLabel, withOwnerBookings } from "./outcome"
 
 export type Tone = "danger" | "warn" | "good" | "neutral"
@@ -30,7 +30,7 @@ export function derive(data: ApiDashboard) {
   const callsById = new Map(calls.map((call) => [call.id, call]))
   const open = oneJobPerCaller(data.tasks
     .filter((task) => task.status === "open" || (task.status === "snoozed" && Date.parse(task.dueAt) <= nowMs))
-    .sort((left, right) => (left.priority === right.priority ? left.dueAt.localeCompare(right.dueAt) : left.priority === "high" ? -1 : 1)), callsById)
+    .sort((left, right) => replyRank(left, callsById.get(left.callId)) - replyRank(right, callsById.get(right.callId)) || left.dueAt.localeCompare(right.dueAt)), callsById)
   const later = oneJobPerCaller(data.tasks.filter((task) => task.status === "snoozed" && Date.parse(task.dueAt) > nowMs), callsById)
   const actionable = open.jobs
   const snoozed = later.jobs
