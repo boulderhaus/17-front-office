@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react"
-import { CalendarClock, Check, CheckCircle2, Copy, Hash, LifeBuoy, Loader2, Mail, Phone, PhoneCall, PhoneForwarded, PhoneIncoming, Smartphone, type LucideIcon } from "lucide-react"
+import { CalendarClock, Check, CheckCircle2, Copy, Hash, LifeBuoy, Loader2, Mail, Phone, PhoneCall, PhoneForwarded, PhoneIncoming, Settings, Smartphone, type LucideIcon } from "lucide-react"
 import { QrCode } from "@/components/app/qr-code"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
-import { afterDialLine, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, forwardingClear, forwardingSteps, IPHONE_RING_FIRST_LINE, IPHONE_RING_FIRST_STEP, phoneAnsweredLines, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, sameLineLine, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, testCallingLine, VERIZON_RING_LINE } from "@/lib/dial"
+import { afterDialLine, BACK_TO_CODE_LINK, BACK_TO_TYPING_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, codeChunks, codeParts, copyText, dialHref, dialPlatform, elapsedLabel, everyCallNotOnLines, forwardingClear, forwardingSteps, IPHONE_BLOCKED_FIX, IPHONE_BLOCKED_TITLE, IPHONE_NO_PASTE_LINE, IPHONE_RING_FIRST_LINE, IPHONE_RING_FIRST_STEP, IPHONE_SETTINGS_LINK, IPHONE_SETTINGS_TITLE, phoneAnsweredLines, ringFirstNext, forwardToDigits, OLDER_IPHONE_LINE, pasteLine, RETRY_CODE_LINE, sameLineLine, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, spokenCode, SWITCH_INSTEAD_LINE, testCallingLine, VERIZON_RING_LINE } from "@/lib/dial"
 import { formatPhone } from "@/lib/format"
 import { checkStatus, doneLine, untestedChoice, untestedLine } from "@/lib/line-status"
 import { dialKey, dialStepDone, readDialedMark, testProven, writeDialedMark, type DialedMark } from "@/lib/dial-done"
@@ -30,8 +30,11 @@ type Status = ApiDashboard["line"]["check"]["status"]
 type Choice = "always" | "ring"
 
 /**
- * The one screen a non-technical owner needs, as three parts of setup's one "Forward and test" step: pick how calls
- * work, dial the one code for it, test it. The parts carry an icon and a check, never their own numbers: setup's
+ * The one screen a non-technical owner needs, read top to bottom as setup's one "Forward and test" step: confirm the
+ * number customers call, pick how calls work, turn forwarding on, test it. A finished part folds to one line with a
+ * green check and Change (iPhone walk 12-03: "the whole setup is a little bit mumble jumble"). On an iPhone the code
+ * is typed on the Phone keypad, never copied (iOS 27 blocks a pasted forwarding code); every call on a carrier with
+ * the iPhone's own Call Forwarding switch offers that switch as the other way. The parts carry an icon and a check, never their own numbers: setup's
  * header is the only counter (walk 11-30: "Step 3 of 4" above a card numbered 1/2/3). Carrier, code and proof are our
  * job. One code on screen at a time: the clear-it code shows only when our test found every call still forwarded (or
  * a test proved the every call they're leaving), then the shop's code again. The iPhone's Call Forwarding switch
@@ -56,6 +59,8 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
   const [switchWay, setSwitchWay] = useState(false)
   // The same link where no switch exists (Verizon, ring first): the fixes that need no phone settings.
   const [codeHelp, setCodeHelp] = useState(false)
+  // "How should calls work?" folds to one line once picked; Change opens the two choices again.
+  const [modeOpen, setModeOpen] = useState(false)
   const codeRef = useRef<HTMLDivElement>(null)
   const testRef = useRef<HTMLButtonElement>(null)
   const checking = line.check.status === "calling"
@@ -144,6 +149,9 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
   const dialed = viaSettings
     ? !clearing && copied === ottoDigits && platform !== "desktop"
     : Boolean(dialCode) && copied === dialCode && platform !== "desktop"
+  // An iPhone types the code (no Copy to tap): leaving for the Phone app with the code on screen and coming back is
+  // what marks the step done there. Never sent to the server as proof of anything: only a test is.
+  const typedAway = isIphone && !viaSettings && Boolean(dialCode) && !noCodes
 
   // Back on this page after dialing in the Phone app (the iPhone's gray box dismissed): the dial step shows done,
   // grayed, with "Dial it again", and the next step is the test, so bring it into view. Kept for this session.
@@ -157,7 +165,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
     writeDialedMark(typeof sessionStorage === "undefined" ? null : sessionStorage, next)
   }
   useEffect(() => {
-    if (!dialed || !markKey) return
+    if (!(dialed || typedAway) || !markKey) return
     const back = (event: Event) => {
       if (document.visibilityState !== "visible" || (event.type === "pageshow" && !(event as PageTransitionEvent).persisted)) return
       saveMark({ key: markKey, checkAt })
@@ -170,13 +178,14 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
       document.removeEventListener("visibilitychange", back)
       window.removeEventListener("pageshow", back)
     }
-  }, [dialed, markKey, checkAt])
+  }, [dialed, typedAway, markKey, checkAt])
   // Picking a choice saves the tenant's mode; the server brings back "ring first" as it was (after hours stays).
   // Leaving every call after its code was dialed on this visit (copied, then back from the Phone app) says so: the
   // phone may forward every call, so Otto keeps off the number until a ring-first test passes. A tap on the choice
   // alone never counts as dialed (walk 12: it made Call me now refuse with "still sends every call to Otto").
   const setMode = async (next: Choice) => {
     setPicked(true)
+    setModeOpen(false)
     if (next === saved) return true
     setPicking(next)
     const dialedEveryCall = saved === "always" && dialDone
@@ -241,6 +250,10 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
     ? `In your phone company’s website or app, turn off forward all calls. Then forward calls you don’t answer to ${formatPhone(line.number)}.`
     : plan?.what ?? ""
   const showSteps = Boolean(plan && plan.family !== "unknown" && !current)
+  // The number step reads done once a number is saved and its phone company is known.
+  const numberDone = !asking && !editing && Boolean(business.number) && (!line.number || Boolean(plan && plan.family !== "unknown"))
+  const modeDone = picked || Boolean(copied) || status !== "idle" || Boolean(line.confirmedAt) || dialDone
+  const modeFolded = modeDone && !modeOpen && busy !== "mode"
 
   return (
     <Card className="relative gap-0 overflow-hidden border-brand-ink/15 py-0">
@@ -261,37 +274,38 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
           {untested && <span className="inline-flex items-center rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-foreground" role="status">{untestedLine(line)}</span>}
         </header>
 
-        {asking ? (
-          <div className="grid gap-3 border-t pt-4">
-            <p className="text-[17px] leading-snug font-semibold">Is this the number customers call?</p>
-            <strong className="tabular text-[28px] leading-tight font-semibold tracking-tight">{formatPhone(business.suggested!)}</strong>
-            <div className="grid gap-2.5">
-              <Button size="tap" variant="brand" className={fullButton} disabled={busy === "save"} onClick={() => void post("save", "/api/app/line/business-number", { number: business.suggested })}>
-                {busy === "save" ? <><Loader2 className="motion-safe:animate-spin" />Looking up your phone company…</> : "Yes"}
-              </Button>
-              <Button size="tap" variant="outline" className={cn(fullButton, outlineButton)} disabled={busy === "save"} onClick={() => setEditing(true)}>No, it’s another number</Button>
-            </div>
-          </div>
-        ) : editing ? (
-          <form onSubmit={(event) => void saveNumber(event)} className="grid gap-2.5 border-t pt-4">
-            <label htmlFor="business-number" className="text-[15px] font-semibold">The number customers call</label>
-            <Input id="business-number" name="number" type="tel" inputMode="tel" autoComplete="tel" placeholder="e.g. (941) 555-0123" aria-describedby="business-number-hint" defaultValue={business.number ? formatPhone(business.number) : ""} className="h-12 text-lg" required autoFocus={Boolean(business.suggested)} />
-            <p id="business-number-hint" className="-mt-1 text-sm text-muted-foreground">You keep it.</p>
-            <Button size="tap" variant="brand" className={fullButton} disabled={busy === "save"}>{busy === "save" ? <><Loader2 className="motion-safe:animate-spin" />Looking up your phone company…</> : "Next"}</Button>
-            {/* Change tapped by mistake: back to the saved number and its code (walk 12: Next was the only way on). */}
-            {(business.number || business.suggested) && (
-              <Button type="button" variant="link" className={linkButton} disabled={busy === "save"} onClick={() => { setError(null); setEditing(false) }}>{business.number ? `Keep ${formatPhone(business.number)}` : "Back"}</Button>
-            )}
-          </form>
-        ) : (
-          <>
-            {!line.number && (
+        <ol className="grid gap-0">
+          {/* 1. The number customers call. Done: one line with Change. */}
+          <Step icon={Phone} done={numberDone} last={!showSteps || !plan || asking || editing} title={
+            asking ? "Is this the number customers call?"
+              : editing ? <label htmlFor="business-number">The number customers call</label>
+                : <>Customers call <span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>
+          }>
+            {asking ? (
+              <>
+                <strong className="tabular text-[28px] leading-tight font-semibold tracking-tight">{formatPhone(business.suggested!)}</strong>
+                <div className="grid gap-2.5">
+                  <Button size="tap" variant="brand" className={fullButton} disabled={busy === "save"} onClick={() => void post("save", "/api/app/line/business-number", { number: business.suggested })}>
+                    {busy === "save" ? <><Loader2 className="motion-safe:animate-spin" />Looking up your phone company…</> : "Yes"}
+                  </Button>
+                  <Button size="tap" variant="outline" className={cn(fullButton, outlineButton)} disabled={busy === "save"} onClick={() => setEditing(true)}>No, it’s another number</Button>
+                </div>
+              </>
+            ) : editing ? (
+              <form onSubmit={(event) => void saveNumber(event)} className="grid gap-2.5">
+                <Input id="business-number" name="number" type="tel" inputMode="tel" autoComplete="tel" placeholder="e.g. (941) 555-0123" aria-describedby="business-number-hint" defaultValue={business.number ? formatPhone(business.number) : ""} className="h-12 text-lg" required autoFocus={Boolean(business.suggested)} />
+                <p id="business-number-hint" className="-mt-1 text-sm text-muted-foreground">You keep it.</p>
+                <Button size="tap" variant="brand" className={fullButton} disabled={busy === "save"}>{busy === "save" ? <><Loader2 className="motion-safe:animate-spin" />Looking up your phone company…</> : "Next"}</Button>
+                {/* Change tapped by mistake: back to the saved number and its code (walk 12: Next was the only way on). */}
+                {(business.number || business.suggested) && (
+                  <Button type="button" variant="link" className={linkButton} disabled={busy === "save"} onClick={() => { setError(null); setEditing(false) }}>{business.number ? `Keep ${formatPhone(business.number)}` : "Back"}</Button>
+                )}
+              </form>
+            ) : !line.number ? (
               <p className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950" role="status">Saved. Your code shows up here when your line is on.</p>
-            )}
-
-            {line.number && (!plan || plan.family === "unknown") && (
-              <div className="grid gap-2 border-t pt-4">
-                <p className="text-[15px] font-semibold">Who’s the phone company for <span className="tabular whitespace-nowrap">{formatPhone(business.number!)}</span>? {change}</p>
+            ) : (!plan || plan.family === "unknown") ? (
+              <div className="grid gap-2">
+                <p className="text-[15px] font-semibold">Who’s the phone company for this number?</p>
                 {business.choices.map((item) => (
                   <Button key={item.family} type="button" size="tap" variant="outline" className="h-auto min-h-12 w-full justify-start py-3 text-left whitespace-normal" disabled={busy === "save"}
                     onClick={() => void post("save", "/api/app/line/business-number", { number: business.number, family: item.family satisfies CarrierFamily })}>
@@ -299,12 +313,16 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   </Button>
                 ))}
               </div>
-            )}
+            ) : null}
+          </Step>
 
-            {showSteps && plan && (
-              <ol className="grid gap-0">
-                <Step icon={PhoneIncoming} done={picked || Boolean(copied) || status !== "idle" || Boolean(line.confirmedAt)} title="How should calls work?">
-                  <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
+          {!asking && !editing && showSteps && plan && (
+            <>
+                {/* 2. How calls work. Picked: one line with Change (the two choices open again). */}
+                <Step icon={PhoneIncoming} done={modeDone} title={modeFolded
+                  ? <>{choice === "always" ? "Otto answers every call" : "Ring my phone first"} <span className="whitespace-nowrap">· <button type="button" aria-label="Change how calls work" disabled={checking} className="-my-2.5 inline-flex min-h-11 min-w-11 items-center align-middle font-semibold whitespace-nowrap text-brand-ink underline underline-offset-4 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-brand-ink focus-visible:outline-none disabled:opacity-60" onClick={() => setModeOpen(true)}>Change</button></span></>
+                  : "How should calls work?"}>
+                  {modeFolded ? null : <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />}
                 </Step>
 
                 {/* Walk 13: Ring my phone first on an iPhone (or a computer, whose owner may carry one) starts with the one
@@ -315,11 +333,10 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   </Step>
                 )}
 
-                {/* A green check once the owner copied (or opened) the code and came back from the Phone app, the same
-                    done mark as every other step (walk 11-30: a gray check read as "not done"). Never on the copy
-                    itself, before they've dialed (walk 12). The test below says whether it worked. The number and
-                    Change stay on one line together, so Change never sits alone under the dot. */}
-                <Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone} title={<>{noCodes ? "Let’s set up " : clearing ? "Clear the old forwarding on " : retry === "instead" ? "Try this code instead on " : viaSettings ? "Forward calls on " : plan.on ? "Dial this on " : "Set it up for "}<span className="whitespace-nowrap"><span className="tabular">{formatPhone(business.number!)}</span> · {change}</span></>}>
+                {/* 3. Turn forwarding on: the code (typed on an iPhone) or, for every call where the iPhone has it, the
+                    Settings switch. A green check once the owner came back from the Phone app, the same done mark as
+                    every other step, with "Dial it again". The test below says whether it worked. */}
+                <Step icon={Hash} done={(passed && !clearing && !noCodes) || dialDone} title={noCodes ? "Let’s set it up together" : clearing ? "Clear the old forwarding first" : retry === "instead" ? "Try this code instead" : viaSettings ? (isIphone ? IPHONE_SETTINGS_TITLE : "Forward calls in iPhone Settings") : "Turn forwarding on"}>
                   {dialDone ? (
                     <Button type="button" variant="link" className={linkButton} onClick={dialAgain}>Dial it again</Button>
                   ) : <>
@@ -350,18 +367,26 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   {clearing && (
                     <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} onClick={() => setCleared(clearStep)}>{viaSettings ? "I turned it off. Next: your code" : "I dialed it. Next: your code"}</Button>
                   )}
-                  {/* The only way to the iPhone's switch: a quiet link under the code, and the same link back. */}
-                  {hasSwitch && (
+                  {/* iPhone, every call, a carrier with the switch: the other way, in plain view (a plain number can be
+                      pasted into Forward To, where a code can't be pasted into the keypad). */}
+                  {hasSwitch && isIphone && (switchWay
+                    ? <Button type="button" variant="link" className={linkButton} aria-expanded onClick={() => setSwitchWay(false)}>{BACK_TO_TYPING_LINK}</Button>
+                    : <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} aria-expanded={false} onClick={() => setSwitchWay(true)}><Settings />{IPHONE_SETTINGS_LINK}</Button>
+                  )}
+                  {/* A computer (the owner may carry an iPhone): the switch stays behind the quiet link, with the same link back. */}
+                  {hasSwitch && !isIphone && (
                     <Button type="button" variant="link" className={linkButton} aria-expanded={switchWay} onClick={() => setSwitchWay(!switchWay)}>{switchWay ? BACK_TO_CODE_LINK : codeFailedLink}</Button>
                   )}
-                  {/* No switch for this step (Verizon, ring first, a new code after a change): the same quiet link,
-                      with the fixes that need no phone settings. */}
-                  {!hasSwitch && Boolean(dialCode) && !noCodes && (
+                  {/* The quiet link under a code. iPhone: the Phone app blocked a pasted code, and what clears that.
+                      Elsewhere, where no switch exists (Verizon, ring first): the fix that needs no phone settings. */}
+                  {(isIphone ? !viaSettings : !hasSwitch) && Boolean(dialCode) && !noCodes && (
                     <>
                       <Button type="button" variant="link" className={linkButton} aria-expanded={codeHelp} onClick={() => setCodeHelp(!codeHelp)}>{CODE_FAILED_LINK}</Button>
                       {codeHelp && (
                         <div className="grid gap-1.5 text-sm">
-                          <p className="font-medium">{RETRY_CODE_LINE}</p>
+                          {isIphone
+                            ? <p><strong className="font-semibold">{IPHONE_BLOCKED_TITLE}</strong> {IPHONE_BLOCKED_FIX}</p>
+                            : <p className="font-medium">{RETRY_CODE_LINE}</p>}
                           <p className="text-muted-foreground">Still stuck? {tapWord} <strong className="font-semibold text-foreground">Call me now</strong> below and we walk you through it.</p>
                         </div>
                       )}
@@ -370,6 +395,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   </>}
                 </Step>
 
+                {/* 4. Test it. */}
                 <Step icon={PhoneCall} last done={passed} title="Test it">
                   {checking ? (
                     <div className="grid gap-2">
@@ -395,9 +421,12 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                     </>
                   )}
                 </Step>
-              </ol>
-            )}
+            </>
+          )}
+        </ol>
 
+        {!asking && !editing && (
+          <>
             {current && (
               <div className="grid gap-3 text-sm">
                 {/* Walk 13: a passed test for today's choice says so with a green check, in plain words (it read as
@@ -412,7 +441,6 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                 {/* On setup too (walk 11-30: the two choices vanished after a pass, though Settings shows them). */}
                 <p className="-mb-1 text-[15px] font-semibold">How calls work</p>
                 <ModeChoice choice={choice} busy={busy === "mode"} locked={checking} family={family} ringFirstSeconds={business.ringFirstSeconds ?? null} onPick={(next) => { if (busy !== "mode") void setMode(next) }} />
-                <span>{changeButton("Change number")}</span>
                 {plan?.off && (
                   <details className="group">
                     <summary className="cursor-pointer font-semibold underline underline-offset-4">How to turn forwarding off</summary>
@@ -509,9 +537,9 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
  * One step: its icon in a circle, a green check once it's done (every step the same green, walk 11-30: the dialed
  * step's gray check read as not done). No numbers: setup's header is the only counter.
  */
-function Step({ icon: Icon, title, done = false, last = false, children }: { icon: LucideIcon; title: ReactNode; done?: boolean; last?: boolean; children: ReactNode }) {
+function Step({ icon: Icon, title, done = false, last = false, children }: { icon: LucideIcon; title: ReactNode; done?: boolean; last?: boolean; children?: ReactNode }) {
   return (
-    <li className={cn("grid gap-2.5 border-t pt-3.5", !last && "pb-3.5")}>
+    <li className={cn("grid gap-2.5 border-t pt-3.5", !last && "pb-3.5")} data-done={done || undefined}>
       {/* The mark sits with the title; what's under it gets the card's full width (the code never wraps on a phone). */}
       <div className="flex items-start gap-3">
         <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full", done ? "bg-emerald-600 text-white" : "border-2 border-brand-ink text-brand-ink")}>
@@ -519,7 +547,8 @@ function Step({ icon: Icon, title, done = false, last = false, children }: { ico
         </span>
         <p className="text-base leading-snug font-semibold">{done ? <span className="sr-only">Done: </span> : null}{title}</p>
       </div>
-      <div className="grid min-w-0 gap-2.5">{children}</div>
+      {/* A finished part folded to its one line has nothing under it. */}
+      {children != null && children !== false && <div className="grid min-w-0 gap-2.5">{children}</div>}
     </li>
   )
 }
@@ -679,10 +708,13 @@ function SettingsSwitch({ number, digits, codeRef, copied, onCopied }: { number:
   const desktop = platform === "desktop"
   return (
     <div className="grid gap-2.5">
-      <p className="text-sm font-medium">{RETRY_CODE_LINE}</p>
-      <p className="text-[15px] font-semibold">{SWITCH_INSTEAD_LINE}</p>
+      {/* An iPhone owner chose this way in plain view; a computer reaches it behind "Code didn't work?". */}
+      {isIphone ? <p className="text-sm text-muted-foreground">Copy your Otto line, then paste it into Forward To.</p> : <>
+        <p className="text-sm font-medium">{RETRY_CODE_LINE}</p>
+        <p className="text-[15px] font-semibold">{SWITCH_INSTEAD_LINE}</p>
+      </>}
       <div ref={codeRef} className="tabular scroll-mt-24 rounded-xl border-2 border-brand-ink bg-brand-yellow px-2 py-3 text-center text-xl leading-snug font-bold whitespace-nowrap select-all sm:text-2xl">
-        <span className="sr-only">Otto’s number: </span>{formatPhone(number)}
+        <span className="sr-only">Your Otto line: </span>{formatPhone(number)}
       </div>
       <Button type="button" size="tap" variant={copied || desktop ? "outline" : "brand"} className={cn(fullButton, (copied || desktop) && outlineButton)} onClick={copy} aria-live="polite">
         {copied ? <><Check />Copied</> : <><Copy />Copy number</>}
@@ -703,8 +735,10 @@ function SettingsSwitch({ number, digits, codeRef, copied, onCopied }: { number:
 function SwitchOff({ before }: { before: boolean }) {
   return (
     <div className="grid gap-2.5">
-      <p className="text-sm font-medium">{RETRY_CODE_LINE}</p>
-      <p className="text-[15px] font-semibold">{SWITCH_INSTEAD_LINE}</p>
+      {!isIphone && <>
+        <p className="text-sm font-medium">{RETRY_CODE_LINE}</p>
+        <p className="text-[15px] font-semibold">{SWITCH_INSTEAD_LINE}</p>
+      </>}
       <p className="text-[15px] font-medium">{SETTINGS_OFF_LINE}</p>
       {before && <p className="text-sm text-muted-foreground">Ring first can’t work while it’s on.</p>}
     </div>
@@ -722,6 +756,32 @@ function DialCode({ code, dialLink, family, codeRef, copied, onCopied, handoff =
   const [failed, setFailed] = useState(false)
   const copy = () => void copyNow(code).then((ok) => { if (ok) { setFailed(false); onCopied() } else setFailed(true) })
   const parts = codeParts(code)
+  if (isIphone) {
+    // iPhone: typed on the Phone keypad, key by key. No Copy button and no selecting (a pasted forwarding code is
+    // blocked by iOS 27, and keeps being blocked until the Phone app is closed). Large, in keypad groups that only
+    // wrap between groups.
+    const groups = codeChunks(code)
+    const numberAt = parts ? (parts.before ? 1 : 0) : -1
+    return (
+      <div className="grid gap-2.5">
+        <div ref={codeRef} data-typed-code className="grid scroll-mt-24 justify-items-center gap-1.5 rounded-xl border-2 border-brand-ink bg-brand-yellow px-2 py-4 text-center font-mono text-[22px] leading-tight font-bold select-none min-[400px]:text-[25px]">
+          <span className="sr-only">{spokenCode(code)}</span>
+          <span aria-hidden className="flex flex-wrap justify-center gap-x-[0.55ch] gap-y-1">
+            {groups.map((group, index) => {
+              // The Otto line's own digits (area code, exchange, line) are underlined; the keys around them aren't.
+              const digits = parts && index >= numberAt && index < numberAt + 3
+              const tail = digits && index === numberAt + 2 && group.endsWith("#")
+              return <span key={`${index}:${group}`} className="whitespace-nowrap">{digits ? <><span className="underline decoration-2 underline-offset-[6px]">{tail ? group.slice(0, -1) : group}</span>{tail ? "#" : ""}</> : group}</span>
+            })}
+          </span>
+          {parts && <span aria-hidden className="font-sans text-[12px] leading-tight font-semibold tracking-normal">Underlined: your Otto line</span>}
+        </div>
+        <p className="text-[15px] font-semibold text-pretty">{pasteLine(platform)}</p>
+        <p className="text-sm text-pretty text-muted-foreground">{IPHONE_NO_PASTE_LINE} {afterDialLine(family, platform)}</p>
+        {parts && ottoNumber && <p className="text-sm text-muted-foreground">{sameLineLine(ottoNumber)}</p>}
+      </div>
+    )
+  }
   return (
     <div className="grid gap-2.5">
       {/* Walk 13: the code and its label each centered on the pill (the label used to sit under the number part,
@@ -881,8 +941,16 @@ function CheckResult({ status, plan, viaSettings = false, instead = false, perso
   if (status === "idle" || status === "passed" || status === "calling" || status === "forwards_all") return null
   const phoneAnswered = status === "phone_answers" || status === "you_answered"
   if (plan.forwardsAll && phoneAnswered) {
-    // Most often they just switched to every call after the phone picked up a ring-first test: not a new failure.
-    return <p role="status" className="rounded-md border border-brand-ink/15 bg-accent px-3 py-2.5 text-sm text-accent-foreground"><strong className="font-semibold">{viaSettings ? "Now turn on Call Forwarding above," : "Now dial the new code above,"}</strong> then test again.</p>
+    // Our test reached the phone, so forwarding isn't on (walk 12-03: iOS had blocked the pasted code, the iPhone's
+    // screening answered, and this only said "Now dial the new code above"). What happened, then the one thing to do.
+    const [title, happened, fix] = everyCallNotOnLines({ device: isIphone ? "iphone" : isAndroid ? "android" : "other", personHungUp, viaSettings, hasCode: Boolean(plan.on) })
+    return (
+      <div role="alert" className="grid gap-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
+        <strong className="font-semibold">{title}</strong>
+        <span>{happened}</span>
+        <span>{fix}</span>
+      </div>
+    )
   }
   const lines: string[] = status === "rings_first"
     ? (viaSettings

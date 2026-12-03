@@ -1,0 +1,169 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { InMemoryStore } from "../src/adapters/in-memory.js";
+import { confirmedDialsBackToOtto, dialsBackToOtto } from "../src/application/forwarding-loop.js";
+import { createDemoConfig } from "../src/domain/config.js";
+import { codeChunks, IPHONE_BLOCKED_FIX, IPHONE_BLOCKED_TITLE, IPHONE_NO_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_TYPE_LINE, SWITCH_CARRIERS_LINE } from "../src/domain/forwarding-steps.js";
+import { handoffReturnWords, renderHandoffReturn } from "../src/http/app-handoff.js";
+import { renderOwnerLogin } from "../src/admin/render.js";
+import { everyCallNotOnLines, pasteLine, typesCode } from "../web/src/lib/dial.js";
+import { CHECKOUT_NOTE, OPENS_BROWSER_NOTE, PAY_IN_BROWSER_LINE, payLabel } from "../web/src/lib/sheet-return.js";
+
+/**
+ * The founder's first walk on a real iPhone (2026-12-03, iOS 27). Synthetic numbers only.
+ */
+const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
+
+describe("1. iPhone types the forwarding code: iOS 27 blocks a pasted one", () => {
+  it("says to type it, why pasting won't work, and what to do after the block, with no em dashes", () => {
+    expect(typesCode("iphone")).toBe(true);
+    for (const other of ["android", "phone", "desktop"] as const) expect(typesCode(other)).toBe(false);
+    expect(pasteLine("iphone")).toBe(IPHONE_TYPE_LINE);
+    expect(IPHONE_NO_PASTE_LINE).toBe("Pasting won’t work: iPhone blocks pasted forwarding codes.");
+    expect(`${IPHONE_BLOCKED_TITLE} ${IPHONE_BLOCKED_FIX}`).toBe("Saw “Call Forwarding Link Blocked”? Close the Phone app completely (swipe it away), open it again and type the code.");
+    for (const line of [IPHONE_TYPE_LINE, IPHONE_NO_PASTE_LINE, IPHONE_BLOCKED_TITLE, IPHONE_BLOCKED_FIX, IPHONE_SETTINGS_LINK, SWITCH_CARRIERS_LINE]) expect(line).not.toMatch(/[—–]/);
+  });
+
+  it("shows the code in keypad groups that never split the Otto line's digits", () => {
+    expect(codeChunks("**21*19415550123#")).toEqual(["**21*1", "941", "555", "0123#"]);
+    expect(codeChunks("**004*19415550123**10#")).toEqual(["**004*1", "941", "555", "0123", "**10#"]);
+    expect(codeChunks("*729415550123")).toEqual(["*72", "941", "555", "0123"]);
+    expect(codeChunks("##002#")).toEqual(["##002#"]);
+  });
+
+  it("the card: no Copy code on an iPhone, the code not selectable, the Settings way in plain view where the switch exists", () => {
+    const card = web("components/app/forwarding-card.tsx");
+    const typed = card.slice(card.indexOf("  if (isIphone) {\n    // iPhone: typed on the Phone keypad"), card.indexOf("  return (\n    <div className=\"grid gap-2.5\">\n      {/* Walk 13: the code and its label"));
+    expect(typed).toContain("data-typed-code");
+    expect(typed).toContain("select-none");
+    expect(typed).toContain("{IPHONE_NO_PASTE_LINE}");
+    expect(typed).not.toMatch(/Copy code|copyNow|<Copy \/>/);
+    // The switch only where forwardingSteps says it exists (every call, AT&T and T-Mobile families): never Verizon, never ring first.
+    expect(card).toContain("{hasSwitch && isIphone && (switchWay");
+    expect(card).toContain("const hasSwitch = Boolean(ottoDigits) && !(clearing && next.clearByCode) && Boolean(clearing ? steps?.iphoneSwitch.clear : steps?.iphoneSwitch.on)");
+    // Coming back from the Phone app marks the step done on an iPhone too, and that is never sent as proof.
+    expect(card).toContain("const typedAway = isIphone && !viaSettings && Boolean(dialCode) && !noCodes");
+    expect(card).toContain("if (!(dialed || typedAway) || !markKey) return");
+  });
+});
+
+describe("2. a test the phone answered while every call is picked says what happened and what to do", () => {
+  it("forwarding isn't on, what answered, the one next step; never blames the owner", () => {
+    expect(everyCallNotOnLines({ device: "iphone" })).toEqual(["Forwarding isn’t on yet.", "Our test call reached your iPhone, and it answered by itself (call screening or Live Voicemail).", "Type the code above in the Phone app, wait for the gray Succeeded box, then test again."]);
+    expect(everyCallNotOnLines({ device: "iphone", viaSettings: true })[2]).toBe("Check Call Forwarding is on and Forward To is your Otto line, then test again.");
+    expect(everyCallNotOnLines({ device: "android" })[1]).toBe("Our test call reached your phone, and it answered by itself (call screening or voicemail).");
+    expect(everyCallNotOnLines({ device: "other", personHungUp: true })[1]).toBe("Our test call rang your phone and was answered there.");
+    expect(everyCallNotOnLines({ device: "other", hasCode: false })[2]).toBe("Turn on forward all calls with your phone company, then test again.");
+    for (const device of ["iphone", "android", "other"] as const) expect(everyCallNotOnLines({ device, personHungUp: true }).join(" ")).not.toMatch(/you answered|your fault|someone answered|[—–]/i);
+    const card = web("components/app/forwarding-card.tsx");
+    expect(card).not.toContain("Now dial the new code above,");
+    expect(card).toContain("everyCallNotOnLines({ device: isIphone ? \"iphone\" : isAndroid ? \"android\" : \"other\", personHungUp, viaSettings, hasCode: Boolean(plan.on) })");
+  });
+});
+
+describe("3. the urgent owner call is held only when a test confirmed every call goes to Otto", () => {
+  const clock = { now: () => new Date("2026-12-03T18:10:00.000Z") };
+  const shop = async (mode: "always" | "overflow") => {
+    const store = new InMemoryStore();
+    await store.saveConfig({ ...createDemoConfig("shop"), operationMode: mode });
+    await store.saveIntegrationSecret("shop", "forwarding", "business_number", "+19415550177");
+    const set = (key: string, value: unknown) => store.saveIntegrationSecret("shop", "forwarding", key, typeof value === "string" ? value : JSON.stringify(value));
+    return { store, set };
+  };
+  const PASS = { mode: "every-call", code: "**21*19415550123#", at: "2026-12-03T18:00:00.000Z", timed: true };
+
+  it("every call picked but never confirmed: the call goes out (warm transfers still keep off the number)", async () => {
+    const { store, set } = await shop("always");
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
+    expect(await dialsBackToOtto(store, "shop", "+19415550177")).toBe(true);
+    // The walk: its test failed because the iPhone answered it.
+    await set("check", { startedAt: "2026-12-03T18:05:00.000Z", method: "auto", screenedAt: "2026-12-03T18:05:04.000Z", endedAt: "2026-12-03T18:05:10.000Z", choice: "every-call" });
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
+    // Left every call after the app saw its code opened: assumed, never proof.
+    await set("tested_for", { ...PASS, timed: undefined, assumed: true, at: "2026-12-03T18:06:00.000Z" });
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
+  });
+
+  it("confirmed on by a test: held, and only for the forwarded number", async () => {
+    const { store, set } = await shop("always");
+    await set("confirmed_at", PASS.at);
+    await set("tested_for", PASS);
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(true);
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550199")).toBe(false);
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", null)).toBe(false);
+  });
+
+  it("a test that failed after the pass: the call goes out again", async () => {
+    const { store, set } = await shop("always");
+    await set("confirmed_at", PASS.at);
+    await set("tested_for", PASS);
+    await set("check", { startedAt: "2026-12-03T18:05:00.000Z", method: "auto", screenedAt: "2026-12-03T18:05:04.000Z", endedAt: "2026-12-03T18:05:10.000Z", choice: "every-call" });
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(false);
+    // A ring-first test that reached Otto with no ring is a test too: every call is on.
+    await set("check", { startedAt: "2026-12-03T18:07:00.000Z", method: "auto", endedAt: "2026-12-03T18:07:05.000Z", choice: "ring-first", atOnce: true, forwardedAfterMs: 3000 });
+    expect(await confirmedDialsBackToOtto(store, clock, "shop", "+19415550177")).toBe(true);
+  });
+
+  it("the owner-call sender and Settings both ask this rule", () => {
+    expect(readFileSync(new URL("../src/runtime.ts", import.meta.url), "utf8")).toContain("forwardsToOtto: (tenantId, phone) => confirmedDialsBackToOtto(store, systemClock, tenantId, phone),");
+    expect(readFileSync(new URL("../src/http/app.ts", import.meta.url), "utf8")).toContain("held: await confirmedDialsBackToOtto(dependencies.store, dependencies.clock, tenantId, phone),");
+  });
+});
+
+describe("5 and 6. the card step is one page, and paying in the browser is said plainly", () => {
+  it("the total and the Pay button sit together in the page's own flow, never a pinned bar", () => {
+    const start = web("pages/start.tsx");
+    const step = start.slice(start.indexOf("function CardStep"), start.indexOf("function CheckoutButton"));
+    expect(step).toContain("<PriceSummary\n          pinned={false}");
+    expect(step.match(/<PlanChoice /g)).toHaveLength(1);
+    expect(step).not.toContain("<PlanCards");
+    expect(start).toContain("useLayoutEffect(() => { window.scrollTo(0, 0) }, [stepParam, loaded])");
+    const summary = web("components/app/plan-picker.tsx");
+    expect(summary.slice(summary.indexOf("export function PriceSummary"))).toContain(': "rounded-xl border-2 border-brand-ink/15 bg-card px-4 py-4 md:px-5")');
+  });
+
+  it("says your browser (it may not be Safari), and that they come straight back", () => {
+    expect(payLabel("$24.50", true)).toBe("Pay $24.50 on callotto.co");
+    expect(payLabel("$24.50", false)).toBe("Pay $24.50");
+    expect(OPENS_BROWSER_NOTE).toBe("Opens your browser.");
+    expect(PAY_IN_BROWSER_LINE).toBe("You pay on callotto.co in your browser, then come straight back to the app.");
+    expect(CHECKOUT_NOTE).toBe("Secure checkout by Stripe. We never see your card number.");
+    for (const file of ["pages/start.tsx", "pages/settings-sections.tsx", "lib/sheet-return.ts"]) expect(web(file)).not.toMatch(/"[^"\n]*Opens Safari[^"\n]*"|>Opens Safari/);
+  });
+
+  it("the browser's Payment received page keeps the return attempt and makes Open Call Otto the next thing", () => {
+    const words = handoffReturnWords("checkout", "success");
+    expect(words).toEqual({ title: "Payment received.", message: "One more tap: open Call Otto to turn on your line." });
+    const page = renderHandoffReturn(words, "callotto://checkout/done?status=success&state=abc");
+    expect(page).toContain('<a class="open" id="open-app" href="callotto://checkout/done?status=success&amp;state=abc">Open Call Otto</a>');
+    expect(page).toContain('<script src="/assets/handoff-return.js" defer></script>');
+    expect(page.match(/<a /g)).toHaveLength(1);
+  });
+});
+
+describe("7. sign-in shows email and password together", () => {
+  it("both boxes from the start, the sign-in link second, and provider buttons still slot in above", () => {
+    const page = renderOwnerLogin("", { emailLink: true });
+    expect(page).toContain('<form method="post" action="/login" novalidate class="pwopen">');
+    expect(page.indexOf('id="login-email"')).toBeLessThan(page.indexOf('id="password"'));
+    expect(page.indexOf('id="password"')).toBeLessThan(page.indexOf("<button>Sign in</button>"));
+    expect(page.indexOf("<button>Sign in</button>")).toBeLessThan(page.indexOf("Email me a sign-in link instead"));
+    expect(page).not.toContain("Continue with Google");
+    const withGoogle = renderOwnerLogin("", { emailLink: true, google: true });
+    expect(withGoogle.indexOf("Continue with Google")).toBeGreaterThan(0);
+    expect(withGoogle.indexOf("Continue with Google")).toBeLessThan(withGoogle.indexOf('id="login-email"'));
+  });
+});
+
+describe("8. the forwarding step reads top to bottom, and finished parts fold to one line", () => {
+  it("number, how calls work, forwarding on, test; Call me now and Skip for now stay", () => {
+    const card = web("components/app/forwarding-card.tsx");
+    expect(card).toContain("<>Customers call <span className=\"whitespace-nowrap\">");
+    expect(card).toContain("const modeFolded = modeDone && !modeOpen && busy !== \"mode\"");
+    expect(card).toContain('aria-label="Change how calls work"');
+    expect(card).toContain("{children != null && children !== false && <div className=\"grid min-w-0 gap-2.5\">{children}</div>}");
+    // Call me now sits under the steps whenever setup isn't proven yet, whatever step the owner is on.
+    expect(card).toContain("{!current && line.number && (\n          <div className=\"grid gap-1.5 border-t pt-3\">");
+    expect(web("pages/start.tsx")).toContain(">Skip for now</button>");
+  });
+});

@@ -1,5 +1,5 @@
 import { ICON_LINKS } from "./icons.js";
-import { CODE_FAILED_LINK, OLDER_IPHONE_LINE, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_INSTEAD_LINE } from "../domain/forwarding-steps.js";
+import { CODE_FAILED_LINK, codeChunks, IPHONE_BLOCKED_FIX, IPHONE_BLOCKED_TITLE, IPHONE_NO_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_TYPE_LINE, OLDER_IPHONE_LINE, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_CARRIERS_LINE, SWITCH_INSTEAD_LINE } from "../domain/forwarding-steps.js";
 import { escapeHtml as e } from "./render.js";
 
 /**
@@ -23,14 +23,17 @@ a:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 /**
  * The phone side of the computer's QR (and the "Email me these steps" link): one forwarding code for one business
  * number, big, with the one way this phone can dial it (Android: a link that opens the dialer filled in; iPhone:
- * press and hold to copy, then paste in Phone). One code per screen, never two that could be dialed as one string:
+ * typed on the Phone keypad, shown in keypad groups and never offered as a copy, because iOS 27 blocks a pasted
+ * forwarding code). One code per screen, never two that could be dialed as one string:
  * when our test found every call still forwarded, the clear code comes first and "Next" opens the shop's code.
  * The code is always the page. `settings` (every call, or clearing it, on a GSM-family iPhone; forwardingSteps
- * decides) only adds a closed "Code didn't work?" under it: the code again, typed, then the iPhone's Call Forwarding
- * switch. Nothing about Settings shows until the owner opens it.
+ * decides) adds the iPhone's Call Forwarding switch under it as the other way: on an iPhone as "Or use iPhone
+ * Settings instead", elsewhere behind "Code didn't work?". An iPhone also gets what to do after "Call Forwarding Link
+ * Blocked" (close the Phone app, open it again, type the code).
  */
 export function renderDialHandoff(input: { businessNumber: string; code: string | null; what: string; dialLink: string | null; device: "iphone" | "android" | "other"; family?: string | null; clearFirst?: { code: string; dialLink: string | null } | null; nextHref?: string | null; settings?: { ottoNumber: string; digits: string } | null; retry?: "clear" | "clear_again" | "instead" | "help" | null }): string {
   const clearing = Boolean(input.clearFirst);
+  const iphone = input.device === "iphone";
   // Ring first that never rang, tried again: the all-forwarding clear code, another code, or no more codes.
   const retry = input.retry ?? null;
   const code = clearing ? input.clearFirst!.code : input.code;
@@ -38,7 +41,7 @@ export function renderDialHandoff(input: { businessNumber: string; code: string 
   // What the carrier shows once a code goes through, said before they dial it.
   const after = input.family === "verizon" ? "You’ll hear a tone. Hang up and come back here." : input.device === "iphone" ? "Your carrier shows a gray box that says Succeeded. Tap Dismiss and come back here." : "Your phone shows a message that it worked. Close it and come back here.";
   const how = input.device === "android" && link ? `<a class="back" href="${e(link)}">Tap to dial</a><p class="next">Then tap Call.</p>`
-    : input.device === "iphone" ? `<ol><li>Press and hold the code, tap Copy.</li><li>Open Phone, tap Keypad.</li><li>Press and hold the number line, tap Paste, then Call.</li></ol>`
+    : input.device === "iphone" ? `<p class="next">${e(IPHONE_TYPE_LINE)}</p><p class="muted">${e(IPHONE_NO_PASTE_LINE)}</p>`
       : `<p class="next">Dial it in your Phone app’s keypad and tap Call.</p>`;
   const next = clearing && input.nextHref ? `<a class="back alt" href="${e(input.nextHref)}">Next: your code</a>` : "";
   const lead = clearing
@@ -46,13 +49,18 @@ export function renderDialHandoff(input: { businessNumber: string; code: string 
     : retry === "instead" ? "That code didn’t work on this phone. Try this code instead." : "";
   const codeFlow = retry === "help" && !clearing ? `<p class="next">Ring first didn’t work on this phone.</p><p>On the setup page, tap Call me now and our team helps you set it up. Or pick Otto answers every call.</p>`
     : !code ? `<p>${e(input.what)}</p>`
-    : `${lead ? `<p class="next">${e(lead)}</p>` : ""}<div class="code">${e(code)}</div>${how}<p class="muted">${e(after)}</p>${next}`;
+    : `${lead ? `<p class="next">${e(lead)}</p>` : ""}${iphone ? `<div class="code typed" role="text" aria-label="${e(code.split("").map((char) => (char === "*" ? "star" : char === "#" ? "pound" : char)).join(" "))}">${codeChunks(code).map((chunk) => `<span>${e(chunk)}</span>`).join(" ")}</div>` : `<div class="code">${e(code)}</div>`}${how}<p class="muted">${e(after)}</p>${next}`;
   const settings = input.settings && code && !(retry === "help" && !clearing) ? input.settings : null;
+  // The Phone app blocked a pasted code and keeps blocking until it is closed: what clears that.
+  const blocked = iphone && code && !(retry === "help" && !clearing) ? `<details><summary>${e(CODE_FAILED_LINK)}</summary><div class="alt-flow"><p><strong>${e(IPHONE_BLOCKED_TITLE)}</strong> ${e(IPHONE_BLOCKED_FIX)}</p></div></details>` : "";
   // The other way, closed until the owner taps it: the fix with no Settings first, then the switch.
   const switchSteps = !settings ? ""
     : clearing ? `<p>${e(SETTINGS_OFF_LINE)}</p>`
       : `<div class="num">${e(settings.ottoNumber)}</div><button type="button" class="back" data-copy="${e(settings.digits)}" hidden>Copy number</button><p class="muted" data-copy-hint>Press and hold the number, tap Copy.</p><ol>${SETTINGS_ON_STEPS.map((step) => `<li>${e(step)}</li>`).join("")}</ol><p class="muted">${e(OLDER_IPHONE_LINE)}</p>`;
-  const body = !settings ? codeFlow
+  // We couldn't place the carrier: both ways show, and one line says which is which.
+  const whichCarrier = input.family === "unknown" || input.family == null ? `<p class="muted">${e(SWITCH_CARRIERS_LINE)}</p>` : "";
+  const body = !settings ? `${codeFlow}${blocked}`
+    : iphone ? `${codeFlow}<details class="other"><summary>${e(IPHONE_SETTINGS_LINK)}</summary><div class="alt-flow">${whichCarrier}${switchSteps}</div></details>${blocked}${clearing ? "" : `<script src="/assets/copy-number.js" defer></script>`}`
     : `${codeFlow}<details><summary>${e(CODE_FAILED_LINK)}</summary><div class="alt-flow"><p>${e(RETRY_CODE_LINE)}</p><p class="next">${e(SWITCH_INSTEAD_LINE)}</p>${switchSteps}</div></details>${clearing ? "" : `<script src="/assets/copy-number.js" defer></script>`}`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_LINKS}<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><meta name="format-detection" content="telephone=no"><title>Your forwarding code · Call Otto</title><style>
 :root{--ink:#0b2545;--paper:#faf8f1;--muted:#5d6676;--yellow:#e9f447;--border:#e6e1d3}
@@ -68,6 +76,8 @@ ol{margin:0;padding-left:1.3em;display:grid;gap:6px;font-weight:600}
 .back.alt{background:#fff;color:var(--ink);border:2px solid var(--ink)}
 button.back{width:100%;border:0;font:inherit;font-weight:650;cursor:pointer}button.back[hidden]{display:none}
 .num{font-family:inherit;white-space:nowrap}
+.code.typed{display:flex;flex-wrap:wrap;justify-content:center;gap:4px .55ch;padding:18px 8px;font-size:clamp(22px,6.6vw,30px);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;overflow-wrap:normal}.code.typed span{white-space:nowrap}
+details.other summary{justify-content:center;min-height:52px;border:2px solid var(--ink);border-radius:10px;background:#fff;text-decoration:none;font-weight:650}
 details summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:600;text-decoration:underline;text-underline-offset:4px}
 details .alt-flow{display:grid;gap:14px;padding-top:6px}
 summary:focus-visible,button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}

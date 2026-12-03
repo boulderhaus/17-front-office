@@ -3,14 +3,16 @@
  * (web/src/lib/dial.ts), the phone page (/d/<id>), the emailed steps and the setup helper all use it, so they always
  * say the same thing.
  *
- * The rule (Brock, 2026-11-27): an owner is never sent into phone Settings to set forwarding up. Every step's default,
- * on every device, is a carrier code they copy and dial. A code dialed on an iPhone shows the carrier's gray "Dismiss"
- * box: iOS draws it, nothing hides it, and one line warns the owner first.
+ * The rule: forwarding is a carrier code the owner dials. On an iPhone the code is TYPED on the Phone keypad, never
+ * pasted and never opened from a link: since iOS 27 the Phone app blocks a pasted forwarding code ("Call Forwarding
+ * Link Blocked", walk 12-03 on a real iPhone), and once it has blocked one it keeps blocking pasted codes until the
+ * Phone app is closed and opened again. A code typed by hand always dials. A code that goes through shows the
+ * carrier's gray "Dismiss" box: iOS draws it, nothing hides it, and one line warns the owner first.
  *
- * The iPhone's own switch (Settings › Apps › Phone › Call Forwarding; older iPhones: Settings › Phone) is only the
- * other way, behind a quiet link the owner taps under the code ("Code didn't work?"). It exists on GSM-family
- * carriers (AT&T, T-Mobile and their resellers), not on the Verizon family, and it only does every call: "Ring my
- * phone first" has no switch.
+ * The iPhone's own switch (Settings › Apps › Phone › Call Forwarding; older iPhones: Settings › Phone) is the other
+ * way, offered in plain view under the typed code (a plain phone number can be pasted into Forward To). It exists on
+ * GSM-family carriers (AT&T, T-Mobile and their resellers), not on the Verizon family, and it only does every call:
+ * "Ring my phone first" has no switch, so it is always the typed code. Android and computers are unchanged.
  */
 
 /** Who's setting up: an iPhone, an Android, another phone browser, or a computer (the owner then picks up the phone). */
@@ -109,7 +111,7 @@ export function forwardToDigits(number: string): string {
   return digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
 }
 
-/** The quiet link under a code: the only way to the iPhone's switch. */
+/** The quiet link under a code: what to do when it didn't take. On a computer and Android it also leads to the switch. */
 export const CODE_FAILED_LINK = "Code didn’t work?";
 /** On a computer the owner may not have an iPhone: the same link says who it's for. */
 export const CODE_FAILED_LINK_DESKTOP = "Code didn’t work on your iPhone?";
@@ -120,6 +122,21 @@ export const SWITCH_INSTEAD_LINE = "Or use the switch on your iPhone:";
 /** From the switch steps back to the code. */
 export const BACK_TO_CODE_LINK = "Back to the code";
 
+/** iPhone: how to dial a code. Typed, never pasted (iOS 27 blocks a pasted forwarding code). */
+export const IPHONE_TYPE_LINE = "Open Phone, tap Keypad and type this code. Then tap Call.";
+/** The one plain line on why there is no Copy button. */
+export const IPHONE_NO_PASTE_LINE = "Pasting won’t work: iPhone blocks pasted forwarding codes.";
+/** The owner already pasted one: the Phone app keeps blocking until it is closed and opened again. */
+export const IPHONE_BLOCKED_TITLE = "Saw “Call Forwarding Link Blocked”?";
+export const IPHONE_BLOCKED_FIX = "Close the Phone app completely (swipe it away), open it again and type the code.";
+/** Every call on a carrier with the switch: the other way, in plain view under the typed code. */
+export const IPHONE_SETTINGS_LINK = "Or use iPhone Settings instead";
+export const IPHONE_SETTINGS_TITLE = "Use the switch in iPhone Settings";
+/** Back from the switch to the typed code. */
+export const BACK_TO_TYPING_LINK = "Back to typing the code";
+/** We couldn't place the carrier: both ways show, and this says which is which. */
+export const SWITCH_CARRIERS_LINE = "The switch is there on AT&T, T-Mobile and most other carriers. On Verizon, type the code.";
+
 export const OLDER_IPHONE_LINE = "Older iPhones: Settings › Phone.";
 /** The steps after the number is copied. */
 export const SETTINGS_ON_STEPS: readonly string[] = [
@@ -128,3 +145,27 @@ export const SETTINGS_ON_STEPS: readonly string[] = [
   "Tap Forward To and paste the number.",
 ];
 export const SETTINGS_OFF_LINE = "Open Settings › Apps › Phone. Tap Call Forwarding and turn it off.";
+
+/**
+ * The code in chunks for reading off a screen: "**004*1 941 555 0123 **15#", "*71 941 555 0123".
+ * Wrap only between chunks, never inside one.
+ */
+export function codeChunks(code: string): string[] {
+  const parts = codeParts(code)
+  if (!parts) return [code]
+  const [area, exchange, line] = parts.number
+  const chunks = [parts.before, area, exchange, `${line}${parts.after === "#" ? "#" : ""}`]
+  if (parts.after && parts.after !== "#") chunks.push(parts.after)
+  return chunks.filter(Boolean)
+}
+
+/**
+ * The code split around the Otto line's 10 digits, so the screen can label that part "your Otto line" (walk 11-30:
+ * the every-call and ring-first codes read as "two different phone numbers"). null: no number in it (##002#).
+ */
+export function codeParts(code: string): { before: string; number: [string, string, string]; after: string } | null {
+  const match = /^(.*?)(\d{3})(\d{3})(\d{4})(\*\*\d{1,2}#|#)?$/.exec(code)
+  if (!match) return null
+  const [, before, area, exchange, line, after] = match
+  return { before: before!, number: [area!, exchange!, line!], after: after ?? "" }
+}

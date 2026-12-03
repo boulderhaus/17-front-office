@@ -340,8 +340,10 @@ function errorSummary(id: string, items: Array<{ message: string; field?: string
 }
 
 /**
- * Sign-in, laid out like sign-up's first screen: "Continue with Google" (and Microsoft), or "Continue with email",
- * which opens the email and password boxes, with "Email me a sign-in link instead" as the small second choice.
+ * Sign-in, laid out like sign-up's first screen: "Continue with Google" (and Microsoft) above, or "Continue with
+ * email", which shows the email and password boxes together, with "Email me a sign-in link instead" as the small
+ * second choice. Where no provider is set up (the iPhone app today), the email form is the card; provider buttons
+ * slot in above it with the "or" divider when they exist.
  */
 export function renderOwnerLogin(error = "", options: LoginPageOptions = {}): string {
   const errorField = error ? options.errorField ?? null : null;
@@ -366,7 +368,9 @@ export function renderOwnerLogin(error = "", options: LoginPageOptions = {}): st
   const typed = Boolean(options.email) || errorField !== null || options.passwordOpen === true;
   const emailInput = `<div class="field"><label for="login-email">Email</label><input id="login-email" name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="254" value="${email}" required${invalid("login-email")}${providers && !typed ? " autofocus" : ""}>${inlineError("login-email")}</div>`;
   const linkButton = options.emailLink ? `<button class="linkbtn" formaction="/login/email" formnovalidate>Email me a sign-in link instead</button>` : "";
-  const form = `<form method="post" action="/login" novalidate${typed ? ` class="pwopen"` : ""}>${next}${emailInput}<div class="pwstep"><div class="field"><label for="password">Password</label><div class="pwfield"><input id="password" name="password" type="password" autocomplete="current-password" maxlength="200" required${invalid("password")}></div>${inlineError("password")}</div></div><button>Sign in</button><div class="pwstep">${linkButton}<p class="small"><a href="/forgot">Forgot your password?</a></p></div></form>`;
+  // Email and password show together from the start (iPhone walk 12-03: the app opened on a lone Email box, the
+  // password hidden until an email was typed, unlike sign-up). The sign-in link stays the small second choice.
+  const form = `<form method="post" action="/login" novalidate class="pwopen">${next}${emailInput}<div class="pwstep"><div class="field"><label for="password">Password</label><div class="pwfield"><input id="password" name="password" type="password" autocomplete="current-password" maxlength="200" required${invalid("password")}></div>${inlineError("password")}</div></div><button>Sign in</button><div class="pwstep">${linkButton}<p class="small"><a href="/forgot">Forgot your password?</a></p></div></form>`;
   const card = providers
     ? `${providers}<p class="ordivider">or</p><details class="emailpath"${typed ? " open" : ""}><summary class="emailbtn">${MAIL_ICON}<span>Continue with email</span></summary>${form}</details>`
     : `<div class="emailpath">${form}</div>`;

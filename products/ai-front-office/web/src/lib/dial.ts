@@ -1,18 +1,27 @@
 /**
  * How the owner dials a forwarding code on this device. Pure functions (no DOM), so tests can import them.
  *
- * - iPhone (any browser): never a tel: link at all. iOS 27 blocks forwarding codes in links ("Call Forwarding Link
- *   Blocked"), and a bare tel: shows an empty Call sheet whose Call does nothing (the Nov 26 walk). The button copies
- *   the code and one line says exactly where to paste it.
+ * - iPhone (any browser, and the app): the code is typed on the Phone keypad. Never a tel: link and never Copy and
+ *   Paste: iOS 27 blocks forwarding codes that arrive as a link or a paste ("Call Forwarding Link Blocked", walk 12-03
+ *   on a real iPhone), and keeps blocking pasted codes until the Phone app is closed and opened again. The code shows
+ *   large, in keypad groups, with one line saying to type it. Every call on a carrier with the iPhone's own Call
+ *   Forwarding switch offers that as the other way (a plain number can be pasted there).
  * - Android Chrome / Samsung Internet: a tel: link opens the dialer with the code filled in (# must be %23).
  * - Firefox on Android blocks tel: links with * or #: copy instead.
  * - A computer can't dial: show the code and a QR code that opens this page on their phone.
  */
+import { IPHONE_TYPE_LINE } from "../../../src/domain/forwarding-steps.js"
+
 export type DialPlatform = "iphone" | "android" | "phone" | "desktop"
 
-// The code by default, the iPhone switch only behind a quiet link: one decision and one set of words, shared with the
-// phone page, the emailed steps and the setup helper (src/domain/forwarding-steps.ts).
-export { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, OLDER_IPHONE_LINE, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_INSTEAD_LINE, type ForwardingSteps, type RingFirstNext } from "../../../src/domain/forwarding-steps.js"
+// One decision and one set of words, shared with the phone page, the emailed steps and the setup helper
+// (src/domain/forwarding-steps.ts).
+export { codeChunks, codeParts, forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext, BACK_TO_TYPING_LINK, IPHONE_BLOCKED_FIX, IPHONE_BLOCKED_TITLE, IPHONE_NO_PASTE_LINE, IPHONE_SETTINGS_LINK, IPHONE_SETTINGS_TITLE, IPHONE_TYPE_LINE, SWITCH_CARRIERS_LINE, BACK_TO_CODE_LINK, CODE_FAILED_LINK, CODE_FAILED_LINK_DESKTOP, OLDER_IPHONE_LINE, RETRY_CODE_LINE, SETTINGS_OFF_LINE, SETTINGS_ON_STEPS, SWITCH_INSTEAD_LINE, type ForwardingSteps, type RingFirstNext } from "../../../src/domain/forwarding-steps.js"
+
+/** True where the code must be typed by hand and is never offered as Copy: an iPhone. */
+export function typesCode(platform: DialPlatform): boolean {
+  return platform === "iphone"
+}
 
 export function dialPlatform(userAgent: string): DialPlatform {
   if (/iPhone|iPad|iPod/i.test(userAgent)) return "iphone"
@@ -24,30 +33,6 @@ export function dialPlatform(userAgent: string): DialPlatform {
 /** The tel: link to render for a forwarding code on this platform, or null: only Android browsers that dial it. */
 export function dialHref(platform: DialPlatform, dialLink: string | null): string | null {
   return platform === "android" && dialLink ? dialLink : null
-}
-
-/**
- * The code in chunks for reading off a screen: "**004*1 941 555 0123 **15#", "*71 941 555 0123".
- * Wrap only between chunks, never inside one.
- */
-export function codeChunks(code: string): string[] {
-  const parts = codeParts(code)
-  if (!parts) return [code]
-  const [area, exchange, line] = parts.number
-  const chunks = [parts.before, area, exchange, `${line}${parts.after === "#" ? "#" : ""}`]
-  if (parts.after && parts.after !== "#") chunks.push(parts.after)
-  return chunks.filter(Boolean)
-}
-
-/**
- * The code split around the Otto line's 10 digits, so the screen can label that part "your Otto line" (walk 11-30:
- * the every-call and ring-first codes read as "two different phone numbers"). null: no number in it (##002#).
- */
-export function codeParts(code: string): { before: string; number: [string, string, string]; after: string } | null {
-  const match = /^(.*?)(\d{3})(\d{3})(\d{4})(\*\*\d{1,2}#|#)?$/.exec(code)
-  if (!match) return null
-  const [, before, area, exchange, line, after] = match
-  return { before: before!, number: [area!, exchange!, line!], after: after ?? "" }
 }
 
 /** Under the code: both choices dial the same Otto line, only the code around it changes (walk 11-30). */
@@ -107,9 +92,9 @@ export async function copyText(text: string, env: { clipboard: { writeText: (tex
   }
 }
 
-/** Where to put a copied code, on this device, in one line. */
+/** How to dial the code on this device, in one line. An iPhone types it: iOS blocks a pasted forwarding code. */
 export function pasteLine(platform: DialPlatform): string {
-  if (platform === "iphone") return "Open Phone, tap Keypad, press and hold the number line, tap Paste, then Call."
+  if (platform === "iphone") return IPHONE_TYPE_LINE
   if (platform === "desktop") return "On your phone: open Phone, tap Keypad, type the code, then Call."
   return "Open your Phone app’s keypad, paste the code, then Call."
 }
@@ -153,6 +138,23 @@ export function phoneAnsweredLines(device: AnswerDevice, personHungUp = false): 
   if (personHungUp) return ["You answered the test, so it never reached Otto.", "Test again and let it ring."]
   if (device === "iphone") return ["Your iPhone answered the test itself (Live Voicemail or call screening), so the call never reached Otto.", IPHONE_RING_FIRST_LINE]
   return ["Your phone or voicemail answered the test, so it never reached Otto.", "Turn off call screening, then test again."]
+}
+
+/**
+ * "Otto answers every call" was picked and our test call got through to the phone, which answered it (walk 12-03 on a
+ * real iPhone: the pasted code was blocked, the iPhone's call screening answered our test, and the screen only said
+ * "Now dial the new code above"). A call can only reach the phone while forwarding is off, so say that first, then
+ * what answered, then the one thing to do. `viaSettings`: they are on the iPhone's own switch. Never blames the owner.
+ */
+export function everyCallNotOnLines(input: { device: AnswerDevice; personHungUp?: boolean; viaSettings?: boolean; hasCode?: boolean }): [string, string, string] {
+  const what = input.personHungUp ? "Our test call rang your phone and was answered there."
+    : input.device === "iphone" ? "Our test call reached your iPhone, and it answered by itself (call screening or Live Voicemail)."
+    : "Our test call reached your phone, and it answered by itself (call screening or voicemail)."
+  const fix = input.viaSettings ? "Check Call Forwarding is on and Forward To is your Otto line, then test again."
+    : input.hasCode === false ? "Turn on forward all calls with your phone company, then test again."
+    : input.device === "iphone" ? "Type the code above in the Phone app, wait for the gray Succeeded box, then test again."
+    : "Dial the code above, wait for it to say it worked, then test again."
+  return ["Forwarding isn’t on yet.", what, fix]
 }
 
 /** What the phone shows once the code goes through, said right before they dial so it never looks like an error. */

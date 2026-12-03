@@ -103,8 +103,8 @@ import { founderBookingToken, founderCallIcs, founderConnectTokenValid, ownerFir
 import { renderFounderBooking, renderFounderCalendars, type FounderBookingView } from "../admin/founder.js";
 import { ensureReviewAccount, isLinkPreview, REVIEW_NO_LINE, ReviewAccountError, reviewAccountTokenValid } from "../application/review-account.js";
 import { renderReviewAccount } from "../admin/review-account.js";
-import { dialsBackToOtto } from "../application/forwarding-loop.js";
-import { carrierFamily, combinedCodeMissed, everyCallLikelyOn, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
+import { confirmedDialsBackToOtto } from "../application/forwarding-loop.js";
+import { carrierFamily, combinedCodeMissed, everyCallLikelyOn, mayForwardAll, everyCallProven, forwardingChoice, RING_FIRST_INSTEAD_MISSES, forwardingOffInstruction, forwardingStopCode, parseTestedFor, everyCallVerdict, rangSeconds, ringFirstVerdict, SETUP_CALL_STALE_MS, type CarrierFamily, type CarrierInfo, forwardingPlan, gsmNetwork, parseRingFirstMisses, ringFirstMissesKept, type ForwardingMode, type TestedFor } from "../domain/forwarding.js";
 import { forwardingClear, forwardingSteps, forwardToDigits, ringFirstNext } from "../domain/forwarding-steps.js";
 import { currentTestedFor, FORWARDING_CHECK_WINDOW_MS, forwardingCheckStatus, forwardingUpdateNow, shopForwardingPlan, type ForwardingCheckRecord, type ForwardingState } from "./owner-api-model.js";
 import {
@@ -793,7 +793,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       disclosure: OWNER_CALL_CONSENT_SETTINGS_DETAIL,
       // The urgent number is the business number and it may send every call to Otto: urgent calls are held (the
       // owner-call sender skips them), so Settings says so instead of a switch that looks on and does nothing.
-      held: await dialsBackToOtto(dependencies.store, tenantId, phone),
+      held: await confirmedDialsBackToOtto(dependencies.store, dependencies.clock, tenantId, phone),
     };
   };
   /** Settings › Call recordings: offered only while the add-on's Stripe price is set; on only after the owner turned it on. */
@@ -2777,10 +2777,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // support email below tells us the request came in.
       const device = helpRequest.device === "iphone" || helpRequest.device === "android" ? helpRequest.device : "other";
       const callTo = ownerPhone && /^\+1[2-9]\d{9}$/.test(ownerPhone) ? ownerPhone : null;
-      // Never ring a mobile that sends every call to Otto (Otto would call Otto), going by the latest evidence, never
-      // the saved choice alone (walk 11-30: refused after the owner had dialed ##002# and the ring-first code and the
-      // last test rang their phone): see everyCallLikelyOn. What the app saw the owner dial since the last test comes
-      // with the tap. If our call comes back to the Otto line anyway, endLoopedSetupCall ends it as looped.
+      // Never ring a mobile that a test proved sends every call to Otto (Otto would call Otto). Only a test counts:
+      // never the saved choice, never a code the app saw copied (iPhone walk 12-03: iOS blocked the pasted code, the
+      // test failed, and this still refused): see everyCallLikelyOn. A clear or ring-first code the app saw dialed
+      // since comes with the tap. If our call comes back to the Otto line anyway, endLoopedSetupCall ends it as looped.
       // Our own numbers saved as the mobile (the shop's Otto line or the number we call from) are a loop too.
       const ownNumber = Boolean(callTo) && (callTo === lineNumber || callTo === dependencies.env.TELNYX_FROM_NUMBER);
       const dialed = helpRequest.dialed === "away" || helpRequest.dialed === "every-call" ? helpRequest.dialed : null;
@@ -5457,7 +5457,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const [config, state] = await Promise.all([dependencies.store.getConfig(tenantId), readForwarding(tenantId)]);
     const nowIso = now.toISOString();
     const latest = state.check ? { startedAt: state.check.startedAt, choice: state.check.choice ?? null, status: forwardingCheckStatus(state.check, state.confirmedAt, nowIso) } : null;
-    const outcome: SetupCallOutcome = everyCallLikelyOn({ mode: config.operationMode, testedFor: currentTestedFor(state, nowIso), latest }) ? "looped" : "missed";
+    // Our call really did come back here, so the choice counts too (unlike before a call is placed, where only a test
+    // does): every call picked, or left with its code maybe still on, and the call returned means it is on.
+    const outcome: SetupCallOutcome = everyCallLikelyOn({ mode: config.operationMode, testedFor: currentTestedFor(state, nowIso), latest }) || mayForwardAll({ mode: config.operationMode, testedFor: state.testedFor ?? null }) ? "looped" : "missed";
     const ended = await dependencies.store.withLock(`setup-call:${tenantId}`, async () => {
       const call = readSetupCall(await dependencies.store.getIntegrationSecret(tenantId, "forwarding", "setup_call"));
       // Any phone we rang for the helper (the owner's mobile, often the business number itself) that forwards here.
@@ -5499,7 +5501,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const leavingEveryCall = config.operationMode === "always" && nextMode !== "always" && plan !== null && plan.family !== "unknown";
     if (leavingEveryCall && evidence.dialedEveryCall) {
       if (state.testedFor?.mode === "every-call") return;
-      await saveTestedFor(tenantId, { mode: "every-call", code: plan.on, at: dependencies.clock.now().toISOString() });
+      await saveTestedFor(tenantId, { mode: "every-call", code: plan.on, at: dependencies.clock.now().toISOString(), assumed: true });
       return;
     }
     if (state.testedFor || !state.confirmedAt) return;

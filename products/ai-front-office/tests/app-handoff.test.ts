@@ -337,7 +337,8 @@ describe("phase 3: money pages in real Safari, back by the 'Open Call Otto' page
     expect(paid.status).toBe(200);
     const html = await paid.text();
     expect(html).toContain("Payment received.");
-    expect(html).toContain("Go back to the Call Otto app to finish.");
+    // Walk 12-03: the button is the obvious next thing, and the words point at it.
+    expect(html).toContain("One more tap: open Call Otto to turn on your line.");
     expect(html).toContain(">Open Call Otto</a>");
     expect(links(html)).toEqual([`callotto://checkout/done?status=success&state=${STATE}&session_id=cs_synthetic_1`]);
     expect(html).toContain('<script src="/assets/handoff-return.js" defer></script>');

@@ -37,7 +37,7 @@ describe("walk 13: the forwarding page is shorter", () => {
 
   it("shows the 'both choices' line only after a choice was picked on this visit, and keeps every step", () => {
     expect(card).toContain("ottoNumber={picked && line.number ? formatPhone(line.number) : null}");
-    for (const step of ['title="How should calls work?"', "<Step icon={Hash}", '<Step icon={PhoneCall} last done={passed} title="Test it">']) expect(card).toContain(step);
+    for (const step of [': "How should calls work?"}>', "<Step icon={Hash}", '<Step icon={PhoneCall} last done={passed} title="Test it">']) expect(card).toContain(step);
     // The iPhone line before a ring-first test and the gray-box line stay (docs/DESIGN.md).
     expect(card).toContain("<p className=\"text-sm text-pretty\">{IPHONE_RING_FIRST_STEP}</p>");
     expect(card).toContain("{afterDialLine(family, platform)}");

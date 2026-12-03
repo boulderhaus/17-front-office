@@ -47,7 +47,10 @@ export class OwnerSummaryService {
     // The daily recap is included in every plan: it goes to live shops that are paying (or have no Stripe
     // subscription at all, e.g. set up by hand), never to an unpaid signup or a lapsed shop.
     const paying = account.status === "active" && (!subscription || isPaidStatus(subscription.status));
-    if (paying && config.ownerDailySmsEnabled && local.hour >= config.ownerDailySmsHour) {
+    // Never on the day a shop goes live (iPhone walk 12-03: "Your daily recap / Nothing to call back" two minutes
+    // after sign-up, because that day's recap hour had already passed). Its first recap is the next day's.
+    const firstDay = paying && config.ownerDailySmsEnabled && localParts(new Date(await this.liveSince(tenantId, account.createdAt, subscription?.updatedAt ?? null, now)), config.timezone).date === local.date;
+    if (paying && config.ownerDailySmsEnabled && !firstDay && local.hour >= config.ownerDailySmsHour) {
       const body = dailyRecapSms({
         callsToReturn: openTasks.length,
         urgent: openTasks.filter((task) => task.priority === "high").length,
@@ -87,6 +90,20 @@ export class OwnerSummaryService {
       }))) emailQueued += 1;
     }
     return { smsQueued, emailQueued };
+  }
+
+  /**
+   * When this shop first counted as live and paying, kept once per shop. Seen for the first time, it is the later of
+   * the account's start and the subscription's last change (the payment that just turned it on), so a shop that was
+   * live long before this was recorded keeps its recap, and a shop that just paid waits until tomorrow.
+   */
+  private async liveSince(tenantId: string, accountCreatedAt: string, subscriptionUpdatedAt: string | null, now: Date): Promise<string> {
+    const saved = await this.store.getIntegrationSecret(tenantId, "owner-summary", "live_since");
+    if (saved && Number.isFinite(Date.parse(saved))) return saved;
+    const starts = [accountCreatedAt, subscriptionUpdatedAt].map((value) => (value ? Date.parse(value) : Number.NaN)).filter((value) => Number.isFinite(value));
+    const since = new Date(Math.min(now.getTime(), starts.length ? Math.max(...starts) : now.getTime())).toISOString();
+    await this.store.saveIntegrationSecret(tenantId, "owner-summary", "live_since", since);
+    return since;
   }
 
   private dashboardUrl(): string {

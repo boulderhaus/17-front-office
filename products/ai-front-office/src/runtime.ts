@@ -11,7 +11,7 @@ import { WebPushSender } from "./adapters/web-push.js";
 import { apnsConfigFrom, fcmConfigFrom, nativePushPlatforms, NativePushSender, PushFanout } from "./adapters/native-push.js";
 import { hasOwnerCallConsent } from "./domain/owner-call-consent.js";
 import { TelnyxOwnerCallSender, urgentOwnerCallsConfigured } from "./adapters/telnyx-owner-call.js";
-import { dialsBackToOtto } from "./application/forwarding-loop.js";
+import { confirmedDialsBackToOtto } from "./application/forwarding-loop.js";
 import { isBackupCallNotification, TelnyxBackupCallSender } from "./adapters/telnyx-backup-call.js";
 import { backupDialGuard, EmergencyBackup } from "./application/emergency-backup.js";
 import { UnavailableCalendar } from "./adapters/unavailable.js";
@@ -136,7 +136,7 @@ export async function createRuntime(env: Environment): Promise<Runtime> {
         resolveDestination: async (tenantId, reference) => (await store.getIntegrationSecret(tenantId, "notifications", reference)) ?? null,
         claimDial: (key) => store.claimWebhook(key),
         hasConsent: (tenantId, phone) => hasOwnerCallConsent(store, tenantId, phone),
-        forwardsToOtto: (tenantId, phone) => dialsBackToOtto(store, tenantId, phone),
+        forwardsToOtto: (tenantId, phone) => confirmedDialsBackToOtto(store, systemClock, tenantId, phone),
         offerAck: async (_tenantId, callId) => (await store.getEmergencyFollowup(callId))?.status === "waiting",
         onDialFailed: (tenantId, callId) => backup.ownerCallFailed(tenantId, callId),
         ...(env.PROVIDER_TEST_MODE ? { allowedDestinations: new Set(Object.values(destinations)) } : {}),

@@ -57,19 +57,33 @@ describe("Call me now refuses only when the latest evidence says every call is o
     expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_EVERY_CALL, latest: null, dialed: "away" })).toBe(false);
   });
 
-  it("a passed every-call test that is still the latest, or every call picked with nothing dialed since: refused", () => {
+  it("a passed every-call test that is still the latest: held, whatever is picked now", () => {
     expect(everyCallLikelyOn({ mode: "overflow", testedFor: PASS_EVERY_CALL, latest: null })).toBe(true);
-    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: null })).toBe(true);
-    expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_RING_FIRST, latest: null })).toBe(true);
+    expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_EVERY_CALL, latest: null })).toBe(true);
     // A ring-first test that reached Otto with no ring: every call is on.
     expect(everyCallLikelyOn({ mode: "overflow", testedFor: PASS_RING_FIRST, latest: later("forwards_all") })).toBe(true);
-    // The every-call code dialed since (the app saw it): on.
-    expect(everyCallLikelyOn({ mode: "overflow", testedFor: null, latest: null, dialed: "every-call" })).toBe(true);
   });
 
-  it("every call picked after a ring-first test: that older test says nothing about the every-call code", () => {
-    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("you_answered", "ring-first") })).toBe(true);
-    // An every-call test that rang the phone: every call isn't on.
+  it("iPhone walk 12-03: the choice alone, or a code the app saw copied, never holds the call (only a test does)", () => {
+    // Every call picked, never tested: forwarding isn't confirmed on.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: null })).toBe(false);
+    expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_RING_FIRST, latest: null })).toBe(false);
+    // The app saw the every-call code copied or opened: iOS may have blocked it. Not proof.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: null, dialed: "every-call" })).toBe(false);
+    expect(everyCallLikelyOn({ mode: "overflow", testedFor: null, latest: null, dialed: "every-call" })).toBe(false);
+    // The walk itself: every call picked, the test failed because the iPhone answered it.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("phone_answers", "every-call"), dialed: "every-call" })).toBe(false);
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("you_answered", "every-call") })).toBe(false);
+    // Left every call after the app saw its code opened: recorded as assumed, which holds nothing.
+    expect(everyCallLikelyOn({ mode: "overflow", testedFor: { ...PASS_EVERY_CALL, assumed: true }, latest: null })).toBe(false);
+  });
+
+  it("a test that failed after a pass: the pass no longer holds the call", () => {
+    for (const status of ["phone_answers", "you_answered", "voicemail", "declined", "not_reached", "rings_first"]) {
+      expect(everyCallLikelyOn({ mode: "always", testedFor: PASS_EVERY_CALL, latest: later(status, "every-call") })).toBe(false);
+    }
+    // Every call picked after an older ring-first test, still never tested: placed.
+    expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("you_answered", "ring-first") })).toBe(false);
     expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("rings_first", "every-call") })).toBe(false);
     expect(everyCallLikelyOn({ mode: "always", testedFor: null, latest: later("not_reached", "every-call") })).toBe(false);
   });

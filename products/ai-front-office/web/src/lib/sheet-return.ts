@@ -30,10 +30,17 @@ export function readSheetReturn(link: string | undefined | null): SheetResult {
 
 
 /**
- * The card step's button words. In the iPhone app that opens Safari (phase 3) it says where it goes: "Pay $24.50 on
- * callotto.co", with "Opens Safari. Secure checkout by Stripe." under it. `amount`: today's charge, or null for none.
+ * The card step's button words. In the iPhone app, which opens the owner's own browser (phase 3), it says where it
+ * goes: "Pay $24.50 on callotto.co", with PAY_IN_BROWSER_LINE and "Opens your browser." under it. `amount`: today's
+ * charge, or null for none.
  */
 export function payLabel(amount: string | null, safari: boolean): string {
   const what = amount ? `Pay ${amount}` : "Add card"
   return safari ? `${what} on callotto.co` : what
 }
+
+/** The app hands checkout to the phone's default browser, which may not be Safari (walk 12-03: it was Chrome). */
+export const OPENS_BROWSER_NOTE = "Opens your browser."
+/** So nobody is surprised to leave the app: where they pay and that they come back. */
+export const PAY_IN_BROWSER_LINE = "You pay on callotto.co in your browser, then come straight back to the app."
+export const CHECKOUT_NOTE = "Secure checkout by Stripe. We never see your card number."

@@ -252,8 +252,9 @@ describe("the AI setup helper's script", () => {
     expect(text).not.toContain("they first turn off Live Voicemail");
     const ask = text.slice(text.indexOf("1. Ask which they want"), text.indexOf("\n2. "));
     expect(ask).not.toMatch(/Settings|Live Voicemail|Screen Unknown|switch/);
-    // The iPhone's switch (AT&T and T-Mobile family) is only the fallback after a code failed, said after every code.
-    const fallback = text.indexOf("Only if a code fails after they've dialed it, typed by hand: this iPhone has a fallback for every call, its own Call Forwarding switch (on their screen it's behind Code didn't work?). Never bring it up first.");
+    // The iPhone's switch (AT&T and T-Mobile family) is the other way for every call, said after every code; the
+    // typed code is offered first.
+    const fallback = text.indexOf("For every call, this iPhone has another way if they'd rather not type the code, or the code fails: its own Call Forwarding switch (on their screen it's the button Or use iPhone Settings instead, where they can copy Otto's number). Offer the typed code first.");
     expect(fallback).toBeGreaterThan(text.indexOf("For Ring my phone first, the code is"));
     expect(text.slice(0, fallback)).not.toContain("open Settings, then Apps, then Phone. Tap Call Forwarding");
     expect(text.slice(fallback)).toContain("open Settings, then Apps, then Phone. Tap Call Forwarding and turn it on. Tap Forward To and enter Otto's number, 9 4 1 5 5 5 0 1 2 3.");
@@ -261,9 +262,13 @@ describe("the AI setup helper's script", () => {
     expect(text).toContain("With every call, their phone won't ring, and they'll see a green check in a few seconds.");
     expect(text).toContain("With ring first, their phone rings and they let it ring (about 15 seconds)");
     expect(text).toContain("Call Forwarding Link Blocked");
-    expect(text).toContain("tap Copy code & open Phone on their screen (if the Phone app doesn't open, they open Phone, then Keypad)");
+    // iPhone walk 12-03 (iOS 27): typed by hand, never pasted; after the block, close the Phone app and type it.
+    expect(text).toContain("To dial a code on iPhone: they open Phone, tap Keypad and type the code by hand, key by key");
+    expect(text).toContain("Never tell them to copy and paste it, and never offer to text them a link: iPhones block forwarding codes that are pasted or sent as links.");
+    expect(text).toContain("they close the Phone app completely (swipe it away), open it again and type the code.");
+    expect(text).not.toMatch(/tap Paste|Copy code/);
     expect(text).toContain("Never start with phone settings: forwarding is the code (or the phone company's website) written above.");
-    expect(text).toContain("Only three things bring phone settings up: right before a ring-first test on an iPhone (the one Live Voicemail line in the steps), a test says their phone answered our test call by itself (its own answering off, then test again; never push every call as the fix), or a code they dialed failed (then the iPhone switch, only if it's written above).");
+    expect(text).toContain("Only three things bring phone settings up: right before a ring-first test on an iPhone (the one Live Voicemail line in the steps), a test says their phone answered our test call by itself (its own answering off, then test again; never push every call as the fix), or, for every call, they'd rather not type the code or the code they typed failed (then the iPhone switch, only if it's written above).");
     expect(text).not.toContain("unless they pick Ring my phone first on an iPhone");
     expect(text).toContain("To turn forwarding off later, they dial ##002# (say it as: pound pound 0 0 2 pound) on the business phone. With every call");
     expect(text).toContain("With every call, they do that before they ever pause Call Otto");
@@ -409,8 +414,10 @@ describe("iPhone: copy the code, then paste it in Phone", () => {
     expect(await copyText(code, { clipboard: undefined, fallback: () => { throw new Error("no DOM"); } })).toBe(false);
   });
 
-  it("says exactly where to paste on each device, and what the carrier shows before they dial", () => {
-    expect(pasteLine("iphone")).toBe("Open Phone, tap Keypad, press and hold the number line, tap Paste, then Call.");
+  it("says exactly how to dial on each device (an iPhone types it: iOS 27 blocks a pasted code), and what the carrier shows before they dial", () => {
+    expect(pasteLine("iphone")).toBe("Open Phone, tap Keypad and type this code. Then tap Call.");
+    expect(pasteLine("iphone")).not.toMatch(/paste/i);
+    expect(pasteLine("android")).toBe("Open your Phone app’s keypad, paste the code, then Call.");
     expect(pasteLine("desktop")).toContain("On your phone");
     expect(afterDialLine("gsm", "iphone")).toBe("Your carrier shows a gray box that says Succeeded. Tap Dismiss and come back.");
     expect(afterDialLine("verizon", "iphone")).toBe("You’ll hear a tone. Hang up and come back.");
@@ -643,8 +650,11 @@ describe("after a test the phone took itself (walk 11-30): what happened, then t
     expect(card).toContain("const viaSettings = hasSwitch && switchWay");
     expect(card).toContain("useEffect(() => { setSwitchWay(false); setCodeHelp(false) }, [dialCode])");
     expect(card).toContain("{switchWay ? BACK_TO_CODE_LINK : codeFailedLink}");
-    expect(card).not.toMatch(/NO_SWITCH_LINK|Use iPhone Settings instead|codeWay/);
-    // Behind the link the code again comes first, then the switch; never the QR to the code page next to switch steps.
+    // iPhone walk 12-03: on an iPhone the switch is offered in plain view under the typed code, with the way back.
+    expect(card).toContain("<Settings />{IPHONE_SETTINGS_LINK}</Button>");
+    expect(card).toContain("{BACK_TO_TYPING_LINK}</Button>");
+    expect(card).not.toMatch(/NO_SWITCH_LINK|codeWay/);
+    // On a computer, behind the link, the code again comes first, then the switch; never the QR to the code page next to switch steps.
     for (const name of ["function SettingsSwitch", "function SwitchOff"]) {
       const block = card.slice(card.indexOf(name), card.indexOf("\n}\n", card.indexOf(name)));
       expect(block.indexOf("{RETRY_CODE_LINE}")).toBeGreaterThan(0);

@@ -166,34 +166,49 @@ describe("the phone page follows the same steps", () => {
     expect(renderDialHandoff({ ...base, device: "iphone", code: "**61*13125550100**10#", retry: "help", settings: { ottoNumber: "(312) 555-0100", digits: "3125550100" } })).not.toContain("<details");
   });
 
-  it("the code is always the page; the iPhone switch sits closed under it, code again first", () => {
+  it("the code is always the page: typed on an iPhone (never copied), with the switch offered under it as the other way", () => {
     const main = (page: string) => page.slice(page.indexOf("<main>"));
     const settings = { ottoNumber: "(312) 555-0100", digits: "3125550100" };
     const page = main(renderDialHandoff({ ...base, device: "iphone", code: "**21*13125550100#", settings }));
     expect(page).toContain("<h1>Dial this on (941) 555-0100</h1>");
-    const [code, other] = page.split("<details><summary>Code didn’t work?</summary>");
-    expect(code).toContain('<div class="code">**21*13125550100#</div>');
+    const [code, other] = page.split('<details class="other"><summary>Or use iPhone Settings instead</summary>');
+    // iPhone walk 12-03 (iOS 27): the code in keypad groups, not selectable, typed by hand. Never copy and paste.
+    expect(code).toContain('<div class="code typed" role="text" aria-label="star star 2 1 star 1 3 1 2 5 5 5 0 1 0 0 pound"><span>**21*1</span> <span>312</span> <span>555</span> <span>0100#</span></div>');
+    expect(code).toContain('<p class="next">Open Phone, tap Keypad and type this code. Then tap Call.</p><p class="muted">Pasting won’t work: iPhone blocks pasted forwarding codes.</p>');
+    expect(code).not.toMatch(/tap Paste|tap Copy|Copy code/);
     expect(code).toContain("Your carrier shows a gray box that says Succeeded. Tap Dismiss and come back here.");
     expect(code).not.toMatch(/Settings|Call Forwarding|Live Voicemail|Screen Unknown/);
-    expect(other).toMatch(/^<div class="alt-flow"><p>First try the code once more, typed by hand\.<\/p><p class="next">Or use the switch on your iPhone:<\/p><div class="num">\(312\) 555-0100<\/div>/);
+    // The other way for every call: Otto's plain number (it can be pasted into Forward To) and the steps.
+    expect(other).toMatch(/^<div class="alt-flow"><div class="num">\(312\) 555-0100<\/div><button type="button" class="back" data-copy="3125550100" hidden>Copy number<\/button>/);
     expect(other).toContain("<li>Open Settings › Apps › Phone.</li>");
+    // After "Call Forwarding Link Blocked": close Phone, open it again, type the code.
+    expect(other).toContain("<details><summary>Code didn’t work?</summary><div class=\"alt-flow\"><p><strong>Saw “Call Forwarding Link Blocked”?</strong> Close the Phone app completely (swipe it away), open it again and type the code.</p></div></details>");
     expect(page).not.toContain("<details open");
-    // No switch for this step (ring first, Verizon, Android): no link at all, and no Settings anywhere.
+    // A carrier we couldn't place: both ways show, and one line says which is which.
+    expect(main(renderDialHandoff({ ...base, device: "iphone", family: "unknown", code: "**21*13125550100#", settings }))).toContain("The switch is there on AT&amp;T, T-Mobile and most other carriers. On Verizon, type the code.");
+    expect(page).not.toContain("On Verizon, type the code.");
+    // No switch for this step (ring first, Verizon): the typed code and the blocked fix, no Settings anywhere.
     const plain = main(renderDialHandoff({ ...base, device: "iphone", code: "**61*13125550100**10#" }));
-    expect(plain).not.toContain("<details");
-    expect(plain).not.toMatch(/Settings|Call Forwarding|Live Voicemail|Screen Unknown/);
+    expect(plain).toContain("<span>**61*1</span> <span>312</span> <span>555</span> <span>0100</span> <span>**10#</span>");
+    expect(plain).not.toContain('class="other"');
+    expect(plain).toContain("Saw “Call Forwarding Link Blocked”?");
+    expect(plain).not.toMatch(/Settings|Call Forwarding<|Live Voicemail|Screen Unknown/);
+    // Android and other phones are as they were: the dialer link, or the plain code.
+    const android = main(renderDialHandoff({ ...base, device: "android", code: "**21*13125550100#", dialLink: "tel:**21*13125550100%23" }));
+    expect(android).toContain('<div class="code">**21*13125550100#</div><a class="back" href="tel:**21*13125550100%23">Tap to dial</a>');
+    expect(android).not.toContain("Call Forwarding Link Blocked");
   });
 
-  it("clearing: the clear code and Next stay the page; turning the switch off is behind the same link", () => {
+  it("clearing: the clear code and Next stay the page; turning the switch off is the other way under it", () => {
     const page = renderDialHandoff({ ...base, device: "iphone", code: "**61*13125550100**10#", clearFirst: { code: "##002#", dialLink: null }, nextHref: "/d/abc?step=code", settings: { ottoNumber: "(312) 555-0100", digits: "3125550100" } });
-    const [code, other] = page.slice(page.indexOf("<main>")).split("<details><summary>Code didn’t work?</summary>");
+    const [code, other] = page.slice(page.indexOf("<main>")).split('<details class="other"><summary>Or use iPhone Settings instead</summary>');
     expect(code).toContain("<h1>Clear the old forwarding on (941) 555-0100</h1>");
-    expect(code).toContain('<div class="code">##002#</div>');
+    expect(code).toContain('<span>##002#</span></div>');
     expect(code).toContain('<a class="back alt" href="/d/abc?step=code">Next: your code</a>');
     expect(code).not.toMatch(/Settings|Call Forwarding/);
     expect(other).toContain("<p>Open Settings › Apps › Phone. Tap Call Forwarding and turn it off.</p>");
     expect(other).not.toContain("copy-number.js");
-    expect(page.match(/class="code"/g)).toHaveLength(1);
+    expect(page.match(/class="code[ "]/g)).toHaveLength(1);
   });
 });
 
@@ -299,7 +314,7 @@ describe("the screen's next step after a ring-first test (owner app and phone pa
     expect(help).not.toContain("DialCode");
     // Walk 11-30: a failed ring first is never steered to every call; it stays a normal choice at the top.
     expect(help).not.toContain("every call");
-    expect(card).toContain('"Try this code instead on "');
+    expect(card).toContain('"Try this code instead"');
     const extras = card.slice(card.indexOf("function ExtraCodes"), card.indexOf("function extraDialLink"));
     expect(extras).toContain("Also send calls to Otto when you decline or have no signal");
     expect(extras).toContain("Optional.");

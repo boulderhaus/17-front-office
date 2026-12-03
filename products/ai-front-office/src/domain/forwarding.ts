@@ -136,6 +136,11 @@ export interface TestedFor {
   rangSeconds?: number | null;
   /** Proven by our own timed call (every call: it reached Otto with no ring). A test from another phone isn't. */
   timed?: boolean;
+  /**
+   * Written without a test: the owner left every call after the app saw its code opened, so forward-all may be on.
+   * Enough to keep warm transfers off the number and to show the clear step; never enough to hold a call to the owner.
+   */
+  assumed?: boolean;
 }
 
 /**
@@ -189,7 +194,7 @@ export function parseTestedFor(value: string | null | undefined): TestedFor | nu
   try {
     const parsed = JSON.parse(value) as Partial<TestedFor> | null;
     if (!parsed || (parsed.mode !== "every-call" && parsed.mode !== "ring-first")) return null;
-    return { mode: parsed.mode, code: typeof parsed.code === "string" ? parsed.code : null, at: typeof parsed.at === "string" ? parsed.at : "", rangSeconds: typeof parsed.rangSeconds === "number" && Number.isFinite(parsed.rangSeconds) ? parsed.rangSeconds : null, ...(parsed.timed === true ? { timed: true } : {}) };
+    return { mode: parsed.mode, code: typeof parsed.code === "string" ? parsed.code : null, at: typeof parsed.at === "string" ? parsed.at : "", rangSeconds: typeof parsed.rangSeconds === "number" && Number.isFinite(parsed.rangSeconds) ? parsed.rangSeconds : null, ...(parsed.timed === true ? { timed: true } : {}), ...(parsed.assumed === true ? { assumed: true } : {}) };
   } catch {
     return null;
   }
@@ -233,24 +238,22 @@ export function passSuperseded(testedFor: TestedFor | null | undefined, latest: 
 export type DialedHint = "away" | "every-call" | null;
 
 /**
- * "Call me now" refuses only when the latest evidence says every call to the business number goes to Otto (our call
- * would only reach Otto): a passed every-call test that is still the latest, a ring-first test that reached Otto
- * with no ring, or every call picked, each with no clear or ring-first code dialed since. A saved choice alone never
- * outweighs a later test that rang the phone (walk 11-30: "Your phone already sends every call to Otto" while the
- * owner had dialed ##002# and the ring-first code, and the last test rang their phone). If our call does come back to
- * the Otto line anyway, the loop check on the inbound side ends it.
+ * "Call me now" and the urgent owner call are held only when a real test says every call to the business number goes
+ * to Otto (our call would only reach Otto): a passed every-call test that no later test disproved, or the latest
+ * test reaching Otto with no ring. Never the choice the owner picked, and never a code the app saw copied or opened
+ * (iPhone walk 12-03: every call was picked and its code copied, iOS blocked the pasted code, the test failed, and
+ * Call me now still refused with "Otto answers every call on your mobile"). A clear or ring-first code the app saw
+ * dialed since ("away") places the call. If our call does come back to the Otto line anyway, the loop check on the
+ * inbound side ends it and the screen says so.
  */
-export function everyCallLikelyOn(input: { mode: ForwardingMode; testedFor?: TestedFor | null; latest?: LatestTest | null; dialed?: DialedHint }): boolean {
+export function everyCallLikelyOn(input: { mode?: ForwardingMode; testedFor?: TestedFor | null; latest?: LatestTest | null; dialed?: DialedHint }): boolean {
   if (input.dialed === "away") return false;
-  if (input.dialed === "every-call") return true;
-  const today = forwardingChoice(input.mode);
   const latest = input.latest;
-  // The newest finished test after the last pass. A ring-first test from before the owner picked every call says
-  // nothing about the every-call code they may have dialed since.
-  if (finished(latest) && latest.status !== "passed" && (!input.testedFor?.at || latest.startedAt > input.testedFor.at) && (today === "ring-first" || latest.choice !== "ring-first")) {
+  // The newest finished test after the last pass decides: only one that reached Otto with no ring says every call is on.
+  if (finished(latest) && latest.status !== "passed" && (!input.testedFor?.at || latest.startedAt > input.testedFor.at)) {
     return latest.status === "forwards_all";
   }
-  return input.testedFor?.mode === "every-call" || input.mode === "always";
+  return input.testedFor?.mode === "every-call" && input.testedFor.assumed !== true;
 }
 
 /** True when ringing `phone` could land back on this shop's Call Otto line (see mayForwardAll). */

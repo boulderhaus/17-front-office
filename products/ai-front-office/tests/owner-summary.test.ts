@@ -30,7 +30,7 @@ describe("owner summaries", () => {
       account: {
         id: "00000000-0000-4000-8000-000000000001", tenantId: config.tenantId,
         email: "owner@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-        status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString(),
+        status: "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
       },
     });
     const call = syntheticCall(config.tenantId, now);
@@ -63,13 +63,13 @@ describe("owner summaries", () => {
         account: {
           id: "00000000-0000-4000-8000-000000000002", tenantId: config.tenantId,
           email: "recap@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-          status: accountStatus, createdAt: now.toISOString(), updatedAt: now.toISOString(),
+          status: accountStatus, createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
         },
       });
       if (subscriptionStatus) {
         await store.saveSubscription({
           tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: subscriptionStatus,
-          currentPeriodEnd: null, providerEventCreatedAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString(),
+          currentPeriodEnd: null, providerEventCreatedAt: "2026-11-01T12:00:00.000Z", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
         });
       }
       return (await new OwnerSummaryService(store, new FixedClock(now), "https://front-office.example").runOnce()).smsQueued;
@@ -94,7 +94,7 @@ describe("owner summaries", () => {
         account: {
           id: "00000000-0000-4000-8000-000000000007", tenantId: config.tenantId,
           email: "defaults@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-          status: options.accountStatus ?? "active", createdAt: at, updatedAt: at,
+          status: options.accountStatus ?? "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
         },
       });
       return new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example", options.emailAvailable === undefined ? {} : { emailAvailable: options.emailAvailable }).runOnce();
@@ -110,6 +110,46 @@ describe("owner summaries", () => {
     expect(await run("2026-11-22T14:05:00.000Z", { accountStatus: "pending_activation" })).toEqual({ smsQueued: 0, emailQueued: 0 });
   });
 
+  it("iPhone walk 12-03: a shop never gets a recap on the day it goes live; its first one is the next day's", async () => {
+    // Signed up and paid at 1:05 PM Eastern on a Thursday, long after the 9 AM recap hour: the next run used to send
+    // "Your daily recap / Nothing to call back" two minutes later.
+    const store = new InMemoryStore();
+    const paidAt = "2026-12-03T18:05:00.000Z";
+    const config = { ...createDemoConfig("shop-day-one"), timezone: "America/New_York" };
+    await store.createOwnerWorkspace({
+      config,
+      ownerPhone: "+15555550100",
+      account: { id: "00000000-0000-4000-8000-000000000031", tenantId: config.tenantId, email: "dayone@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: "2026-12-03T18:01:00.000Z", updatedAt: paidAt },
+    });
+    await store.saveSubscription({ tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: null, providerEventCreatedAt: paidAt, createdAt: "2026-12-03T18:01:00.000Z", updatedAt: paidAt });
+    const run = (at: string) => new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce();
+    // Every run for the rest of that day: nothing.
+    expect(await run("2026-12-03T18:07:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await run("2026-12-04T03:55:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    // The next morning before the hour: still nothing. At 9:05 AM: the first recap, once, with the approved wording.
+    expect(await run("2026-12-04T13:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect(await run("2026-12-04T14:05:00.000Z")).toEqual({ smsQueued: 1, emailQueued: 0 });
+    expect(await run("2026-12-04T15:05:00.000Z")).toEqual({ smsQueued: 0, emailQueued: 0 });
+    expect([...store.notifications.values()].find((item) => item.channel === "sms")?.body).toMatch(/^Otto: Your morning recap\n/);
+  });
+
+  it("a shop that signed up days ago but pays today waits until tomorrow too; a long-live shop is never held back", async () => {
+    const make = async (id: string, accountAt: string, subscriptionAt: string | null) => {
+      const store = new InMemoryStore();
+      const config = { ...createDemoConfig(id), timezone: "America/New_York" };
+      await store.createOwnerWorkspace({ config, ownerPhone: "+15555550100", account: { id: "00000000-0000-4000-8000-000000000032", tenantId: config.tenantId, email: `${id}@synthetic.example`, displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: accountAt, updatedAt: accountAt } });
+      if (subscriptionAt) await store.saveSubscription({ tenantId: config.tenantId, providerCustomerId: "cus_synthetic", providerSubscriptionId: "sub_synthetic", status: "active", currentPeriodEnd: null, providerEventCreatedAt: subscriptionAt, createdAt: accountAt, updatedAt: subscriptionAt });
+      return (at: string) => new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce();
+    };
+    // Account from Monday, card added Thursday afternoon: no recap Thursday, the first one Friday.
+    const late = await make("shop-paid-late", "2026-11-30T15:00:00.000Z", "2026-12-03T18:05:00.000Z");
+    expect((await late("2026-12-03T18:10:00.000Z")).smsQueued).toBe(0);
+    expect((await late("2026-12-04T14:05:00.000Z")).smsQueued).toBe(1);
+    // Live for weeks (and a shop set up by hand, with no subscription): today's recap goes as always.
+    expect((await (await make("shop-long-live", "2026-11-01T12:00:00.000Z", "2026-11-01T12:10:00.000Z"))("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+    expect((await (await make("shop-by-hand", "2026-11-01T12:00:00.000Z", null))("2026-12-03T14:05:00.000Z")).smsQueued).toBe(1);
+  });
+
   it("the morning recap text still needs the owner's text consent: no consented number, no text", async () => {
     const store = new InMemoryStore();
     const at = "2026-11-23T14:05:00.000Z";
@@ -120,7 +160,7 @@ describe("owner summaries", () => {
       account: {
         id: "00000000-0000-4000-8000-000000000008", tenantId: config.tenantId,
         email: "noconsent@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic",
-        status: "active", createdAt: at, updatedAt: at,
+        status: "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z",
       },
     });
     expect(await new OwnerSummaryService(store, new FixedClock(new Date(at)), "https://front-office.example").runOnce()).toEqual({ smsQueued: 0, emailQueued: 0 });
@@ -132,7 +172,7 @@ describe("owner summaries", () => {
     const config = { ...createDemoConfig("shop-owner-booked"), timezone: "America/New_York" };
     await store.createOwnerWorkspace({
       config, ownerPhone: "+15555550100",
-      account: { id: "00000000-0000-4000-8000-000000000021", tenantId: config.tenantId, email: "booked@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() },
+      account: { id: "00000000-0000-4000-8000-000000000021", tenantId: config.tenantId, email: "booked@synthetic.example", displayName: "Synthetic Owner", passwordHash: "synthetic", status: "active", createdAt: "2026-11-01T12:00:00.000Z", updatedAt: "2026-11-01T12:00:00.000Z" },
     });
     const inHours = (hours: number) => new Date(now.getTime() + hours * 3_600_000).toISOString();
     const base = syntheticCall(config.tenantId, now);
