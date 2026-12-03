@@ -202,8 +202,8 @@ export class InMemoryStore implements Store {
     return structuredClone([...this.callbackTasks.values()].filter((task) => task.tenantId === tenantId && wanted.has(task.callId)));
   }
 
-  async countCallsFromNumberSince(tenantId: string, phone: string, since: string): Promise<number> {
-    return [...this.calls.values()].filter((call) => call.tenantId === tenantId && call.fromNumber === phone && call.startedAt >= since).length;
+  async countCallsFromNumberSince(tenantId: string, phone: string, since: string, withoutFlag?: string): Promise<number> {
+    return [...this.calls.values()].filter((call) => call.tenantId === tenantId && call.fromNumber === phone && call.startedAt >= since && !(withoutFlag && call.qualityFlags.includes(withoutFlag))).length;
   }
 
   async listExpiredCalls(tenantId: string, endedBefore: string, limit: number, now: string): Promise<CallRecord[]> {

@@ -102,6 +102,17 @@ export const CHASE_RECENT_MS = 30 * 60_000;
 
 /** Kept on the chase call's own record, so its finish knows it is a chase and never chases it again. */
 export const CHASE_CALL_FLAG = "chase_call";
+/**
+ * Picked up: how long machine detection may take before Otto treats it as "not sure" and starts listening. Telnyx's
+ * premium detection gives up at total_analysis_time_millis, 3.5 s by default (its result is then "not_sure"), so
+ * 3.5 s plus a margin for the webhook. The sweep (every 5 s) checks it too, so it holds across servers and restarts.
+ */
+export const CHASE_VERDICT_WAIT_MS = 6_000;
+/**
+ * Otto's assistant claimed and not confirmed started this long after: the call is hung up (never a silent line).
+ * The start request's own deadline is 8 s; with the sweep's 5 s cadence a stuck call is hung up within 25 s.
+ */
+export const CHASE_START_BOUND_MS = 20_000;
 
 export type ChaseReason = "short" | "no_details" | "dropped" | "owner_asked";
 export type ChaseStatus = "waiting" | "calling" | "done" | "stopped";
@@ -144,7 +155,13 @@ export interface ChaseItem {
    * The dial of the current attempt: claimed before the provider request (never dialed twice), with when the phone
    * end picked up (a person or voicemail), for the Do Not Disturb sign.
    */
-  dial: { attempt: number; claimedAt: string; callControlId: string | null; claims: number; pickedUpAt?: string | null; generation: number } | null;
+  dial: {
+    attempt: number; claimedAt: string; callControlId: string | null; claims: number; pickedUpAt?: string | null; generation: number;
+    /** Otto's opening line (spoken by the call itself, nothing listening) was sent; and it finished playing. */
+    openingAt?: string | null; openingEndedAt?: string | null;
+    /** Otto's assistant: claimed (once per dial), and its start confirmed by the provider. */
+    assistantAt?: string | null; assistantStartedAt?: string | null;
+  } | null;
   /**
    * How many dials this chase has placed (redials included). Each dial's number (its generation) rides in the call's
    * client_state, and only webhooks carrying the current dial's generation move the chase.
@@ -335,6 +352,20 @@ function spokenShop(name: string): string {
  * few minutes ago, what can we help with?" Past CHASE_RECENT_MS it says "from earlier". The notify mode says what
  * it's for instead of asking.
  */
+/**
+ * The opening in two parts: the line the call itself speaks the moment it is picked up (nothing listening, so a
+ * voicemail hears it and nothing happens), and what Otto's assistant says when a person is confirmed (the recording
+ * notice goes before it when calls are recorded). Together they read as chaseOpening.
+ */
+export function chaseOpeningParts(input: { shop: string; missedAt: string; now: Date; mode: ChaseMode }): { line: string; followUp: string } {
+  const recent = input.now.getTime() - Date.parse(input.missedAt) <= CHASE_RECENT_MS;
+  const when = recent ? "a few minutes ago" : "earlier";
+  return {
+    line: `Hi, this is Otto from ${spokenShop(input.shop)}, returning your call from ${when}.`,
+    followUp: input.mode === "notify" ? "Just letting you know we got it." : "What can we help with?",
+  };
+}
+
 export function chaseOpening(input: { shop: string; missedAt: string; now: Date; mode: ChaseMode }): string {
   const recent = input.now.getTime() - Date.parse(input.missedAt) <= CHASE_RECENT_MS;
   const when = recent ? "a few minutes ago" : "earlier";

@@ -276,6 +276,11 @@ export class CallService {
     pipeline?: boolean;
     /** Otto's call back to a missed caller (Chase): the new record carries CHASE_CALL_FLAG. */
     chase?: boolean;
+    /**
+     * The shop's settings as read once for this call (Chase): the record's recording fields come from this same
+     * snapshot as the greeting's recording notice, so a recorded call always says so. Absent: read here.
+     */
+    config?: BusinessConfig;
   }): Promise<CallRecord> {
     const claimed = await this.store.claimWebhook(input.eventId);
     if (!claimed) {
@@ -287,7 +292,7 @@ export class CallService {
       if (await this.store.isProviderCallDeleted(input.providerCallId)) throw new Error("Provider call was deleted and cannot be recreated");
       const existing = await this.store.getCallByProviderId(input.providerCallId);
       if (existing && existing.tenantId !== input.tenantId) throw new Error("Provider call belongs to a different tenant");
-      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown", input.pipeline === true, input.chase === true);
+      return existing ?? this.createCall(input.tenantId, input.providerCallId, input.fromNumber, input.startedAt, input.fromNumberVerified === true, input.consentState ?? "unknown", input.pipeline === true, input.chase === true, input.config);
     });
   }
 
@@ -482,7 +487,9 @@ export class CallService {
     // The next tool, said outright. A speech-to-speech line told a caller "let me check our times" and then never
     // checked (the backend's turn had ended); the answer to this save now names the step that comes next.
     const addressChanged = Boolean(existing.fields.address?.trim()) && (fields.address ?? "").trim().toLowerCase() !== (existing.fields.address ?? "").trim().toLowerCase();
-    const nextStep = this.nextStepAfterIntake({ steps, missing, emergency: emergency.emergency, humanRequested: fields.humanRequested === true, toolEvents, booked: Boolean(await this.store.getBookingForCall(call.id)), addressChanged });
+    // Otto's call back (Chase) has no service-area or availability tool: its intake answer never sends it to one.
+    const nextStep = call.qualityFlags.includes(CHASE_CALL_FLAG) ? null
+      : this.nextStepAfterIntake({ steps, missing, emergency: emergency.emergency, humanRequested: fields.humanRequested === true, toolEvents, booked: Boolean(await this.store.getBookingForCall(call.id)), addressChanged });
     // Something the caller must still give: the question for it, in the owner's own words (on the speech-to-speech
     // voice, the plan's next question, the one the conductor names too).
     const nextQuestion = nextStep ? undefined : speechToSpeech
@@ -1706,12 +1713,12 @@ export class CallService {
     });
   }
 
-  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown", pipeline = false, chase = false): Promise<CallRecord> {
+  private async createCall(tenantId: string, providerCallId: string, fromNumber: string, startedAt: string, fromNumberVerified: boolean, consentState: CallRecord["consentState"] = "unknown", pipeline = false, chase = false, snapshot?: BusinessConfig): Promise<CallRecord> {
     const now = this.clock.now().toISOString();
     // "Ask every caller": the questions as they are now stay with the call, so its answers (sent by position) are
     // paired with the questions that were asked even if the owner edits the list before the call is finished. A
     // config that can't be read keeps no list, and the call falls back to the shop's list when an answer arrives.
-    const config = await this.store.getConfig(tenantId).catch(() => null);
+    const config = snapshot ?? await this.store.getConfig(tenantId).catch(() => null);
     const asked = normalizeCustomQuestions(config?.customQuestions);
     const call: CallRecord = {
       id: randomUUID(),

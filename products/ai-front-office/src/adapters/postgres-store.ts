@@ -287,11 +287,16 @@ export class PostgresStore implements Store {
     return result.rows.map((row) => mapCallbackTask(row as Row));
   }
 
-  async countCallsFromNumberSince(tenantId: string, phone: string, since: string): Promise<number> {
-    const result = await this.#pool.query(
-      "SELECT count(*)::int AS count FROM calls WHERE tenant_id=$1 AND from_number_hash=$2 AND started_at >= $3",
-      [tenantId, this.cryptoBox.hashLookup(phone), since],
-    );
+  async countCallsFromNumberSince(tenantId: string, phone: string, since: string, withoutFlag?: string): Promise<number> {
+    const result = withoutFlag
+      ? await this.#pool.query(
+        "SELECT count(*)::int AS count FROM calls WHERE tenant_id=$1 AND from_number_hash=$2 AND started_at >= $3 AND NOT (quality_flags ? $4)",
+        [tenantId, this.cryptoBox.hashLookup(phone), since, withoutFlag],
+      )
+      : await this.#pool.query(
+        "SELECT count(*)::int AS count FROM calls WHERE tenant_id=$1 AND from_number_hash=$2 AND started_at >= $3",
+        [tenantId, this.cryptoBox.hashLookup(phone), since],
+      );
     return Number(result.rows[0]?.count ?? 0);
   }
 

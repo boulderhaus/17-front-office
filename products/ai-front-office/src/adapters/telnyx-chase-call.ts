@@ -140,6 +140,16 @@ export class TelnyxChaseCaller {
     }, [422]);
   }
 
+  /**
+   * Otto's opening line, spoken by the call itself (Call Control speak): no speech recognition, no tools, nothing
+   * listening. In the shop's own assistant voice (Telnyx.Ultra voices work for in-call speak).
+   */
+  async speak(input: { callControlId: string; commandId: string; clientState: string; text: string; voice: string }): Promise<void> {
+    await this.request(`/calls/${encodeURIComponent(input.callControlId)}/actions/speak`, {
+      payload: input.text, payload_type: "text", voice: input.voice, client_state: input.clientState, command_id: input.commandId,
+    }, [422]);
+  }
+
   async hangUp(callControlId: string, commandId: string): Promise<void> {
     await this.request(`/calls/${encodeURIComponent(callControlId)}/actions/hangup`, { command_id: commandId }, [404, 422]);
   }
