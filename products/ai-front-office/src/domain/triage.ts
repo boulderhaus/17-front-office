@@ -123,7 +123,7 @@ const PERSISTENT_WATER = /\b(?:water|valves?|faucets?|taps?|toilets?|pipes?|hose
 /** Clean supply-water flow: the only hazard that gets the shutoff tip. */
 const SUPPLY_FLOW = /\b(?:pouring|rushing|spraying|gushing|streaming|burst(?:ed|ing)?|busted|ruptured|broken pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|split))\b/i;
 /** Water the main valve doesn't stop (sewage, drains, rain, flood water, a sump, steam), or a past or fixed problem: no shutoff tip. */
-const NO_SHUTOFF = /\b(?:gas|propane|fuel|heaters?|softeners?|pumps?|filters?|fans?|sewage|sewer|septic|toilets?|drains?|waste ?water|roofs?|rain\w*|storms?|flood ?water|street|sump|steam|radiators?|(?:was|were|been|got|is|it's|already|now)\s+(?:\w+\s+)?(?:repaired|fixed)|dry now|(?:is|was|it's|everything's) dry|yesterday|last (?:night|week|month|year)|ago)\b/i;
+const NO_SHUTOFF = /\b(?:gas|propane|fuel|heaters?|softeners?|pumps?|filters?|fans?|sewage|sewer|septic|toilets?|drains?|waste ?water|roofs?|rain\w*|storm\w*|flood ?water|ground ?water|surface water|rivers?|creeks?|streams?|lakes?|ponds?|street|sump|steam|radiators?|(?:was|were|been|got|is|it's|already|now)\s+(?:\w+\s+)?(?:repaired|fixed)|dry now|(?:is|was|it's|everything's) dry|yesterday|last (?:night|week|month|year)|ago)\b/i;
 /** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
 export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
 

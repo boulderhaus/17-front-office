@@ -49,7 +49,7 @@ export function buildChasePrompt(base: string, input: { shop: string; owner: str
   const owner = clean(input.owner ?? "") || "the owner";
   let text = base
     .replace(/You (?:are Otto, )?answer(?:ing)? the phone (?:at|for) ([^,.\n]+)/, "You are calling back for $1")
-    .replace(/^(\d+\.) Whether the number they're calling from is the best one[^\n]*$/m, "$1 You called them on this number, so it's the best one unless they say otherwise. Never read it out.")
+    .replace(/^(\d+\.) Whether (?:the number they're calling from|this number) is the best one[^\n]*$/m, "$1 You called them on this number, so it's the best one unless they say otherwise. Never read it out.")
     .replace(/^- callback: .*$/m, "- callback: you called them on this number, so it's the best one unless they say otherwise (never read it out)")
     .replaceAll("Thanks for calling, bye now.", "Thanks, bye now.")
     // The echo rule: on a call back the echo is Otto's own opening, never "Thanks for calling".
@@ -72,7 +72,7 @@ You are calling back someone who called ${shop} a little while ago and didn't ge
   text = text.startsWith("# ") && second > 0 ? `${text.slice(0, second)}\n\n${thisCall}\n${text.slice(second)}` : `${thisCall}\n\n${text}`;
   if (input.mode === "notify") {
     // The incoming-call find-out list and booking steps would pull the call long: notify keeps only its one goal.
-    text = text.replace(/\n# (?:What to find out|Goals, not a script)[^\n]*\n[\s\S]*?(?=\n# )/, "\n").replace(/\n# Booking\n[\s\S]*?(?=\n# )/, "\n");
+    text = text.replace(/\n# (?:What to find out|Find out|Goals, not a script)[^\n]*\n[\s\S]*?(?=\n# )/, "\n").replace(/\n# Booking\n[\s\S]*?(?=\n# )/, "\n");
   }
   return text.replace(/\n{3,}/g, "\n\n");
 }

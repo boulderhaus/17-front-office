@@ -72,73 +72,64 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
   it("the call-start prompt for a lean shop names only tools it has, and the Dec 2 call rules", () => {
     const config = createDemoConfig("shop");
     const prompt = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "Wednesday, December 2, 2026", localTime: "9:00 AM", timezone: "America/Chicago" }, { openTimes: null, towns: ["Springfield IL"] }, leanToolNames(config, BASE));
-    expect(prompt).toContain("save_intake once, in the same turn as your goodbye line");
-    // Dec 2 adherence rewrite: few rules in priority order, each "never" with the words to use instead.
-    expect(prompt).toContain("# Every reply, no exceptions (most important first)");
-    expect(prompt).toContain("At most two sentences and thirty words. At most one question, and it comes last.");
-    expect(prompt).toContain("End every sentence with a period or a question mark.");
-    expect(prompt).toContain("Write every number in words");
-    expect(prompt).toContain('talk about the visit only as: "The owner will call you to confirm the time."');
-    expect(prompt).toContain("Right after they give it, confirm it once with every number in words");
-    expect(prompt).toContain("ask which town, once");
-    expect(prompt).toContain("one recap sentence of twenty words or fewer");
-    expect(prompt).toContain("wait for them to finish");
-    expect(prompt).toContain('They go quiet: "Are you still there?" once.');
-    expect(prompt).toContain('"Thanks for calling, bye now." and hang up in that same reply.');
-    // Live call + Codex review of #172: "Anything else?" once, handled turns after goodbye, urgent triage that stops booking,
-    // urgent only when triage confirms, echo only when that's all they said, town re-asked only when unclear.
-    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call, and never again, even when they answer an earlier question late');
-    expect(prompt).toContain("About to call book_slot? Only if they said yes to one exact time you named.");
-    expect(prompt).toContain("After your goodbye the call is over: every reply calls hangup in that same reply.");
-    expect(prompt).toContain('Just "no", "okay", "thanks" or "bye": call hangup with no words, or say only "Bye now." and call hangup.');
-    expect(prompt).toContain('will call you as soon as possible. Thanks for calling, bye now." and call hangup. That is your goodbye.');
-    expect(prompt).toContain('Already asked "Anything else"? Then answer what they said, or close; never ask it again, in any words.');
-    expect(prompt).toContain('Said goodbye already, or saying "bye" now? Then call hangup in this same reply, every time.');
-    expect(prompt).toContain("Once triage says urgent or emergency, offer and book no times");
-    expect(prompt).toContain('adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once');
+    // Diet (Brock, "too slow"): the same behaviours in about half the words; the hardest rules first.
+    expect(prompt.length).toBeLessThanOrEqual(6500);
+    expect(prompt).toContain("# Rules (hardest first)");
+    expect(prompt).toContain('then "Thanks for calling, bye now." with save_intake and hangup.');
+    expect(prompt).toContain("save_intake once per call, with the full intake, in the same reply as your goodbye line and hangup; if its result comes back first, the next thing is hangup, with no words. Never mention saving.");
+    // The hardest rules first: hangup with the goodbye, "Anything else" once, no booking or saving out of turn.
+    expect(prompt).toContain('# Rules (hardest first)\n1. After your goodbye the call is over');
+    expect(prompt).toContain("At most two sentences and thirty words, one question at most, and it comes last. Periods or question marks; calm, never excited.");
+    expect(prompt).toContain('Every number in words, never digits ("nine tomorrow morning"). The voice reads digits one by one.');
+    // Two lab calls (Dec 2): the address asked in one breath, a restart replaces the first try, read back as a question.
+    expect(prompt).toContain(`The address: "What's the street address and town?" (one breath, no comma). Read it back as a question in its own reply, then wait: "That's one hundred Main Street in Lakeview Springs, right?" Go on after a yes; take a correction and confirm it again. A restart ("100" then "100 Main Street") replaces the first try; never join them. House numbers as said: one hundred, four eighty, eleven hundred.`);
+    expect(prompt).not.toMatch(/, with the town\?/);
+    expect(prompt).toContain(`"Once you're outside, what's the street address and town?"`);
+    expect(prompt).toContain('Nothing booked: talk about the visit only as "The owner will call you to confirm the time.", never "see you then" or "you\'re booked".');
+    expect(prompt).toContain('"The owner will give you a call back." at most once, only when nothing is booked or something needs the owner.');
+    expect(prompt).toContain('"Anything else for the owner?" once per call, never again in any words. After it, answer what they say, then close.');
+    // A correction after the goodbye: a few words and hangup, no new booking (the example shows it).
+    expect(prompt).toContain("Otto: Forty-four Birch Lane, got it. Bye now. (calls hangup)");
+    expect(prompt).toContain("React in a few words, then one move. Wait for the answer to your last question before asking a new one; never ask for what they said. One clarification per item, then take it as unknown and move on.");
+    // An urgent or gas call never closes without where they are and a callback number (coordinator on #174).
+    expect(prompt).toContain("Urgent: no goodbye or hangup (and never a silent hangup) until you have the address and a number that reaches them, unless they refuse, must go or go quiet. Never ask for an address or a number and say goodbye in one reply.");
+    expect(prompt).toContain("Right after you ask their name, the answer is a name, even if it sounds like a place.");
+    expect(prompt).toContain('1. After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. The one exception: a new hazard (water, sewage, gas, smoke, fire, no heat) gets triage_call; if it comes back urgent, emergency or life_safety, say its leave-now line or tip first, then ask for the address and a number you lack, one per reply with no goodbye, then "Bye now." and call hangup.');
+    expect(prompt).toContain('# Before every reply, check\n1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time, and book nothing. Only exception: rule 1\'s new hazard; ask for what\'s missing first, with no goodbye.\n2. Asked "Anything else" already? Never again, in any words.');
+    expect(prompt).toContain("Otto: The owner can go over that when they call, so that's the slow drip");
+    expect(prompt).toContain('Whether this number is the best one to reach them. If not: "What\'s the best number?" once.');
+    expect(prompt).toContain('Unclear town: "Sorry, which town was that?" once.');
+    expect(prompt).toContain("one recap of twenty words or fewer");
+    expect(prompt).toContain('Say its spoken_tip as is, nothing else from it. If urgent: no times; once you have the address and a number: "The owner will call you as soon as possible. Thanks for calling, bye now." and hangup.');
+    expect(prompt).toContain('say only: "Please leave the building now and call nine one one or the gas company from outside." Then, one per reply: "Once you\'re outside, what\'s the street address and town?", then "Is this number the best one to reach you?", then "The owner will call you right away. Bye now." and hangup. Must go or quiet: that line at once.');
+    expect(prompt).toContain('"Mark it urgent": triage_call with urgent_requested true. Only if it comes back urgent: "I\'ve flagged it urgent for the owner." once; again: "It\'s flagged urgent."');
+    expect(prompt).toContain('Their whole turn is your own greeting echoed back: say nothing. Anything more: answer the rest.');
+    expect(prompt).toContain('Quiet: "Are you still there?" once. Trailing off: wait.');
+    expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
+    expect(prompt).toContain("triage_call: their words, severity (routine, urgent or emergency) for what's happening now (past or fixed: routine unless back), short reason.");
+    expect(prompt).toContain("book_slot, triage_call, find_address: no words before; speak once the result is back. save_intake goes with your goodbye line; after its result, call hangup with no words.");
+    expect(prompt).not.toMatch(/same question twice|once more/);
     const triage = leanToolsFor(config).find((tool: any) => tool.webhook?.name === "triage_call") as any;
     expect(triage.webhook.body_parameters.properties.urgent_requested).toMatchObject({ type: "boolean" });
     // Codex on #174: the voice model judges severity; the server takes the higher of that and the keywords.
     expect(triage.webhook.body_parameters.properties.severity).toMatchObject({ type: "string", enum: ["routine", "urgent", "emergency"] });
     expect(triage.webhook.body_parameters.properties.reason).toMatchObject({ type: "string" });
-    // Coordinator on #174: an urgent or gas call never closes without where they are and a callback number.
-    expect(prompt).toContain("8. After triage comes back urgent or emergency, no goodbye until you have where they are and a number that reaches them, unless the caller refuses, has to go, or goes quiet. Never ask for an address and say goodbye in the same reply.");
-    expect(prompt).toContain("9. When you've just asked for their name, what they say next is their name");
-    expect(prompt).toContain("9. Urgent or emergency and no address or callback yet? Ask for it, don't close.");
-    expect(prompt).toContain("10. Asking for an address or for a number? Then no goodbye in this reply.");
-    expect(prompt).toContain('Then, one per reply: "Once you\'re outside, what\'s the address there?", then "Is this number the best one to reach you?" (if not, "What\'s the best number?"). Only after those:');
-    expect(prompt).toContain("If they say they have to go, or go quiet, say that line at once and call hangup: their safety comes before the details.");
-    expect(prompt).toContain('close only once you have two things: where they are (one ask, plus one clarification) and a number that reaches them ("Is this number the best one to reach you?"; if not, "What\'s the best number?" once)');
-    // Codex's second #174 review: a town alone isn't a location, and a hazard said after the goodbye is triaged.
-    expect(prompt).toContain('If it isn\'t, ask once: "What\'s the best number?"');
-    expect(prompt).toContain('The one exception is a new hazard then (water, sewage, gas, smoke, fire, no heat): call triage_call with their words and say its spoken_tip if it has one; if it comes back urgent or emergency and you don\'t yet have where they are or a number that reaches them, ask for those first');
-    expect(prompt).not.toContain("a town alone isn't enough");
     const noAddressShop = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
-    expect(noAddressShop).toContain("a town alone isn't enough, so ask once for the street or a landmark near it");
+    expect(noAddressShop).toContain("where they are (a town plus a street or landmark)");
     expect(noAddressShop).toContain("Caller: Off Maple Road in Lakeview.");
-    expect(prompt).toContain("Set its severity from what the caller says is happening now (routine, urgent or emergency) and a few words of reason: a past or fixed problem is routine unless it is happening again.");
-    expect(prompt).toContain("If all they say first is your own greeting back");
-    expect(prompt).toContain('Only if you didn\'t catch the town clearly, ask once: "Sorry, which town was that?"');
-    expect(prompt).toContain("Each thing you ask for gets at most one clarification");
-    expect(prompt).not.toMatch(/same question twice|once more/);
-    expect(prompt).toContain("If its result has a spoken_tip, say that tip in the same reply, as it is; say nothing else from the result.");
-    expect(prompt).toContain("Ask a new question only after the last one is answered");
-    expect(prompt).toContain("Ha, you got me, I'm the shop's virtual assistant");
-    expect(prompt).toContain("# Before every reply, check");
-    // Review fixes (#167): tool silence only for the three tools; callback only when needed; the no-repeat exceptions.
-    expect(prompt).toContain("Call book_slot, triage_call or save_intake with no words before it");
-    expect(prompt).toMatch(/The goodbye line (?:and the transfer notice are|is) said first\./);
-    expect(prompt).toContain("Only when nothing is booked or something needs the owner, say once in the whole call");
+    expect(noAddressShop).toContain('"Once you\'re outside, where are you?"');
     const one = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
-    expect(one).toContain("two as a choice when there are two, the one when there's one");
+    expect(one).toContain("offer the open times: the one when there's one, two as a choice when there are two or more");
+    expect(one).toContain('book_slot with its slot_start and the full address; "You\'re booked for <time>." only if it says confirmed, else "I\'ve put in the request, and the owner will call you to confirm the time."');
+    expect(one).toContain('book_slot only right after they say yes ("yes", "that works") to one exact time you named; any other answer is not a yes. Once per call, never after the goodbye. Call it with no words, and say "You\'re booked" only if it answers confirmed.');
     // A named owner keeps the capital mid-sentence (it once came out "and dale will call you").
     const named = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago", ownerName: "Dale" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
     expect(named).toContain("I've put in the request for nine tomorrow, and Dale will call you to confirm the time.");
     expect(named).not.toContain("dale will");
-    expect(named).toContain('ask "Does nine tomorrow work?" first; never call book_slot until they have said yes to one exact time you named');
+    expect(named).toContain('if their words fit one, ask "Does nine tomorrow work?" first. book_slot with its slot_start and the full address;');
     const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(noAddress).not.toMatch(/address|which town|Birch Lane|street and town/);
-    expect(noAddress).toContain("Each thing you ask for gets at most one clarification");
+    expect(noAddress).toContain("One clarification per item, then take it as unknown and move on.");
     expect(prompt).not.toMatch(/check_service_area|check_availability|STATE note/);
     const labOnly = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(labOnly).not.toMatch(/save_intake|get_approved_answer/);
@@ -375,9 +366,11 @@ describe("examples never ask a question after the goodbye (follow-up to #172)", 
     for (const askAddress of [true, false]) {
       const config = { ...createDemoConfig("shop"), callSteps: { ...createDemoConfig("shop").callSteps, askAddress } };
       const prompt = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] }, labS2sToolNames(config));
-      const examples = prompt.slice(prompt.indexOf("# Examples"), prompt.indexOf("# Before every reply"));
-      const afterGoodbye = examples.slice(examples.indexOf("Thanks for calling, bye now."));
-      expect(afterGoodbye.split("\n").filter((line) => line.startsWith("Otto") && line.includes("?"))).toEqual([]);
+      // Each example call (blank-line separated): nothing asked after its goodbye.
+      for (const call of prompt.slice(prompt.indexOf("# Examples"), prompt.indexOf("# Facts")).split("\n\n")) {
+        const afterGoodbye = call.includes("bye now.") ? call.slice(call.indexOf("bye now.")) : "";
+        expect(afterGoodbye.split("\n").filter((line) => line.startsWith("Otto") && line.includes("?"))).toEqual([]);
+      }
     }
   });
 
@@ -387,9 +380,9 @@ describe("examples never ask a question after the goodbye (follow-up to #172)", 
     const withTimes = buildLabS2sPrompt(config, context, { openTimes: { spoken: "tomorrow at 9", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
     const noTimes = buildLabS2sPrompt(config, context, { openTimes: null, towns: [] });
     const noOffer = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, offerTimes: false } }, context, { openTimes: { spoken: "tomorrow at 9", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
-    expect(withTimes).toContain("(Otto calls book_slot and says nothing until it answers. It answers: pending.)");
+    expect(withTimes).toContain("Otto: (book_slot: pending) I've put in the request for nine tomorrow");
     for (const prompt of [noTimes, noOffer]) {
-      expect(prompt).not.toContain("calls book_slot and says nothing");
+      expect(prompt).not.toContain("(book_slot: pending)");
       expect(prompt).not.toContain("tomorrow at nine. Thanks");
       expect(prompt).toContain("I can't set the time on this call");
     }
