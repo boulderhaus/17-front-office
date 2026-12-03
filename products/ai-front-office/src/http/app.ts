@@ -855,7 +855,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     : null;
   const stripeClient = createStripeClient(dependencies.env, dependencies.fetcher ?? fetch);
   const guarantee = new LeadGuaranteeService(dependencies.store, stripeClient, dependencies.clock, (entry) => (dependencies.logger ?? ((value) => console.log(JSON.stringify(value))))(entry));
-  const deletionService = new DataDeletionService(dependencies.store, recordingClient);
+  const deletionService = new DataDeletionService(dependencies.store, recordingClient, dependencies.clock);
   const dummyOwnerPasswordHash = hashOwnerPassword(`unregistered:${randomUUID()}`);
   const limiter = new RateLimiter();
   const websiteModel = dependencies.websiteReader?.model !== undefined ? dependencies.websiteReader.model : defaultWebsiteModel(dependencies);

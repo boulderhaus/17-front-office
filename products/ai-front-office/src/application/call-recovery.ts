@@ -162,9 +162,11 @@ export class CallRecovery {
  * possible. A failed write is tried again (three tries in all). False when it couldn't be registered: the caller
  * then doesn't start a recording it controls (the pipeline), and the end-of-call link registers it again.
  */
-export async function registerPotentialRecording(store: Store, call: Pick<CallRecord, "id" | "tenantId" | "providerCallId" | "startedAt">, config: Pick<BusinessConfig, "callRecordings" | "callRecordingsSyncPending">, now: Date): Promise<boolean> {
-  const on = callRecordingOn(config);
-  if (!on && config.callRecordingsSyncPending !== true) return true;
+export async function registerPotentialRecording(store: Store, call: Pick<CallRecord, "id" | "tenantId" | "providerCallId" | "startedAt"> & Partial<Pick<CallRecord, "recordingRetention">>, config: Pick<BusinessConfig, "callRecordings" | "callRecordingsSyncPending">, now: Date): Promise<boolean> {
+  // The call's own retention (decided when it started, recording_retention) wins over the switch as it is now.
+  const retention = call.recordingRetention;
+  const on = retention ? retention === "keep_90d" : callRecordingOn(config);
+  if (!retention && !on && config.callRecordingsSyncPending !== true) return true;
   const keepUntil = on ? new Date(Date.parse(call.startedAt) + RECORDING_KEEP_DAYS * 86_400_000).toISOString() : null;
   // Calls are cut at minutes, not hours: "ended" is set generously; the deletion counts from the real end once known.
   const endedAt = new Date(Date.parse(call.startedAt) + RECORDING_CALL_SPAN_MS).toISOString();
@@ -199,7 +201,10 @@ export async function recordingLink(store: Store, recordings: CallRecordings | n
   const on = Boolean(config && callRecordingOn(config));
   const now = options.now ?? new Date();
   const record = await store.getCallByProviderId(call.providerCallId).catch(() => null);
-  const deleteNow = !on && options.deleteWhenOff !== false;
+  // The retention decided when the call started (recording_retention) wins: a call that started while an Off change
+  // was pending is deleted even if recordings are on again by now, and one recorded while on is kept 90 days.
+  const retention = record && record.tenantId === call.tenantId ? record.recordingRetention : undefined;
+  const deleteNow = retention ? retention === "delete_now" : !on && options.deleteWhenOff !== false;
   if (record && record.tenantId === call.tenantId) {
     const keepUntil = deleteNow ? null : new Date(Date.parse(record.startedAt) + RECORDING_KEEP_DAYS * 86_400_000).toISOString();
     await store.trackCallRecording({
@@ -208,7 +213,7 @@ export async function recordingLink(store: Store, recordings: CallRecordings | n
       attempts: 0, lastError: null, createdAt: now.toISOString(), updatedAt: now.toISOString(),
     }).catch(() => undefined);
   }
-  if (!on) {
+  if (!on || retention === "delete_now") {
     // A failure here is retried by the hourly pass (the row above), never lost.
     if (deleteNow) await recordings.deleteForCall(call.providerCallId).catch(() => undefined);
     return null;

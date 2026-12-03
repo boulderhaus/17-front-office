@@ -52,6 +52,21 @@ export interface CallRecordingTrack {
   updatedAt: string;
 }
 
+/** Deleting a call's provider audio after the call itself is gone (migration 029). */
+export interface RecordingDeletionJob {
+  callId: string;
+  tenantId: string;
+  providerCallId: string;
+  endedAt: string;
+  giveUpAt: string;
+  nextAttemptAt: string;
+  attempts: number;
+  lastError: string | null;
+  outcome: "deleted" | "gave_up" | null;
+  doneAt: string | null;
+  createdAt: string;
+}
+
 /** A short call-back link from an owner text (/c/<code>): opens one call in one shop until it expires. */
 export interface CallLink {
   code: string;
@@ -121,6 +136,11 @@ export interface Store {
    * a page is never filled by calls that don't qualify.
    */
   listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]>;
+  /** A provider-recording deletion that outlives the call (migration 029). One per call: a repeat changes nothing. */
+  enqueueRecordingDeletion(job: RecordingDeletionJob): Promise<void>;
+  /** Unfinished deletions whose next attempt is due, soonest first, at most `limit`. */
+  listDueRecordingDeletions(now: string, limit: number): Promise<RecordingDeletionJob[]>;
+  saveRecordingDeletion(job: RecordingDeletionJob): Promise<void>;
   /** Remove every record for a shop. Provider call IDs are kept as tombstones so late webhooks cannot recreate calls. */
   deleteWorkspace(tenantId: string): Promise<void>;
   deleteCall(tenantId: string, callId: string): Promise<boolean>;

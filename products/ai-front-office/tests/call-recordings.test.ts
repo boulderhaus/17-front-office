@@ -7,7 +7,7 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { StripeBillingClient } from "../src/adapters/stripe.js";
 import { DataDeletionService } from "../src/application/data-deletion.js";
 import { CallService } from "../src/application/call-service.js";
-import { recordingLink } from "../src/application/call-recovery.js";
+import { recordingLink, registerPotentialRecording } from "../src/application/call-recovery.js";
 import { runRetentionCycle } from "../src/application/retention.js";
 import { loadEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
@@ -572,6 +572,78 @@ describe("call recordings add-on: a failed registration is recovered from the ca
   });
 });
 
+describe("call recordings add-on: round 8", () => {
+  it("every registration path uses the call's own retention: delete_now stays delete_now after recordings are back on", async () => {
+    const store = new InMemoryStore();
+    await store.createOwnerWorkspace({ account: { id: randomUUID(), tenantId: "shop", email: "shop@example.test", displayName: "Sam Owner", passwordHash: "synthetic", role: "owner", status: "active", createdAt: now.toISOString(), updatedAt: now.toISOString() }, config: { ...createDemoConfig("shop"), callRecordings: true }, ownerPhone: "+15555550100" });
+    // Started while an Off change was pending; its registration failed; recordings are on again by its end.
+    const doomed = { ...call("shop", 0, false), recordingExpected: true, recordingRetention: "delete_now" as const };
+    await store.saveCall(doomed);
+    const audio = new Set([doomed.providerCallId]);
+    const port = { deleteForCall: async (id: string) => { audio.delete(id); }, getDownloadUrl: async (id: string) => (audio.has(id) ? "https://recordings.example/synthetic.mp3" : null) };
+    expect(await recordingLink(store, port, "https://front-office.example", doomed, { now })).toBeNull();
+    expect(await store.getCallRecordingTrack(doomed.id)).toMatchObject({ keepUntil: null, state: "open" });
+    expect(audio.has(doomed.providerCallId)).toBe(false);
+    // The admission path too.
+    const other = { ...call("shop", 0, false), recordingExpected: true, recordingRetention: "delete_now" as const };
+    await store.saveCall(other);
+    expect(await registerPotentialRecording(store, other, { callRecordings: true }, now)).toBe(true);
+    expect(await store.getCallRecordingTrack(other.id)).toMatchObject({ keepUntil: null });
+    // And keep_90d is kept even when the switch is off now (no link: recordings are off).
+    const kept = { ...call("shop", 0, false), recordingExpected: true, recordingRetention: "keep_90d" as const };
+    await store.saveCall(kept);
+    await store.saveConfig({ ...(await store.getConfig("shop")), callRecordings: false });
+    audio.add(kept.providerCallId);
+    expect(await recordingLink(store, port, "https://front-office.example", kept, { now })).toBeNull();
+    expect(audio.has(kept.providerCallId)).toBe(true);
+    expect((await store.getCallRecordingTrack(kept.id))!.keepUntil).not.toBeNull();
+  });
+
+  it("a deleted call's late audio is still deleted: a job that outlives the call retries until none is left", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    let ms = now.getTime();
+    const clock = { now: () => new Date(ms) };
+    const audio = new Set<string>();
+    const port = { deleteForCall: async (id: string) => { audio.delete(id); }, getDownloadUrl: async (id: string) => (audio.has(id) ? "https://recordings.example/synthetic.mp3" : null) };
+    const deletion = new DataDeletionService(store, port, clock);
+    const recorded = { ...call("shop", 0, false), recordingExpected: true };
+    await store.saveCall(recorded);
+    await deletion.deleteCall("shop", recorded.id);
+    expect(await store.getCall(recorded.id)).toBeNull();
+    const at = (minutes: number) => { ms = now.getTime() + minutes * 60_000; return new Date(ms); };
+    expect(await deletion.processRecordingDeletions(at(16))).toEqual({ deleted: 0, pending: 1, gaveUp: 0 });
+    // Telnyx finishes the recording after the call was deleted.
+    audio.add(recorded.providerCallId);
+    expect(await deletion.processRecordingDeletions(at(32))).toEqual({ deleted: 0, pending: 1, gaveUp: 0 });
+    expect(audio.has(recorded.providerCallId)).toBe(false);
+    expect(await deletion.processRecordingDeletions(at(120))).toEqual({ deleted: 1, pending: 0, gaveUp: 0 });
+    expect(store.recordingDeletions.get(recorded.id)).toMatchObject({ outcome: "deleted" });
+    expect(await deletion.processRecordingDeletions(at(240))).toEqual({ deleted: 0, pending: 0, gaveUp: 0 });
+  });
+
+  it("a deleted shop's calls get jobs that survive the shop, and a provider that never answers is given up after the window", async () => {
+    const store = new InMemoryStore();
+    await store.saveConfig(createDemoConfig("shop"));
+    let ms = now.getTime();
+    const clock = { now: () => new Date(ms) };
+    let failing = false;
+    const port = { deleteForCall: async () => { if (failing) throw new Error("Telnyx down"); }, getDownloadUrl: async () => null };
+    const deletion = new DataDeletionService(store, port, clock);
+    const recorded = { ...call("shop", 0, false), recordingExpected: true };
+    const plain = call("shop", 0, false);
+    for (const item of [recorded, plain]) await store.saveCall(item);
+    await deletion.deleteWorkspace("shop");
+    expect([...store.recordingDeletions.keys()]).toEqual([recorded.id]);
+    failing = true;
+    ms = now.getTime() + 60 * 60_000;
+    expect(await deletion.processRecordingDeletions(new Date(ms))).toEqual({ deleted: 0, pending: 1, gaveUp: 0 });
+    ms = now.getTime() + 49 * 60 * 60_000;
+    expect(await deletion.processRecordingDeletions(new Date(ms))).toEqual({ deleted: 0, pending: 0, gaveUp: 1 });
+    expect(store.recordingDeletions.get(recorded.id)).toMatchObject({ outcome: "gave_up", lastError: "Telnyx down" });
+  });
+});
+
 describe("call recordings add-on: the card", () => {
   it("shows the switch while recording is on, even with no price for the tier, and lets it turn off only", () => {
     const sold = { available: true, on: false, priceCents: 2_000, keepDays: 90 };
@@ -591,6 +663,12 @@ describe("call recordings add-on: migration 025", () => {
     const statements = sql.split("\n").filter((line) => line.trim() && !line.trim().startsWith("--")).join(" ");
     expect(statements).toMatch(/^CREATE INDEX CONCURRENTLY IF NOT EXISTS calls_recording_expected_started_idx ON calls\(started_at\) WHERE recording_expected$/);
     expect(statements).not.toMatch(/\bBEGIN\b|;/);
+  });
+
+  it("029 fails fast on locks, and its table outlives calls and shops (no foreign key)", () => {
+    const sql = readFileSync(new URL("../migrations/029_recording_deletions.sql", import.meta.url), "utf8");
+    expect(sql).toMatch(/BEGIN;\n[\s\S]*SET LOCAL lock_timeout = '5s';[\s\S]*CREATE TABLE IF NOT EXISTS recording_deletions/);
+    expect(sql).not.toMatch(/REFERENCES/);
   });
 
   it("fails fast rather than queue behind a lock on calls", () => {
