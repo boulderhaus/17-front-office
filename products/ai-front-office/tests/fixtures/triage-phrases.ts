@@ -102,6 +102,9 @@ export const FLOOR_TIP = [
 ];
 
 export const FLOOR_NO_TIP = [
+  // Codex on #176: water that comes from outside never gets the main-water shutoff tip (urgency unchanged).
+  "Groundwater is streaming into the garage inspection pit.", "Water from the creek is pouring into the basement.",
+  "Stormwater is gushing in under the door.", "The river is flooding into the yard and water is pouring in.",
   "The burst pipe was repaired; I still need a receipt.", "The pipe burst yesterday and everything is dry now.", "Rainwater is pouring through the roof.",
   "Water is pouring through the ceiling from a roof leak.", "Floodwater is rushing in from the street.", "The sump pump broke and water is pouring into the basement.",
   "The water heater fan will not stop running.", "The water pump will not stop running.", "The fan will not stop running.",

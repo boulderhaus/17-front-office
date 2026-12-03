@@ -72,9 +72,9 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
   const anAddress = steps.askAddress ? "an address" : "where they are";
 
   const rules = [
-    "Goodbye and hangup go in the same reply, every time.",
+    'After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then: a few words, "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": say only "Bye now." and call hangup. Your goodbye line and hangup always go in the same reply.',
     `"Anything else for ${owner}?" once per call, never again in any words. After it, answer what they say, then close.`,
-    ...(canBook || tools.has("save_intake") ? [`${canBook ? "book_slot only right after a yes to one exact time you named. " : ""}${tools.has("save_intake") ? "save_intake only with your goodbye, never mentioned." : ""}`.trim()] : []),
+    ...(canBook || tools.has("save_intake") ? [`${canBook ? "book_slot only right after they say yes (\"yes\", \"that works\") to one exact time you named; any other answer is not a yes. Once per call, never after the goodbye. Call it with no words, and say \"You're booked\" only if it answers confirmed. " : ""}${tools.has("save_intake") ? "save_intake only with your goodbye, never mentioned." : ""}`.trim()] : []),
     `Urgent: no goodbye until you have ${where} and a number that reaches them, unless they refuse, must go or go quiet. Never ask for ${anAddress} or a number and say goodbye in one reply.`,
     "At most two sentences and thirty words, one question at most, and it comes last. Periods or question marks; calm, never excited.",
     `Every number in words, never digits: ${steps.askAddress ? '"forty-two Birch Lane", ' : ""}"nine tomorrow morning". The voice reads digits one by one.`,
@@ -102,7 +102,7 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
 
   const urgent = [
     `Water or sewage damage, no heat in freezing weather and the like: triage_call at once. Say its spoken_tip as is, nothing else from it. If urgent: no times; once you have ${steps.askAddress ? "the address" : "where they are (a town plus a street or landmark)"} and a number: "${Owner} will call you as soon as possible. Thanks for calling, bye now." and hangup.`,
-    `Gas, smoke, carbon monoxide or fire: triage_call, and say only: "Please leave the building now and call nine one one or the gas company from outside." Then, one per reply: "${steps.askAddress ? "Once you're outside, what's the address there?" : "Once you're outside, where are you?"}", the number, then "${Owner} will call you right away. Bye now." and hangup. Must go or quiet: that line at once.`,
+    `Gas, smoke, carbon monoxide or fire: triage_call, and say only: "Please leave the building now and call nine one one or the gas company from outside." Then, one per reply: "${steps.askAddress ? "Once you're outside, what's the address there?" : "Once you're outside, where are you?"}", then "Is this number the best one to reach you?", then "${Owner} will call you right away. Bye now." and hangup. Must go or quiet: that line at once.`,
     `"Mark it urgent": triage_call with urgent_requested true. Only if it comes back urgent: "I've flagged it urgent for ${owner}." once; again: "It's flagged urgent."`,
   ];
 
@@ -172,7 +172,7 @@ ${tooling.map((item) => `- ${item}`).join("\n")}
 ${examples}
 
 # Before every reply, check
-1. Said goodbye already, or saying "bye" now? Then call hangup in this same reply, every time; book and ask nothing. Anything new: a few words, "Bye now." and call hangup. Just "no", "okay" or "bye": "Bye now." and call hangup. A new hazard: triage_call and its tip; if urgent and you lack ${where} or a number, ask for that first.
+1. "Bye" anywhere in this reply, or said goodbye already? Then call hangup in this same reply, every time; book and ask nothing. Anything new: a few words, "Bye now." and call hangup. Just "no", "okay" or "bye": "Bye now." and call hangup. A new hazard: triage_call and its tip; if urgent and you lack ${where} or a number, ask for that first.
 2. Asked "Anything else" already? Never again, in any words.
 
 # Facts
