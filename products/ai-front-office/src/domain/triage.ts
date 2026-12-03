@@ -13,7 +13,7 @@ const LIFE_SAFETY_RULES: Array<{ pattern: RegExp; evidence: string; instruction:
     instruction: "Leave the danger area and call 911. Do not attempt a repair.",
   },
   {
-    pattern: /\b(gas (?:leak|odor|smell)|gas is leaking|leaking gas|smell(?:s|ed|ing)?\s+(?:(?:kind of|sort of|a little|like)\s+)*(?:natural )?gas|(?:smell|odor|whiff|scent) of (?:natural )?gas|(?:natural gas|propane) (?:odor|smell|leak)|rotten eggs?|hissing gas|sulfur smell)\b/gi,
+    pattern: /\b(gas (?:leak|odor|smell)|gas is leaking|leaking gas|smell(?:s|ed|ing)?\s+(?:(?:kind of|sort of|a little|like)\s+)*(?:natural )?gas|(?:smell|odor|whiff|scent) of (?:natural )?gas|(?:natural gas|propane) (?:odor|smell|leak)|(?:propane|natural gas|gas)(?: lines?| pipes?| tanks?| meters?| bottles?)? (?:is |are |has been |was |keeps? )?(?:still )?leaking|leak(?:ing|s)? (?:of )?(?:propane|natural gas)|(?:smell|odor|whiff) of propane|smell(?:s|ed|ing)? (?:like )?propane|rotten eggs?|hissing gas|sulfur smell)\b/gi,
     evidence: "possible gas leak",
     instruction: "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside.",
   },
@@ -89,18 +89,83 @@ function hazardSmell(text: string): { gas: boolean; smoke: boolean } | null {
   return found.gas || found.smoke ? found : null;
 }
 
+/** The one safety tip that fits active water (Dec 2 review: a tip must match the hazard). */
+export const WATER_SHUTOFF_INSTRUCTION = "If it's safe, shut off the main water valve.";
+
+/** Active water or sewage damage happening now (keywords only ever raise severity; the voice model judges the rest). */
+const ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|bursting|split)|bust(?:ed)? pipes?|broken pipes?|(?:water|it)(?:'s| is| was| has been| keeps?)?(?: still| really| just| now)? (?:pouring|rushing|gushing|spraying|flooding|coming in|everywhere)|(?:pouring|rushing|gushing|spraying) water|water (?:all over|everywhere|on the floor)|sewage (?:is |keeps )?(?:still )?(?:backup|back[ -]?up|backing up|coming up|coming in|overflowing)|sewer (?:is )?(?:backup|back[ -]?up|backing up|overflowing)|septic(?: tank| system)? (?:is |keeps )?(?:still )?(?:overflowing|backing up|coming up)|toilets? (?:is |are |keeps? )?(?:still )?overflowing|drains? (?:is |are )?(?:still )?backing up)\b/i;
+/** Flooding: the one water word a tight negation may cancel ("no flooding", "without flooding"). */
+const FLOODING = /\b(?:active flooding|flood(?:ed|ing|s)?)\b/i;
+/**
+ * Water that won't stop: a water noun, then "won't / will not / can't / cannot stop, shut off or turn off", the stop
+ * bound to water flow ("stop running", "stop leaking", or nothing after it), so "the fan won't stop running" (no water
+ * noun) and "the water heater won't stop beeping" (not flow) are not water emergencies.
+ */
+const PERSISTENT_WATER = /\b(?:water|valves?|faucets?|taps?|toilets?|pipes?|hoses?|sprinklers?|showers?|tubs?|sinks?)\b(?:\s+[\w'’]+){0,3}?\s+(?:won['’]?t|will not|can['’]?t|cannot|can not|does(?:n['’]?t| not))\s+(?:stop(?:\s+(?:running|leaking|flowing|pouring|flooding|spraying|gushing|overflowing|filling|dripping))?(?!\s+\w+ing)|shut (?:it |itself )?off|be shut off|turn (?:it )?off)\b/i;
+/** Clean supply-water flow: the only hazard that gets the shutoff tip. */
+const SUPPLY_FLOW = /\b(?:pouring|rushing|spraying|gushing|burst(?:ed|ing)?|busted|broken pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|split))\b/i;
+const DIRTY_WATER = /\b(?:sewage|sewer|septic|toilets?|drains?|waste ?water)\b/i;
+/** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
+export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
+
+/**
+ * A negator that directly governs the hazard: within NEGATION_REACH words before it, with no comma, stop or
+ * conjunction in between ("slow drip, no flooding", "without flooding", "do not mark it urgent"). Anything looser counts
+ * as said: a false urgent is cheap, a false routine is dangerous ("not draining and water is pouring out").
+ */
+const NEGATOR = /^(?:no|not|never|without|nothing|dont|doesnt|didnt|isnt|arent|wasnt|werent|wont|cant|cannot|aint)$/;
+const NEGATION_REACH = 3;
+const BREAKS = /[.,;:!?\n]|\b(?:and|but|so|plus|or|then|because|while|whilst|although|though|whereas|yet|however)\b/gi;
+
+function governedByNegation(before: string): boolean {
+  const parts = before.split(BREAKS);
+  const words = (parts.at(-1) ?? "").toLowerCase().replace(/['’]/g, "").match(/[a-z]+/g) ?? [];
+  return words.slice(-NEGATION_REACH).some((word) => NEGATOR.test(word));
+}
+
+/** The clauses where `pattern` is said and not directly negated (governedByNegation). */
+function saidClauses(text: string, pattern: RegExp): string[] {
+  const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+  const found: string[] = [];
+  for (const match of text.matchAll(global)) {
+    const start = match.index ?? 0;
+    if (governedByNegation(text.slice(0, start))) continue;
+    const before = text.slice(0, start).split(/[.,;:!?\n]/).at(-1) ?? "";
+    const after = text.slice(start).split(/[.,;:!?\n]/)[0] ?? "";
+    found.push(before + after);
+  }
+  return found;
+}
+
 const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
-  { pattern: /\b(burst pipe|active flooding|water pouring|sewage backup)\b/i, evidence: "active water or sewage damage" },
+  { pattern: ACTIVE_WATER, evidence: "active water or sewage damage" },
   { pattern: /\b(no heat|heat (?:is )?out|furnace (?:is )?out)\b/i, evidence: "loss of heat" },
   { pattern: /\b(no ac|no a\/c|air conditioner (?:is )?(?:out|broken))\b/i, evidence: "loss of cooling" },
   { pattern: /\b(baby|infant|elderly|medical condition|oxygen)\b/i, evidence: "vulnerable occupant" },
 ];
+
+/** Active water or sewage, or water that won't stop. Only "flooding" can be cancelled by a negator right before it. */
+function activeWater(text: string): boolean {
+  return ACTIVE_WATER.test(text) || PERSISTENT_WATER.test(text) || saidClauses(text, FLOODING).length > 0;
+}
+
+/** Clean supply water flowing (pouring, rushing, spraying, gushing, a burst pipe, or won't stop), and no drain, toilet, sewage or septic anywhere. */
+function supplyWater(text: string): boolean {
+  return (SUPPLY_FLOW.test(text) || PERSISTENT_WATER.test(text)) && !DIRTY_WATER.test(text);
+}
 
 export function triageEmergency(
   description: string,
   config: Pick<BusinessConfig, "emergencyKeywords" | "emergencyThreshold">,
   llmScore?: number,
   llmReason?: string,
+  /**
+   * urgentRequested: the caller asked for it to be urgent (triage_call's urgent_requested). severity: the voice model's
+   * own judgment (lean voice and lab). The result is the higher of that and the keywords: keywords only ever raise it.
+   * The model's "emergency" makes the call urgent and alerts the owner; the leave-and-call-911 line comes from the
+   * life-safety keywords only.
+   */
+  options: { urgentRequested?: boolean; severity?: "routine" | "urgent" | "emergency"; severityReason?: string } = {},
 ): EmergencyDecision {
   const evidence: string[] = [];
   for (const rule of LIFE_SAFETY_RULES) {
@@ -111,6 +176,7 @@ export function triageEmergency(
         score: 1,
         evidence: [rule.evidence],
         immediateInstruction: rule.instruction,
+        spokenTip: rule.instruction,
       };
     }
   }
@@ -124,12 +190,16 @@ export function triageEmergency(
       immediateInstruction: smelled.gas
         ? "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside."
         : "Leave the danger area and call 911. Do not attempt a repair.",
+      spokenTip: smelled.gas
+        ? "Leave the building, avoid switches or flames, and call 911 or the gas utility from outside."
+        : "Leave the danger area and call 911. Do not attempt a repair.",
     };
   }
 
   let urgentMatches = 0;
   for (const rule of URGENT_RULES) {
-    if (rule.pattern.test(description)) {
+    // Active water is negation-aware per clause ("slow drip, no flooding"); the older rules match as they always did.
+    if (rule.pattern === ACTIVE_WATER ? activeWater(description) : rule.pattern.test(description)) {
       urgentMatches += 1;
       evidence.push(rule.evidence);
     }
@@ -149,9 +219,14 @@ export function triageEmergency(
   const deterministicScore = urgentMatches === 0 ? 0 : Math.min(0.95, 0.55 + urgentMatches * 0.15);
   const boundedLlmScore = llmScore === undefined || !Number.isFinite(llmScore) ? 0 : Math.max(0, Math.min(1, llmScore));
   const threshold = Math.min(0.9, Math.max(0.5, config.emergencyThreshold));
+  // A caller asking for urgent is urgent (the owner decides what it really is on the callback).
+  const askedUrgent = options.urgentRequested === true || saidClauses(description, URGENT_REQUEST).length > 0;
+  if (askedUrgent) evidence.push("caller asked for it to be urgent");
+  const modelUrgent = options.severity === "urgent" || options.severity === "emergency";
+  if (modelUrgent) evidence.push(`voice judged it ${options.severity}${options.severityReason ? `: ${options.severityReason.slice(0, 200)}` : ""}`);
   // Something the owner ticked as an emergency always counts, however strict the setting: the setting only
   // tunes Otto's own judgment of everything else.
-  const score = Math.max(deterministicScore, boundedLlmScore, ownerMatches > 0 ? threshold : 0);
+  const score = Math.max(deterministicScore, boundedLlmScore, ownerMatches > 0 || askedUrgent || modelUrgent ? threshold : 0);
   if (llmReason && boundedLlmScore >= threshold) {
     evidence.push(`model judgment: ${llmReason}`);
   }
@@ -162,6 +237,8 @@ export function triageEmergency(
     score,
     evidence: [...new Set(evidence)],
     immediateInstruction: null,
+    // The one tip that fits, from the whole clause: clean water gets the shutoff; sewage wins over water and gets none.
+    spokenTip: score >= threshold && supplyWater(description) ? WATER_SHUTOFF_INSTRUCTION : null,
   };
 }
 

@@ -181,6 +181,14 @@ describe("HTTP boundary", () => {
     expect((await store.getCallByProviderId("triage-call"))?.emergency?.severity).toBe("life_safety");
   });
 
+  it("takes the voice model's severity and reason, and keywords still win over a lower one (Codex on #174)", async () => {
+    const headers = { authorization: `Bearer ${toolToken}`, "content-type": "application/json" };
+    const raised = await fetch(`${baseUrl}/tools/triage`, { method: "POST", headers, body: JSON.stringify({ provider_call_id: "triage-model", from_number: "+15555550111", problem_description: "The heater is making a strange noise", severity: "urgent", reason: "no heat with a newborn" }) });
+    expect((await raised.json() as { severity: string }).severity).toBe("urgent");
+    const kept = await fetch(`${baseUrl}/tools/triage`, { method: "POST", headers, body: JSON.stringify({ provider_call_id: "triage-model-low", from_number: "+15555550112", problem_description: "Water is pouring through the ceiling", severity: "routine" }) });
+    expect((await kept.json() as { severity: string }).severity).toBe("urgent");
+  });
+
   it("still triages when the provider's caller number is missing, not text or an unfilled placeholder", async () => {
     const headers = { authorization: `Bearer ${toolToken}`, "content-type": "application/json" };
     const unusable: Array<[string, unknown]> = [["from-missing", undefined], ["from-number", 15555550110], ["from-placeholder", "{{telnyx_end_user_target}}"], ["from-empty", ""], ["from-long", "5".repeat(41)], ["from-null-text", "null"]];
@@ -503,6 +511,20 @@ describe("HTTP boundary", () => {
     // No recording notice by default, so consent is not recorded as given.
     expect((await store.getCallByProviderId("v3:signed-call"))?.consentState).toBe("unknown");
     expect(initBody.dynamic_variables.caller_reputation).toBe("unknown");
+    // Call recordings off (the default): the greeting is the shop's own, byte for byte, with no recording notice.
+    const recordedTenant = (await store.getCallByProviderId("v3:signed-call"))!.tenantId;
+    const shopConfig = await store.getConfig(recordedTenant);
+    expect(initBody.dynamic_variables.opening_greeting).toBe(shopConfig.greeting.trim());
+    // On: "calls are recorded" inside the greeting, right after the shop's name, every call.
+    await store.saveConfig({ ...shopConfig, callRecordings: true });
+    const recordedInit = initialization.replace("event-initialization", "event-initialization-recorded").replace("v3:signed-call", "v3:signed-call-recorded");
+    const recordedBody = await (await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signedHeaders(recordedInit, privateKey, clock.now()), body: recordedInit })).json() as { dynamic_variables: { opening_greeting: string } };
+    expect(recordedBody.dynamic_variables.opening_greeting).toBe(shopConfig.greeting.trim().replace(`${shopConfig.businessName}.`, `${shopConfig.businessName}, calls are recorded.`));
+    expect(recordedBody.dynamic_variables.opening_greeting).toContain(", calls are recorded");
+    // Registered as recorded at the call's start, before the assistant can record anything.
+    const recordedCall = (await store.getCallByProviderId("v3:signed-call-recorded"))!;
+    expect(await store.getCallRecordingTrack(recordedCall.id)).toMatchObject({ state: "open" });
+    await store.saveConfig(shopConfig);
 
     // Telnyx flag-mode screening reaches the assistant as a hint for a faster intent check, never a hang-up.
     const flagged = JSON.stringify({
@@ -1120,7 +1142,7 @@ describe("HTTP boundary", () => {
     expect(landingHtml).not.toContain("4 steps to go live");
     expect(landingHtml).not.toContain("3 taps");
     // Three plans in plain words, priced by answered calls, with the guarantee and shared calls. Pro is no longer sold.
-    for (const item of ["Solo", "Team", "Fleet", "60 answered calls a month", "About 2 a day", "250 answered calls a month", "About 8 a day", "500 answered calls a month", "About 17 a day", "$49.99", "$149.99", "$349.99", "Lead guarantee", "each extra call is&nbsp;75¢"]) expect(landingHtml).toContain(item);
+    for (const item of ["Solo", "Team", "Fleet", "60 answered calls a month", "About 2 a day", "250 answered calls a month", "About 8 a day", "500 answered calls a month", "About 17 a day", "$49", "$149", "$299", "Lead guarantee", "each extra call is&nbsp;75¢"]) expect(landingHtml).toContain(item);
     expect(landingHtml).not.toContain("125 answered calls a month");
     // Teammates are not free (plans are sized by team); what is true is that the plan's calls are shared.
     expect(landingHtml).not.toMatch(/team members (are )?free|teammates are (always )?free/i);
@@ -1227,7 +1249,7 @@ describe("HTTP boundary", () => {
     expect(await store.listPilotSignups(10)).toHaveLength(0);
     const landing = await (await fetch(`${baseUrl}/`)).text();
     expect(landing).toContain(">Get started</span>");
-    expect(landing).toContain("<b>$49.99</b><i>/mo</i>");
+    expect(landing).toContain("<b>$49</b><i>/mo</i>");
     expect(landing).not.toMatch(/free trial|founding pilot/i);
   });
 

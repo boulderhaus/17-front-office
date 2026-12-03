@@ -10,6 +10,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { CallAlertsCard } from "@/components/app/call-alerts"
+import { MapsAppSetting } from "@/components/app/maps-chooser"
 import { cents, monthlyOf, PlanCards, PriceSummary, shortDay, UnlimitedAddOn } from "@/components/app/plan-picker"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { api, ApiError } from "@/lib/api"
@@ -17,6 +18,7 @@ import { ADDON_NAME, money, perCall } from "@/lib/format"
 import { useMode } from "@/lib/mode"
 import type { ApiPlan, BillingDetails, BillingQuote, BillingSummary, CardChangeStart, PlanId } from "@/lib/types"
 import { mountEmbeddedCheckout } from "@/lib/stripe-embed"
+import { isNativeApp } from "@/lib/native"
 import { ringChoicesWith, VERIZON_RING_LINE } from "@/lib/dial"
 import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
@@ -25,7 +27,7 @@ import { SMS_CONSENT_END, SMS_CONSENT_JOIN, SMS_CONSENT_LEAD, SMS_CONSENT_PRIVAC
 import { doneLine, forwardingOn } from "@/lib/line-status"
 import { addDays, addMonths, daysBetween, daysFromRanges, daysOffProblem, joinDaysOff, MAX_MONTHS_AHEAD, monthWeeks, rangesFromDays, sameDayInMonth, spanDays, splitDaysOff, toggleDays, type DayRange } from "@/lib/days-off"
 import { ANYTIME_STEPS, AREA_NEEDED_HINT, callFlow, feeHint, hasSaved, type StepNeeds, type StepRow, FEE_SWITCH_LABEL, joinQuestions, MAX_QUESTION_LENGTH, MAX_QUESTIONS, questionLength, questionProblem, questionsLine, savedQuestions, stepState, withQuestion } from "@/lib/call-steps"
-import type { ApiBackup, ApiSettings } from "@/lib/types"
+import type { ApiBackup, ApiRecordings, ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { NamesAndWords } from "@/components/app/say-it"
 import { VoicePicker } from "@/components/app/voice-picker"
@@ -36,6 +38,8 @@ import { wordKey } from "@/lib/words"
 import { useSettings } from "./settings"
 import { backupSaveCalls, backupSaveLabel } from "@/lib/backup"
 import { COUNT_NOTE } from "@/lib/usage-tile"
+import { recordingsCardShown, recordingsSwitchDisabled } from "@/lib/recordings"
+import type { ApiChase, ChaseMode, ChaseReach } from "@/lib/types"
 
 const ZONES: Array<[string, string]> = [["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"], ["America/Phoenix", "Arizona"], ["America/Los_Angeles", "Pacific"], ["America/Anchorage", "Alaska"], ["Pacific/Honolulu", "Hawaii"]]
 /** Fields read easily (DESIGN): 17px, weight 500, dark ink on white, 48px tall, a solid ink focus edge. The arrow sits inside (see NativeSelect). */
@@ -175,7 +179,7 @@ function usePicks(value: string, saved: string, split: (value: string) => Picks,
 /* ---------------------------------------------------------------- Business details */
 
 export function BusinessSection() {
-  const { text, flag, set, bind, settings } = useSettings()
+  const { text, flag, set, bind, settings, patchSettings } = useSettings()
   const zones = ZONES.some(([zone]) => zone === text("timezone")) ? ZONES : [[text("timezone"), text("timezone")] as [string, string], ...ZONES]
   // Renamed the business while the greeting still says the old name: offer to change it there too, in one tap.
   const savedName = String(settings.values.businessName ?? "").trim()
@@ -214,6 +218,7 @@ export function BusinessSection() {
         <ToggleRow id="recordingNotice" label="Play a recording notice when a call is put through to you" checked={flag("recordingNotice")} onChange={(value) => set("recordingNotice", value)}
           hint={recordingHint(flag("recordingNotice"), text("serviceAreaTerms"))} />
       </SettingsCard>
+      {recordingsCardShown(settings.recordings) && <CallRecordingsCard recordings={settings.recordings} onChange={(recordings) => patchSettings((current) => ({ ...current, recordings }))} />}
       <SettingsCard id="where-you-work" title="Where you work" description="Otto checks each caller’s address against this list.">
         <Field label="Cities and ZIP codes" hint="A city with its state, like “Sarasota FL”, or a 5-digit ZIP."><Textarea id="service-area" rows={2} placeholder="Sarasota FL, 34236" className={areaClass} {...bind("serviceAreaTerms")} /></Field>
         {/* Walk 12 (D10): the area check is on with no cities, so say what Otto does until there are some. */}
@@ -323,7 +328,7 @@ const URGENCY: Array<[number, string, string]> = [
 const urgencyChoice = (value: number) => (value < 0.6 ? 0.5 : value <= 0.8 ? 0.7 : 0.9)
 
 export function AnsweringSection() {
-  const { text, set, settings } = useSettings()
+  const { text, set, settings, patchSettings } = useSettings()
   const { dashboard } = useMode()
   // Links from Alerts and Your offerings land on their part of this page (after the page's own scroll to the top).
   const { hash } = useLocation()
@@ -387,8 +392,88 @@ export function AnsweringSection() {
         )}
       </SettingsCard>
       <CallStepsCard />
+      {settings.chase && <ChaseCard chase={settings.chase} onChange={(chase) => patchSettings((current) => ({ ...current, chase }))} />}
       <EmergenciesSection />
     </>
+  )
+}
+
+const CHASE_REACH: Array<[ChaseReach, string]> = [["call", "Call them back"], ["text_then_call", "Text first, then call if no reply"], ["text", "Text only"]]
+const CHASE_MODES: Array<[ChaseMode, string]> = [["intake", "Get their details for me"], ["book", "Book a time if the calendar’s open"], ["notify", "Just let them know I’ll call back"]]
+
+/**
+ * Chase, a paid add-on: when a caller hangs up or the call drops before Otto helps them, Otto calls them back for
+ * the shop. One switch with the plan's price in plain words, then how, how many tries (Otto picks when, and says it
+ * here) and what Otto does on the call. Every change saves at once. The text options show switched off: texting
+ * callers isn't approved yet.
+ */
+function ChaseCard({ chase, onChange }: { chase: ApiChase; onChange: (chase: ApiChase) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, flashSaved] = useSavedMark()
+  const save = async (next: Partial<Pick<ApiChase, "on" | "reach" | "attempts" | "mode">>) => {
+    setBusy(true)
+    setError(null)
+    const body = { on: chase.on, reach: chase.reach, attempts: chase.attempts, mode: chase.mode, ...next }
+    try {
+      const result = await api<{ chase: ApiChase }>("/api/app/chase", { method: "POST", body })
+      onChange(result.chase)
+      flashSaved()
+      if (next.on !== undefined) toast.success(next.on ? "Chase is on." : "Chase is off.")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "That didn’t save. Try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <SettingsCard id="chase" title="Chase" description={chase.available && chase.priceLine ? chase.priceLine : "Otto calls back callers who hang up before they’re helped."} action={saved}>
+      {!chase.available ? <p className="text-[15px] text-muted-foreground">Not available on your plan yet.</p> : (
+        <>
+          <ToggleRow id="chaseOn" label="Call back callers Otto didn’t help" checked={chase.on} disabled={busy} onChange={(on) => void save({ on })}
+            hint={chase.on ? "Hung up early, dropped, or under 15 seconds. Never emergencies or spam." : "Off: Otto doesn’t call anyone back."} />
+          {chase.on && (
+            <div className="grid gap-5 border-t pt-4">
+              <fieldset className="grid gap-2">
+                <legend className="mb-1.5 text-[15px] font-medium">How to reach them</legend>
+                <RadioGroup value={chase.reach} onValueChange={(value) => void save({ reach: value as ChaseReach })} className="gap-1" disabled={busy}>
+                  {CHASE_REACH.map(([value, label]) => {
+                    const allowed = chase.reachAllowed.includes(value)
+                    return (
+                      <label key={value} className={cn("flex min-h-11 items-start gap-3 py-1.5", allowed ? "cursor-pointer" : "cursor-not-allowed text-muted-foreground")}>
+                        <RadioGroupItem value={value} disabled={!allowed} className="mt-0.5 size-5 bg-card" aria-describedby={allowed ? undefined : "chase-text-note"} />
+                        <span className="text-[15px] font-medium">{label}</span>
+                      </label>
+                    )
+                  })}
+                </RadioGroup>
+                <p id="chase-text-note" className="text-sm text-muted-foreground text-pretty">{chase.textNote}</p>
+              </fieldset>
+              <Field label="How many times should Otto try?" hint={chase.schedule}>
+                <span className="block sm:max-w-60">
+                  <NativeSelect value={String(chase.attempts)} disabled={busy} onChange={(event) => void save({ attempts: (chase.attemptChoices.find((value) => value === Number(event.target.value)) ?? 1) })}>
+                    {chase.attemptChoices.map((value) => <option key={value} value={value}>{value === 1 ? "1 time" : `${value} times`}</option>)}
+                  </NativeSelect>
+                </span>
+              </Field>
+              <fieldset className="grid gap-2">
+                <legend className="mb-1.5 text-[15px] font-medium">What Otto does on the call</legend>
+                <RadioGroup value={chase.mode} onValueChange={(value) => void save({ mode: value as ChaseMode })} className="gap-1" disabled={busy}>
+                  {CHASE_MODES.map(([value, label]) => (
+                    <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 py-1.5">
+                      <RadioGroupItem value={value} className="mt-0.5 size-5 bg-card" />
+                      <span className="text-[15px] font-medium">{label}</span>
+                    </label>
+                  ))}
+                </RadioGroup>
+              </fieldset>
+            </div>
+          )}
+          {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
+          {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}
+        </>
+      )}
+    </SettingsCard>
   )
 }
 
@@ -1023,6 +1108,40 @@ function OffNote({ children }: { children: ReactNode }) {
   )
 }
 
+/**
+ * Call recordings, a paid add-on: one switch, the price in plain words. On adds it to the plan and Otto starts every
+ * greeting with "calls are recorded"; off takes it off the plan and stops recording at once.
+ */
+function CallRecordingsCard({ recordings, onChange }: { recordings: ApiRecordings; onChange: (recordings: ApiRecordings) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, flashSaved] = useSavedMark()
+  const price = `$${(recordings.priceCents / 100).toFixed(recordings.priceCents % 100 ? 2 : 0)}`
+  const toggle = async (on: boolean) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await api<{ recordings: ApiRecordings }>("/api/app/recordings", { method: "POST", body: { on } })
+      onChange(result.recordings)
+      flashSaved()
+      toast.success(on ? "Call recordings are on." : "Call recordings are off.")
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "That didn’t go through. Try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <SettingsCard id="call-recordings" title="Call recordings" description={`${price} a month, added to your plan. Turn it off anytime.`}>
+      <ToggleRow id="callRecordings" label="Record calls" checked={recordings.on} disabled={recordingsSwitchDisabled(recordings, busy)} saved={saved}
+        hint={recordings.on ? `Otto’s greeting says “calls are recorded.” Recordings are kept for ${recordings.keepDays} days.` : "Off: no call is recorded."}
+        onChange={(on) => void toggle(on)} />
+      {busy && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-4 motion-safe:animate-spin" />Saving…</p>}
+      {error && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{error}</p>}
+    </SettingsCard>
+  )
+}
+
 /* ---------------------------------------------------------------- Alerts */
 
 export function AlertsSection() {
@@ -1156,6 +1275,7 @@ export function AlertsSection() {
       {/* Phone notifications after texts and email: they're the only alerts that need the Home Screen app on an
           iPhone, and nothing else on this page does (walk 11-30). */}
       <CallAlertsCard className="my-6 p-4 md:p-5" reach={{ texts: texts.live && texts.on && eachCall, email: i.weeklyEmailAvailable && eachCall, textsAvailable: texts.live }} />
+      <MapsAppSetting className="-mt-2 mb-6" />
       <SettingsCard title="Running low on calls" description={settings.plan.unlimited && settings.plan.unlimitedOffer ? `One alert when you reach this share of your ${settings.plan.unlimitedOffer.fairUseCalls.toLocaleString("en-US")} calls a month, and one if you use them all.` : `One alert when you reach this share of your ${settings.plan.includedCalls} calls, and one if you use them all.`}>
         <Field label="Alert me" className="sm:max-w-60">
           <NativeSelect {...bind("usageAlertPercent")}>
@@ -1726,6 +1846,7 @@ function CancelCard({ summary, tz, onSummary }: { summary: BillingSummary | null
 }
 
 export function PlanSection() {
+  const native = isNativeApp()
   const { settings, reload } = useSettings()
   const { dashboard } = useMode()
   const plan = settings.plan
@@ -1895,7 +2016,14 @@ export function PlanSection() {
         {comp && billingNote && <p role={billing ? "alert" : undefined} className="rounded-md bg-secondary px-3 py-2.5 text-[15px] text-pretty">{billingNote}</p>}
       </section>
 
-      {plan.plans.length > 0 && (
+      {/* The Call Otto app sells nothing in the app (App Store rule 3.1.1): plan and card changes open callotto.co in
+          the phone's browser. Invoices (Stripe's pages) and cancelling stay here. */}
+      {native && !comp && (
+        <SettingsCard title="Change plan or card" description="Opens callotto.co in your browser.">
+          <Button size="tap" variant="outline" className={actionClass} asChild><a href="/app/settings/plan" target="_blank" rel="noreferrer"><ExternalLink />Open in browser</a></Button>
+        </SettingsCard>
+      )}
+      {!native && plan.plans.length > 0 && (
         <SettingsCard title="Change plan" description={plan.paid ? "Your team shares the plan’s calls. You see the price before anything is charged." : "Your team shares the plan’s calls. We’ll use this plan when you add your card."}>
           <PlanCards compact plans={plan.plans} picked={proposal.plan} currentId={plan.id} disabled={busy} onPick={(id) => setProposal((current) => ({ ...current, plan: id }))} />
           {shownUnlimitedPlan?.unlimited && <UnlimitedAddOn id="settings-unlimited" plan={shownUnlimitedPlan} checked={proposalUnlimited} disabled={busy} onCheckedChange={flipUnlimited} />}
@@ -1929,12 +2057,12 @@ export function PlanSection() {
       {!comp && plan.paid && (
         <>
           {billingNote && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{billingNote}</p>}
-          <CardOnFileCard details={details} onChanged={setDetails} />
+          {!native && <CardOnFileCard details={details} onChanged={setDetails} />}
           <BillsCard details={details} tz={tz} />
           <CancelCard summary={summary} tz={tz} onSummary={setSummary} />
         </>
       )}
-      {!comp && !plan.paid && (
+      {!comp && !plan.paid && !native && (
         <SettingsCard title="Start your plan" description="Add a card to start answering calls.">
           {billingNote && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{billingNote}</p>}
           <form method="post" action="/app/billing/checkout">

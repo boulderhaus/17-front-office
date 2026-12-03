@@ -15,6 +15,7 @@ import { forwardingOn, provenTestLine, setupProven } from "@/lib/line-status"
 import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
+import { isNativeApp } from "@/lib/native"
 
 // Three steps (walk 11-30: "Three steps to go live"): Your shop (the signup form) · Your card · Forward and test.
 // Dialing the code and the test call are one step on one screen, so the header never flips while the owner scrolls
@@ -202,7 +203,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
             <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4.5 shrink-0 text-emerald-700" />Cancel anytime in Settings</li>
           </ul>
           <p className="border-l-4 border-brand-yellow pl-3 text-[13px] text-brand-ink"><strong className="font-semibold">Lead guarantee.</strong> {LEAD_GUARANTEE}</p>
-          <p className="text-[13px] text-muted-foreground">Secure checkout by Stripe. We never see your card number.</p>
+          <p className="text-[13px] text-muted-foreground">Secure checkout by Stripe{isNativeApp() ? ", in your browser" : ""}. We never see your card number.</p>
         </CardContent>
       </Card>
       {dashboard.checkoutConfigured && quote ? (

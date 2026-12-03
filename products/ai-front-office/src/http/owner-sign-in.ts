@@ -11,6 +11,7 @@ import type { OwnerAccount } from "../domain/models.js";
 import { normalizePlanId } from "../domain/plans.js";
 import type { Clock, Store } from "../ports.js";
 import { createSignInLinkToken, hashSignInLinkToken, isPasswordless, mintOwnerSession, ownerSessionCookie, PASSWORDLESS_HASH, SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
+import { isOwnerAppRequest } from "./app-links.js";
 import { HttpError, isCrossSiteFormPost, parseForm, readBody, readCookie, redirect, sendHtml, type RateLimiter } from "./security.js";
 
 /**
@@ -88,7 +89,7 @@ export function safeNext(value: string | null | undefined): string | null {
  * (disallowed_useragent) and never sends them back. The Google button is hidden there; the email link still works.
  */
 export function isInAppBrowser(userAgent: string | undefined): boolean {
-  return /\b(?:FBAN|FBAV|FB_IAB|Instagram|BytedanceWebview)\b|musical_ly|; wv\)/.test(userAgent ?? "");
+  return /\b(?:FBAN|FBAV|FB_IAB|Instagram|BytedanceWebview)\b|musical_ly|; wv\)/.test(userAgent ?? "") || isOwnerAppRequest(userAgent);
 }
 
 /**
@@ -134,7 +135,9 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   /** The buttons this browser can use: none for a provider without an app registration, no Google in an in-app browser. */
   const providersFor = (request: IncomingMessage): SignInProviders => ({
     google: Boolean(providers.google.client) && !isInAppBrowser(request.headers["user-agent"]),
-    microsoft: Boolean(providers.microsoft.client),
+    // The Call Otto phone app signs in with email only: Google refuses web views, and Apple wants an app with a
+    // third-party sign-in to offer its own as well. The emailed link opens in the app (app links).
+    microsoft: Boolean(providers.microsoft.client) && !isOwnerAppRequest(request.headers["user-agent"]),
   });
   const loginOptions = (request: IncomingMessage, extra: LoginPageOptions = {}): LoginPageOptions => ({ ...providersFor(request), emailLink: emailEnabled, ...extra });
   const loginPage = (request: IncomingMessage, response: ServerResponse, status: number, error: string, extra: LoginPageOptions = {}): void =>

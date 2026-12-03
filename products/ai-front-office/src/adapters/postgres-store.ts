@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
-import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type CallRecordingTrack, type RecordingDeletionJob, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
+import type { ChaseItem } from "../domain/chase.js";
 
+const CHASE_COLUMNS = "call_id,tenant_id,phone_hash,status,reason,mode,max_attempts,attempts,due_at,chase_call_id,detail_ciphertext,created_at,updated_at";
 const FOLLOWUP_COLUMNS = "call_id,tenant_id,status,due_at,wait_minutes,backup_stamp,backup_attempts,backup_call,handled_by,detail_ciphertext,created_at,updated_at";
 import { SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 import { normalizeBusinessConfig } from "../domain/config.js";
@@ -201,8 +203,8 @@ export class PostgresStore implements Store {
       `INSERT INTO calls(
          id, tenant_id, provider_call_id, from_number_hash, from_number_ciphertext, from_number_verified, started_at, ended_at,
          duration_seconds, fields_ciphertext, emergency, outcome, transcript_ciphertext,
-         recording_url_ciphertext, consent_state, billing_disposition, quality_flags, created_at, updated_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         recording_url_ciphertext, consent_state, billing_disposition, quality_flags, created_at, updated_at, recording_expected, recording_retention
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
        ON CONFLICT (id) DO UPDATE SET
          from_number_hash = EXCLUDED.from_number_hash,
          from_number_ciphertext = EXCLUDED.from_number_ciphertext,
@@ -218,7 +220,9 @@ export class PostgresStore implements Store {
          consent_state = EXCLUDED.consent_state,
          billing_disposition = EXCLUDED.billing_disposition,
          quality_flags = EXCLUDED.quality_flags,
-         updated_at = EXCLUDED.updated_at`,
+         updated_at = EXCLUDED.updated_at,
+         recording_expected = calls.recording_expected OR EXCLUDED.recording_expected,
+         recording_retention = COALESCE(calls.recording_retention, EXCLUDED.recording_retention)`,
       [
         call.id,
         call.tenantId,
@@ -239,6 +243,8 @@ export class PostgresStore implements Store {
         JSON.stringify(call.qualityFlags),
         call.createdAt,
         call.updatedAt,
+        call.recordingExpected === true,
+        call.recordingRetention ?? null,
       ],
     );
   }
@@ -295,6 +301,94 @@ export class PostgresStore implements Store {
          AND (retention_failed_at IS NULL OR retention_failed_at < $4::timestamptz - interval '24 hours')
        ORDER BY ended_at LIMIT $3`,
       [tenantId, endedBefore, limit, now],
+    );
+    return result.rows.map((row) => this.mapCall(row as Row));
+  }
+
+  async trackCallRecording(record: CallRecordingTrack): Promise<void> {
+    // Only ever sooner: a shorter keep (or none) and an earlier check; a done row reopens. FK: only for a real call.
+    await this.#pool.query(
+      `INSERT INTO call_recordings(call_id,tenant_id,provider_call_id,ended_at,keep_until,state,next_check_at,attempts,last_error,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,'open',$6,0,NULL,$7,$7)
+       ON CONFLICT (call_id) DO UPDATE SET
+         keep_until = CASE WHEN call_recordings.keep_until IS NULL OR EXCLUDED.keep_until IS NULL THEN NULL ELSE LEAST(call_recordings.keep_until, EXCLUDED.keep_until) END,
+         next_check_at = CASE WHEN call_recordings.state = 'done' THEN EXCLUDED.next_check_at ELSE LEAST(call_recordings.next_check_at, EXCLUDED.next_check_at) END,
+         state = 'open', updated_at = EXCLUDED.updated_at`,
+      [record.callId, record.tenantId, record.providerCallId, record.endedAt, record.keepUntil, record.nextCheckAt, record.updatedAt],
+    );
+  }
+
+  async listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]> {
+    const result = await this.#pool.query("SELECT * FROM call_recordings WHERE state = 'open' AND next_check_at <= $1 ORDER BY next_check_at LIMIT $2", [now, limit]);
+    return result.rows.map((row) => this.#trackRow(row));
+  }
+
+  async saveCallRecordingTrack(record: CallRecordingTrack): Promise<void> {
+    await this.#pool.query(
+      `UPDATE call_recordings SET keep_until=$2, state=$3, next_check_at=$4, attempts=$5, last_error=$6, updated_at=$7 WHERE call_id=$1`,
+      [record.callId, record.keepUntil, record.state, record.nextCheckAt, record.attempts, record.lastError, record.updatedAt],
+    );
+  }
+
+  async enqueueRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    await this.#pool.query(
+      `INSERT INTO recording_deletions(call_id,tenant_id,provider_call_id,ended_at,give_up_at,next_attempt_at,attempts,last_error,outcome,done_at,created_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (call_id) DO NOTHING`,
+      [job.callId, job.tenantId, job.providerCallId, job.endedAt, job.giveUpAt, job.nextAttemptAt, job.attempts, job.lastError, job.outcome, job.doneAt, job.createdAt],
+    );
+  }
+
+  async listDueRecordingDeletions(now: string, limit: number): Promise<RecordingDeletionJob[]> {
+    const result = await this.#pool.query("SELECT * FROM recording_deletions WHERE done_at IS NULL AND next_attempt_at <= $1 ORDER BY next_attempt_at LIMIT $2", [now, limit]);
+    const iso = (value: unknown): string => new Date(value as string).toISOString();
+    return result.rows.map((row) => ({
+      callId: String(row.call_id), tenantId: String(row.tenant_id), providerCallId: String(row.provider_call_id), endedAt: iso(row.ended_at),
+      giveUpAt: iso(row.give_up_at), nextAttemptAt: iso(row.next_attempt_at), attempts: Number(row.attempts), lastError: row.last_error === null ? null : String(row.last_error),
+      outcome: row.outcome === "deleted" || row.outcome === "gave_up" ? row.outcome : null, doneAt: row.done_at === null ? null : iso(row.done_at), createdAt: iso(row.created_at),
+    }));
+  }
+
+  async purgeRecordingDeletions(before: string): Promise<number> {
+    const result = await this.#pool.query("DELETE FROM recording_deletions WHERE done_at IS NOT NULL AND done_at < $1", [before]);
+    return result.rowCount ?? 0;
+  }
+
+  async saveRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    await this.#pool.query(
+      "UPDATE recording_deletions SET next_attempt_at=$2, attempts=$3, last_error=$4, outcome=$5, done_at=$6 WHERE call_id=$1",
+      [job.callId, job.nextAttemptAt, job.attempts, job.lastError, job.outcome, job.doneAt],
+    );
+  }
+
+  async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {
+    const result = await this.#pool.query(
+      `SELECT c.* FROM calls c LEFT JOIN call_recordings r ON r.call_id = c.id
+        WHERE c.recording_expected AND c.started_at >= $1 AND r.call_id IS NULL ORDER BY c.started_at LIMIT $2`,
+      [startedAfter, limit],
+    );
+    return result.rows.map((row) => this.mapCall(row as Row));
+  }
+
+  async getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null> {
+    const result = await this.#pool.query("SELECT * FROM call_recordings WHERE call_id=$1", [callId]);
+    return result.rows[0] ? this.#trackRow(result.rows[0]) : null;
+  }
+
+  #trackRow(row: Record<string, unknown>): CallRecordingTrack {
+    const iso = (value: unknown): string => new Date(value as string).toISOString();
+    return {
+      callId: String(row.call_id), tenantId: String(row.tenant_id), providerCallId: String(row.provider_call_id), endedAt: iso(row.ended_at),
+      keepUntil: row.keep_until === null ? null : iso(row.keep_until), state: row.state === "done" ? "done" : "open", nextCheckAt: iso(row.next_check_at),
+      attempts: Number(row.attempts), lastError: row.last_error === null ? null : String(row.last_error), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
+    };
+  }
+
+  async listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]> {
+    const result = await this.#pool.query(
+      `SELECT * FROM calls WHERE recording_url_ciphertext IS NOT NULL AND started_at < $1
+         AND (retention_failed_at IS NULL OR retention_failed_at < $3::timestamptz - interval '24 hours')
+       ORDER BY started_at LIMIT $2`,
+      [startedBefore, limit, now],
     );
     return result.rows.map((row) => this.mapCall(row as Row));
   }
@@ -439,6 +533,94 @@ export class PostgresStore implements Store {
       dial: detail.dial && typeof detail.dial === "object" ? detail.dial as EmergencyFollowup["dial"] : null,
       ownerCallAnswered: detail.ownerCallAnswered === true,
       nobodyEmailed: detail.nobodyEmailed === true,
+      createdAt: iso(row.created_at)!, updatedAt: iso(row.updated_at)!,
+    };
+  }
+
+  async insertChase(item: ChaseItem): Promise<boolean> {
+    const result = await this.#pool.query(
+      `INSERT INTO chase_queue(${CHASE_COLUMNS}) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (call_id) DO NOTHING RETURNING call_id`,
+      this.#chaseValues(item),
+    );
+    return result.rowCount === 1;
+  }
+
+  async saveChase(item: ChaseItem): Promise<void> {
+    await this.#pool.query(
+      `INSERT INTO chase_queue(${CHASE_COLUMNS})
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13 WHERE EXISTS (SELECT 1 FROM calls WHERE id=$1 AND tenant_id=$2)
+       ON CONFLICT (call_id) DO UPDATE SET status=EXCLUDED.status,mode=EXCLUDED.mode,max_attempts=EXCLUDED.max_attempts,attempts=EXCLUDED.attempts,
+         due_at=EXCLUDED.due_at,chase_call_id=EXCLUDED.chase_call_id,detail_ciphertext=EXCLUDED.detail_ciphertext,updated_at=EXCLUDED.updated_at
+       WHERE chase_queue.tenant_id=EXCLUDED.tenant_id`,
+      this.#chaseValues(item),
+    );
+  }
+
+  async getChase(callId: string): Promise<ChaseItem | null> {
+    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE call_id=$1`, [callId]);
+    return result.rows[0] ? this.#chaseRow(result.rows[0]) : null;
+  }
+
+  async getChaseByChaseCall(chaseCallId: string): Promise<ChaseItem | null> {
+    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE chase_call_id=$1`, [chaseCallId]);
+    return result.rows[0] ? this.#chaseRow(result.rows[0]) : null;
+  }
+
+  async listDueChases(now: string, limit: number): Promise<ChaseItem[]> {
+    const result = await this.#pool.query(`SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE due_at IS NOT NULL AND due_at <= $1 ORDER BY due_at LIMIT $2`, [now, limit]);
+    return result.rows.map((row) => this.#chaseRow(row));
+  }
+
+  async countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number> {
+    const result = await this.#pool.query("SELECT count(*)::int AS n FROM chase_queue WHERE tenant_id=$1 AND phone_hash=$2 AND created_at >= $3", [tenantId, this.cryptoBox.hashLookup(phone), since]);
+    return Number(result.rows[0]?.n ?? 0);
+  }
+
+  async listCallingChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
+    const result = await this.#pool.query(
+      `SELECT ${CHASE_COLUMNS} FROM chase_queue WHERE status='calling' AND ($1::text IS NULL OR tenant_id=$1) AND ($2::text IS NULL OR phone_hash=$2) LIMIT 500`,
+      [filter.tenantId ?? null, filter.phone ? this.cryptoBox.hashLookup(filter.phone) : null],
+    );
+    return result.rows.map((row) => this.#chaseRow(row));
+  }
+
+  async addChaseDoNotCall(tenantId: string, phone: string, at: string): Promise<boolean> {
+    const result = await this.#pool.query(
+      "INSERT INTO chase_do_not_call(tenant_id,phone_hash,created_at) VALUES($1,$2,$3) ON CONFLICT (tenant_id,phone_hash) DO NOTHING RETURNING phone_hash",
+      [tenantId, this.cryptoBox.hashLookup(phone), at],
+    );
+    return result.rowCount === 1;
+  }
+
+  async isChaseDoNotCall(tenantId: string, phone: string): Promise<boolean> {
+    const result = await this.#pool.query("SELECT 1 FROM chase_do_not_call WHERE tenant_id=$1 AND phone_hash=$2", [tenantId, this.cryptoBox.hashLookup(phone)]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  #chaseValues(item: ChaseItem): unknown[] {
+    return [
+      item.callId, item.tenantId, this.cryptoBox.hashLookup(item.phone), item.status, item.reason, item.mode, item.maxAttempts, item.attempts,
+      item.dueAt, item.chaseCallId,
+      this.cryptoBox.encrypt(JSON.stringify({ phone: item.phone, outcome: item.outcome, dial: item.dial, dials: item.dials, answered: item.answered, redial: item.redial, timeline: item.timeline })),
+      item.createdAt, item.updatedAt,
+    ];
+  }
+
+  #chaseRow(row: Record<string, unknown>): ChaseItem {
+    let detail: { phone?: unknown; outcome?: unknown; dial?: unknown; dials?: unknown; answered?: unknown; redial?: unknown; timeline?: unknown } = {};
+    try { detail = JSON.parse(this.cryptoBox.decrypt(String(row.detail_ciphertext)) ?? "{}") as typeof detail; } catch { detail = {}; }
+    const iso = (value: unknown): string | null => (value === null || value === undefined ? null : new Date(value as string).toISOString());
+    return {
+      callId: String(row.call_id), tenantId: String(row.tenant_id), phone: typeof detail.phone === "string" ? detail.phone : "",
+      status: String(row.status) as ChaseItem["status"], reason: String(row.reason) as ChaseItem["reason"], mode: String(row.mode) as ChaseItem["mode"],
+      maxAttempts: ([1, 2, 3] as const).find((value) => value === Number(row.max_attempts)) ?? 1, attempts: Number(row.attempts), dueAt: iso(row.due_at),
+      chaseCallId: row.chase_call_id === null || row.chase_call_id === undefined ? null : String(row.chase_call_id),
+      outcome: typeof detail.outcome === "string" ? detail.outcome as ChaseItem["outcome"] : null,
+      dial: detail.dial && typeof detail.dial === "object" ? detail.dial as ChaseItem["dial"] : null,
+      answered: detail.answered === true,
+      dials: typeof detail.dials === "number" ? detail.dials : 0,
+      redial: detail.redial && typeof detail.redial === "object" ? detail.redial as ChaseItem["redial"] : null,
+      timeline: Array.isArray(detail.timeline) ? detail.timeline as ChaseItem["timeline"] : [],
       createdAt: iso(row.created_at)!, updatedAt: iso(row.updated_at)!,
     };
   }
@@ -673,6 +855,35 @@ export class PostgresStore implements Store {
 
   async resetSmsStopNotice(phone: string): Promise<void> {
     await this.#pool.query("DELETE FROM sms_stop_notices WHERE phone_hash=$1", [this.cryptoBox.hashLookup(phone)]);
+  }
+
+  async applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean> {
+    const phoneHash = this.cryptoBox.hashLookup(input.phone);
+    const client = await this.#pool.connect();
+    try {
+      await client.query("BEGIN");
+      // The event first: a redelivery (or a second replica with it) waits here, then finds it applied and changes nothing.
+      const claimed = await client.query("INSERT INTO webhook_events(event_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING event_id", [input.eventId]);
+      if (claimed.rowCount !== 1) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+      for (const tenantId of input.tenantIds) {
+        await client.query(
+          `INSERT INTO sms_opt_outs(tenant_id,phone_hash,opted_out,updated_at) VALUES($1,$2,$3,now())
+           ON CONFLICT (tenant_id,phone_hash) DO UPDATE SET opted_out=EXCLUDED.opted_out,updated_at=now()`,
+          [tenantId, phoneHash, input.optedOut],
+        );
+      }
+      if (!input.optedOut) await client.query("DELETE FROM sms_stop_notices WHERE phone_hash=$1", [phoneHash]);
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async savePilotSignup(signup: PilotSignup): Promise<void> {
@@ -1032,6 +1243,8 @@ export class PostgresStore implements Store {
       outcome: row.outcome as CallRecord["outcome"],
       transcript: this.cryptoBox.decrypt(row.transcript_ciphertext === null ? null : String(row.transcript_ciphertext)),
       recordingUrl: this.cryptoBox.decrypt(row.recording_url_ciphertext === null ? null : String(row.recording_url_ciphertext)),
+      ...(row.recording_expected === true ? { recordingExpected: true } : {}),
+      ...(row.recording_retention === "keep_90d" || row.recording_retention === "delete_now" ? { recordingRetention: row.recording_retention } : {}),
       consentState: row.consent_state as CallRecord["consentState"],
       billingDisposition: row.billing_disposition as CallRecord["billingDisposition"],
       qualityFlags: Array.isArray(row.quality_flags) ? row.quality_flags.map(String) : [],

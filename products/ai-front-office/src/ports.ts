@@ -16,6 +16,7 @@ import type {
   UsageSummary,
 } from "./domain/models.js";
 import type { EmergencyFollowup } from "./domain/emergency-backup.js";
+import type { ChaseItem } from "./domain/chase.js";
 
 /**
  * The tenant id for Call Otto's own secrets, not any shop's: the setup helper's assistant id and the founder's
@@ -33,6 +34,37 @@ export interface WordClip {
   audio: Buffer;
   /** What speech-to-text heard, or null when it failed (the clip and its check stay). */
   heard: string | null;
+  createdAt: string;
+}
+
+/** A call that may have a recording at the provider, and where its deletion stands (migration 025). */
+export interface CallRecordingTrack {
+  callId: string;
+  tenantId: string;
+  providerCallId: string;
+  endedAt: string;
+  /** Kept until then (recordings on); null: delete as soon as possible. */
+  keepUntil: string | null;
+  state: "open" | "done";
+  nextCheckAt: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Deleting a call's provider audio after the call itself is gone (migration 029). */
+export interface RecordingDeletionJob {
+  callId: string;
+  tenantId: string;
+  providerCallId: string;
+  endedAt: string;
+  giveUpAt: string;
+  nextAttemptAt: string;
+  attempts: number;
+  lastError: string | null;
+  outcome: "deleted" | "gave_up" | null;
+  doneAt: string | null;
   createdAt: string;
 }
 
@@ -85,6 +117,33 @@ export interface Store {
   /** Expired calls, skipping any whose deletion failed within the last 24 hours before `now`. */
   listExpiredCalls(tenantId: string, endedBefore: string, limit: number, now: string): Promise<CallRecord[]>;
   markRetentionFailed(callId: string, at: string): Promise<void>;
+  /**
+   * Every shop's calls that still hold a recording and started before `startedBefore` (the 90-day keep), oldest
+   * first, at most `limit`, skipping any whose deletion failed within the last 24 hours before `now`.
+   */
+  listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]>;
+  /**
+   * A call that may have audio at the provider (call_recordings): created once per call, or moved earlier (a shorter
+   * keep, a sooner check) when called again. Deleted with the call.
+   */
+  trackCallRecording(record: CallRecordingTrack): Promise<void>;
+  /** Open rows whose next check is due (next_check_at at or before `now`), soonest first, at most `limit`. */
+  listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]>;
+  saveCallRecordingTrack(record: CallRecordingTrack): Promise<void>;
+  getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null>;
+  /**
+   * Every shop's calls that may have been recorded (recording_expected, set when the call started) and have no
+   * call_recordings row, started at or after `startedAfter`, oldest first, at most `limit`. Filtered in the query, so
+   * a page is never filled by calls that don't qualify.
+   */
+  listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]>;
+  /** A provider-recording deletion that outlives the call (migration 029). One per call: a repeat changes nothing. */
+  enqueueRecordingDeletion(job: RecordingDeletionJob): Promise<void>;
+  /** Unfinished deletions whose next attempt is due, soonest first, at most `limit`. */
+  listDueRecordingDeletions(now: string, limit: number): Promise<RecordingDeletionJob[]>;
+  saveRecordingDeletion(job: RecordingDeletionJob): Promise<void>;
+  /** Remove finished deletion jobs (deleted or given up) that finished before `before`. Returns how many. */
+  purgeRecordingDeletions(before: string): Promise<number>;
   /** Remove every record for a shop. Provider call IDs are kept as tombstones so late webhooks cannot recreate calls. */
   deleteWorkspace(tenantId: string): Promise<void>;
   deleteCall(tenantId: string, callId: string): Promise<boolean>;
@@ -122,6 +181,12 @@ export interface Store {
   releaseSmsStopNotice(notificationId: string): Promise<void>;
   /** Forget a number's STOP notice so the next owner text carries it again (after the number re-subscribes). */
   resetSmsStopNotice(phone: string): Promise<void>;
+  /**
+   * A texted STOP or START, applied exactly once: in one transaction, the webhook's event id is recorded and every
+   * listed shop's opt-out for the number is set (START also clears the number's stop-notice claim). False, with
+   * nothing changed, when the event was already applied. A failure changes nothing and records nothing.
+   */
+  applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean>;
   savePilotSignup(signup: PilotSignup): Promise<void>;
   listPilotSignups(limit: number): Promise<PilotSignup[]>;
   createOwnerWorkspace(input: OwnerWorkspaceInput): Promise<boolean>;
@@ -194,6 +259,21 @@ export interface Store {
   listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]>;
   /** This shop's follow-ups nobody has said they've got yet, newest first. */
   listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]>;
+  /** Chase (migration 028): start one missed call's chase. False when the call already has one. Deleted with its call. */
+  insertChase(item: ChaseItem): Promise<boolean>;
+  saveChase(item: ChaseItem): Promise<void>;
+  getChase(callId: string): Promise<ChaseItem | null>;
+  /** The chase whose answered call is this call record, or null. */
+  getChaseByChaseCall(chaseCallId: string): Promise<ChaseItem | null>;
+  /** Every shop's chases whose next step is due (due_at at or before `now`), soonest first, at most `limit`. */
+  listDueChases(now: string, limit: number): Promise<ChaseItem[]>;
+  /** How many chases of this number this shop started at or after `since` (any status). */
+  countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number>;
+  /** Chases being dialed or on a call right now (status "calling"), for one shop and/or one number (any shop). */
+  listCallingChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]>;
+  /** Chase's do-not-call list (migration 028): durable, never evicted. True when this added the number. */
+  addChaseDoNotCall(tenantId: string, phone: string, at: string): Promise<boolean>;
+  isChaseDoNotCall(tenantId: string, phone: string): Promise<boolean>;
 }
 
 /** How a word is matched to its clip: no case, single spaces. */

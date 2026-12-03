@@ -443,7 +443,11 @@ describe("Owner JSON API and React app serving", () => {
     expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "unavailable" });
     // Telnyx has nothing for the call (the link was saved anyway): no player, "No recording for this call".
     lookup = "none";
+    // Recordings off (the add-on): the shop records no audio.
+    expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "transcript_only" });
+    await store.saveConfig({ ...(await store.getConfig(owner.tenantId)), callRecordings: true });
     expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "none" });
+    await store.saveConfig({ ...(await store.getConfig(owner.tenantId)), callRecordings: false });
     // A shop with the recording notice on records the transcript only.
     await store.saveConfig({ ...(await store.getConfig(owner.tenantId)), recordingDisclosure: "Calls may be recorded." });
     expect(await detail()).toMatchObject({ recordingUrl: null, recordingState: "transcript_only" });

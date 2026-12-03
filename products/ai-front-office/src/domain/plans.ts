@@ -32,21 +32,33 @@ export const ADDON_RETIRED = `${ADDON_NAME} can’t be added. Otto keeps answeri
 export const DEFAULT_OVERAGE_CENTS_PER_CALL = 75;
 
 /**
- * The founder-approved plans (2026-11-23; Team $149.99 from 2026-11-26). Env can relabel or reprice them; these are the defaults.
+ * The founder-approved plans (final pricing, 2026-12-02: Solo $49, Team $149, Fleet $299; before that $49.99, $149.99
+ * and $349.99). Env can relabel or reprice them; these are the defaults.
  * unlimitedAddOnCents is the monthly price of the Unlimited add-on on that plan (null: not offered, e.g. legacy Pro).
  */
 export const DEFAULT_PLANS: Record<PlanId, { label: string; priceCents: number; includedCalls: number; who: string; unlimitedAddOnCents: number | null }> = {
-  solo: { label: "Solo", priceCents: 4_999, includedCalls: 60, who: "One person", unlimitedAddOnCents: 5_000 },
+  solo: { label: "Solo", priceCents: 4_900, includedCalls: 60, who: "One person", unlimitedAddOnCents: 5_000 },
   pro: { label: "Pro", priceCents: 9_999, includedCalls: 125, who: "A busy owner", unlimitedAddOnCents: null },
-  team: { label: "Team", priceCents: 14_999, includedCalls: 250, who: "About 5 people", unlimitedAddOnCents: 7_500 },
-  fleet: { label: "Fleet", priceCents: 34_999, includedCalls: 500, who: "About 10 people", unlimitedAddOnCents: 12_500 },
+  team: { label: "Team", priceCents: 14_900, includedCalls: 250, who: "About 5 people", unlimitedAddOnCents: 7_500 },
+  fleet: { label: "Fleet", priceCents: 29_900, includedCalls: 500, who: "About 10 people", unlimitedAddOnCents: 12_500 },
 };
 
 /**
  * What a plan's older (legacy) Stripe price charges each month, where it differs from today's price:
- * Team was $179.99 before 2026-11-26. A subscription still on that price is shown and saved at it, not today's.
+ * Team was $179.99 before 2026-11-26 (STRIPE_PRICE_ID_TEAM_LEGACY). A subscription still on that price is shown and
+ * saved at it, not today's.
  */
 export const LEGACY_PRICE_CENTS: Partial<Record<PlanId, number>> = { team: 17_999 };
+
+/**
+ * The prices the 2026-12-02 pricing replaced, the same way: once STRIPE_PRICE_ID_<PLAN> points at the new price, set
+ * the old one here and a subscription still on it keeps its plan and is shown and saved at what it charges.
+ */
+export const DEC_2026_LEGACY_PRICES = {
+  solo: { env: "STRIPE_PRICE_ID_SOLO_LEGACY_4999", cents: 4_999 },
+  team: { env: "STRIPE_PRICE_ID_TEAM_LEGACY_14999", cents: 14_999 },
+  fleet: { env: "STRIPE_PRICE_ID_FLEET_LEGACY_34999", cents: 34_999 },
+} as const satisfies Partial<Record<PlanId, { env: string; cents: number }>>;
 
 /** The Unlimited add-on on one plan: a second Stripe subscription item, toggled at checkout or in Settings. */
 export interface UnlimitedAddOn {
@@ -82,6 +94,8 @@ export interface Plan {
   priceId: string | null;
   /** Older prices for this plan still on live subscriptions (recognized, never sold). */
   legacyPriceIds: string[];
+  /** What each of those older prices charges a month, where it isn't today's price (Team $179.99, the Dec 2 prices). */
+  legacyPriceCents: Record<string, number>;
   /** False for legacy plans (Pro): recognized on existing subscriptions, never offered. */
   sold: boolean;
   /** The Unlimited add-on for this plan, or null where it isn't offered (legacy plan, or its price isn't set). */
@@ -91,6 +105,7 @@ export interface Plan {
 type PlanEnv = Pick<Environment,
   | "STRIPE_SECRET_KEY" | "STRIPE_PRICE_ID" | "STRIPE_PRICE_ID_PLUS"
   | "STRIPE_PRICE_ID_SOLO" | "STRIPE_PRICE_ID_PRO" | "STRIPE_PRICE_ID_TEAM" | "STRIPE_PRICE_ID_TEAM_LEGACY" | "STRIPE_PRICE_ID_FLEET"
+  | "STRIPE_PRICE_ID_SOLO_LEGACY_4999" | "STRIPE_PRICE_ID_TEAM_LEGACY_14999" | "STRIPE_PRICE_ID_FLEET_LEGACY_34999"
   | "STRIPE_PRICE_ID_UNLIMITED_SOLO" | "STRIPE_PRICE_ID_UNLIMITED_TEAM" | "STRIPE_PRICE_ID_UNLIMITED_FLEET"
   | "PLAN_SOLO_UNLIMITED_CENTS" | "PLAN_TEAM_UNLIMITED_CENTS" | "PLAN_FLEET_UNLIMITED_CENTS"
   | "STRIPE_FIRST_MONTH_COUPON_ID" | "STRIPE_FIRST_MONTH_PERCENT_OFF" | "STRIPE_TRIAL_DAYS" | "OVERAGE_CENTS_PER_CALL" | "FIRST_MONTH_OFFER_ENABLED"
@@ -113,14 +128,30 @@ export function planPriceIds(env: Pick<PlanEnv, "STRIPE_PRICE_ID" | "STRIPE_PRIC
  * The PR #16 prices once the new ones are set: STRIPE_PRICE_ID stays Solo and STRIPE_PRICE_ID_PLUS stays Pro,
  * so subscriptions already paying on them keep being recognized (and keep their plan) after the switch.
  */
-export function legacyPlanPriceIds(env: Pick<PlanEnv, "STRIPE_PRICE_ID" | "STRIPE_PRICE_ID_PLUS" | "STRIPE_PRICE_ID_SOLO" | "STRIPE_PRICE_ID_PRO"> & Partial<Pick<PlanEnv, "STRIPE_PRICE_ID_TEAM" | "STRIPE_PRICE_ID_TEAM_LEGACY">>): Record<PlanId, string[]> {
-  return {
-    solo: env.STRIPE_PRICE_ID && env.STRIPE_PRICE_ID_SOLO && env.STRIPE_PRICE_ID !== env.STRIPE_PRICE_ID_SOLO ? [env.STRIPE_PRICE_ID] : [],
-    pro: env.STRIPE_PRICE_ID_PLUS && env.STRIPE_PRICE_ID_PRO && env.STRIPE_PRICE_ID_PLUS !== env.STRIPE_PRICE_ID_PRO ? [env.STRIPE_PRICE_ID_PLUS] : [],
-    // The $179.99 Team price, once STRIPE_PRICE_ID_TEAM points at the $149.99 one.
-    team: env.STRIPE_PRICE_ID_TEAM_LEGACY && env.STRIPE_PRICE_ID_TEAM_LEGACY !== env.STRIPE_PRICE_ID_TEAM ? [env.STRIPE_PRICE_ID_TEAM_LEGACY] : [],
-    fleet: [],
+export function legacyPlanPriceIds(env: Pick<PlanEnv, "STRIPE_PRICE_ID" | "STRIPE_PRICE_ID_PLUS" | "STRIPE_PRICE_ID_SOLO" | "STRIPE_PRICE_ID_PRO"> & Partial<Pick<PlanEnv, "STRIPE_PRICE_ID_TEAM" | "STRIPE_PRICE_ID_TEAM_LEGACY" | "STRIPE_PRICE_ID_FLEET" | "STRIPE_PRICE_ID_SOLO_LEGACY_4999" | "STRIPE_PRICE_ID_TEAM_LEGACY_14999" | "STRIPE_PRICE_ID_FLEET_LEGACY_34999">>): Record<PlanId, string[]> {
+  return Object.fromEntries(PLAN_IDS.map((id) => [id, Object.keys(legacyPriceCents(env)[id])])) as Record<PlanId, string[]>;
+}
+
+/**
+ * Each plan's legacy prices and what each charges a month (NaN: today's price, i.e. the PR #16 Solo and Pro ids,
+ * which never had an amount of their own). A legacy id equal to the plan's current price is not legacy.
+ */
+function legacyPriceCents(env: Parameters<typeof legacyPlanPriceIds>[0]): Record<PlanId, Record<string, number>> {
+  const current: Record<PlanId, string | undefined> = { solo: env.STRIPE_PRICE_ID_SOLO, pro: env.STRIPE_PRICE_ID_PRO, team: env.STRIPE_PRICE_ID_TEAM, fleet: env.STRIPE_PRICE_ID_FLEET };
+  const result: Record<PlanId, Record<string, number>> = { solo: {}, pro: {}, team: {}, fleet: {} };
+  const add = (plan: PlanId, id: string | undefined, cents: number): void => {
+    if (id && current[plan] && id !== current[plan] && !(id in result[plan])) result[plan][id] = cents;
   };
+  add("solo", env.STRIPE_PRICE_ID, Number.NaN);
+  add("pro", env.STRIPE_PRICE_ID_PLUS, Number.NaN);
+  // The $179.99 Team price, once STRIPE_PRICE_ID_TEAM points at a newer one.
+  if (env.STRIPE_PRICE_ID_TEAM_LEGACY && env.STRIPE_PRICE_ID_TEAM_LEGACY !== env.STRIPE_PRICE_ID_TEAM) result.team[env.STRIPE_PRICE_ID_TEAM_LEGACY] = LEGACY_PRICE_CENTS.team!;
+  for (const [plan, legacy] of Object.entries(DEC_2026_LEGACY_PRICES) as Array<[PlanId, { env: keyof typeof env; cents: number }]>) {
+    const id = env[legacy.env];
+    // An explicit amount wins over an unknown one (STRIPE_PRICE_ID is often the very same $49.99 Solo price).
+    if (id && id !== current[plan] && (!(id in result[plan]) || Number.isNaN(result[plan][id]))) result[plan][id] = legacy.cents;
+  }
+  return result;
 }
 
 /** Each plan's Unlimited add-on price (Stripe). Pro has none. */
@@ -160,7 +191,9 @@ export function planBlurb(includedCalls: number): string {
  * (demo, local) all three are shown, add-ons included, for display.
  */
 export function planCatalog(env: PlanEnv): Plan[] {
-  return knownPlans(env).filter((plan) => plan.sold);
+  // For sale only where it can be bought: with checkout on, a plan needs today's price (Solo always has one).
+  const checkout = Boolean(env.STRIPE_SECRET_KEY && planPriceIds(env).solo);
+  return knownPlans(env).filter((plan) => plan.sold && (!checkout || plan.priceId !== null));
 }
 
 /**
@@ -179,8 +212,11 @@ export function knownPlans(env: PlanEnv): Plan[] {
     fleet: { label: env.PLAN_FLEET_LABEL, priceCents: env.PLAN_FLEET_PRICE_CENTS, includedCalls: env.PLAN_FLEET_CALLS, addOnCents: env.PLAN_FLEET_UNLIMITED_CENTS },
   };
   const legacy = legacyPlanPriceIds(env);
+  const legacyCents = legacyPriceCents(env);
   return PLAN_IDS
-    .filter((id) => SOLD_PLAN_IDS.includes(id) ? id === "solo" || !checkout || Boolean(prices[id]) : Boolean(prices[id]) || legacy[id].length > 0 || !checkout)
+    // Review #173: a plan with only a legacy price on live subscriptions is still known (never sold: planCatalog),
+    // so a Team or Fleet subscription keeps its plan even before that plan's new price is set.
+    .filter((id) => id === "solo" || !checkout || Boolean(prices[id]) || legacy[id].length > 0)
     .map((id): Plan => {
       const plan = configured[id];
       const addOnPrice = addOnPrices[id] ?? null;
@@ -196,6 +232,7 @@ export function knownPlans(env: PlanEnv): Plan[] {
         who: DEFAULT_PLANS[id].who,
         priceId: prices[id] ?? null,
         legacyPriceIds: legacy[id],
+        legacyPriceCents: Object.fromEntries(Object.entries(legacyCents[id]).filter(([, cents]) => Number.isFinite(cents))),
         sold: SOLD_PLAN_IDS.includes(id),
         unlimited: addOn === null ? null : {
           addOnCents: addOn,
@@ -239,13 +276,15 @@ export function pickPlan(plans: Plan[], value: unknown): Plan {
 
 /**
  * Which plan a Stripe subscription is on, from its price ids; null when it is none of ours.
- * On a legacy price with its own amount (Team at $179.99), the plan comes back at what that price charges.
+ * On a legacy price the plan comes back at what that price charges: Stripe's own amount for it when the subscription
+ * carried one (priceAmounts, review #173: a legacy STRIPE_PRICE_ID has no configured amount), else the configured
+ * amount (Team at $179.99, Solo at $49.99).
  */
-export function planForPriceIds(plans: Plan[], priceIds: string[]): Plan | null {
+export function planForPriceIds(plans: Plan[], priceIds: string[], priceAmounts: Record<string, number> = {}): Plan | null {
   const plan = plans.find((item) => (item.priceId !== null && priceIds.includes(item.priceId)) || item.legacyPriceIds.some((id) => priceIds.includes(id)));
   if (!plan) return null;
   const onToday = plan.priceId !== null && priceIds.includes(plan.priceId);
-  const legacyCents = LEGACY_PRICE_CENTS[plan.id];
+  const legacyCents = plan.legacyPriceIds.map((id) => priceIds.includes(id) ? priceAmounts[id] ?? plan.legacyPriceCents[id] : undefined).find((cents) => cents !== undefined);
   return !onToday && legacyCents !== undefined ? atPrice(plan, legacyCents) : plan;
 }
 
@@ -262,12 +301,16 @@ function atPrice(plan: Plan, priceCents: number): Plan {
 
 /**
  * The plan a shop is billed on: currentPlan, but at the legacy amount when its saved price is that amount and
- * the plan has an older price on live subscriptions (Team still paying $179.99). Use it for what Stripe charges.
+ * the plan has an older price at that amount on live subscriptions (Team still paying $179.99). Use it for what Stripe charges.
+ * live: the shop has a paying subscription, so its saved price is what reconciliation read from Stripe; on a plan with a
+ * legacy price of unknown amount (a separate legacy STRIPE_PRICE_ID) that saved price is kept too.
  */
-export function billedPlan(known: Plan[], config: { planId?: PlanId | undefined; flatMonthlyPriceCents: number }): Plan {
+export function billedPlan(known: Plan[], config: { planId?: PlanId | undefined; flatMonthlyPriceCents: number }, options: { live?: boolean } = {}): Plan {
   const plan = currentPlan(known, config.planId);
-  const legacyCents = LEGACY_PRICE_CENTS[plan.id];
-  return legacyCents !== undefined && plan.legacyPriceIds.length > 0 && config.flatMonthlyPriceCents === legacyCents ? atPrice(plan, legacyCents) : plan;
+  const flat = config.flatMonthlyPriceCents;
+  if (Object.values(plan.legacyPriceCents).includes(flat)) return atPrice(plan, flat);
+  const unknownLegacy = plan.legacyPriceIds.some((id) => !(id in plan.legacyPriceCents));
+  return options.live === true && unknownLegacy && Number.isInteger(flat) && flat > 0 ? atPrice(plan, flat) : plan;
 }
 
 /** The first month with a percent-off coupon, discount rounded to the cent: $49.99 at 50% off → $24.99. */

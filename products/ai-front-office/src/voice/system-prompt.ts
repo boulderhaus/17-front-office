@@ -1,5 +1,6 @@
 import type { BusinessConfig } from "../domain/models.js";
 import { callSteps, feeGate, normalizeCustomQuestions } from "../domain/call-steps.js";
+import { callRecordingOn, greetingWithNotice } from "../domain/recordings.js";
 
 export function buildVoiceSystemPrompt(config: BusinessConfig): string {
   const prices = config.priceSnippets.length === 0
@@ -203,12 +204,19 @@ export const USER_IDLE_TIMEOUT_SECONDS = 10;
 /** Fixed text: owner-entered strings never reach the system prompt. */
 export const TRANSFER_RECORDING_NOTICE = "Calls may be recorded.";
 
-/** The opening line is the shop's greeting only. An owner-enabled recording notice is spoken only on a transfer (Goodcall's model). */
+/**
+ * The opening line: the shop's greeting. With the call recordings add-on on, "calls are recorded" is said inside it,
+ * right after the shop's name (domain/recordings.ts); with it off, the greeting exactly as written. An owner-enabled transfer notice is
+ * spoken only on a transfer (Goodcall's model).
+ */
 export function buildTelnyxGreeting(config: BusinessConfig): string {
-  return config.greeting.trim();
+  return greetingWithNotice(config, config.greeting.trim());
 }
 
-/** With the notice on, the AI part of the call is transcript only (no audio), so the notice is needed only once a person joins. */
+/**
+ * Whether the prompts leave out the transfer notice ("Connecting you now. Calls may be recorded."): true unless the
+ * owner turned the transfer notice on. It no longer decides whether audio is recorded: callRecordingOn does.
+ */
 export function audioRecordingEnabled(config: BusinessConfig): boolean {
   return config.recordingDisclosure.trim().length === 0;
 }
@@ -436,7 +444,8 @@ export function buildTelnyxAssistantUpdate(config: BusinessConfig, publicBaseUrl
       conversation_ended_full_history: true,
       // Off: replaying the Nov 26 cell call, aicoustics (default 0.8) dropped the short quiet answers (-33 to -40 dBFS) 3 of 3 runs; off heard 19 of 20 at the same 1.5 s median reply gap.
       noise_suppression: "disabled",
-      recording_settings: { enabled: audioRecordingEnabled(config), channels: "dual", format: "mp3", stop_on_conversation_end: true },
+      // Both sides, only with the call recordings add-on on.
+      recording_settings: { enabled: callRecordingOn(config), channels: "dual", format: "mp3", stop_on_conversation_end: true },
     },
     ...ottoSpeechSettings(),
     promote_to_main: true,

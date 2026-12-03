@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { createHash, randomUUID } from "node:crypto";
-import { wordClipKey, type CalendarPort, type CallLink, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { wordClipKey, type CalendarPort, type CallLink, type CallRecordingTrack, type RecordingDeletionJob, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type {
   AvailabilitySlot,
   BookingAttempt,
@@ -21,6 +21,7 @@ import type {
 } from "../domain/models.js";
 import { normalizeBusinessConfig } from "../domain/config.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
+import type { ChaseItem } from "../domain/chase.js";
 import { billedMinutesFor, usageClass } from "../domain/usage.js";
 import { SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 
@@ -74,6 +75,12 @@ export class InMemoryStore implements Store {
   readonly wordClips = new Map<string, WordClip>();
   readonly callLinks = new Map<string, CallLink>();
   readonly emergencyFollowups = new Map<string, EmergencyFollowup>();
+  readonly callRecordingTracks = new Map<string, CallRecordingTrack>();
+  /** Not removed with the call or the shop: it must outlive them. */
+  readonly recordingDeletions = new Map<string, RecordingDeletionJob>();
+  readonly chases = new Map<string, ChaseItem>();
+  /** Chase's do-not-call list: "tenantId:phone". Kept when calls are deleted; gone with the shop. */
+  readonly chaseDoNotCall = new Set<string>();
   readonly #mutex = new KeyedMutex();
 
   async ping(): Promise<void> {}
@@ -144,7 +151,11 @@ export class InMemoryStore implements Store {
   }
 
   async saveCall(call: CallRecord): Promise<void> {
-    this.calls.set(call.id, structuredClone(call));
+    // Like the column: once a call may be recorded, it stays so.
+    const before = this.calls.get(call.id);
+    const expected = before?.recordingExpected === true || call.recordingExpected === true;
+    const retention = before?.recordingRetention ?? call.recordingRetention;
+    this.calls.set(call.id, structuredClone({ ...call, ...(expected ? { recordingExpected: true } : {}), ...(retention ? { recordingRetention: retention } : {}) }));
   }
 
   async listCalls(tenantId: string, limit: number): Promise<CallRecord[]> {
@@ -202,6 +213,66 @@ export class InMemoryStore implements Store {
       .map((call) => structuredClone(call));
   }
 
+  async trackCallRecording(record: CallRecordingTrack): Promise<void> {
+    if (!this.calls.has(record.callId)) throw new Error("call_recordings: no such call");
+    const existing = this.callRecordingTracks.get(record.callId);
+    if (!existing) { this.callRecordingTracks.set(record.callId, structuredClone(record)); return; }
+    // Only ever sooner: a shorter keep (or none) and an earlier check; a done row reopens.
+    const keepUntil = existing.keepUntil === null || record.keepUntil === null ? null : (existing.keepUntil < record.keepUntil ? existing.keepUntil : record.keepUntil);
+    const nextCheckAt = existing.state === "done" || record.nextCheckAt < existing.nextCheckAt ? record.nextCheckAt : existing.nextCheckAt;
+    this.callRecordingTracks.set(record.callId, { ...existing, keepUntil, nextCheckAt, state: "open", updatedAt: record.updatedAt });
+  }
+
+  async listDueCallRecordings(now: string, limit: number): Promise<CallRecordingTrack[]> {
+    return [...this.callRecordingTracks.values()].filter((row) => row.state === "open" && row.nextCheckAt <= now)
+      .sort((a, b) => a.nextCheckAt.localeCompare(b.nextCheckAt)).slice(0, limit).map((row) => structuredClone(row));
+  }
+
+  async saveCallRecordingTrack(record: CallRecordingTrack): Promise<void> {
+    if (!this.calls.has(record.callId)) { this.callRecordingTracks.delete(record.callId); return; }
+    this.callRecordingTracks.set(record.callId, structuredClone(record));
+  }
+
+  async enqueueRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    if (!this.recordingDeletions.has(job.callId)) this.recordingDeletions.set(job.callId, structuredClone(job));
+  }
+
+  async listDueRecordingDeletions(now: string, limit: number): Promise<RecordingDeletionJob[]> {
+    return [...this.recordingDeletions.values()].filter((job) => job.doneAt === null && job.nextAttemptAt <= now)
+      .sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt)).slice(0, limit).map((job) => structuredClone(job));
+  }
+
+  async purgeRecordingDeletions(before: string): Promise<number> {
+    let purged = 0;
+    for (const [id, job] of this.recordingDeletions) if (job.doneAt !== null && job.doneAt < before) { this.recordingDeletions.delete(id); purged += 1; }
+    return purged;
+  }
+
+  async saveRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    // Like the table's UPDATE: a purged job stays gone.
+    if (this.recordingDeletions.has(job.callId)) this.recordingDeletions.set(job.callId, structuredClone(job));
+  }
+
+  async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {
+    return [...this.calls.values()].filter((call) => call.recordingExpected === true && call.startedAt >= startedAfter && !this.callRecordingTracks.has(call.id))
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt)).slice(0, limit).map((call) => structuredClone(call));
+  }
+
+  async getCallRecordingTrack(callId: string): Promise<CallRecordingTrack | null> {
+    const row = this.callRecordingTracks.get(callId);
+    return row ? structuredClone(row) : null;
+  }
+
+  async listCallsWithRecordingsStartedBefore(startedBefore: string, limit: number, now: string): Promise<CallRecord[]> {
+    const retryAfter = new Date(Date.parse(now) - 24 * 60 * 60_000).toISOString();
+    return [...this.calls.values()]
+      .filter((call) => call.recordingUrl !== null && call.startedAt < startedBefore)
+      .filter((call) => { const failed = this.retentionFailures.get(call.id); return !failed || failed < retryAfter; })
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+      .slice(0, limit)
+      .map((call) => structuredClone(call));
+  }
+
   async deleteCall(tenantId: string, callId: string): Promise<boolean> {
     const call = this.calls.get(callId);
     if (!call || call.tenantId !== tenantId) return false;
@@ -214,6 +285,10 @@ export class InMemoryStore implements Store {
     for (const [key, customer] of this.customers) if (customer.lastCallId === callId) this.customers.delete(key);
     for (const [code, link] of this.callLinks) if (link.callId === callId) this.callLinks.delete(code);
     this.emergencyFollowups.delete(callId);
+    this.callRecordingTracks.delete(callId);
+    // Like the table: the missed call's chase goes with it; a deleted chase call is only unlinked.
+    this.chases.delete(callId);
+    for (const [key, item] of this.chases) if (item.chaseCallId === callId) this.chases.set(key, { ...item, chaseCallId: null });
     return true;
   }
 
@@ -222,6 +297,7 @@ export class InMemoryStore implements Store {
     for (const [id, notification] of this.notifications) if (notification.tenantId === tenantId) this.notifications.delete(id);
     for (const key of [...this.integrationSecrets.keys()]) if (key.startsWith(`${tenantId}:`)) this.integrationSecrets.delete(key);
     for (const key of [...this.smsOptOuts.keys()]) if (key.startsWith(`${tenantId}:`)) this.smsOptOuts.delete(key);
+    for (const key of [...this.chaseDoNotCall]) if (key.startsWith(`${tenantId}:`)) this.chaseDoNotCall.delete(key);
     for (const [key, route] of this.providerRoutes) if (route.tenantId === tenantId) this.providerRoutes.delete(key);
     for (const [id, account] of this.ownerAccounts) if (account.tenantId === tenantId) this.ownerAccounts.delete(id);
     this.subscriptions.delete(tenantId);
@@ -299,6 +375,65 @@ export class InMemoryStore implements Store {
   async listEmergencyFollowupsForCalls(tenantId: string, callIds: string[]): Promise<EmergencyFollowup[]> {
     const wanted = new Set(callIds);
     return [...this.emergencyFollowups.values()].filter((item) => item.tenantId === tenantId && wanted.has(item.callId)).map((item) => structuredClone(item));
+  }
+
+  async insertChase(item: ChaseItem): Promise<boolean> {
+    if (this.chases.has(item.callId)) return false;
+    // Like the table's foreign key: only for a call that exists.
+    if (!this.calls.has(item.callId)) throw new Error("chase_queue: no such call");
+    this.chases.set(item.callId, structuredClone(item));
+    return true;
+  }
+
+  async saveChase(item: ChaseItem): Promise<void> {
+    // Like the table's cascade and tenant check: gone with its call, and one shop never writes another's row.
+    const call = this.calls.get(item.callId);
+    if (!call) { this.chases.delete(item.callId); return; }
+    if (call.tenantId !== item.tenantId) return;
+    const existing = this.chases.get(item.callId);
+    if (existing && existing.tenantId !== item.tenantId) return;
+    if (item.chaseCallId && [...this.chases.values()].some((other) => other.callId !== item.callId && other.chaseCallId === item.chaseCallId)) throw new Error("chase_queue: chase call already linked");
+    this.chases.set(item.callId, structuredClone(item));
+  }
+
+  async getChase(callId: string): Promise<ChaseItem | null> {
+    const found = this.chases.get(callId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async getChaseByChaseCall(chaseCallId: string): Promise<ChaseItem | null> {
+    const found = [...this.chases.values()].find((item) => item.chaseCallId === chaseCallId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async listDueChases(now: string, limit: number): Promise<ChaseItem[]> {
+    return [...this.chases.values()]
+      .filter((item) => item.dueAt !== null && Date.parse(item.dueAt) <= Date.parse(now))
+      .sort((left, right) => Date.parse(left.dueAt!) - Date.parse(right.dueAt!))
+      .slice(0, limit).map((item) => structuredClone(item));
+  }
+
+  async countChasesForNumberSince(tenantId: string, phone: string, since: string): Promise<number> {
+    return [...this.chases.values()].filter((item) => item.tenantId === tenantId && item.phone === phone && Date.parse(item.createdAt) >= Date.parse(since)).length;
+  }
+
+  async listCallingChases(filter: { tenantId?: string; phone?: string }): Promise<ChaseItem[]> {
+    return [...this.chases.values()]
+      .filter((item) => item.status === "calling" && (!filter.tenantId || item.tenantId === filter.tenantId) && (!filter.phone || item.phone === filter.phone))
+      .map((item) => structuredClone(item));
+  }
+
+  async addChaseDoNotCall(tenantId: string, phone: string, _at?: string): Promise<boolean> {
+    // Like the table's foreign key: only for a shop that exists.
+    if (!this.configs.has(tenantId)) throw new Error("chase_do_not_call: no such shop");
+    const key = `${tenantId}:${phone}`;
+    if (this.chaseDoNotCall.has(key)) return false;
+    this.chaseDoNotCall.add(key);
+    return true;
+  }
+
+  async isChaseDoNotCall(tenantId: string, phone: string): Promise<boolean> {
+    return this.chaseDoNotCall.has(`${tenantId}:${phone}`);
   }
 
   async listOpenEmergencyFollowups(tenantId: string, limit: number): Promise<EmergencyFollowup[]> {
@@ -443,6 +578,25 @@ export class InMemoryStore implements Store {
 
   async resetSmsStopNotice(phone: string): Promise<void> {
     this.smsStopNotices.delete(phone);
+  }
+
+  async applySmsConsent(input: { eventId: string; phone: string; optedOut: boolean; tenantIds: string[] }): Promise<boolean> {
+    if (this.webhookEvents.has(input.eventId)) return false;
+    // Like the transaction: all of it or none of it.
+    const optOuts = new Map(this.smsOptOuts);
+    const notices = new Map(this.smsStopNotices);
+    try {
+      for (const tenantId of input.tenantIds) await this.setSmsOptOut(tenantId, input.phone, input.optedOut);
+      if (!input.optedOut) await this.resetSmsStopNotice(input.phone);
+    } catch (error) {
+      this.smsOptOuts.clear();
+      for (const [key, value] of optOuts) this.smsOptOuts.set(key, value);
+      this.smsStopNotices.clear();
+      for (const [key, value] of notices) this.smsStopNotices.set(key, value);
+      throw error;
+    }
+    this.webhookEvents.set(input.eventId, new Date().toISOString());
+    return true;
   }
 
   async savePilotSignup(signup: PilotSignup): Promise<void> {

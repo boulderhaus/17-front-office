@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { withCatalogPrices } from "./support/stripe-prices.js";
 import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeSubscriptionStatus, StripeBillingClient, subscriptionFromStripeEvent, verifyStripeWebhook } from "../src/adapters/stripe.js";
@@ -126,7 +127,7 @@ describe("Stripe webhook state is read from the Stripe API", () => {
     await store.saveConfig(createDemoConfig());
     const server = createServer(createRequestHandler({
       env: demoEnvironment({ STRIPE_WEBHOOK_SECRET: secret, STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_PRICE_ID: "price_synthetic", TELNYX_API_KEY: "KEY_synthetic" }),
-      store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher,
+      store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(fetcher),
     }));
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
     const address = server.address();
