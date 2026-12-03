@@ -18,6 +18,7 @@
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		C0770A022FF0000100A1B2C3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C0770A012FF0000100A1B2C3 /* PrivacyInfo.xcprivacy */; };
 		C0770A042FF0000100A1B2C3 /* SmsComposerPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0770A032FF0000100A1B2C3 /* SmsComposerPlugin.swift */; };
+		D1A0B0022FF0000100A1B2C3 /* OttoShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A0B0012FF0000100A1B2C3 /* OttoShell.swift */; };
 		C0770A062FF0000100A1B2C3 /* OttoBridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0770A052FF0000100A1B2C3 /* OttoBridgeViewController.swift */; };
 /* End PBXBuildFile section */
 
@@ -35,6 +36,7 @@
 		C0770A002FF0000100A1B2C3 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		C0770A012FF0000100A1B2C3 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		C0770A032FF0000100A1B2C3 /* SmsComposerPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmsComposerPlugin.swift; sourceTree = "<group>"; };
+		D1A0B0012FF0000100A1B2C3 /* OttoShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OttoShell.swift; sourceTree = "<group>"; };
 		C0770A052FF0000100A1B2C3 /* OttoBridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OttoBridgeViewController.swift; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
@@ -74,6 +76,7 @@
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				C0770A052FF0000100A1B2C3 /* OttoBridgeViewController.swift */,
 				C0770A032FF0000100A1B2C3 /* SmsComposerPlugin.swift */,
+				D1A0B0012FF0000100A1B2C3 /* OttoShell.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -171,6 +174,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C0770A042FF0000100A1B2C3 /* SmsComposerPlugin.swift in Sources */,
+				D1A0B0022FF0000100A1B2C3 /* OttoShell.swift in Sources */,
 				C0770A062FF0000100A1B2C3 /* OttoBridgeViewController.swift in Sources */,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
