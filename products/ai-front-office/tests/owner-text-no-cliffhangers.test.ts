@@ -7,7 +7,7 @@ import { SMS_CONSENT_VERSION } from "../src/admin/footer.js";
 import type { CollectedCallFields, EmergencyDecision } from "../src/domain/models.js";
 import {
   alertPhrase, callerFirstName, customerTextFailedSms, dailyRecapSms, DETAILS_IN_THE_CALL, fitSentences, lineLiveSms, OWNER_SMS_OPT_IN_CONFIRMATION, OWNER_SMS_STOP_LINE, ownerCallSms,
-  ownerCallUpdateSms, pausedVoicemailNote, snoozeReminderSms, streetAndCity, voicemailSms, wholeWords, withoutPhoneNumbers, withOwnerSmsCompliance,
+  ownerCallUpdateSms, pausedVoicemailNote, sentencesOf, snoozeReminderSms, streetAndCity, voicemailSms, wholeWords, withoutPhoneNumbers, withOwnerSmsCompliance,
 } from "../src/domain/owner-sms.js";
 
 /**
@@ -353,5 +353,47 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     expect(OWNER_SMS_OPT_IN_CONFIRMATION).toBe("Call Otto by Dutchworks: You're subscribed to Call Otto account notifications. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.");
     expect(SMS_CONSENT_VERSION).toBe("2026-11-23.2");
     expect(withoutPhoneNumbers(text, { keepLinks: ["https://callotto.co"] })).toBe(text);
+  });
+});
+
+describe("owner texts: where a sentence really ends, and hazards that were fixed (Codex on #183, final review)", () => {
+  it("never ends a sentence at an abbreviation or an initial, so \"3 p.m.\" never cuts a condition off", () => {
+    const pm = "The basement is safe to enter at 3 p.m. only if the power is off";
+    expect(sentencesOf(pm)).toEqual([pm]);
+    for (let max = 20; max < pm.length; max += 1) expect(fitSentences(pm, max, DETAILS_IN_THE_CALL), `@${max}`).toBe(DETAILS_IN_THE_CALL);
+    expect(fitSentences(`${pm}.`, 60, DETAILS_IN_THE_CALL)).not.toContain("3 p.m.");
+    const text = ownerCallSms({ call: { fields: { ...fields, callerName: "Bartholomewalexander Smith", address: "12345 North Tamiami Trail Extension Unit 4B, North Port", problemDescription: `${pm}, and the dog is in the back yard so the tech should use the side gate by the garage and knock twice before coming in, then go down the stairs past the laundry room to the panel on the far wall next to the water heater` }, emergency: null }, wants: "Wants Dec 14 10:30am", link: LINK });
+    expect(text).not.toMatch(/3 p\.m\.\n/);
+    // Every listed abbreviation and a single initial keep the sentence whole.
+    for (const words of ["Meet at 8 a.m. tomorrow", "Ask for Mr. Lee", "Ask for Mrs. Lee", "Ask for Ms. Lee", "Dr. Patel referred us", "On Main St. Unit 4 is fine", "41 Palm Ave. Apt. 2 is ours",
+      "Off Lake Rd. Near the school", "4 Ocean Blvd. Behind the gate", "Pipes, fittings etc. All of it leaks", "Carrier vs. Trane units", "A leak, e.g. Under the sink", "The unit, i.e. The one upstairs",
+      "Ask for J. Smith at the door"]) {
+      expect(sentencesOf(words), words).toEqual([words]);
+    }
+    // "No." is an abbreviation only before a number.
+    expect(sentencesOf("Unit No. 5 is leaking")).toEqual(["Unit No. 5 is leaking"]);
+    expect(sentencesOf("Is anyone hurt? No. The pipe burst.")).toEqual(["Is anyone hurt?", "No.", "The pipe burst."]);
+    // A real sentence end splits; one followed by a lowercase word doesn't.
+    expect(sentencesOf("Call Dr. Lee back. She is home after 5 p.m. Thanks.")).toEqual(["Call Dr. Lee back.", "She is home after 5 p.m. Thanks."]);
+    expect(sentencesOf("Heat is out. then the pilot went out")).toEqual(["Heat is out. then the pilot went out"]);
+    expect(fitSentences("Call Dr. Lee back about the leak. She is home all day.", 40)).toBe("Call Dr. Lee back about the leak.");
+    // A voicemail that trailed off goes back to its last real sentence, never to "3 p.m.".
+    const voicemail = voicemailSms({ callerName: "Maria", transcript: "Hi it's Maria. Come by at 3 p.m. I I need...", transcribed: true, link: LINK });
+    expect(voicemail.split("\n")[1]).toBe('"Hi it\'s Maria"');
+  });
+
+  it("a semicolon ends the thought for hazards, and a hazard that was repaired, resolved, replaced or taken care of isn't named", () => {
+    const urgent = (evidence: string[]): EmergencyDecision => ({ emergency: true, severity: "urgent", score: 0.9, evidence, immediateInstruction: null });
+    expect(alertPhrase(["voice judged it urgent"], "urgent", "The gas leak was repaired; smoke is coming out.")).toBe("smoke");
+    expect(ownerCallSms({ call: { fields: { ...fields, callerName: null, problemDescription: "The gas leak was repaired; smoke is coming out." }, emergency: urgent(["voice judged it urgent"]) }, link: LINK }).split("\n")[0])
+      .toBe("Otto: URGENT - smoke");
+    for (const ruledOut of ["repaired", "resolved", "replaced", "taken care of", "no longer an issue"]) {
+      const words = ruledOut === "no longer an issue" ? "The gas leak is no longer an issue; the basement is flooding." : `The gas leak was ${ruledOut}; the basement is flooding.`;
+      expect(alertPhrase(["voice judged it urgent"], "urgent", words), ruledOut).toBe("flooding");
+      expect(alertPhrase(["voice judged it urgent"], "urgent", `The gas leak was ${ruledOut}.`), ruledOut).toBe("urgent problem");
+    }
+    // Water: a burst pipe that was repaired falls to the next hazard, else triage's own category.
+    expect(alertPhrase(["active water or sewage damage"], "urgent", "The burst pipe was repaired; sewage is coming up the drain.")).toBe("sewage backup");
+    expect(alertPhrase(["active water or sewage damage"], "urgent", "The burst pipe was repaired; water is still on the floor.")).toBe("water leak");
   });
 });
