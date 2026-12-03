@@ -9,12 +9,16 @@ import path from "node:path";
 const HERE = new URL(".", import.meta.url).pathname;
 const RAW = HERE + "raw/";
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+// Phone corners as on the real display (screen radius about 14% of its width, 55 pt of 393 pt; the bezel's outer
+// radius is the screen radius plus the bezel), so the phones never read as tablets (Brock 12-03).
+const SCREEN_W = 618, BEZEL = 11;
+const SCREEN_RADIUS = Math.round(SCREEN_W * 55 / 393), FRAME_RADIUS = SCREEN_RADIUS + BEZEL;
 const phone = (img, left, top, rot) => `<div class=ph style="left:${left}px;top:${top}px;transform:rotate(${rot}deg)"><div class=scr><img src="file://${RAW}${img}"><div class=isl></div></div></div>`;
 const html = `<!doctype html><meta charset=utf-8><style>
 *{margin:0;box-sizing:border-box}html,body{width:3840px;height:1646px;overflow:hidden}
 .b{position:relative;width:3840px;height:1646px;overflow:hidden;background:radial-gradient(ellipse 60% 80% at 50% 50%,#F4F8B5 0%,#E9F447 70%)}
-.ph{position:absolute;width:640px;height:1386px;border-radius:96px;background:#0B1424;padding:11px;box-shadow:0 40px 90px rgba(11,37,69,.28)}
-.scr{width:618px;height:1364px;border-radius:86px;overflow:hidden;position:relative;background:#FAF8F1}
+.ph{position:absolute;width:640px;height:1386px;border-radius:${FRAME_RADIUS}px;background:#0B1424;padding:${BEZEL}px;box-shadow:0 40px 90px rgba(11,37,69,.28)}
+.scr{width:${SCREEN_W}px;height:1364px;border-radius:${SCREEN_RADIUS}px;overflow:hidden;position:relative;background:#FAF8F1}
 .scr img{width:618px;height:1364px;object-fit:cover;object-position:50% 0}
 .isl{position:absolute;left:208px;top:16px;width:202px;height:60px;border-radius:30px;background:#05080F}
 .otto{position:absolute;left:50%;top:50%;height:690px;width:auto;transform:translate(-50%,-50%) rotate(-3deg);filter:drop-shadow(0 30px 50px rgba(11,37,69,.18))}
