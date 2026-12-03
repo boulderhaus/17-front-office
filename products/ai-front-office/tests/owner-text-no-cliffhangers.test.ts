@@ -240,6 +240,8 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
     // A hazard is only named from a sentence with no negation anywhere in it (Codex on #183, round 3).
     expect(alertPhrase(["voice judged it urgent"], "urgent", "No gas smell and no smoke, just a loud bang")).toBe("urgent problem");
     expect(alertPhrase(["active water or sewage damage"], "urgent", "Sewage is not backing up. A pipe burst in the kitchen.")).toBe("burst pipe");
+    expect(ownerCallSms({ call: { fields: { ...fields, callerName: null, problemDescription: "Sewage is not backing up. A pipe burst in the kitchen." }, emergency: urgent(["active water or sewage damage"]) }, link: LINK }).split("\n")[0])
+      .toBe("Otto: URGENT - burst pipe");
     expect(alertPhrase(["active water or sewage damage"], "urgent", "It isn't sewage. The basement is flooding.")).toBe("flooding");
     expect(alertPhrase(["active water or sewage damage"], "urgent", "The pipe burst was fixed last week. Sewage is coming up through the floor drain.")).toBe("sewage backup");
     // Every mention negated: triage's own category.
