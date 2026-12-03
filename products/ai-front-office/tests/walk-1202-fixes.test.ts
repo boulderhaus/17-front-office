@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { buildAlerts, hungUpEarly } from "../web/src/lib/alerts.js";
+import { createConnection, isNetworkFailure, OFFLINE_BANNER, OFFLINE_MESSAGE } from "../web/src/lib/connection.js";
 import { jobColumns, replyRank } from "../web/src/lib/jobs.js";
 import type { ApiCall, ApiDashboard, ApiTask } from "../web/src/lib/types.js";
 
@@ -85,5 +86,42 @@ describe("2. a caller who hung up early reads \"Hung up early\" everywhere (walk
     expect(page).toContain('...(spam || hungUp ? [] : [["Job type"');
     expect(web("components/app/call-parts.tsx")).toContain("hungUpEarly(call) ? HUNG_UP_EARLY_LINE");
     expect(web("pages/today.tsx")).toContain('hungUpEarly(call) ? HUNG_UP_EARLY_LINE : "No summary"');
+  });
+});
+
+describe("3. when Call Otto can't be reached, it says so plainly (walk 12-02: \"Failed to fetch\", and stale calls shown as live)", () => {
+  const web = (path: string): string => readFileSync(new URL(`../web/src/${path}`, import.meta.url), "utf8");
+
+  it("marks the app offline when a request gets no answer, and back online on the next answer of any kind", () => {
+    const state = createConnection();
+    const seen: boolean[] = [];
+    const stop = state.subscribe((offline) => seen.push(offline));
+    expect(state.isOffline()).toBe(false);
+    state.failed();
+    state.failed();
+    expect(state.isOffline()).toBe(true);
+    state.reached();
+    expect(state.isOffline()).toBe(false);
+    stop();
+    state.failed();
+    // Told once per change, and not after unsubscribing.
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("tells a network failure from any other error", () => {
+    expect(isNetworkFailure(new TypeError("Failed to fetch"))).toBe(true);
+    expect(isNetworkFailure(new TypeError("Load failed"))).toBe(true);
+    expect(isNetworkFailure(new Error("NetworkError when attempting to fetch resource."))).toBe(true);
+    expect(isNetworkFailure(new Error("Something went wrong. Please try again."))).toBe(false);
+  });
+
+  it("never shows the browser's words: every request goes through one catch, and one banner shows while offline", () => {
+    expect(OFFLINE_MESSAGE).toBe("Can’t reach Call Otto. Check your connection and try again.");
+    for (const words of [OFFLINE_MESSAGE, OFFLINE_BANNER]) expect(words).not.toMatch(/—|fetch/i);
+    const api = web("lib/api.ts");
+    expect(api).toContain("connection.failed()\n    throw new ApiError(OFFLINE_MESSAGE, 0)");
+    expect(api).toContain("connection.reached()");
+    expect(web("App.tsx")).toContain("<OfflineBanner />");
+    expect(web("components/app/offline-banner.tsx")).toContain('role="status"');
   });
 });
