@@ -16,12 +16,16 @@ npm run assets          # icons and splash from the mascot (Python 3 + Pillow); 
 The native shell (ios/App/App/OttoShell.swift, OttoBridgeViewController.swift): the owner app, sign-in and sign-up stay
 in the web view; every other page opens in the in-app browser sheet with its own Done; files go to the share sheet;
 a loading screen covers the first load; pull to refresh on Calls, Jobs and Calendar; the back swipe between app screens.
-From the web app, `OttoShell.openSecure({ url })` opens Checkout or billing in a private sheet. Locked down: only
-callotto.co, checkout.stripe.com and billing.stripe.com, https on the default port; only from the app's own /app or
-/signup page at exactly https://callotto.co (and never a
-frame: every plugin call from a frame is dropped); the app adds `?state=<random>` to the address and accepts only a
-return to `callotto://checkout/...` or `callotto://billing/...` carrying that same `state` (the server must echo it).
-It resolves `{ url, cancelled: false }` for that return and `{ cancelled: true }` for anything else.
+Money pages never show inside the app (App Review 3.1.1): from the web app, `OttoShell.openInSafari({ url, kind })`
+opens Checkout or billing in real Safari (UIApplication.open). Locked down: only https://callotto.co (a Debug build
+also its local server); only from the app's own /app or /signup page at exactly https://callotto.co (never a frame:
+every plugin call from a frame is dropped). The app keeps one pending opening (a random `state` added as
+`?state=`, its kind, 30 minutes, single use, in UserDefaults) and passes the page a `callotto://checkout/...` or
+`callotto://billing/...` link (Safari's "Open Call Otto") only when it carries that state, as the "safariReturn"
+event; any other is ignored. `pendingSafari()` lets the page confirm a payment when the owner switches back by hand;
+`endSafari()` drops the opening. The `callotto` scheme is registered in Info.plist. Any Stripe page or callotto.co
+/handoff or /app/sheet page that the web view tries to open goes to Safari too. While the app starts, a 5xx from
+Call Otto shows the bundled offline screen ("Call Otto can't load right now", Try again), as no connection already did.
 The keyboard's form bar is hidden by the shell itself (OttoBridgeViewController.hideFormBar): @capacitor/keyboard
 left fields under the keyboard in this app's layout.
 

@@ -15,7 +15,8 @@ import { LINE_ON_ITS_WAY, provenTestLine, setupFinished, setupProven } from "@/l
 import { SETUP_STEPS } from "@/lib/dial-done"
 import type { Activation, ApiDashboard, PlanId } from "@/lib/types"
 import { cn, tapWidth } from "@/lib/utils"
-import { openSheet, usesSheet } from "@/lib/handoff"
+import { endMoneyOpening, openMoneyPage, opensInSafari, useMoneyReturns, usesSheet, type SheetResult } from "@/lib/handoff"
+import { payLabel } from "@/lib/sheet-return"
 import { toast } from "sonner"
 
 // Three steps (walk 11-30: "Three steps to go live"): Your shop (the signup form) · Your card · Forward and test.
@@ -191,6 +192,20 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
     setClosed(how)
     if (how === "closed") for (const wait of [3_000, 8_000, 20_000]) window.setTimeout(() => void reload().catch(() => undefined), wait)
   }
+  // Checkout in Safari (build 3): its return link continues setup; coming back by hand asks the server to confirm the
+  // shop's own open checkout (POST activate with no session), so a paid one moves on without the link. Neither says
+  // "No charge was made" unless Stripe's cancel return did.
+  const [checking, setChecking] = useState(false)
+  useMoneyReturns("checkout", {
+    onReturn: (result) => continueAfter(result, (how) => void sheetClosed(how)),
+    onResume: () => {
+      setChecking(true)
+      void api<ApiDashboard>("/api/app/onboarding/activate", { method: "POST", body: {} })
+        .then((after) => { if (after.paid) endMoneyOpening() })
+        .catch(() => undefined)
+        .finally(() => { void reload().catch(() => undefined).finally(() => setChecking(false)) })
+    },
+  })
   // Walk 12-03: the note came in above where the owner was looking (the Pay button, low on the page). Bring it into view.
   const noChargeNote = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
@@ -210,6 +225,7 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
     <>
       <Heading title={<span className="marker">Add a card to turn on your line</span>}>Your Call Otto line turns on the moment you’re back here. No extra button.</Heading>
       {note && !cancelled && !closed && <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">{note}</p>}
+      {checking && <p role="status" className="flex items-center gap-2.5 rounded-md border bg-card px-3 py-2.5 text-sm"><Loader2 className="size-4 animate-spin" />Checking for your payment…</p>}
       {(cancelled || closed) && <p ref={noChargeNote} role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-950">{closed === "closed" ? "Checkout closed. If you finished paying, this page updates in a moment. If not, add a card whenever you’re ready." : "No charge was made. Add a card whenever you’re ready."}</p>}
       <Card className="relative overflow-hidden border-brand-ink/15">
         <span aria-hidden className="absolute inset-x-0 top-0 h-1.5 bg-brand-yellow" />
@@ -231,12 +247,12 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
           struck={quote.strikeCents ? cents(quote.strikeCents) : null}
           line={<>then {cents(quote.monthlyCents)} a month from {shortDay(quote.renewsAt, dashboard.shop.timezone)}</>}
         >
-          <CheckoutButton csrf={dashboard.csrf} plan={plan?.id} unlimited={withUnlimited} onClosed={(how) => void sheetClosed(how)} className="h-14 w-full text-base md:w-52 lg:h-12">
-            {quote.todayCents > 0 ? `Pay ${cents(quote.todayCents)}` : "Add card"}
+          <CheckoutButton csrf={dashboard.csrf} plan={plan?.id} unlimited={withUnlimited} onClosed={(how) => void sheetClosed(how)} className="h-14 w-full text-base md:w-auto md:min-w-52 lg:h-12">
+            {payLabel(quote.todayCents > 0 ? cents(quote.todayCents) : null, opensInSafari())}
           </CheckoutButton>
         </PriceSummary>
       ) : dashboard.checkoutConfigured ? (
-        <CheckoutButton csrf={dashboard.csrf} onClosed={(how) => void sheetClosed(how)} className={cn(tapWidth, "h-14 text-base lg:h-12")}>Add card</CheckoutButton>
+        <CheckoutButton csrf={dashboard.csrf} onClosed={(how) => void sheetClosed(how)} className={cn(tapWidth, "h-14 text-base lg:h-12")}>{payLabel(null, opensInSafari())}</CheckoutButton>
       ) : (
         <p className="text-sm text-muted-foreground">Checkout isn’t switched on yet. We’ll reach out to finish this with you.</p>
       )}
@@ -256,9 +272,9 @@ function CardStep({ dashboard, confirming, cancelled, note }: { dashboard: ApiDa
 
 /**
  * The card step's button. In a browser (and the Android app) it posts to Stripe Checkout as before. In the iPhone app
- * Checkout opens in the app's sheet (lib/handoff.ts): paid comes back here to turn the line on, Stripe's back link stays
- * on the card step with "No charge was made", closing the sheet stays there with a note that doesn't claim that, and
- * anything with nothing to pay goes where it says.
+ * Checkout opens in Safari (lib/handoff.ts; build 2: its sheet): paid comes back here to turn the line on, Stripe's back
+ * link stays on the card step with "No charge was made", closing build 2's sheet stays there with a note that doesn't
+ * claim that, and anything with nothing to pay goes where it says.
  */
 function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }: { csrf: string; plan?: PlanId; unlimited?: boolean; onClosed: (how: "cancel" | "closed") => void; className: string; children: ReactNode }) {
   const [busy, setBusy] = useState(false)
@@ -273,21 +289,13 @@ function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }
       </form>
     )
   }
+  const safari = opensInSafari()
   const pay = async () => {
     setBusy(true)
     try {
-      const result = await openSheet("checkout", { ...(plan ? { plan } : {}), ...(unlimited !== undefined ? { unlimited } : {}) })
-      if (result.status === "success" && result.sessionId) {
-        // The same return as Stripe's own success page: this screen confirms the payment and turns the line on.
-        window.location.assign(`/app/start?checkout=success&session_id=${encodeURIComponent(result.sessionId)}`)
-        return
-      }
-      if (result.status === "done") {
-        window.location.assign(result.to ?? "/app/start")
-        return
-      }
-      // Only Stripe's own back link means nothing was charged; the sheet being closed doesn't.
-      onClosed(result.status === "cancel" ? "cancel" : "closed")
+      const opened = await openMoneyPage("checkout", { ...(plan ? { plan } : {}), ...(unlimited !== undefined ? { unlimited } : {}) })
+      // Safari: the return link (or coming back by hand) is handled by CardStep's useMoneyReturns.
+      if (opened.via === "sheet") continueAfter(opened.result, onClosed)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Checkout couldn’t open. Please try again.")
     } finally {
@@ -295,10 +303,29 @@ function CheckoutButton({ csrf, plan, unlimited, onClosed, className, children }
     }
   }
   return (
-    <Button size="tap" variant="brand" className={className} disabled={busy} onClick={() => void pay()}>
-      {busy && <Loader2 className="animate-spin" />}{children}<ArrowRight />
-    </Button>
+    <div className="grid gap-2">
+      <Button size="tap" variant="brand" className={className} disabled={busy} onClick={() => void pay()}>
+        {busy && <Loader2 className="animate-spin" />}{children}<ArrowRight />
+      </Button>
+      {safari && <p className="text-[13px] text-muted-foreground">Opens Safari. Secure checkout by Stripe.</p>}
+    </div>
   )
+}
+
+/**
+ * After checkout: paid comes back here to turn the line on (the same return as Stripe's own success page), nothing to
+ * pay goes where it says, Stripe's back link says no charge was made, and anything else only that checkout closed.
+ */
+function continueAfter(result: SheetResult, onClosed: (how: "cancel" | "closed") => void): void {
+  if (result.status === "success" && result.sessionId) {
+    window.location.assign(`/app/start?checkout=success&session_id=${encodeURIComponent(result.sessionId)}`)
+    return
+  }
+  if (result.status === "done") {
+    window.location.assign(result.to ?? "/app/start")
+    return
+  }
+  onClosed(result.status === "cancel" ? "cancel" : "closed")
 }
 
 function ActivationNote({ activation, dashboard, retry }: { activation: Activation | "running"; dashboard: ApiDashboard; retry: () => void }) {

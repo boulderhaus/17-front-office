@@ -22,6 +22,7 @@ import { ModeContext, useMediaQuery, type AppMode } from "@/lib/mode"
 import { callBack } from "@/lib/nav"
 import { isNativeApp, nativePlatform, refreshNativeAlerts, startNativeApp } from "@/lib/native"
 import { readSheetMode, sheetPageOfPath, sheetRedirect } from "@/lib/sheet-mode"
+import { startMoneyReturns } from "@/lib/handoff"
 import type { ApiDashboard } from "@/lib/types"
 
 /**
@@ -111,10 +112,10 @@ function Root() {
 }
 
 function Layout() {
-  // Phones and tablets: the top bar (56px) carries no page title, so a toast laid over it is where eyes are and
-  // never covers the page's name. Computers: top right, clear of the title on the left.
+  // Phones and tablets: just under the top bar, where eyes are, never over its menu button. Computers: top right.
   const phone = useMediaQuery("(max-width: 1023px)")
-  const top = "calc(env(safe-area-inset-top) + 4px)"
+  // Below the phone's top bar (56px), never over it: an Undo toast sat on the menu button (walk 12-03 re-check).
+  const top = "calc(env(safe-area-inset-top) + 62px)"
   return (
     <TooltipProvider delayDuration={200}>
       <Routes>
@@ -143,6 +144,8 @@ const router = createBrowserRouter([{ path: "*", element: <Layout /> }])
 
 // The phone app: a tap on a call alert or an emailed call link opens that call (no-op in a browser).
 startNativeApp((path) => void router.navigate(path))
+// The iPhone app's Safari openings (checkout, billing): their return links and coming back by hand.
+startMoneyReturns()
 
 export default function App() {
   return <RouterProvider router={router} />

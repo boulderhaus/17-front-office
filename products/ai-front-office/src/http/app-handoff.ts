@@ -2,17 +2,19 @@ import { createHash, randomBytes } from "node:crypto";
 import { PLATFORM_TENANT_ID, type Store } from "../ports.js";
 
 /**
- * The iPhone app's checkout and billing sheet (walk 12-02, Brock: pay the way his other apps do, an outside Stripe
- * page in a sheet and back into the app). The app never charges anything itself:
+ * Paying and billing from the iPhone app (walk 12-02; phase 3, 12-03: in real Safari, never inside the app). The app
+ * never charges anything itself:
  *
  * 1. The signed-in app asks for a one-time handoff (POST /api/app/handoff) and gets a callotto.co address.
- * 2. It opens that address in its private sign-in sheet, which adds `state`, a random value made for that one
- *    opening (products/owner-mobile/ios/App/App/OttoShell.swift, SecureSheet).
+ * 2. It opens that address in Safari (build 3: OttoShell.openInSafari, adding `via=safari`) or, on build 2, its
+ *    private sign-in sheet (openSecure). Either way the app adds `state`, a random value made for that one opening
+ *    and kept by the app (products/owner-mobile/ios/App/App/OttoShell.swift).
  * 3. GET /handoff spends the token. For checkout it makes a Stripe Checkout Session whose success and cancel pages
- *    are /handoff/done carrying that `state`; for billing and add-ons it signs the sheet in (the sheet keeps nothing
- *    once closed) and opens the page.
- * 4. /handoff/done sends the sheet to callotto://checkout/done or callotto://billing/done with the same `state`;
- *    the app accepts only that, closes the sheet, and continues (setup) or refreshes (billing).
+ *    are /handoff/done carrying that `state`; for billing and add-ons it starts a billing-only session (its own
+ *    cookie, 30 minutes, one page: owner-auth.ts BillingSession) and opens that page.
+ * 4. /handoff/done returns to callotto://checkout/done or callotto://billing/done with the same `state`: in Safari, a
+ *    page with one "Open Call Otto" button (it also tries the link once); in build 2's sheet, a redirect. The app
+ *    accepts only its pending opening's state, then continues (setup) or refreshes (billing).
  *
  * A handoff is good once, for two minutes, for the account that asked for it.
  */
@@ -23,9 +25,9 @@ export type HandoffNext = "checkout" | "billing" | "chase" | "recordings";
 export const HANDOFF_NEXTS: ReadonlySet<HandoffNext> = new Set(["checkout", "billing", "chase", "recordings"]);
 
 /**
- * Where each signed-in handoff opens: that one page in sheet mode (walk 12-03: the sheet showed the whole owner app,
- * menu and all). Only a session made by GET /handoff carries the sheet (owner-auth.ts), so a browser that types one
- * of these addresses lands on the normal page (SHEET_FALLBACK_PAGES) with its navigation.
+ * Where each billing handoff opens: that one page alone (walk 12-03: the sheet showed the whole owner app). Only a
+ * billing session (owner-auth.ts) gets it, so a browser that types one of these addresses lands on the normal page
+ * (SHEET_FALLBACK_PAGES) with its navigation.
  */
 export const HANDOFF_PAGES: Record<Exclude<HandoffNext, "checkout">, string> = {
   billing: "/app/sheet/billing",
@@ -100,10 +102,36 @@ export function handoffReturn(input: { kind: HandoffKind; status: HandoffStatus;
   return `callotto://${input.kind}/done?${query.toString()}`;
 }
 
-/** The /handoff/done address Stripe (or the app's pages) send the sheet to; {CHECKOUT_SESSION_ID} is Stripe's. */
-export function handoffDoneUrl(base: string, kind: HandoffKind, status: HandoffStatus, state: string): string {
-  const query = `kind=${kind}&status=${status}&state=${state}`;
+/** Where the opening was made: Safari (build 3) or build 2's sign-in sheet. */
+export type HandoffVia = "safari" | "sheet";
+export function handoffVia(value: string | null | undefined): HandoffVia {
+  return value === "safari" ? "safari" : "sheet";
+}
+
+/** The /handoff/done address Stripe (or the app's pages) send the opening to; {CHECKOUT_SESSION_ID} is Stripe's. */
+export function handoffDoneUrl(base: string, kind: HandoffKind, status: HandoffStatus, state: string, via: HandoffVia = "sheet"): string {
+  const query = `kind=${kind}&status=${status}&state=${state}${via === "safari" ? "&via=safari" : ""}`;
   return `${base.replace(/\/$/, "")}/handoff/done?${query}${kind === "checkout" && status === "success" ? "&session_id={CHECKOUT_SESSION_ID}" : ""}`;
+}
+
+/** What the Safari return page says, by what happened. "No charge was made" only on Stripe's own cancel return. */
+export function handoffReturnWords(kind: HandoffKind, status: HandoffStatus): { title: string; message: string } {
+  if (kind === "billing") return { title: "You’re done here", message: "Go back to the Call Otto app." };
+  if (status === "success") return { title: "Payment received.", message: "Go back to the Call Otto app to finish." };
+  if (status === "cancel") return { title: "No charge was made.", message: "Go back to the Call Otto app when you’re ready." };
+  return { title: "Nothing to pay here", message: "Go back to the Call Otto app." };
+}
+
+/**
+ * Safari can't hand a page straight to the app the way the sign-in sheet did: this page says what happened and has
+ * one button, "Open Call Otto" (the callotto:// return link with the opening's state), which it also tries once by
+ * itself (public/assets/handoff-return.js, kept out of the page for the strict CSP). No other link.
+ */
+export function renderHandoffReturn(words: { title: string; message: string }, link: string): string {
+  const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Call Otto</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#faf8f1;color:#0b2545;font:500 17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px;box-sizing:border-box}main{width:100%;max-width:340px;display:grid;gap:16px;text-align:center}h1{font-size:24px;margin:0;text-wrap:balance}p{margin:0;text-wrap:pretty}.open{display:flex;align-items:center;justify-content:center;min-height:52px;border-radius:12px;background:#0b2545;color:#fff;font-weight:650;text-decoration:none}.open:focus-visible{outline:3px solid #0b2545;outline-offset:3px}</style>
+</head><body><main><h1>${escape(words.title)}</h1><p>${escape(words.message)}</p><a class="open" id="open-app" href="${escape(link)}">Open Call Otto</a></main><script src="/assets/handoff-return.js" defer></script></body></html>`;
 }
 
 /**

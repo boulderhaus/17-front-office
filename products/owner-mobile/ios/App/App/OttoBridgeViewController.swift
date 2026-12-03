@@ -37,6 +37,8 @@ class OttoBridgeViewController: CAPBridgeViewController {
         // Capacitor keeps its own delegate; the proxy forwards everything to it and adds downloads and the first-load signal.
         guard let webView = webView else { return }
         let proxy = NavigationProxy(inner: webView.navigationDelegate, downloads: shell.downloads)
+        proxy.trusted = trusted
+        proxy.errorPage = bridge?.config.errorPathURL
         proxy.onLoaded = { [weak self] in
             self?.cover.finish()
             self?.routeChanged()

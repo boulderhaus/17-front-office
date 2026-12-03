@@ -68,6 +68,17 @@
 	<key>UIUserInterfaceStyle</key>
 	<string>Light</string>
 	<!-- Map on a call: offer Google Maps and Waze only when installed (canOpenURL). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>co.callotto.app.return</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>callotto</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>comgooglemaps</string>

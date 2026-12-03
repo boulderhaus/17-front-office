@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { latestOnly } from "@/lib/latest"
 import { loginReturningHere } from "@/lib/login-next"
 import { createConnection, isNetworkFailure, OFFLINE_MESSAGE } from "@/lib/connection"
+import { onSheetPage } from "@/lib/sheet-mode"
 
 export class ApiError extends Error {
   readonly status: number
@@ -37,12 +38,17 @@ export function setCsrf(token: string) {
 
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? "GET"
+  // The billing page (lib/sheet-mode.ts): every call under its billing session (src/http/app.ts ownerAuth).
+  const sheet = onSheetPage(window.location.pathname)
   let response: Response
   try {
     response = await fetch(path, {
       method,
       credentials: "same-origin",
-      headers: method === "GET" ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json", "x-csrf-token": csrfToken },
+      headers: {
+        ...(method === "GET" ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json", "x-csrf-token": csrfToken }),
+        ...(sheet ? { "x-callotto-billing": "1" } : {}),
+      },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     })
   } catch (caught) {
@@ -53,6 +59,8 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   }
   connection.reached()
   if (response.status === 401) {
+    // The billing page's session ended (Done, or 30 minutes): never a sign-in page here, only the way back.
+    if (sheet) throw new ApiError("This page has expired. Go back to the Call Otto app and open it again.", 401)
     window.location.assign(loginReturningHere(window.location))
     throw new ApiError("Sign in again", 401)
   }

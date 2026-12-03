@@ -1,4 +1,3 @@
-import AuthenticationServices
 import Capacitor
 import SafariServices
 import UIKit
@@ -11,22 +10,28 @@ import WebKit
 /// - a file (the calls spreadsheet, anything sent as an attachment or that isn't a web page) goes to the share sheet;
 /// - "app-settings:" opens this app's notification settings, not the top of the Settings app.
 ///
-/// From JavaScript, `OttoShell.openSecure({ url })` opens Checkout or billing in a private sign-in sheet (ephemeral,
-/// so iOS never asks "wants to use callotto.co to sign in" and nothing is left in Safari). Locked down (Codex review
-/// of #188): see SecureSheet. It resolves `{ url, cancelled: false }` for a valid return and `{ cancelled: true }`
-/// for anything else.
+/// - a money page (a callotto.co handoff or billing page, or any Stripe page) never shows inside the app: it opens in
+///   Safari (phase 3, App Review 3.1.1).
+///
+/// From JavaScript, `OttoShell.openInSafari({ url, kind })` opens Checkout or billing in real Safari (phase 3: never
+/// inside the app, never a sheet). It keeps one pending opening (SafariOpening: a random state added to the URL as
+/// `?state=`, its kind, 30 minutes, single use); a callotto://checkout or callotto://billing link carrying that state
+/// reaches the page as the "safariReturn" event, and any other is ignored. `pendingSafari()` says whether an opening is
+/// still pending (the page asks when the app comes back by hand); `endSafari()` drops it.
+@MainActor
 @objc(OttoShellPlugin)
-public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPresentationContextProviding {
+public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "OttoShellPlugin"
     public let jsName = "OttoShell"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "openSecure", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openInSafari", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pendingSafari", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "endSafari", returnType: CAPPluginReturnPromise),
     ]
 
     /// Paths on the app's own server that belong inside the app: the owner app, sign-in, sign-up (so the new
     /// account's sign-in lands in the app) and the API.
     static let appPaths = ["/app", "/login", "/logout", "/forgot", "/reset", "/auth", "/api", "/signup", "/start"]
-    private var secureSession: ASWebAuthenticationSession?
 
     let downloads = DownloadCoordinator()
 
@@ -59,12 +64,28 @@ public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         }
         // New windows and frames (Stripe's card form, a map preview) keep Capacitor's own rules.
         guard scheme == "http" || scheme == "https", navigationAction.targetFrame?.isMainFrame == true else { return nil }
+        if SafariOpening.isMoneyPage(url, trusted: trusted) {
+            DispatchQueue.main.async { UIApplication.shared.open(url) }
+            return true
+        }
         if Self.staysInApp(url, trusted: trusted) { return false }
         openInAppBrowser(url)
         return true
     }
 
-    @objc func openSecure(_ call: CAPPluginCall) {
+    override public func load() {
+        NotificationCenter.default.addObserver(self, selector: #selector(openedURL(_:)), name: .capacitorOpenURL, object: nil)
+    }
+
+    /// A callotto:// link (Safari's "Open Call Otto"): passed to the page only when it is the pending opening's own
+    /// return (its kind and its state, within 30 minutes, once). Anything else is ignored.
+    @objc func openedURL(_ note: Notification) {
+        guard let object = note.object as? [String: Any], let url = object["url"] as? URL, url.scheme?.lowercased() == SecureSheet.scheme else { return }
+        guard SafariOpening.take(matching: url) != nil else { return }
+        notifyListeners("safariReturn", data: ["url": url.absoluteString], retainUntilConsumed: true)
+    }
+
+    @objc func openInSafari(_ call: CAPPluginCall) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             // Only the app's own top-level page asks (MainFrameGate already drops calls from frames).
@@ -72,39 +93,30 @@ public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
                 call.reject("Not available on this page", "NOT_ALLOWED")
                 return
             }
-            guard self.secureSession == nil else {
-                call.reject("A page is already open", "BUSY")
-                return
-            }
-            guard let raw = call.getString("url"), let target = URL(string: raw), SecureSheet.destinationAllowed(target, trusted: self.trusted) else {
+            guard let raw = call.getString("url"), let target = URL(string: raw), SafariOpening.destinationAllowed(target, trusted: self.trusted) else {
                 call.reject("That address can't open here", "BAD_URL")
                 return
             }
-            let state = SecureSheet.newState()
-            let url = SecureSheet.adding(state: state, to: target)
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: SecureSheet.scheme) { [weak self] callback, error in
-                self?.secureSession = nil
-                if let callback = callback, SecureSheet.validReturn(callback, state: state) {
-                    call.resolve(["url": callback.absoluteString, "cancelled": false])
-                } else if callback != nil || (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
-                    // A return that isn't ours (wrong place or wrong state) counts as closing the sheet.
-                    call.resolve(["cancelled": true])
-                } else {
-                    call.reject(error?.localizedDescription ?? "The page couldn't open", "FAILED")
-                }
+            guard let kind = call.getString("kind"), SecureSheet.returnHosts.contains(kind) else {
+                call.reject("That address can't open here", "BAD_KIND")
+                return
             }
-            session.prefersEphemeralWebBrowserSession = true
-            session.presentationContextProvider = self
-            self.secureSession = session
-            if !session.start() {
-                self.secureSession = nil
-                call.reject("The page couldn't open", "FAILED")
+            let state = SecureSheet.newState()
+            SafariOpening.save(state: state, kind: kind)
+            UIApplication.shared.open(SecureSheet.adding(state: state, to: target), options: [:]) { opened in
+                if !opened { SafariOpening.clear() }
+                call.resolve(["opened": opened])
             }
         }
     }
 
-    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        bridge?.viewController?.view.window ?? ASPresentationAnchor()
+    @objc func pendingSafari(_ call: CAPPluginCall) {
+        if let pending = SafariOpening.current() { call.resolve(["kind": pending.kind]) } else { call.resolve(["kind": NSNull()]) }
+    }
+
+    @objc func endSafari(_ call: CAPPluginCall) {
+        SafariOpening.clear()
+        call.resolve()
     }
 
     func openInAppBrowser(_ url: URL) {
@@ -187,13 +199,21 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
     }
 }
 
-/// Sits in front of Capacitor's navigation delegate: everything goes to Capacitor, plus two things it doesn't do.
+/// Sits in front of Capacitor's navigation delegate: everything goes to Capacitor, plus three things it doesn't do.
 /// A page that turns out to be a file (an attachment, or anything that isn't HTML) becomes a download instead of
-/// replacing the app, and the first finished load tells the app to lift its loading screen.
+/// replacing the app; the first finished load tells the app to lift its loading screen; and while the app is starting,
+/// a server error from Call Otto (5xx: down, deploying) shows the app's own "can't reach" screen with Try again instead
+/// of an error page (no connection at all already does: Capacitor's errorPath).
 final class NavigationProxy: NSObject, WKNavigationDelegate {
     private weak var inner: WKNavigationDelegate?
     private let downloads: DownloadCoordinator
     var onLoaded: (() -> Void)?
+    /// The app's own origins and its bundled offline screen (www/offline.html).
+    var trusted: [Origin] = []
+    var errorPage: URL?
+    /// Until Call Otto has answered once with a page.
+    private var starting = true
+    private var serverFailed = false
 
     init(inner: WKNavigationDelegate?, downloads: DownloadCoordinator) {
         self.inner = inner
@@ -220,12 +240,32 @@ final class NavigationProxy: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse, trusted.contains(Origin(http.url) ?? Origin(scheme: "", host: "", port: 0)) {
+            if starting, http.statusCode >= 500 {
+                serverFailed = true
+                decisionHandler(.cancel)
+                return
+            }
+            if http.statusCode < 500 { starting = false }
+        }
         if navigationResponse.isForMainFrame, let url = navigationResponse.response.url, url.scheme?.hasPrefix("http") == true,
            Self.isFile(navigationResponse.response) {
             decisionHandler(.download)
             return
         }
         decisionHandler(.allow)
+    }
+
+    /// A start-up page cancelled above for a server error: the offline screen, saying it's our side. Anything else goes
+    /// to Capacitor, which shows the same screen for no connection.
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if serverFailed, let page = errorPage, var parts = URLComponents(url: page, resolvingAgainstBaseURL: false) {
+            serverFailed = false
+            parts.queryItems = [URLQueryItem(name: "reason", value: "server")]
+            webView.load(URLRequest(url: parts.url ?? page))
+            return
+        }
+        inner?.webView?(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
@@ -245,28 +285,14 @@ final class NavigationProxy: NSObject, WKNavigationDelegate {
     }
 }
 
-/// The rules for the private Checkout and billing sheet:
-/// - it opens only callotto.co, checkout.stripe.com or billing.stripe.com, over https on the default port (a Debug
-///   build may also open the server it loads, for local tests; a Release build never does);
+/// The rules for an opening's return:
 /// - it returns only to callotto://checkout/... or callotto://billing/... (the scheme is fixed, never the caller's);
 /// - the return must carry `state`, a random value made for this one opening and sent to the page as `?state=`
 ///   (the server echoes it into the return link), so no other page or app can fake a return;
-/// - only the app's own top-level page (an /app or /signup page at https://callotto.co) may open it.
+/// - only the app's own top-level page (an /app or /signup page at https://callotto.co) may make an opening.
 enum SecureSheet {
     static let scheme = "callotto"
-    static let hosts: Set<String> = ["callotto.co", "checkout.stripe.com", "billing.stripe.com"]
     static let returnHosts: Set<String> = ["checkout", "billing"]
-
-    static func destinationAllowed(_ url: URL, trusted: [Origin]) -> Bool {
-        guard let origin = Origin(url) else { return false }
-        if origin.scheme == "https", origin.port == 443, hosts.contains(origin.host) { return true }
-        #if DEBUG
-        // Debug only: the server this build loads (a local test server). Compiled out of every Release build.
-        return trusted.contains(origin)
-        #else
-        return false
-        #endif
-    }
 
     static func callerAllowed(_ page: URL?, trusted: [Origin]) -> Bool {
         guard let page = page, let origin = Origin(page), trusted.contains(origin) else { return false }
@@ -295,6 +321,61 @@ enum SecureSheet {
         let a = Array(echoed.utf8), b = Array(state.utf8)
         guard a.count == b.count else { return false }
         return zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+}
+
+/// The one pending Safari opening (phase 3): its state, its kind (checkout or billing) and when it was made, kept in
+/// UserDefaults so a return still matches after iOS closed the app. 30 minutes, one at a time (a new opening replaces
+/// it), used once.
+enum SafariOpening {
+    static let key = "otto.safariOpening"
+    static let lifetime: TimeInterval = 30 * 60
+    struct Pending { let state: String; let kind: String; let at: Date }
+
+    static func save(state: String, kind: String, now: Date = Date()) {
+        UserDefaults.standard.set(["state": state, "kind": kind, "at": now.timeIntervalSince1970], forKey: key)
+    }
+
+    static func current(now: Date = Date()) -> Pending? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: key), let state = saved["state"] as? String,
+              let kind = saved["kind"] as? String, let at = saved["at"] as? Double else { return nil }
+        let made = Date(timeIntervalSince1970: at)
+        guard now.timeIntervalSince(made) < lifetime, now >= made else {
+            clear()
+            return nil
+        }
+        return Pending(state: state, kind: kind, at: made)
+    }
+
+    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+
+    /// The pending opening, used up, when `url` is its own return; else nil and nothing changes.
+    static func take(matching url: URL, now: Date = Date()) -> Pending? {
+        guard let pending = current(now: now), url.host?.lowercased() == pending.kind, SecureSheet.validReturn(url, state: pending.state) else { return nil }
+        clear()
+        return pending
+    }
+
+    /// Safari opens only Call Otto's own https://callotto.co (a Debug build may also open the server it loads, for
+    /// local tests; a Release build never does).
+    static func destinationAllowed(_ url: URL, trusted: [Origin]) -> Bool {
+        guard let origin = Origin(url) else { return false }
+        if origin == AppOrigins.production { return true }
+        #if DEBUG
+        return trusted.contains(origin)
+        #else
+        return false
+        #endif
+    }
+
+    /// Pages that take or show money: Call Otto's handoff and billing pages, and Stripe's. They go to Safari, never the
+    /// app's web view or its in-app browser.
+    static let stripeHosts: Set<String> = ["checkout.stripe.com", "billing.stripe.com", "invoice.stripe.com", "pay.stripe.com"]
+    static func isMoneyPage(_ url: URL, trusted: [Origin]) -> Bool {
+        guard let origin = Origin(url) else { return false }
+        if origin.scheme == "https", stripeHosts.contains(origin.host) { return true }
+        guard trusted.contains(origin) else { return false }
+        return url.path == "/handoff" || url.path.hasPrefix("/handoff/") || url.path.hasPrefix("/app/sheet/")
     }
 }
 
