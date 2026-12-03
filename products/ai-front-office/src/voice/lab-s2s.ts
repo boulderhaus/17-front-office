@@ -78,9 +78,9 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     ] : []),
     ...own.map((question) => `The shop asks every caller: "${question}" Ask it near the end, in your own words, with the reason (so ${owner} knows before coming out).`),
     ...(steps.offerTimes ? [facts.openTimes
-      ? `A time${area ? ", once the address is in the area" : ""}: offer the open times (below) in words: two as a choice when there are two, the one when there's one. If what they said fits one ("tomorrow morning" and nine tomorrow is open), ask "Does nine tomorrow work?" and book only on a clear yes. If they haven't picked after you've offered twice, say "${confirmLine}" and move on. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${owner} will call you to confirm the time."`
+      ? `A time${area ? ", once the address is in the area" : ""}: offer the open times (below) in words: two as a choice when there are two, the one when there's one. If what they said fits one ("tomorrow morning" and nine tomorrow is open), ask "Does nine tomorrow work?" first; never call book_slot until they have said yes to one exact time you named. If they haven't picked after you've offered twice, say "${confirmLine}" and move on. When they pick one, call book_slot with its exact slot_start, their name, number${steps.askAddress ? " and the full address" : ""}, and their clear yes. If book_slot says confirmed: "You're booked for <time>." Otherwise: "I've put in the request, and ${owner} will call you to confirm the time."`
       : `A time: no times can be offered on this call. Ask what day suits them, then say: "${confirmLine}"`] : []),
-    `Close: ask "Anything else for ${owner}?" once in the whole call. If their answer needs a reply (a question, a request), answer it in its own reply, then close; never ask it again. Close: one recap sentence of twenty words or fewer (the problem${steps.askAddress ? ", the street and town" : ""}, the time), then "Thanks for calling, bye now." and hang up in that same reply. After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then (a safety worry, a correction, a request to mark it urgent, a question, asking for a person): handle it in a few words, add "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": call hangup with no words, or say only "Bye now." and call hangup.`,
+    `Close: ask "Anything else for ${owner}?" once in the whole call, and never again, even when they answer an earlier question late (then take the answer in a few words and close). If their answer needs a reply (a question, a request), answer it in its own reply, then close; never ask it again. Close: one recap sentence of twenty words or fewer (the problem${steps.askAddress ? ", the street and town" : ""}, the time), then "Thanks for calling, bye now." and hang up in that same reply. After your goodbye the call is over: every reply calls hangup in that same reply. Anything new they say then (a safety worry, a correction, a request to mark it urgent, a question, asking for a person): handle it in a few words, add "Bye now." and call hangup, all in one reply. Just "no", "okay", "thanks" or "bye": call hangup with no words, or say only "Bye now." and call hangup.`,
   ];
 
   const special = [
@@ -99,9 +99,11 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
     ...(tools.has("request_human") && !audioRecordingEnabled(config) ? [`Right before invoking the transfer tool, say exactly: "Connecting you now. ${TRANSFER_RECORDING_NOTICE}" Never earlier.`] : []),
   ];
 
-  const examples = `# Examples (made-up; copy the language, never the details)
+  const examples = `# Examples (made-up; copy the language, never the details)${findAddress ? `
+Caller: I'm at the hardware store on Oak and Fifth.
+Otto (after find_address): The hardware store at twelve-oh-five Oak Street in Lakeview, that right?` : ""}
 Caller: Tomorrow morning works.
-Otto: Does nine tomorrow morning work?
+Otto (asks first, never books yet): Does nine tomorrow morning work?
 Caller: Yes.
 (Otto calls book_slot and says nothing until it answers. It answers: pending.)
 Otto: I've put in the request for nine tomorrow, and ${owner} will call you to confirm the time.
@@ -112,9 +114,7 @@ Otto: Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though,
 Caller: No, that's all.
 Otto: So that's the slow drip${steps.askAddress ? " at Birch Lane in Lakeview" : ""}, tomorrow at nine. Thanks for calling, bye now. (calls hangup)
 Caller (after the goodbye): Oh, can you mark it urgent?
-Otto: (calls triage_call; it comes back urgent) I've flagged it urgent for ${owner}. Bye now. (calls hangup)${findAddress ? `
-Caller: I'm at the hardware store on Oak and Fifth.
-Otto (after find_address): The hardware store at twelve-oh-five Oak Street in Lakeview, that right?` : ""}`;
+Otto: (calls triage_call; it comes back urgent) I've flagged it urgent for ${owner}. Bye now. (calls hangup)`;
 
   const tooling = [
     findAddress ? "No lookups besides find_address: everything else you can know is in this prompt. Never say you'll check." : "No lookups: everything you can know is in this prompt. Never say you'll check.",
@@ -122,7 +122,7 @@ Otto (after find_address): The hardware store at twelve-oh-five Oak Street in La
     "triage_call at once for anything that could be an emergency or is urgent, with their words.",
     // A line plays by itself while it looks (find-address.ts FIND_ADDRESS_FILLER).
     ...(findAddress ? ["find_address only when the caller gives a place instead of a street address, with their words and the town if they said one, and no words before it: a short line plays while it looks. Say its say line; its address field is only for book_slot."] : []),
-    ...(tools.has("save_intake") ? ["save_intake once, in the same turn as your goodbye line, with everything you have. Never mention saving."] : []),
+    ...(tools.has("save_intake") ? ["save_intake once, in the same turn as your goodbye line, with everything you have, and hangup right with it; once save_intake has answered, the next thing is hangup, with no words. Never mention saving."] : []),
     "Hang up right after your goodbye line, in the same turn.",
   ];
 
@@ -165,6 +165,7 @@ ${examples}
 5. Not asking for something they already gave?
 6. Already asked "Anything else"? Then answer what they said, or close; never ask it again, in any words.
 7. Said goodbye already, or saying "bye" now? Then call hangup in this same reply, every time.
+8. About to call book_slot? Only if they said yes to one exact time you named.
 
 # Facts
 ${factLines.join(" ")}`;

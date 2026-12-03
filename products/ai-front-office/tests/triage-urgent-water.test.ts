@@ -50,7 +50,7 @@ describe("urgent water, sewage, heat and an urgent request (Dec 2 review of #172
   it.each([
     "It's not draining, water's pouring out.",
     "Not draining and water is pouring out.",
-    "It won't stop running.",
+    "The water won't stop running.",
     "The toilet won't stop overflowing.",
     "The valve won't shut off.",
   ])("a negation that doesn't govern the hazard leaves it urgent: %s", (said) => {
@@ -60,7 +60,7 @@ describe("urgent water, sewage, heat and an urgent request (Dec 2 review of #172
   it("sewage anywhere means no shutoff tip", () => {
     expect(triageEmergency("Sewage is backing up, water is pouring out.", config).spokenTip).toBeNull();
     expect(triageEmergency("The toilet won't stop overflowing.", config).spokenTip).toBeNull();
-    expect(triageEmergency("It won't stop running.", config).spokenTip).toBe(WATER_SHUTOFF_INSTRUCTION);
+    expect(triageEmergency("The water won't stop running.", config).spokenTip).toBe(WATER_SHUTOFF_INSTRUCTION);
   });
 
   it("a slow drip stays routine", () => {

@@ -92,7 +92,17 @@ function hazardSmell(text: string): { gas: boolean; smoke: boolean } | null {
 /** The one safety tip that fits active water (Dec 2 review: a tip must match the hazard). */
 export const WATER_SHUTOFF_INSTRUCTION = "If it's safe, shut off the main water valve.";
 
-const ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|bursting|split)|bust(?:ed)? pipes?|broken pipes?|active flooding|flood(?:ed|ing)|(?:water|it)(?:'s| is| was)? (?:pouring|rushing|gushing|spraying|flooding|coming in|everywhere)|(?:pouring|rushing|gushing|spraying) water|water (?:all over|everywhere|on the floor)|sewage (?:backup|back[ -]?up|is backing up|backing up|coming up)|sewer (?:backup|back[ -]?up|is backing up|backing up)|(?:toilet|drain)s? (?:is |are )?(?:overflowing|backing up)|won['’]?t (?:stop (?:running|leaking|overflowing|flowing|filling|spraying)|shut off))\b/i;
+const ACTIVE_WATER = /\b(burst(?:ed)? pipes?|pipes? (?:(?:are|is|have|has|just) )?(?:burst|busted|broke|broken|bursting|split)|bust(?:ed)? pipes?|broken pipes?|active flooding|flood(?:ed|ing)|(?:water|it)(?:'s| is| was)? (?:pouring|rushing|gushing|spraying|flooding|coming in|everywhere)|(?:pouring|rushing|gushing|spraying) water|water (?:all over|everywhere|on the floor)|sewage (?:backup|back[ -]?up|is backing up|backing up|coming up)|sewer (?:backup|back[ -]?up|is backing up|backing up)|(?:toilet|drain)s? (?:is |are )?(?:overflowing|backing up))\b/i;
+/**
+ * Water that won't stop ("won't / will not / can't / cannot stop|shut off|turn off"), read before any negation: the
+ * "won't" here is the hazard, not a denial. Counts only with water context (WATER_CONTEXT), so "the fan won't stop
+ * running" is not a water emergency.
+ */
+const PERSISTENT_WATER = /\b(?:won['’]?t|will not|can['’]?t|cannot|can not|does(?:n['’]?t| not))\s+(?:stop|shut (?:it |itself )?off|be shut off|turn (?:it )?off)\b/i;
+const WATER_CONTEXT = /\b(?:water|pipes?|leak(?:s|ing|y)?|faucets?|taps?|toilets?|tanks?|heaters?|valves?|sinks?|basement|tubs?|showers?|drains?|hoses?|sprinklers?|flood\w*|overflow\w*)\b/i;
+/** A hazard the caller says is over ("now dry", "fixed now", "repaired"), unless it is back or still going. */
+const RESOLVED = /\b(?:now dry|dried (?:out|up)|(?:is|was|been|got|were) (?:fixed|repaired)|fixed now|repaired|has stopped|stopped now|no longer|last (?:week|month|year)|(?:a few|a couple of|couple|few) (?:days|weeks|months) ago)\b/i;
+const STILL_ACTIVE = /\b(?:again|still|keeps?|right now|currently|now (?:it(?:'s| is) )?(?:pouring|leaking|flooding|rushing|gushing|spraying|coming|overflowing))\b/i;
 /** A caller asking for it to be treated as urgent ("mark it urgent", "this is an emergency"). */
 export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|asks? (?:to |for )?(?:mark|make) it (?:as )?urgent|(?:it'?s|it is|this is|that'?s) (?:an? )?(?:urgent|emergency)|urgent(?:ly)?,? please|please (?:make it|mark it) urgent|as soon as (?:possible|you can)|asap)\b/i;
 
@@ -103,7 +113,7 @@ export const URGENT_REQUEST = /\b(?:mark(?:ed)? (?:it |this )?(?:as )?urgent|ask
  */
 const NEGATOR = /^(?:no|not|never|without|nothing|dont|doesnt|didnt|isnt|arent|wasnt|werent|wont|cant|cannot|aint)$/;
 const NEGATION_REACH = 3;
-const BREAKS = /[.,;:!?\n]|\b(?:and|but|so|plus|or|then|because)\b/gi;
+const BREAKS = /[.,;:!?\n]|\b(?:and|but|so|plus|or|then|because|while|whilst|although|though|whereas|yet|however)\b/gi;
 
 function governedByNegation(before: string): boolean {
   const parts = before.split(BREAKS);
@@ -132,9 +142,18 @@ const URGENT_RULES: Array<{ pattern: RegExp; evidence: string }> = [
   { pattern: /\b(baby|infant|elderly|medical condition|oxygen)\b/i, evidence: "vulnerable occupant" },
 ];
 
-/** Active water said, and no sewage anywhere in the description (sewage in any clause means no shutoff tip). */
+/**
+ * Active water or sewage right now: an active-water phrase not directly negated, or water that won't stop (with water
+ * context); never one the caller says is over (RESOLVED) unless it is back or still going (STILL_ACTIVE).
+ */
+function activeWater(text: string): boolean {
+  if (RESOLVED.test(text) && !STILL_ACTIVE.test(text)) return false;
+  return saidClauses(text, ACTIVE_WATER).length > 0 || (PERSISTENT_WATER.test(text) && WATER_CONTEXT.test(text));
+}
+
+/** Active water, and no sewage anywhere in the description (sewage in any clause means no shutoff tip). */
 function waterClause(text: string): boolean {
-  return saidClauses(text, ACTIVE_WATER).length > 0 && !/\b(?:sewage|sewer|toilet|septic|waste ?water)\b/i.test(text);
+  return activeWater(text) && !/\b(?:sewage|sewer|toilet|septic|waste ?water)\b/i.test(text);
 }
 
 export function triageEmergency(
@@ -177,7 +196,7 @@ export function triageEmergency(
   let urgentMatches = 0;
   for (const rule of URGENT_RULES) {
     // Active water is negation-aware per clause ("slow drip, no flooding"); the older rules match as they always did.
-    if (rule.pattern === ACTIVE_WATER ? saidClauses(description, ACTIVE_WATER).length > 0 : rule.pattern.test(description)) {
+    if (rule.pattern === ACTIVE_WATER ? activeWater(description) : rule.pattern.test(description)) {
       urgentMatches += 1;
       evidence.push(rule.evidence);
     }

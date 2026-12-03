@@ -79,7 +79,8 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     expect(prompt).toContain('"Thanks for calling, bye now." and hang up in that same reply.');
     // Live call + Codex review of #172: "Anything else?" once, handled turns after goodbye, urgent triage that stops booking,
     // urgent only when triage confirms, echo only when that's all they said, town re-asked only when unclear.
-    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call. If their answer needs a reply');
+    expect(prompt).toContain('ask "Anything else for the owner?" once in the whole call, and never again, even when they answer an earlier question late');
+    expect(prompt).toContain("About to call book_slot? Only if they said yes to one exact time you named.");
     expect(prompt).toContain("After your goodbye the call is over: every reply calls hangup in that same reply.");
     expect(prompt).toContain('Just "no", "okay", "thanks" or "bye": call hangup with no words, or say only "Bye now." and call hangup.');
     expect(prompt).toContain('will call you as soon as possible. Thanks for calling, bye now." and call hangup. That is your goodbye.');
@@ -107,7 +108,7 @@ describe("lean voice rollout (LEAN_VOICE_TENANT_IDS)", () => {
     const named = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago", ownerName: "Dale" }, { openTimes: { spoken: "Thursday at 9:00 AM", starts: ["2026-12-03T15:00:00.000Z"] }, towns: [] });
     expect(named).toContain("I've put in the request for nine tomorrow, and Dale will call you to confirm the time.");
     expect(named).not.toContain("dale will");
-    expect(named).toContain('ask "Does nine tomorrow work?" and book only on a clear yes');
+    expect(named).toContain('ask "Does nine tomorrow work?" first; never call book_slot until they have said yes to one exact time you named');
     const noAddress = buildLabS2sPrompt({ ...config, callSteps: { ...config.callSteps, askAddress: false } }, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] });
     expect(noAddress).not.toMatch(/address|which town|Birch Lane|street and town/);
     expect(noAddress).toContain("Each thing you ask for gets at most one clarification");
@@ -337,6 +338,19 @@ describe("lean marker failure orders (Dec 2, round 3)", () => {
       await expect(saveAssistantConfig(store, leanEnv, { ...config, businessName: "Changed" }, fetcher, () => undefined)).rejects.toThrow();
       expect([failure, await marker(store)]).toEqual([failure, "on"]);
       expect((await store.getConfig("demo")).businessName).toBe(config.businessName);
+    }
+  });
+});
+
+describe("examples never ask a question after the goodbye (follow-up to #172)", () => {
+  it("with and without find_address", async () => {
+    const { buildLabS2sPrompt, labS2sToolNames } = await import("../src/voice/lab-s2s.js");
+    for (const askAddress of [true, false]) {
+      const config = { ...createDemoConfig("shop"), callSteps: { ...createDemoConfig("shop").callSteps, askAddress } };
+      const prompt = buildLabS2sPrompt(config, { callAccess: "allowed", callerPhone: "+13125550188", localDate: "x", localTime: "y", timezone: "America/Chicago" }, { openTimes: null, towns: [] }, labS2sToolNames(config));
+      const examples = prompt.slice(prompt.indexOf("# Examples"), prompt.indexOf("# Before every reply"));
+      const afterGoodbye = examples.slice(examples.indexOf("Thanks for calling, bye now."));
+      expect(afterGoodbye.split("\n").filter((line) => line.startsWith("Otto") && line.includes("?"))).toEqual([]);
     }
   });
 });
