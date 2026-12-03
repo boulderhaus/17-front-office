@@ -14,8 +14,13 @@ npm run assets          # icons and splash (Python 3 + Pillow); only after `cap 
 ```
 
 - Simulator against a local server: `npm run sync:local` (http://localhost:8799/app), then `npm run ios:sim`.
-- Release (iOS): `npm run sync`, open `ios/App/App.xcodeproj`, Product > Archive, Distribute > App Store Connect.
-  Team 3D8C673T25, bundle id `co.callotto.app`, automatic signing.
+- Release (iOS), unattended: `node scripts/ios-profile.mjs` once (installs the "Call Otto App Store" profile for the
+  team's distribution certificate in the build keychain), then `scripts/testflight.sh <build number>`: sync, archive,
+  export, check the IPA (production push, app links, bundle id, build number, loads https://callotto.co/app) and upload
+  to TestFlight. It never submits for review. Archives and logs land in `~/.cache/callotto-ios`.
+- Store listing: `node store/asc-apply.mjs` (dry run) or `--apply` writes metadata.json to App Store Connect;
+  `--review` also writes App Review notes, contact and demo login from the environment.
+  `node store/asc-screenshots.mjs --apply` uploads the six 6.9-inch screenshots (`--replace` swaps existing ones).
 - Android debug APK: `npm run sync && npm run android:debug` (needs JDK 21 and the Android SDK, see below).
 - Android release: `cd android && ./gradlew bundleRelease` with the upload key in `android/keystore.properties`
   (never committed), then upload the .aab in Play Console.

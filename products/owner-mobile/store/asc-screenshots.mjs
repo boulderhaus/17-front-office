@@ -1,0 +1,67 @@
+// Uploads the six 6.9-inch iPhone screenshots (out/iphone69-01..06.png, 1320x2868) to the iOS version that is being
+// prepared, in order. Dry run by default; `--apply` uploads. `--replace` first removes screenshots already in that slot
+// (without it, a slot that already has screenshots is left alone). Never submits.
+// The App Store Connect API files 6.9-inch screenshots under the APP_IPHONE_67 display type.
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { client, findApp } from "./asc-lib.mjs";
+
+const APPLY = process.argv.includes("--apply");
+const REPLACE = process.argv.includes("--replace");
+const HERE = new URL(".", import.meta.url).pathname;
+const meta = JSON.parse(readFileSync(HERE + "metadata.json", "utf8"));
+const DISPLAY_TYPE = "APP_IPHONE_67";
+const FILES = [1, 2, 3, 4, 5, 6].map((n) => `iphone69-0${n}.png`);
+const api = client({ write: APPLY });
+
+const pngSize = (buf) => ({ width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) });
+const shots = FILES.map((name) => ({ name, buf: readFileSync(`${HERE}out/${name}`) }));
+for (const shot of shots) {
+  const { width, height } = pngSize(shot.buf);
+  if (width !== 1320 || height !== 2868) { console.log(`${shot.name} is ${width}x${height}, not 1320x2868`); process.exit(1); }
+}
+
+const { app, version } = await findApp(api);
+if (!app || !version) { console.log("No app record or no iOS version in Prepare for Submission."); process.exit(1); }
+const vloc = (await api("GET", `/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations`)).json.data?.find((item) => item.attributes.locale === meta.locale);
+if (!vloc) { console.log(`No ${meta.locale} version localization.`); process.exit(1); }
+let set = (await api("GET", `/v1/appStoreVersionLocalizations/${vloc.id}/appScreenshotSets`)).json.data?.find((item) => item.attributes.screenshotDisplayType === DISPLAY_TYPE);
+if (!set) {
+  const created = await api("POST", "/v1/appScreenshotSets", { data: { type: "appScreenshotSets", attributes: { screenshotDisplayType: DISPLAY_TYPE },
+    relationships: { appStoreVersionLocalization: { data: { type: "appStoreVersionLocalizations", id: vloc.id } } } } });
+  if (!created.ok) process.exit(1);
+  set = created.json.data;
+  if (!APPLY) { console.log("dry run: would upload", FILES.join(", ")); process.exit(0); }
+}
+const existing = (await api("GET", `/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`)).json.data ?? [];
+if (existing.length && !REPLACE) { console.log(`The 6.9-inch slot already has ${existing.length} screenshots; pass --replace to swap them.`); process.exit(1); }
+for (const old of existing) await api("DELETE", `/v1/appScreenshots/${old.id}`);
+if (!APPLY) { console.log("dry run: would upload", FILES.join(", ")); process.exit(0); }
+
+const ids = [];
+for (const shot of shots) {
+  const reserved = await api("POST", "/v1/appScreenshots", { data: { type: "appScreenshots", attributes: { fileName: `callotto-${shot.name}`, fileSize: shot.buf.length },
+    relationships: { appScreenshotSet: { data: { type: "appScreenshotSets", id: set.id } } } } });
+  if (!reserved.ok) process.exit(1);
+  const id = reserved.json.data.id;
+  for (const op of reserved.json.data.attributes.uploadOperations) {
+    const headers = Object.fromEntries(op.requestHeaders.map((header) => [header.name, header.value]));
+    const part = await fetch(op.url, { method: op.method, headers, body: shot.buf.subarray(op.offset, op.offset + op.length) });
+    if (!part.ok) { console.log(`${shot.name}: upload part failed with ${part.status}`); process.exit(1); }
+  }
+  const done = await api("PATCH", `/v1/appScreenshots/${id}`, { data: { type: "appScreenshots", id, attributes: { uploaded: true, sourceFileChecksum: createHash("md5").update(shot.buf).digest("hex") } } });
+  if (!done.ok) process.exit(1);
+  ids.push(id);
+}
+await api("PATCH", `/v1/appScreenshotSets/${set.id}/relationships/appScreenshots`, { data: ids.map((id) => ({ type: "appScreenshots", id })) });
+// Apple processes each upload; wait until every one is COMPLETE (or one FAILED).
+for (let attempt = 0; attempt < 40; attempt += 1) {
+  const now = (await api("GET", `/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`)).json.data ?? [];
+  const states = now.map((item) => item.attributes.assetDeliveryState?.state);
+  if (states.every((state) => state === "COMPLETE") || states.includes("FAILED")) {
+    for (const item of now) console.log(item.attributes.fileName, item.attributes.assetDeliveryState?.state, (item.attributes.assetDeliveryState?.errors ?? []).map((e) => e.description ?? e.code).join(" | "));
+    process.exit(states.includes("FAILED") ? 1 : 0);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+}
+console.log("screenshots uploaded; Apple is still processing them");
