@@ -307,7 +307,8 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
       if (request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic")) return { json: { id: "sub_synthetic" } };
       return null;
     });
-    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", ...STRIPE_ENV, STRIPE_FIRST_MONTH_COUPON_ID: "front_office_first_month_50" });
+    // The $49.99 Solo price (before 2026-12-02) stays recognized for shops still on it (review #173 round 4).
+    const env = demoEnvironment({ ADMIN_TOKEN: "admin-token-abcdefghijklmnopqrstuvwxyz", TOOL_TOKEN: "tool-token-abcdefghijklmnopqrstuvwxyz", ...STRIPE_ENV, STRIPE_FIRST_MONTH_COUPON_ID: "front_office_first_month_50", STRIPE_PRICE_ID_SOLO_LEGACY_4999: "price_solo_4999" });
     server = createServer(createRequestHandler({ env, store, calendar: new InMemoryCalendar(), clock: { now: () => now }, integrations: {}, logger: () => undefined, fetcher: withCatalogPrices(stripe.fetcher) }));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
@@ -443,6 +444,23 @@ describe("Unlimited over HTTP: card step, Settings toggle, webhook sync", () => 
     expect(on.status).toBe(409);
     expect(((await on.json()) as { error: string }).error).toBe(RETIRED);
     expect(stripe.requests).toHaveLength(0);
+  });
+
+  it("review #173 round 4: a $49.99 Solo shop turning the add-on off keeps its plan item, that price and its saved amount", async () => {
+    const shop = await owner(true, { addOn: true });
+    items = [{ id: "si_plan", price: { id: "price_solo_4999" } }, { id: "si_unl", price: { id: "price_unl_solo" } }];
+    await store.saveConfig({ ...await store.getConfig(shop.tenantId), flatMonthlyPriceCents: 4_999 });
+    stripe.requests.length = 0;
+    now = new Date("2026-01-20T08:00:00.000Z");
+    const off = await shop.change("solo", false);
+    expect(off.status).toBe(200);
+    const preview = stripe.requests.find((request) => request.url.endsWith("/v1/invoices/create_preview"))!.body;
+    const update = stripe.requests.filter((request) => request.method === "POST" && request.url.endsWith("/v1/subscriptions/sub_synthetic")).at(-1)!.body;
+    // Neither the price shown nor the change itself touches the plan item: only the add-on item comes off.
+    for (const body of [preview, update]) expect([...body.keys()].filter((key) => key.endsWith("[price]"))).toEqual([]);
+    expect(Object.fromEntries(update)).toMatchObject({ "items[0][id]": "si_unl", "items[0][deleted]": "true" });
+    expect(update.has("items[1][id]")).toBe(false);
+    expect(await store.getConfig(shop.tenantId)).toMatchObject({ planId: "solo", unlimitedCalls: false, flatMonthlyPriceCents: 4_999 });
   });
 
   it("keeps the add-on a shop has on a plan change, at the new plan's add-on price", async () => {

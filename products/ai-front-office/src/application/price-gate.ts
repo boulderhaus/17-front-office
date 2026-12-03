@@ -30,14 +30,26 @@ export function chargedPrices(plan: Plan, unlimited: boolean): ExpectedPrice[] {
   return [...planPrice(plan), ...(unlimited ? addOnPrice(plan) : [])];
 }
 
+type SavedPlan = { planId?: string | undefined; flatMonthlyPriceCents: number; unlimitedCalls?: boolean | undefined };
+
+/**
+ * Taking the add-on off and staying on the same plan (round 4): only the add-on item comes off. The plan item keeps its
+ * price and the shop keeps its saved amount (a $49.99 shop stays at $49.99), and nothing is gated.
+ */
+export function isAddOnRemoval(saved: SavedPlan, plan: Plan, unlimited: boolean): boolean {
+  return (saved.planId ?? "solo") === plan.id && saved.unlimitedCalls === true && !unlimited;
+}
+
 /**
  * The prices a plan change puts on a paying subscription (review #173, round 3): only what is added or replaced. The
  * plan's price when the plan or its saved amount changes (a legacy-price shop is moved onto today's price), the add-on's
  * when it is turned on or moves to another plan's add-on. Taking the add-on off adds nothing, so it is never gated.
  */
-export function changedPrices(saved: { planId?: string | undefined; flatMonthlyPriceCents: number; unlimitedCalls?: boolean | undefined }, plan: Plan, unlimited: boolean): ExpectedPrice[] {
-  const replacesPlan = saved.planId !== plan.id || saved.flatMonthlyPriceCents !== plan.priceCents;
-  const addsAddOn = unlimited && (saved.unlimitedCalls !== true || saved.planId !== plan.id);
+export function changedPrices(saved: SavedPlan, plan: Plan, unlimited: boolean): ExpectedPrice[] {
+  if (isAddOnRemoval(saved, plan, unlimited)) return [];
+  const samePlan = (saved.planId ?? "solo") === plan.id;
+  const replacesPlan = !samePlan || saved.flatMonthlyPriceCents !== plan.priceCents;
+  const addsAddOn = unlimited && (saved.unlimitedCalls !== true || !samePlan);
   return [...(replacesPlan ? planPrice(plan) : []), ...(addsAddOn ? addOnPrice(plan) : [])];
 }
 

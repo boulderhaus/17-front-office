@@ -390,7 +390,8 @@ export class StripeBillingClient {
    * price is swapped, the add-on item is added, re-priced for the new plan, or removed, and a call recordings item
    * moves to the new tier's price. Any other item is left alone.
    */
-  private async planItemChanges(subscriptionId: string, plan: PlanId, unlimited: boolean): Promise<{ changes: Array<{ id?: string; price?: string; deleted?: boolean }>; items: Array<Record<string, unknown>> }> {
+  /** keepPlan: the plan item is left on whatever price it has (taking the add-on off on the same plan, review #173). */
+  private async planItemChanges(subscriptionId: string, plan: PlanId, unlimited: boolean, keepPlan = false): Promise<{ changes: Array<{ id?: string; price?: string; deleted?: boolean }>; items: Array<Record<string, unknown>> }> {
     const price = requiredPrice(this.planPrice(plan), `${plan} plan`);
     const addOnPrice = unlimited ? requiredPrice(this.unlimitedPrice(plan), `${plan} Unlimited add-on`) : null;
     const subscription = await this.get(`subscriptions/${encodeURIComponent(subscriptionId)}`) as { items?: { data?: Array<{ id?: string; price?: { id?: string } }> } };
@@ -401,7 +402,7 @@ export class StripeBillingClient {
     if (!item?.id) throw new Error("Stripe subscription has no Call Otto plan item");
     const addOnItem = items.find((entry) => entry.price?.id && addOns.includes(entry.price.id) && !this.isRecordingsItem(entry));
     const changes: Array<{ id?: string; price?: string; deleted?: boolean }> = [];
-    if (item.price?.id !== price) changes.push({ id: item.id, price });
+    if (!keepPlan && item.price?.id !== price) changes.push({ id: item.id, price });
     if (addOnPrice && !addOnItem) changes.push({ price: addOnPrice });
     else if (addOnPrice && addOnItem?.id && addOnItem.price?.id !== addOnPrice) changes.push({ id: addOnItem.id, price: addOnPrice });
     else if (!addOnPrice && addOnItem?.id) changes.push({ id: addOnItem.id, deleted: true });
@@ -440,8 +441,8 @@ export class StripeBillingClient {
    * (negative: a credit); chargeCents is what the card would actually be charged now, after any account credit.
    * Passing the same prorationDate to changePlan makes Stripe invoice exactly this amount.
    */
-  async previewChange(subscriptionId: string, plan: PlanId, options: { unlimited: boolean; prorationDate: number }): Promise<{ changeCents: number; chargeCents: number; creditCents: number; noChange: boolean }> {
-    const { changes } = await this.planItemChanges(subscriptionId, plan, options.unlimited);
+  async previewChange(subscriptionId: string, plan: PlanId, options: { unlimited: boolean; prorationDate: number; keepPlan?: boolean }): Promise<{ changeCents: number; chargeCents: number; creditCents: number; noChange: boolean }> {
+    const { changes } = await this.planItemChanges(subscriptionId, plan, options.unlimited, options.keepPlan === true);
     if (changes.length === 0) return { changeCents: 0, chargeCents: 0, creditCents: 0, noChange: true };
     const body = new URLSearchParams({ subscription: subscriptionId });
     StripeBillingClient.itemParams(body, "subscription_details[items]", changes);
@@ -470,9 +471,9 @@ export class StripeBillingClient {
    * invoices the difference now (credit for a downgrade). Only ever called after the owner confirmed the amount:
    * pass the prorationDate that preview used so the invoice matches it to the cent. No change, no write.
    */
-  async changePlan(subscriptionId: string, plan: PlanId, options: { unlimited?: boolean; prorationDate?: number } = {}): Promise<{ addOnItems: Array<{ id: string; createdAt: string | null }> | null }> {
+  async changePlan(subscriptionId: string, plan: PlanId, options: { unlimited?: boolean; prorationDate?: number; keepPlan?: boolean } = {}): Promise<{ addOnItems: Array<{ id: string; createdAt: string | null }> | null }> {
     const unlimited = options.unlimited === true;
-    const { changes, items } = await this.planItemChanges(subscriptionId, plan, unlimited);
+    const { changes, items } = await this.planItemChanges(subscriptionId, plan, unlimited, options.keepPlan === true);
     if (changes.length === 0) return { addOnItems: this.addOnItemsFrom(items) };
     const body = new URLSearchParams();
     StripeBillingClient.itemParams(body, "items", changes);
@@ -822,9 +823,10 @@ export class StripeBillingClient {
     return data.url;
   }
 
-  async createCheckout(input: { tenantId: string; email: string; customerId?: string | null; successUrl: string; cancelUrl: string; idempotencyKey: string; now?: Date; trialDays?: number; submitMessage?: string; plan?: PlanId; unlimited?: boolean; couponId?: string | null }): Promise<{ id: string; url: string; expiresAt: string }> {
-    // Sessions expire in ~31 minutes (Stripe's minimum is 30) so a stale one cannot be paid later.
-    const expiresAt = Math.floor((input.now ?? new Date()).getTime() / 1_000) + 31 * 60;
+  async createCheckout(input: { tenantId: string; email: string; customerId?: string | null; successUrl: string; cancelUrl: string; idempotencyKey: string; now?: Date; expiresAt?: number; trialDays?: number; submitMessage?: string; plan?: PlanId; unlimited?: boolean; couponId?: string | null }): Promise<{ id: string; url: string; expiresAt: string }> {
+    // Sessions expire in ~31 minutes (Stripe's minimum is 30) so a stale one cannot be paid later. A retry of the same
+    // attempt sends the attempt's own expires_at, so its idempotency key sees exactly the same parameters.
+    const expiresAt = input.expiresAt ?? Math.floor((input.now ?? new Date()).getTime() / 1_000) + 31 * 60;
     const body = new URLSearchParams({
       mode: "subscription",
       "line_items[0][price]": requiredPrice(this.planPrice(input.plan ?? "solo"), `${input.plan ?? "solo"} plan`),
