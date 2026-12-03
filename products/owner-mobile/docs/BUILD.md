@@ -31,8 +31,8 @@ The keyboard's form bar is hidden by @capacitor/keyboard (its default on load).
 - Store listing: `node store/asc-apply.mjs` (dry run) or `--apply` writes metadata.json to App Store Connect;
   `--review` also writes App Review notes, contact and demo login from the environment.
   `node store/asc-screenshots.mjs --apply` uploads the six 6.9-inch screenshots (`--replace` swaps existing ones).
-  Screenshots: `node store/gen.mjs && node store/cards.mjs && sh store/render.sh` (cards 07 and 08 are not app
-  screens; 08 leaves Chase out while it's off, 08-chase has the Chase line). Header: `node store/header.mjs` (art only, no words).
+  Screenshots: `node store/gen.mjs && node store/cards.mjs && sh store/render.sh` (07 owner texts, 08 missed-call
+  stats, 09 Chase: not app screens; the contact sheet shows 01 to 09). Header: `node store/header.mjs` (art only, no words).
 - Android debug APK: `npm run sync && npm run android:debug` (needs JDK 21 and the Android SDK, see below).
 - Android release: `cd android && ./gradlew bundleRelease` with the upload key in `android/keystore.properties`
   (never committed), then upload the .aab in Play Console.
