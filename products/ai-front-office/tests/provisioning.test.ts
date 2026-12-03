@@ -786,6 +786,32 @@ describe("owner one-tap go-live", () => {
           expect(await misses()).toBe("3");
         }, 20_000);
 
+        // Review 12-03, round 5: the miss is saved before the test is marked counted. If marking fails, the miss is
+        // already counted (a retry may count it again, moving the codes one step further), never lost.
+        it("a voicemail miss is never lost when marking the test counted fails", async () => {
+          const made = await ringFirstTest("T-Mobile USA");
+          const misses = () => made.store.getIntegrationSecret(made.account.tenantId, "forwarding", "ring_first_misses");
+          const clientState = (made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls")).at(-1)!.body as { client_state: string }).client_state;
+          const save = made.store.saveIntegrationSecret.bind(made.store);
+          let failed = 0;
+          made.store.saveIntegrationSecret = async (tenantId, provider, key, value) => {
+            if (key === "check" && value.includes("\"missCounted\":true") && failed === 0) { failed += 1; throw new Error("synthetic store failure"); }
+            return save(tenantId, provider, key, value);
+          };
+          let sent = 0;
+          const send = async (event: string, secondsAfter: number, extra: Record<string, unknown> = {}) => {
+            sent += 1;
+            const at = new Date(made.clock.now().getTime() + secondsAfter * 1_000);
+            const body = JSON.stringify({ data: { record_type: "event", event_type: event, id: `evt-fail-${sent}`, occurred_at: at.toISOString(), payload: { call_control_id: "v3:check-call", client_state: clientState, ...extra } } });
+            return fetch(`${made.baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(body, made.privateKey, made.clock.now()), body });
+          };
+          await send("call.answered", 3);
+          await send("call.machine.premium.detection.ended", 6, { result: "machine" });
+          await send("call.hangup", 20, { hangup_cause: "normal_clearing" });
+          expect(failed).toBe(1);
+          expect(await misses()).toBe("1");
+        }, 20_000);
+
         it.each(["T-Mobile USA", "AT&T Mobility"] as const)("three ring-first tests that end in voicemail on %s: clear and retry, the other form, then help", async (carrierName) => {
           const made = await ringFirstTest(carrierName);
           const misses = () => made.store.getIntegrationSecret(made.account.tenantId, "forwarding", "ring_first_misses");

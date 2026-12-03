@@ -5450,8 +5450,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     ]);
     const status = forwardingCheckStatus({ ...check, method: "auto" }, confirmedAt, dependencies.clock.now().toISOString());
     if (!voicemailMiss({ choice: check.choice, status })) return;
-    await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ ...check, missCounted: true }));
+    // Count first, then mark the test counted. The store has no transaction across the two keys: if the second write
+    // fails, a retry counts this test again (the ladder moves one step further), never zero times (the owner stuck on
+    // the same failed code).
     await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "ring_first_misses", String(parseRingFirstMisses(missesValue) + 1));
+    await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ ...check, missCounted: true }));
     log({ level: "info", event: "forwarding_check_voicemail_miss", tenantId });
   }
 
