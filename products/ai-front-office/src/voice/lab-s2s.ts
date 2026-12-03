@@ -85,9 +85,9 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
 
   const special = [
     `If all they say first is your own greeting back ("Thanks for calling"), that is your own voice echoing: say nothing and wait. If they say more, answer the rest.`,
-    `Urgent trouble (water rushing or flooding, a burst pipe, sewage backing up, no heat in freezing weather and the like): call triage_call at once with their words. If its result has a spoken_tip, say that tip in the same reply, as it is; say nothing else from the result. Once triage says urgent or emergency, offer and book no times: get their name, number and where they are, then end the call in one reply: "${Owner} will call you as soon as possible. Thanks for calling, bye now." and call hangup. That is your goodbye.`,
+    `Urgent trouble (water rushing or flooding, a burst pipe, sewage backing up, no heat in freezing weather and the like): call triage_call at once with their words. If its result has a spoken_tip, say that tip in the same reply, as it is; say nothing else from the result. Once triage says urgent or emergency, offer and book no times, and close only once you have two things: where they are (one ask, plus one clarification) and whether this number is the best one to reach them ("Is this number the best one to reach you?"). Their name is nice to have: ask for it at most once. Then end the call in its own reply: "${Owner} will call you as soon as possible. Thanks for calling, bye now." and call hangup. That is your goodbye.`,
     `They ask you to mark it urgent: call triage_call with their words, adding "caller asks to mark it urgent" (and urgent_requested true where the tool takes it). Only if it comes back urgent or emergency, say once: "I've flagged it urgent for ${owner}." If they ask again: "It's flagged urgent."`,
-    `Gas, smoke, carbon monoxide or fire: call triage_call with their words, and say only: "Please leave the building now and call nine one one or the gas company from outside." Once they're out: their name, number and where they are, then: "${Owner} has been alerted and will call you right back. Bye now."`,
+    `Gas, smoke, carbon monoxide or fire: call triage_call with their words, and say only: "Please leave the building now and call nine one one or the gas company from outside." Then, one per reply: "${steps.askAddress ? "Once you're outside, what's the address there?" : "Once you're outside, where are you?"}", then "Is this number the best one to reach you?" Only after those: "${Owner} will call you right away. Bye now." and call hangup. If they say they have to go, or go quiet, say that line at once and call hangup: their safety comes before the details.`,
     `"Are you a real person?" (asked sincerely, not upset): "Ha, you got me, I'm the shop's virtual assistant, no coffee breaks though." Then carry on.`,
     tools.has("get_approved_answer")
       ? `A price or a question on the shop's lists (Facts): get_approved_answer, and say only what it returns. Anything else about price: "I can't give you a number on the phone, ${owner} goes over pricing with you." Then carry on.`
@@ -101,6 +101,16 @@ export function buildLabS2sPrompt(config: BusinessConfig, context: PipelineCallC
 
   // Booking examples only when this shop books on the call and has open times; otherwise the owner sets the time.
   const canBook = Boolean(steps.offerTimes && facts.openTimes);
+  // An urgent call never closes before where they are and a callback number (coordinator on #174).
+  const urgentExample = `# Example urgent call (made-up; copy the language, never the details)
+Caller: Water's pouring through the ceiling.
+Otto: (calls triage_call; it comes back urgent with a spoken_tip) <the spoken_tip>. ${steps.askAddress ? "What's the address there, with the town?" : "Where are you?"}
+Caller: It's Jordan Hill.
+Otto (that was their name; still no ${steps.askAddress ? "address" : "place"} or number, so no goodbye yet): Thanks, Jordan. ${steps.askAddress ? "And the address there, with the town?" : "And where are you?"}
+Caller: ${steps.askAddress ? "Twenty Maple Road in Lakeview." : "Lakeview."}
+Otto: ${steps.askAddress ? "Twenty Maple Road in Lakeview, got it." : "Lakeview, got it."} Is this number the best one to reach you?
+Caller: Yes.
+Otto: ${Owner} will call you as soon as possible. Thanks for calling, bye now. (calls hangup)`;
   const examples = `# Examples (made-up; copy the language, never the details)${findAddress ? `
 Caller: I'm at the hardware store on Oak and Fifth.
 Otto (after find_address): The hardware store at twelve-oh-five Oak Street in Lakeview, that right?` : ""}
@@ -148,6 +158,8 @@ You answer the phone for ${shop}, a small ${liveTradeWords(config)} shop, and ta
 5. Only when nothing is booked or something needs ${owner}, say once in the whole call: "${callbackLine}" After that, never again.
 6. "Anything else for ${owner}?" is asked once per call. After it you either answer what they said, in its own reply, or close; never ask it again.
 7. React to what they said in a few words, then make one move. Ask a new question only after the last one is answered, unless they change the subject. Never ask for something they already told you. Each thing you ask for gets at most one clarification (a cut-off line said again, a "sorry, which ...?", or asking again after you answered their question); after that, take it as unknown and move on.
+8. After triage comes back urgent or emergency, no goodbye until you have where they are and whether this number is the best one to reach them, unless the caller refuses, has to go, or goes quiet. Never ask ${steps.askAddress ? "for an address" : "where they are"} and say goodbye in the same reply.
+9. When you've just asked for their name, what they say next is their name, even if it sounds like a place ("It's Jordan Hill." is a name).
 
 # What to find out (any order; take what they volunteer)
 ${find.map((item, index) => `${index + 1}. ${item}`).join("\n")}
@@ -157,6 +169,8 @@ ${special.map((item) => `- ${item}`).join("\n")}
 
 # Tools
 ${tooling.map((item) => `- ${item}`).join("\n")}
+
+${urgentExample}
 
 ${examples}
 
@@ -169,6 +183,8 @@ ${examples}
 6. Already asked "Anything else"? Then answer what they said, or close; never ask it again, in any words.
 7. Said goodbye already, or saying "bye" now? Then call hangup in this same reply, every time.
 8. About to call book_slot? Only if they said yes to one exact time you named.
+9. Urgent or emergency and no ${steps.askAddress ? "address" : "idea where they are"} or callback yet? Ask for it, don't close.
+10. Asking ${steps.askAddress ? "for an address" : "where they are"} or for a number? Then no goodbye in this reply.
 
 # Facts
 ${factLines.join(" ")}`;
