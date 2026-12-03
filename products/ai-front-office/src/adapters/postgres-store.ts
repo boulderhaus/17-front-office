@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
-import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type CallRecordingTrack, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { PLATFORM_TENANT_ID, wordClipKey, type CallLink, type CallRecordingTrack, type RecordingDeletionJob, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type { BookingRecord, BusinessConfig, CallbackTask, CallRecord, CustomerRecord, OutboxNotification, OwnerAccount, OwnerWorkspaceInput, PilotSignup, ProviderRoute, SubscriptionRecord, ToolEvent, UsageSummary } from "../domain/models.js";
 import { CryptoBox } from "../security/crypto-box.js";
 import type { EmergencyFollowup } from "../domain/emergency-backup.js";
@@ -325,6 +325,36 @@ export class PostgresStore implements Store {
     await this.#pool.query(
       `UPDATE call_recordings SET keep_until=$2, state=$3, next_check_at=$4, attempts=$5, last_error=$6, updated_at=$7 WHERE call_id=$1`,
       [record.callId, record.keepUntil, record.state, record.nextCheckAt, record.attempts, record.lastError, record.updatedAt],
+    );
+  }
+
+  async enqueueRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    await this.#pool.query(
+      `INSERT INTO recording_deletions(call_id,tenant_id,provider_call_id,ended_at,give_up_at,next_attempt_at,attempts,last_error,outcome,done_at,created_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (call_id) DO NOTHING`,
+      [job.callId, job.tenantId, job.providerCallId, job.endedAt, job.giveUpAt, job.nextAttemptAt, job.attempts, job.lastError, job.outcome, job.doneAt, job.createdAt],
+    );
+  }
+
+  async listDueRecordingDeletions(now: string, limit: number): Promise<RecordingDeletionJob[]> {
+    const result = await this.#pool.query("SELECT * FROM recording_deletions WHERE done_at IS NULL AND next_attempt_at <= $1 ORDER BY next_attempt_at LIMIT $2", [now, limit]);
+    const iso = (value: unknown): string => new Date(value as string).toISOString();
+    return result.rows.map((row) => ({
+      callId: String(row.call_id), tenantId: String(row.tenant_id), providerCallId: String(row.provider_call_id), endedAt: iso(row.ended_at),
+      giveUpAt: iso(row.give_up_at), nextAttemptAt: iso(row.next_attempt_at), attempts: Number(row.attempts), lastError: row.last_error === null ? null : String(row.last_error),
+      outcome: row.outcome === "deleted" || row.outcome === "gave_up" ? row.outcome : null, doneAt: row.done_at === null ? null : iso(row.done_at), createdAt: iso(row.created_at),
+    }));
+  }
+
+  async purgeRecordingDeletions(before: string): Promise<number> {
+    const result = await this.#pool.query("DELETE FROM recording_deletions WHERE done_at IS NOT NULL AND done_at < $1", [before]);
+    return result.rowCount ?? 0;
+  }
+
+  async saveRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    await this.#pool.query(
+      "UPDATE recording_deletions SET next_attempt_at=$2, attempts=$3, last_error=$4, outcome=$5, done_at=$6 WHERE call_id=$1",
+      [job.callId, job.nextAttemptAt, job.attempts, job.lastError, job.outcome, job.doneAt],
     );
   }
 

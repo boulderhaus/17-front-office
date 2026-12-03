@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { createHash, randomUUID } from "node:crypto";
-import { wordClipKey, type CalendarPort, type CallLink, type CallRecordingTrack, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { wordClipKey, type CalendarPort, type CallLink, type CallRecordingTrack, type RecordingDeletionJob, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
 import type {
   AvailabilitySlot,
   BookingAttempt,
@@ -75,6 +75,8 @@ export class InMemoryStore implements Store {
   readonly callLinks = new Map<string, CallLink>();
   readonly emergencyFollowups = new Map<string, EmergencyFollowup>();
   readonly callRecordingTracks = new Map<string, CallRecordingTrack>();
+  /** Not removed with the call or the shop: it must outlive them. */
+  readonly recordingDeletions = new Map<string, RecordingDeletionJob>();
   readonly #mutex = new KeyedMutex();
 
   async ping(): Promise<void> {}
@@ -225,6 +227,26 @@ export class InMemoryStore implements Store {
   async saveCallRecordingTrack(record: CallRecordingTrack): Promise<void> {
     if (!this.calls.has(record.callId)) { this.callRecordingTracks.delete(record.callId); return; }
     this.callRecordingTracks.set(record.callId, structuredClone(record));
+  }
+
+  async enqueueRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    if (!this.recordingDeletions.has(job.callId)) this.recordingDeletions.set(job.callId, structuredClone(job));
+  }
+
+  async listDueRecordingDeletions(now: string, limit: number): Promise<RecordingDeletionJob[]> {
+    return [...this.recordingDeletions.values()].filter((job) => job.doneAt === null && job.nextAttemptAt <= now)
+      .sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt)).slice(0, limit).map((job) => structuredClone(job));
+  }
+
+  async purgeRecordingDeletions(before: string): Promise<number> {
+    let purged = 0;
+    for (const [id, job] of this.recordingDeletions) if (job.doneAt !== null && job.doneAt < before) { this.recordingDeletions.delete(id); purged += 1; }
+    return purged;
+  }
+
+  async saveRecordingDeletion(job: RecordingDeletionJob): Promise<void> {
+    // Like the table's UPDATE: a purged job stays gone.
+    if (this.recordingDeletions.has(job.callId)) this.recordingDeletions.set(job.callId, structuredClone(job));
   }
 
   async listCallsWithoutRecordingTrack(startedAfter: string, limit: number): Promise<CallRecord[]> {

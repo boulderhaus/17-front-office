@@ -51,6 +51,27 @@ function contract(name: string, store: () => Store) {
       expect(await store().getCallRecordingTrack(recorded.id)).toMatchObject({ state: "open", keepUntil: null });
       await store().deleteWorkspace(tenantId);
     });
+
+    it("keeps one deletion job per call, past the call and the shop, and lists only unfinished due ones", async () => {
+      const tenantId = `shop_${randomUUID()}`;
+      await store().saveConfig(createDemoConfig(tenantId));
+      const doomed = syntheticCall(tenantId, now.toISOString(), true);
+      await store().saveCall(doomed);
+      const job = { callId: doomed.id, tenantId, providerCallId: doomed.providerCallId, endedAt: now.toISOString(), giveUpAt: new Date(now.getTime() + 48 * 3_600_000).toISOString(), nextAttemptAt: new Date(now.getTime() + 900_000).toISOString(), attempts: 0, lastError: null, outcome: null, doneAt: null, createdAt: now.toISOString() };
+      await store().enqueueRecordingDeletion(job);
+      await store().enqueueRecordingDeletion({ ...job, nextAttemptAt: new Date(now.getTime() + 5 * 3_600_000).toISOString() });
+      await store().deleteWorkspace(tenantId);
+      const mine = async (at: number) => (await store().listDueRecordingDeletions(new Date(at).toISOString(), 100)).filter((item) => item.callId === doomed.id);
+      expect(await mine(now.getTime())).toEqual([]);
+      expect(await mine(now.getTime() + 900_000)).toEqual([job]);
+      await store().saveRecordingDeletion({ ...job, attempts: 1, outcome: "deleted", doneAt: now.toISOString() });
+      expect(await mine(now.getTime() + 10 * 3_600_000)).toEqual([]);
+      // Finished a week ago or more: removed; the purge leaves unfinished jobs alone.
+      expect(await store().purgeRecordingDeletions(now.toISOString())).toBe(0);
+      expect(await store().purgeRecordingDeletions(new Date(now.getTime() + 1_000).toISOString())).toBeGreaterThanOrEqual(1);
+      await store().saveRecordingDeletion({ ...job, outcome: null, doneAt: null });
+      expect(await mine(now.getTime() + 10 * 3_600_000)).toEqual([]);
+    });
   });
 }
 
