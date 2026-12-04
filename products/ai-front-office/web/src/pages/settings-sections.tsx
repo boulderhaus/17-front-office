@@ -22,7 +22,7 @@ import { isNativeApp } from "@/lib/native"
 import { openMoneyPage, opensInSafari, useMoneyReturns, usesSheet, type SheetPage } from "@/lib/handoff"
 import { readSheetMode } from "@/lib/sheet-mode"
 import { CALENDAR_IN_BROWSER } from "@/lib/calendar-connect"
-import { deleteConfirmed, deleteConfirmProblem } from "@/lib/delete-account"
+import { deleteConfirmed, deleteConfirmProblem, deleteForwardingNote } from "@/lib/delete-account"
 import { ringChoicesWith, VERIZON_RING_LINE } from "@/lib/dial"
 import { pauseHint } from "@/lib/pause-hint"
 import { recordingHint } from "@/lib/recording-hint"
@@ -2255,6 +2255,7 @@ const SIGN_IN_TO_DELETE = `/login?next=${encodeURIComponent("/app/settings/data?
 
 export function DataSection() {
   const { settings } = useSettings()
+  const forwardingNote = deleteForwardingNote(useMode().dashboard?.line)
   const [params] = useSearchParams()
   const deleteParam = params.get("delete")
   const deleteBack = deleteParam === "open" || deleteParam === "signin" || (deleteParam && Object.prototype.hasOwnProperty.call(DELETE_PROBLEMS, deleteParam)) ? deleteParam : null
@@ -2325,6 +2326,7 @@ export function DataSection() {
           <form method="post" action="/app/account/delete" className="grid gap-4" onSubmit={checkConfirm}>
             <input type="hidden" name="csrf" value={settings.csrf} />
             <p className="text-[15px]">This deletes <strong>{settings.businessName || "this shop"}</strong> for good.</p>
+            {forwardingNote && <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">Before you delete: your Call Otto number is given up, so calls still forwarded to it will go nowhere. {forwardingNote}</p>}
             {problem && <p role="alert" id="delete-problem" tabIndex={-1} className="rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-900">{problem}</p>}
             <Pair>
               <Field label="Type DELETE"><Input id="delete-confirm" name="confirm" autoComplete="off" required defaultValue={problem && !badConfirm && askPassword ? "DELETE" : undefined} aria-invalid={badConfirm || undefined} aria-describedby={badConfirm ? "delete-problem" : undefined} onInput={() => setTypedWrong(false)} onKeyDown={holdReturn} enterKeyHint="done" className={fieldClass} /></Field>
