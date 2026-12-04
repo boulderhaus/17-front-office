@@ -35,7 +35,8 @@ console.log("app", app.id, app.attributes.name);
 // Checked, never written: availability is set by hand (US only). Any other storefront fails the run.
 const territories = territoryVerdict(await readTerritories(api, app.id));
 console.log("availability:", territories.reason);
-if (!territories.ok) failed.push(`availability: ${territories.reason}`);
+// Stop before any write: a listing on the wrong storefronts isn't one to fill in.
+if (!territories.ok) { console.log("FAILED: availability:", territories.reason); process.exit(1); }
 const info = (await api("GET", `/v1/apps/${app.id}/appInfos`)).json.data?.find((item) => item.attributes.appStoreState !== "READY_FOR_SALE") ?? null;
 if (info) {
   const loc = (await api("GET", `/v1/appInfos/${info.id}/appInfoLocalizations`)).json.data?.find((item) => item.attributes.locale === meta.locale);

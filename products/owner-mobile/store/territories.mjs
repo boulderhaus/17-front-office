@@ -8,6 +8,7 @@ export function territoryVerdict(listing) {
   if (!Array.isArray(rows) || rows.length === 0) return { ok: false, reason: `couldn't read territory availability (${listing?.status ?? "no answer"}); set United States only in App Store Connect (Pricing and Availability)` };
   const on = rows.filter((row) => row.attributes?.available === true).map((row) => row.relationships?.territory?.data?.id ?? row.id).sort();
   if (!on.includes("USA")) return { ok: false, reason: "not available in the United States" };
+  if (listing.json.availableInNewTerritories !== false) return { ok: false, reason: "new territories turn on automatically; turn that off in App Store Connect (Pricing and Availability)" };
   const others = on.filter((id) => id !== "USA");
   if (others.length) return { ok: false, reason: `available outside the US (${others.join(", ")}); 3.1.3 allows the Safari purchase link on the US storefront only. Turn the others off in App Store Connect` };
   return { ok: true, reason: "United States only" };
@@ -22,10 +23,11 @@ export async function readTerritories(api, appId) {
   let path = `/v2/appAvailabilities/${id}/territoryAvailabilities?include=territory&limit=200`;
   while (path) {
     const page = await api("GET", path);
-    if (!page.ok) return { ok: false, status: page.status, json: {} };
-    data.push(...(page.json?.data ?? []));
+    // Every page must carry its list; a page without one is an unreadable answer, never an empty one.
+    if (!page?.ok || !Array.isArray(page.json?.data)) return { ok: false, status: page?.status, json: {} };
+    data.push(...page.json.data);
     const next = page.json?.links?.next;
     path = next ? next.replace("https://api.appstoreconnect.apple.com", "") : null;
   }
-  return { ok: true, status: 200, json: { data } };
+  return { ok: true, status: 200, json: { data, availableInNewTerritories: availability.json.data.attributes?.availableInNewTerritories } };
 }
