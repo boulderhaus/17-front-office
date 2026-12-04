@@ -663,10 +663,11 @@ function loopedLine(book: boolean): string {
 }
 /**
  * The same, once Ring my phone first is already picked. W3-11: the help stage shows no code, so this never points at
- * one ("Dial the code above" with nothing above); it names the fix in words that are true on every screen.
+ * one ("Dial the code above" with nothing above); it names the fix in words that are true on every screen. Only a
+ * new test that rings the phone lifts the hold (everyCallLikelyOn), so the test comes before tapping again.
  */
 function loopedRingLine(book: boolean, label = "Call me again"): string {
-  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Turn off forward all calls (your phone company can do it for you), then tap ${label}, or ${book ? "book a time" : "email our team"}.`
+  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Turn off forward all calls (your phone company can do it for you), test again, then tap ${label}. Or ${book ? "book a time" : "email our team"}.`
 }
 
 /**

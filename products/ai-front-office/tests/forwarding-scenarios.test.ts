@@ -283,6 +283,22 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     };
   }
 
+  it("W3-11: after the held help stage, forwarding off plus a test that rings the phone lets Call me now call", async () => {
+    for (const carrier of ["att", "tmobile", "office"] as Carrier[]) {
+      const row: Row = { carrier, mode: "ring", outcome: "help", expected: TABLE.find(([c, m, o]) => c === carrier && m === "ring" && o === "help")![3] };
+      expect((await observe(row)).held, `${carrier}: held first`).toBe(true);
+      // The owner turned forward-all off and tested again: the phone answered, so the line no longer sends every call.
+      await set("check", { startedAt: at(30), method: "auto", screenedAt: at(32), answeredAt: at(32), endedAt: at(38), choice: "ring-first", code: null });
+      await store.deleteIntegrationSecret(tenantId, "forwarding", "setup_call");
+      handler = make();
+      dials.length = 0;
+      const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { csrf: string };
+      const help = await fetch(`${baseUrl}/api/app/line/help`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": dashboard.csrf }, body: JSON.stringify({ device: "iphone", dialed: null }) });
+      expect(help.status).toBe(200);
+      expect(dials, `${carrier}: Call me now after the new test`).toEqual([MOBILE]);
+    }
+  }, 60_000);
+
   it("the table covers every carrier family x choice x outcome exactly once", () => {
     const carriers: Carrier[] = ["verizon", "att", "tmobile", "fi", "office"];
     const outcomes: Outcome[] = ["never", "passed", "phone", "voicemail", "help", "relaunch"];
