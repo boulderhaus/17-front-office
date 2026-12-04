@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { planCatalog } from "../src/domain/plans.js";
+import { COMPANY } from "../src/admin/footer.js";
 import { renderMarketing, SITE_CHROME_STYLES } from "../src/admin/marketing.js";
-import { renderPrivacy, renderTerms } from "../src/admin/render.js";
+import { renderPrivacy, renderSupport, renderTerms } from "../src/admin/render.js";
 
 const STRIPE_ENV = {
   STRIPE_SECRET_KEY: "sk_test_synthetic_abcdefghijklmnopqrstuvwxyz", STRIPE_WEBHOOK_SECRET: "whsec_synthetic_abcdefghijklmnopqrstuvwxyz",
@@ -163,5 +164,25 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     expect(css).toMatch(/@media\(max-width:640px\)\{[^@]*\.legal-body\{font-size:16px\}/);
     expect(css).toContain(".legal-toc a{display:flex;align-items:center;min-height:44px;");
     expect(css).toMatch(/@media\(max-width:900px\)\{\.legal\{grid-template-columns:minmax\(0,37rem\);/);
+  });
+});
+
+describe("Support page", () => {
+  const page = renderSupport(config);
+  const privacyLinks = renderPrivacy(config);
+
+  it("shows the same email and phone as Privacy, as mailto and tel links", () => {
+    expect(page).toContain(`mailto:${COMPANY.email}`);
+    expect(page).toContain(`tel:${COMPANY.phoneE164}`);
+    expect(page).toContain(COMPANY.phoneDisplay);
+    expect(privacyLinks).toContain(`mailto:${COMPANY.email}`);
+  });
+
+  it("says how to delete an account", () => {
+    expect(text(inside(page, "main")).replace(/&gt;/g, ">")).toContain("Settings > Your data > Delete your account");
+  });
+
+  it("is linked from the site footer", () => {
+    expect(renderMarketing(config, [])).toContain('<a href="/support">Support</a>');
   });
 });

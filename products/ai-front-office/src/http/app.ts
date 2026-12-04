@@ -20,7 +20,7 @@ import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderCreatorConfirmSent, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type AdminChrome, type CreatorAccessSection, type SignupFieldErrors } from "../admin/render.js";
+import { renderAdminResetLink, renderCallbackLink, renderForgotPassword, renderResetPassword, renderCallDetail, renderConfig, renderCreatorConfirmSent, renderDashboard, renderLanding, renderLogin, renderOwnerAccounts, renderOwnerDashboard, renderOwnerLogin, renderOwnerSignup, renderPilotSignups, renderPrivacy, renderSupport, renderPrompt, renderReadiness, renderSimulator, renderStart, renderStartReceived, renderTerms, PASSWORD_MIN_LENGTH, SIGNUP_EMAIL_TAKEN, type AdminChrome, type CreatorAccessSection, type SignupFieldErrors } from "../admin/render.js";
 import { buildActivationReport, shopActivationBlockers, type ActivationReport } from "../application/readiness.js";
 import { runAllSimulations, runSimulation, SIMULATION_SCENARIOS, type SimulationScenarioId } from "../application/simulator.js";
 import { CallService, ToolWriteInProgressError } from "../application/call-service.js";
@@ -185,7 +185,7 @@ import { buildChasePrompt, chaseToolNames, chaseTools } from "../voice/chase-pro
 import { chaseActive, chaseApi, chaseCard, chaseOnCall, syncChaseFromStripe, type ChaseContext } from "./chase-routes.js";
 
 /** Public pages that answer HEAD like GET. Everything else keeps HEAD off, so no GET handler with side effects runs. */
-const HEAD_AS_GET = new Set(["/", "/signup", "/login", "/privacy", "/terms", "/robots.txt", "/sitemap.xml"]);
+const HEAD_AS_GET = new Set(["/", "/signup", "/login", "/privacy", "/terms", "/support", "/robots.txt", "/sitemap.xml"]);
 /** The www alias, sent on to SITE_URL. */
 const WWW_HOST = "www.callotto.co";
 
@@ -1932,6 +1932,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (method === "GET" && url.pathname === "/privacy") {
       return sendHtml(response, 200, renderPrivacy(await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID)));
+    }
+    if (method === "GET" && url.pathname === "/support") {
+      return sendHtml(response, 200, renderSupport(await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID)));
     }
     if (method === "GET" && url.pathname === "/terms") {
       return sendHtml(response, 200, renderTerms(await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID), plans));

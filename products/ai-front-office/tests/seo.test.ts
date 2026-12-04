@@ -53,11 +53,19 @@ describe("search engines and AI answers (callotto.co)", () => {
     const sitemap = await raw(port, "GET", "/sitemap.xml");
     expect(sitemap.status).toBe(200);
     expect(sitemap.headers["content-type"]).toContain("application/xml");
-    expect(sitemap.body.match(/<loc>[^<]+<\/loc>/g)).toEqual(["/", "/signup", "/privacy", "/terms"].map((path) => `<loc>https://callotto.co${path}</loc>`));
+    expect(sitemap.body.match(/<loc>[^<]+<\/loc>/g)).toEqual(["/", "/signup", "/privacy", "/terms", "/support"].map((path) => `<loc>https://callotto.co${path}</loc>`));
+  });
+
+  it("serves GET /support with the support email and phone", async () => {
+    const support = await raw(port, "GET", "/support");
+    expect(support.status).toBe(200);
+    expect(support.body).toContain("mailto:");
+    expect(support.body).toContain("tel:");
+    expect(support.body).toContain("Delete your account");
   });
 
   it("answers HEAD with 200 on public pages, with no body", async () => {
-    for (const path of ["/", "/signup", "/privacy", "/terms", "/robots.txt", "/sitemap.xml"]) {
+    for (const path of ["/", "/signup", "/privacy", "/terms", "/support", "/robots.txt", "/sitemap.xml"]) {
       const head = await raw(port, "HEAD", path);
       expect(head.status, path).toBe(200);
       expect(head.body, path).toBe("");

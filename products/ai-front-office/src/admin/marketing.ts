@@ -14,7 +14,7 @@ export function siteHeader(home = ""): string {
 /** The site's footer, the same on every public page. */
 /** The site footer. The homepage adds the one plain sentence saying what Call Otto is (see seo.ts), as small, muted, real text. */
 export function siteFooter(entity = ""): string {
-  return `<footer class="wrap"><a class="brand" href="/">Call <em>Otto</em></a><div class="foot-copy"><p>Built for the owner still answering the phone.</p>${entity ? `<p class="entity">${entity}</p>` : ""}</div><nav aria-label="Footer"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/login">Sign in</a></nav></footer>`;
+  return `<footer class="wrap"><a class="brand" href="/">Call <em>Otto</em></a><div class="foot-copy"><p>Built for the owner still answering the phone.</p>${entity ? `<p class="entity">${entity}</p>` : ""}</div><nav aria-label="Footer"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="/login">Sign in</a></nav></footer>`;
 }
 
 export const SITE_FOOTER = siteFooter();

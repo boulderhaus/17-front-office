@@ -11,7 +11,7 @@ import { money, type Plan } from "../domain/plans.js";
 export const SITE_URL = "https://callotto.co";
 
 /** Public pages, in the order the sitemap lists them. Owner screens, demos and call-back links stay out. */
-export const SITEMAP_PATHS = ["/", "/signup", "/privacy", "/terms"] as const;
+export const SITEMAP_PATHS = ["/", "/signup", "/privacy", "/terms", "/support"] as const;
 
 /**
  * The same sentence everywhere Call Otto is described, built from the plan price so it never goes stale. It shows in the
