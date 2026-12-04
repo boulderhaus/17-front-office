@@ -4636,8 +4636,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       capped = await dependencies.store.withLock(`forwarding-check-cap:${tenantId}`, async () => {
         const nowMs = dependencies.clock.now().getTime();
         let recent: Array<{ number: string; at: number }> = [];
+        // A database error stops the test (fails closed); only a malformed stored list starts over.
+        const stored = await dependencies.store.getIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers");
         try {
-          const parsed = JSON.parse(await dependencies.store.getIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers") ?? "[]") as unknown;
+          const parsed = JSON.parse(stored ?? "[]") as unknown;
           if (Array.isArray(parsed)) recent = parsed.filter((entry): entry is { number: string; at: number } => typeof entry?.number === "string" && typeof entry?.at === "number" && nowMs - entry.at < 24 * 60 * 60_000 && entry.at <= nowMs);
         } catch { recent = []; }
         const numbers = new Set(recent.map((entry) => entry.number));

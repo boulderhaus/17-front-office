@@ -497,6 +497,18 @@ describe("owner one-tap go-live", () => {
       }
     });
 
+    it("places no test call when the tested-numbers list can't be read (fails closed)", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
+      const read = made.store.getIntegrationSecret.bind(made.store);
+      made.store.getIntegrationSecret = async (tenantId, provider, key) => {
+        if (provider === "allowance" && key === "forwarding-check-numbers") throw new Error("database unavailable");
+        return read(tenantId, provider, key);
+      };
+      expect((await made.api("/api/app/line/check")).status).toBeGreaterThanOrEqual(500);
+      expect(made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls"))).toHaveLength(0);
+    });
+
     it("places no test call to a 4th different business number in a day", async () => {
       const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
       for (const number of ["9415550171", "9415550172", "9415550173"]) {
