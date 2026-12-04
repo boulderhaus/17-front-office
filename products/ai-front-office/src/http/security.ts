@@ -172,13 +172,22 @@ export class RateLimiter {
 }
 
 /**
- * Railway's edge overwrites X-Forwarded-For/X-Real-IP (verified 2026-11-23: spoofed
- * values did not bypass the live login limit). Re-verify if a CDN is added in front.
+ * The client's address, for rate limits and consent records. Railway documents X-Real-IP as the header "for
+ * identifying client's remote IP" (docs.railway.com/networking/public-networking/specs-and-limits), set by its edge;
+ * its staff say the edge overwrites X-Real-IP and X-Forwarded-For (station.railway.com, 2026-09-29; our own check
+ * 2026-11-23 agreed). So X-Real-IP first. Without it, the right-most X-Forwarded-For entry, the one the nearest proxy
+ * added, never the left-most, which the client can write itself (security review of #202, #201's rate-limit note).
+ * Re-check if a CDN is put in front of Railway.
  */
 export function requestIp(request: IncomingMessage): string {
-  const forwarded = request.headers["x-forwarded-for"];
-  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();
-  return first || request.socket.remoteAddress || "unknown";
+  const header = (name: string): string | undefined => {
+    const value = request.headers[name];
+    return Array.isArray(value) ? value.at(-1) : value;
+  };
+  const real = header("x-real-ip")?.trim();
+  if (real && real.length <= 100 && !real.includes(",")) return real;
+  const forwarded = header("x-forwarded-for")?.split(",").map((part) => part.trim()).filter(Boolean).at(-1);
+  return forwarded || request.socket.remoteAddress || "unknown";
 }
 
 /**

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { slotTouchesDayOff } from "../domain/days-off.js";
 import { createHash, randomUUID } from "node:crypto";
-import { wordClipKey, type CalendarPort, type CallLink, type CallRecordingTrack, type RecordingDeletionJob, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip } from "../ports.js";
+import { wordClipKey, type CalendarPort, type CallLink, type CallRecordingTrack, type RecordingDeletionJob, type CallOptions, type CreateEventOptions, type NotificationPort, type Store, type ToolClaim, type WordClip, PLATFORM_TENANT_ID } from "../ports.js";
 import type {
   AvailabilitySlot,
   BookingAttempt,
@@ -64,6 +64,8 @@ export class InMemoryStore implements Store {
   readonly webhookEvents = new Map<string, string>();
   readonly deletedProviderCalls = new Set<string>();
   readonly integrationSecrets = new Map<string, string>();
+  /** When each secret was last saved (platform_secrets.updated_at in Postgres), for purgePlatformSecrets. */
+  readonly integrationSecretSavedAt = new Map<string, string>();
   readonly smsOptOuts = new Map<string, boolean>();
   readonly smsStopNotices = new Map<string, string>();
   readonly pilotSignups = new Map<string, PilotSignup>();
@@ -124,10 +126,12 @@ export class InMemoryStore implements Store {
 
   async saveIntegrationSecret(tenantId: string, provider: string, key: string, value: string): Promise<void> {
     this.integrationSecrets.set(`${tenantId}:${provider}:${key}`, value);
+    this.integrationSecretSavedAt.set(`${tenantId}:${provider}:${key}`, new Date().toISOString());
   }
 
   async deleteIntegrationSecret(tenantId: string, provider: string, key: string): Promise<void> {
     this.integrationSecrets.delete(`${tenantId}:${provider}:${key}`);
+    this.integrationSecretSavedAt.delete(`${tenantId}:${provider}:${key}`);
   }
 
   async backfillInboundNumberLookups(): Promise<{ updated: number; conflicts: number }> {
@@ -808,6 +812,20 @@ export class InMemoryStore implements Store {
 
   async getSubscription(tenantId: string): Promise<SubscriptionRecord | null> {
     return structuredClone(this.subscriptions.get(tenantId) ?? null);
+  }
+
+  async purgePlatformSecrets(providers: readonly string[], before: string): Promise<number> {
+    let purged = 0;
+    for (const provider of providers) {
+      const prefix = `${PLATFORM_TENANT_ID}:${provider}:`;
+      for (const id of [...this.integrationSecrets.keys()]) {
+        if (!id.startsWith(prefix) || (this.integrationSecretSavedAt.get(id) ?? "") >= before) continue;
+        this.integrationSecrets.delete(id);
+        this.integrationSecretSavedAt.delete(id);
+        purged += 1;
+      }
+    }
+    return purged;
   }
 
   async purgeWebhookEvents(before: string): Promise<number> {

@@ -459,7 +459,10 @@ enum AppOrigins {
 ///
 /// - Google refuses web views, so its sign-in runs in ASWebAuthenticationSession (meant for this) on our own
 ///   /auth/google/app, carrying a random `state` and the SHA-256 `challenge` of a `verifier` that never leaves the app
-///   until the finish. The window returns to callotto://signin; anything without this opening's state is ignored.
+///   until the finish. The window returns on https://callotto.co/auth/app/return, a verified https callback (iOS
+///   17.4+) that iOS hands only to this app (webcredentials:callotto.co), never on a custom scheme another app could
+///   claim (security review of #202). A return without this opening's state, origin and path is ignored, and the app
+///   never accepts a callotto://signin link at all (openedURL takes only Safari checkout and billing returns).
 /// - Apple is native (ASAuthorizationAppleIDProvider): a one-time nonce from /auth/apple/nonce goes to Apple as its
 ///   SHA-256, and Apple's identity token goes to /auth/apple/app with the nonce and the challenge.
 /// Cancelling either leaves the page as it was; a failure shows the sign-in page with one fixed line.
@@ -480,8 +483,16 @@ final class AppSignIn: NSObject, ASWebAuthenticationPresentationContextProviding
         }
     }
 
+    static let returnPath = "/auth/app/return"
+
     func google(from link: URL) {
         guard !busy, let origin = Self.origin(of: link) else { return }
+        // The return must be a verified https address on our own origin (a Debug build against a local http server
+        // can't do Google: there is no https origin to return on).
+        guard origin.scheme?.lowercased() == "https", let host = origin.host else {
+            showError("failed", provider: "google", origin: origin)
+            return
+        }
         let state = SecureSheet.newState()
         let verifier = Self.randomVerifier()
         guard var parts = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return }
@@ -489,7 +500,7 @@ final class AppSignIn: NSObject, ASWebAuthenticationPresentationContextProviding
         parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "state" && $0.name != "challenge" }
             + [URLQueryItem(name: "state", value: state), URLQueryItem(name: "challenge", value: Self.challenge(verifier))]
         guard let start = parts.url else { return }
-        let session = ASWebAuthenticationSession(url: start, callbackURLScheme: SecureSheet.scheme) { [weak self] callback, error in
+        let session = ASWebAuthenticationSession(url: start, callback: .https(host: host, path: Self.returnPath)) { [weak self] callback, error in
             Task { @MainActor in self?.googleReturned(callback, error: error, state: state, verifier: verifier, origin: origin) }
         }
         session.presentationContextProvider = self
@@ -508,7 +519,7 @@ final class AppSignIn: NSObject, ASWebAuthenticationPresentationContextProviding
             if error != nil { showError("failed", provider: "google", origin: origin) }
             return
         }
-        guard callback.scheme?.lowercased() == SecureSheet.scheme, callback.host?.lowercased() == "signin",
+        guard callback.scheme?.lowercased() == "https", Origin(callback) == Origin(origin), callback.path == Self.returnPath,
               let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
               let echoed = items.first(where: { $0.name == "state" })?.value, Self.same(echoed, state) else { return }
         if let code = items.first(where: { $0.name == "code" })?.value {

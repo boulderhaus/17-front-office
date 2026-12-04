@@ -1245,6 +1245,12 @@ export class PostgresStore implements Store {
     } : null;
   }
 
+  async purgePlatformSecrets(providers: readonly string[], before: string): Promise<number> {
+    if (providers.length === 0) return 0;
+    const result = await this.#pool.query("DELETE FROM platform_secrets WHERE provider = ANY($1::text[]) AND updated_at < $2", [[...providers], before]);
+    return result.rowCount ?? 0;
+  }
+
   async purgeWebhookEvents(before: string): Promise<number> {
     const result = await this.#pool.query("DELETE FROM webhook_events WHERE received_at < $1", [before]);
     return result.rowCount ?? 0;

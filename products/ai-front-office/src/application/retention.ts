@@ -1,6 +1,7 @@
 import type { Store } from "../ports.js";
 import { TOOL_LEDGER_RETENTION_MS } from "../voice/tool-results.js";
 import { RECORDING_KEEP_DAYS } from "../domain/recordings.js";
+import { APP_SIGN_IN_SWEEP_AGE_MS, APP_SIGN_IN_SWEPT_PROVIDERS } from "../http/app-sign-in.js";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -16,20 +17,21 @@ export interface ExpiredCallDeleter {
   recoverRecordingRegistrations?(now?: Date, limit?: number): Promise<number>;
 }
 
-type RetentionStore = Pick<Store, "purgeWebhookEvents" | "purgeToolLedger" | "listTenantIds" | "getConfig" | "getOwnerAccountByTenant" | "getSubscription">;
+type RetentionStore = Pick<Store, "purgeWebhookEvents" | "purgeToolLedger" | "purgePlatformSecrets" | "listTenantIds" | "getConfig" | "getOwnerAccountByTenant" | "getSubscription">;
 
 /**
  * The hourly clean-up. A live shop keeps its calls for good: the owner deletes a call (or the whole account) on
  * request, never a timer. A shop with no owner account (demo, platform) or one cancelled longer ago than its
  * retention window still has its old calls removed on that timer. Internal plumbing always expires: raw provider
- * webhooks after 30 days and the voice-tool ledger after its window.
+ * webhooks after 30 days, the voice-tool ledger after its window, and the app's sign-in leftovers (used Apple nonces,
+ * unused one-time codes: app-sign-in.ts) after an hour.
  */
 export async function runRetentionCycle(
   store: RetentionStore,
   now: Date,
   deletion: ExpiredCallDeleter | null = null,
   onTenantError: (tenantId: string, error: unknown) => void = () => undefined,
-): Promise<{ purgedWebhooks: number; purgedToolLedger: number; purgedCalls: number; purgedRecordings: number }> {
+): Promise<{ purgedWebhooks: number; purgedToolLedger: number; purgedCalls: number; purgedRecordings: number; purgedSignIn: number }> {
   let purgedCalls = 0;
   let purgedRecordings = 0;
   // Recordings are kept RECORDING_KEEP_DAYS days in every shop, live or not; the call and its transcript stay.
@@ -63,5 +65,6 @@ export async function runRetentionCycle(
   }
   const purgedWebhooks = await store.purgeWebhookEvents(new Date(now.getTime() - 30 * DAY_MS).toISOString());
   const purgedToolLedger = await store.purgeToolLedger(new Date(now.getTime() - TOOL_LEDGER_RETENTION_MS).toISOString());
-  return { purgedWebhooks, purgedToolLedger, purgedCalls, purgedRecordings };
+  const purgedSignIn = await store.purgePlatformSecrets(APP_SIGN_IN_SWEPT_PROVIDERS, new Date(now.getTime() - APP_SIGN_IN_SWEEP_AGE_MS).toISOString());
+  return { purgedWebhooks, purgedToolLedger, purgedCalls, purgedRecordings, purgedSignIn };
 }

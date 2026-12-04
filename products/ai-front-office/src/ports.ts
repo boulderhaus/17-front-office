@@ -225,6 +225,8 @@ export interface Store {
   saveSubscription(subscription: SubscriptionRecord): Promise<void>;
   getSubscription(tenantId: string): Promise<SubscriptionRecord | null>;
   purgeWebhookEvents(before: string): Promise<number>;
+  /** Deletes platform-wide (PLATFORM_TENANT_ID) secrets of these providers last saved before `before`; returns how many. */
+  purgePlatformSecrets(providers: readonly string[], before: string): Promise<number>;
   /** Add one to this phone call's count for a voice tool and return the new count. Atomic across replicas. */
   incrementToolCallCount(providerCallId: string, tool: string, now: string): Promise<number>;
   /**

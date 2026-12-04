@@ -5,7 +5,11 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
-import { appleAudience, appleIdentity, canSignInNatively, spendAppSignInCode, createAppSignInCode } from "../src/http/app-sign-in.js";
+import { appleAudience, appleIdentity, appSignInReturn, canSignInNatively, canUseGoogleInApp, createAppSignInCode, spendAppSignInCode } from "../src/http/app-sign-in.js";
+import { runRetentionCycle } from "../src/application/retention.js";
+import { requestIp } from "../src/http/security.js";
+import { PLATFORM_TENANT_ID } from "../src/ports.js";
+import type { IncomingMessage } from "node:http";
 import { hashOwnerPassword, PASSWORDLESS_HASH } from "../src/security/owner-auth.js";
 
 // "Continue with Google" and "Sign in with Apple" in the iPhone app (http/app-sign-in.ts): a one-time code, bound to
@@ -170,13 +174,14 @@ describe("which sign-in buttons each place gets", () => {
 });
 
 describe("Continue with Google in the app", () => {
-  it("returns to the app with its own state and a code, and the app's web view finishes with the normal session", async () => {
+  it("returns to the app on our own https return address with its state and a code, and the app's web view finishes with the normal session", async () => {
     const h = await harness();
     await ownerAccount(h, "sam@gmail.com");
     const { done, back, opening } = await googleInApp(h, (nonce) => googleClaims(nonce, h.now()));
     expect(done.status).toBe(303);
-    expect(back!.protocol).toBe("callotto:");
-    expect(back!.host).toBe("signin");
+    // A verified https address only the app's own sign-in window receives; never callotto:// (any app can claim it).
+    expect(`${back!.origin}${back!.pathname}`).toBe(`${BASE}/auth/app/return`);
+    expect(done.headers.get("location")!.startsWith("callotto:")).toBe(false);
     expect(back!.searchParams.get("state")).toBe(opening.state);
     const code = back!.searchParams.get("code")!;
     // Nothing signs the Google window's own browser in.
@@ -210,11 +215,48 @@ describe("Continue with Google in the app", () => {
     callback.searchParams.set("state", google.searchParams.get("state")!);
     callback.searchParams.set("error", "access_denied");
     const cancelled = await fetch(callback, { redirect: "manual", headers: { cookie: started.headers.get("set-cookie")!.split(";")[0]! } });
-    expect(cancelled.headers.get("location")).toBe(`callotto://signin?state=${opening.state}&error=cancelled`);
+    expect(cancelled.headers.get("location")).toBe(`${BASE}/auth/app/return?state=${opening.state}&error=cancelled`);
     // An unverified Google email: the same, with its reason.
     const unverified = await googleInApp(h, (nonce) => googleClaims(nonce, h.now(), { email_verified: false }));
     expect(unverified.back!.searchParams.get("error")).toBe("unverified");
     expect(unverified.back!.searchParams.get("state")).toBe(unverified.opening.state);
+  });
+
+  it("never puts a sign-in code on a custom scheme, and the return address is a plain page in a browser", async () => {
+    const h = await harness();
+    expect(appSignInReturn("https://callotto.co", "a".repeat(32), { code: "c" })).toBe(`https://callotto.co/auth/app/return?state=${"a".repeat(32)}&code=c`);
+    const locations: string[] = [];
+    for (const extra of [{}, { email_verified: false }, { email: "owner@oldjob.example" }]) {
+      const { done } = await googleInApp(h, (nonce) => googleClaims(nonce, h.now(), extra));
+      locations.push(done.headers.get("location") ?? "");
+    }
+    expect(locations.every((location) => location.startsWith(`${BASE}/auth/app/return?`))).toBe(true);
+    // A browser that lands on the return address (the code in its address) gets a plain page; the code stays unspent.
+    await ownerAccount(h, "sam@gmail.com");
+    const { back, opening } = await googleInApp(h, (nonce) => googleClaims(nonce, h.now()));
+    const landed = await fetch(`${h.baseUrl}${back!.pathname}${back!.search}`, { redirect: "manual", headers: { "user-agent": SAFARI_UA } });
+    expect(landed.status).toBe(400);
+    expect(landed.headers.get("cache-control")).toBe("no-store");
+    const page = await landed.text();
+    expect(page).toContain("Finish signing in from the Call Otto app.");
+    expect(page).not.toContain("<form");
+    expect(cookieOf(landed, "afo_owner")).toBeNull();
+    expect((await finishInApp(h, back!.searchParams.get("code")!, opening.verifier)).status).toBe(303);
+    // Not an app link: a universal link there would only reopen the app.
+    const aasa = await (await fetch(`${h.baseUrl}/.well-known/apple-app-site-association`)).text();
+    expect(aasa).not.toContain("/auth/app/return");
+  });
+
+  it("offers Google in the app only on iOS 17.4 or newer (its https return needs it); Apple stays", async () => {
+    const h = await harness();
+    const ua = (version: string) => APP_UA.replace("iPhone OS 18_0", `iPhone OS ${version}`);
+    expect(canUseGoogleInApp(ua("17_4"))).toBe(true);
+    expect(canUseGoogleInApp(ua("17_3_1"))).toBe(false);
+    expect(canUseGoogleInApp(ua("16_7"))).toBe(false);
+    expect(canUseGoogleInApp(ua("27_0"))).toBe(true);
+    const older = await (await fetch(`${h.baseUrl}/login`, { headers: { "user-agent": ua("17_3") } })).text();
+    expect(older).not.toContain("/auth/google");
+    expect(older).toContain(`href="/auth/apple"`);
   });
 
   it("refuses a start without the app's state and challenge", async () => {
@@ -333,6 +375,13 @@ describe("Sign in with Apple in the app", () => {
     // A nonce never issued.
     const unknown = await postApple(h, { identityToken: good.identityToken, nonce: randomBytes(24).toString("base64url"), challenge: appOpening().challenge });
     expect(await unknown.json()).toEqual({ error: "expired" });
+    // A nonce with its date or signature changed.
+    const fresh = await appleNonce(h);
+    const [random, expires, signature] = fresh.split(".");
+    for (const forged of [`${random}.${Number(expires) + 3_600_000}.${signature}`, `${random}.${expires}.${signature!.slice(0, -2)}AA`, `${randomBytes(18).toString("base64url")}.${expires}.${signature}`]) {
+      const token = jwt(appleClaims(forged, h.now()), appleKey.privateKey, "apple-kid");
+      expect(await (await postApple(h, { identityToken: token, nonce: forged, challenge: appOpening().challenge })).json()).toEqual({ error: "expired" });
+    }
     // A nonce left too long.
     const stale = await appleNonce(h);
     h.advance(10 * 60_000 + 1);
@@ -371,5 +420,67 @@ describe("free creator access", () => {
     const { body, opening } = await appleInApp(h, (nonce) => appleClaims(nonce, h.now()));
     expect((await finishInApp(h, body.code!, opening.verifier)).status).toBe(303);
     expect((await h.store.getSubscription(relay.tenantId))?.status).not.toBe("creator");
+  });
+});
+
+describe("bounded writes", () => {
+  it("asking for an Apple nonce writes nothing, and a bad token doesn't use the nonce up", async () => {
+    const h = await harness();
+    const before = h.store.integrationSecrets.size;
+    for (let i = 0; i < 5; i += 1) await appleNonce(h);
+    expect(h.store.integrationSecrets.size).toBe(before);
+    const opening = appOpening();
+    const nonce = await appleNonce(h);
+    const wrongAudience = jwt(appleClaims(nonce, h.now(), { aud: "com.someone.else" }), appleKey.privateKey, "apple-kid");
+    expect((await postApple(h, { identityToken: wrongAudience, nonce, challenge: opening.challenge })).status).toBe(400);
+    expect(h.store.integrationSecrets.size).toBe(before);
+    const good = jwt(appleClaims(nonce, h.now()), appleKey.privateKey, "apple-kid");
+    expect((await postApple(h, { identityToken: good, nonce, challenge: opening.challenge })).status).toBe(200);
+  });
+
+  it("the hourly clean-up deletes used nonces and unused codes older than an hour, and nothing else", async () => {
+    const store = new InMemoryStore();
+    const now = new Date("2026-12-03T15:00:00Z");
+    const old = new Date(now.getTime() - 61 * 60_000).toISOString();
+    const recent = new Date(now.getTime() - 59 * 60_000).toISOString();
+    const put = async (provider: string, key: string, savedAt: string, tenant = PLATFORM_TENANT_ID) => {
+      await store.saveIntegrationSecret(tenant, provider, key, "x");
+      store.integrationSecretSavedAt.set(`${tenant}:${provider}:${key}`, savedAt);
+    };
+    await put("app-sign-in", "old-code", old);
+    await put("app-sign-in", "new-code", recent);
+    await put("apple-sign-in-nonce", "old-nonce", old);
+    await put("apple-sign-in-nonce", "new-nonce", recent);
+    await put("app-handoff", "old-handoff", old);
+    await put("founder-calendar", "refresh", old);
+    await put("app-sign-in", "a-shop-secret", old, "shop_1");
+    const result = await runRetentionCycle(store, now);
+    expect(result.purgedSignIn).toBe(2);
+    const left = [...store.integrationSecrets.keys()].sort();
+    expect(left).toEqual([
+      `${PLATFORM_TENANT_ID}:app-handoff:old-handoff`, `${PLATFORM_TENANT_ID}:app-sign-in:new-code`, `${PLATFORM_TENANT_ID}:apple-sign-in-nonce:new-nonce`,
+      `${PLATFORM_TENANT_ID}:founder-calendar:refresh`, "shop_1:app-sign-in:a-shop-secret",
+    ].sort());
+  });
+});
+
+describe("the client address behind Railway", () => {
+  const request = (headers: Record<string, string | string[]>, remoteAddress = "10.0.0.9") => ({ headers, socket: { remoteAddress } }) as unknown as IncomingMessage;
+  it("takes Railway's X-Real-IP, else the right-most forwarded entry, never a client-written first entry", () => {
+    expect(requestIp(request({ "x-real-ip": "203.0.113.7", "x-forwarded-for": "6.6.6.6, 203.0.113.7" }))).toBe("203.0.113.7");
+    expect(requestIp(request({ "x-forwarded-for": "6.6.6.6, 198.51.100.4" }))).toBe("198.51.100.4");
+    expect(requestIp(request({ "x-forwarded-for": "198.51.100.4" }))).toBe("198.51.100.4");
+    expect(requestIp(request({ "x-forwarded-for": ["6.6.6.6", "198.51.100.5"] }))).toBe("198.51.100.5");
+    expect(requestIp(request({}))).toBe("10.0.0.9");
+  });
+
+  it("keeps the per-address limit when the first forwarded entry is spoofed", async () => {
+    const h = await harness();
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      statuses.push((await fetch(`${h.baseUrl}/auth/apple/nonce`, { headers: { "x-forwarded-for": `10.${attempt}.0.1, 192.0.2.10` } })).status);
+    }
+    expect(statuses.slice(0, 30).every((status) => status === 200)).toBe(true);
+    expect(statuses.slice(30)).toEqual([429, 429]);
   });
 });

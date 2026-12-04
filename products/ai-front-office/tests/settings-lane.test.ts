@@ -150,6 +150,7 @@ describe("Retention", () => {
       getSubscription: async (tenantId: string) => (tenants[tenantId]!.sub ?? null) as never,
       purgeWebhookEvents: async () => 0,
       purgeToolLedger: async () => 0,
+      purgePlatformSecrets: async () => 0,
     };
   }
 

@@ -12,9 +12,11 @@ import { normalizePlanId } from "../domain/plans.js";
 import type { Clock, Store } from "../ports.js";
 import { createSignInLinkToken, hashSignInLinkToken, isPasswordless, mintOwnerSession, ownerSessionCookie, PASSWORDLESS_HASH, SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 import { isOwnerAppRequest } from "./app-links.js";
+import { renderHandoffPage } from "./app-handoff.js";
 import {
-  APPLE_JWKS_URL, AppleTokenError, appleAudience, appleIdentity, appSignInError, appSignInReturn, canSignInNatively, checkAppleClaims, createAppleNonce,
-  createAppSignInCode, isAppState, isChallenge, spendAppleNonce, spendAppSignInCode, type AppSignInErrorCode, type AppSignInOutcome,
+  APP_SIGN_IN_RETURN_PATH, APPLE_JWKS_URL, AppleTokenError, appleAudience, appleIdentity, appleNonceValid, appSignInError, appSignInReturn, canSignInNatively,
+  canUseGoogleInApp, checkAppleClaims, createAppleNonce, createAppSignInCode, isAppState, isChallenge, spendAppleNonce, spendAppSignInCode,
+  type AppSignInErrorCode, type AppSignInOutcome,
 } from "./app-sign-in.js";
 import { HttpError, isCrossSiteFormPost, parseForm, readBody, readCookie, redirect, sendHtml, sendJson, type RateLimiter } from "./security.js";
 
@@ -142,6 +144,9 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   };
   const jwks = new JwksCache(deps.fetcher);
   const sign = (purpose: string, value: string): string => createHmac("sha256", key).update(`${purpose}:${value}`).digest("base64url");
+  /** Apple nonces are signed with a key derived for them alone (security review of #202). */
+  const appleNonceKey = createHmac("sha256", key).update("derive:apple-sign-in-nonce").digest();
+  const signAppleNonce = (value: string): string => createHmac("sha256", appleNonceKey).update(value).digest("base64url");
 
   /** The buttons this browser can use: none for a provider without an app registration, no Google in an in-app browser. */
   const providersFor = (request: IncomingMessage): SignInProviders => {
@@ -151,7 +156,8 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     // sign in with email only (Google refuses web views). Microsoft stays off in the app.
     const native = canSignInNatively(agent);
     return {
-      google: Boolean(providers.google.client) && (native || !isInAppBrowser(agent)),
+      // In the app, Google only on iOS 17.4+ (its window returns on a verified https address; app-sign-in.ts).
+      google: Boolean(providers.google.client) && (native ? canUseGoogleInApp(agent) : !isInAppBrowser(agent)),
       microsoft: Boolean(providers.microsoft.client) && !isOwnerAppRequest(agent),
       ...(native ? { apple: true } : {}),
     };
@@ -278,7 +284,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     // Started from the iPhone app: every ending goes back to the app (its sign-in window closes), never this browser.
     const toApp = (result: { code: string } | { error: AppSignInErrorCode }): void => {
       response.setHeader("set-cookie", cookies);
-      redirect(response, appSignInReturn(attempt.app!.state, result));
+      redirect(response, appSignInReturn(base, attempt.app!.state, result));
     };
     if (url.searchParams.get("error")) return attempt.app ? toApp({ error: "cancelled" }) : fail(200, `${provider.label} sign-in was cancelled. Try again, or use another way in.`);
     const code = url.searchParams.get("code");
@@ -321,7 +327,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   }
 
   const appErrorCode = (reason: string): AppSignInErrorCode =>
-    reason === "email_unverified" || reason === "unverified" ? "unverified" : reason === "no_email" ? "no_email" : reason === "expired" || reason === "nonce" ? "expired" : "failed";
+    reason === "email_unverified" || reason === "unverified" ? "unverified" : reason === "no_email" ? "no_email" : reason === "expired" || reason === "nonce" || reason === "nonce_used" ? "expired" : "failed";
 
   /**
    * Sign in with Apple from the iPhone app: Apple's identity token, the one-time nonce it was made for (spent here, so
@@ -338,15 +344,17 @@ export function createOwnerSignIn(deps: SignInDependencies) {
       return sendJson(response, 400, { error: "failed" });
     }
     const token = typeof body.identityToken === "string" && body.identityToken.length <= 8_000 ? body.identityToken : null;
-    const nonce = typeof body.nonce === "string" ? body.nonce : null;
+    const nonce = typeof body.nonce === "string" && body.nonce.length <= 200 ? body.nonce : null;
     const challenge = typeof body.challenge === "string" && isChallenge(body.challenge) ? body.challenge : null;
     if (!token || !nonce || !challenge) return sendJson(response, 400, { error: "failed" });
-    if (!await spendAppleNonce(store, nonce, clock.now())) {
-      log({ level: "warn", event: "owner_sign_in_rejected", provider: "apple", reason: "nonce_unknown", app: true });
+    // Ours and fresh first (no store read); used-once only after Apple's token checks out (no row for a bad token).
+    if (!appleNonceValid(signAppleNonce, nonce, clock.now())) {
+      log({ level: "warn", event: "owner_sign_in_rejected", provider: "apple", reason: "nonce_invalid", app: true });
       return sendJson(response, 400, { error: "expired" });
     }
     try {
       const claims = await verifyAppleToken(token, nonce);
+      if (!await spendAppleNonce(store, nonce, clock.now())) throw new AppleTokenError("nonce_used");
       const { email, vouched } = appleIdentity(claims);
       const name = typeof body.name === "string" && body.name.trim().length >= 2 ? body.name.trim().slice(0, 120) : null;
       const query = new URLSearchParams(typeof body.query === "string" && body.query.length <= 400 ? body.query.replace(/^\?/, "") : "");
@@ -569,10 +577,16 @@ export function createOwnerSignIn(deps: SignInDependencies) {
       const challenge = url.searchParams.get("challenge");
       if (!isAppState(state) || !isChallenge(challenge)) loginPage(request, response, 400, "That sign-in expired. Try again.");
       else await start(providers.google, request, response, url, { state, challenge });
+    } else if (method === "GET" && path === APP_SIGN_IN_RETURN_PATH) {
+      // The app's Google window stops at this address before it loads; a browser that lands here gets this page only.
+      response.setHeader("cache-control", "no-store");
+      response.setHeader("referrer-policy", "no-referrer");
+      sendHtml(response, 400, renderHandoffPage("Finish signing in from the Call Otto app.", "Open Call Otto on your iPhone and tap Continue with Google there."));
     } else if (method === "GET" && path === "/auth/apple/nonce") {
+      // Signed and dated: asking writes nothing (security review of #202).
       response.setHeader("cache-control", "no-store");
       if (!limiter.allow(`${ip}:apple-nonce`, 30, 15 * 60_000)) sendJson(response, 429, { error: "failed" });
-      else sendJson(response, 200, { nonce: await createAppleNonce(store, clock.now()) });
+      else sendJson(response, 200, { nonce: createAppleNonce(signAppleNonce, clock.now()) });
     } else if (method === "POST" && path === "/auth/apple/app") await appleApp(request, response, ip);
     else if (method === "GET" && path === "/auth/app/finish") await appFinish(request, response, url, ip);
     else if (method === "GET" && path === "/auth/apple") loginPage(request, response, 404, "Sign in with Apple works in the Call Otto iPhone app.");
