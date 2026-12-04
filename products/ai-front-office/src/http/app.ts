@@ -7539,7 +7539,7 @@ function normalizeDialablePhone(value: string): string | null {
   return number && isUsDialable(number) ? number : null;
 }
 
-const NOT_DIALABLE = "Otto can only call US numbers. Enter a US number, like (941) 555-0123.";
+const NOT_DIALABLE = "Otto can’t call that kind of number. Enter a regular US mobile or business number, like (941) 555-0123.";
 
 function normalizeUsPhone(value: string): string | null {
   const digits = value.replace(/\D/g, "");

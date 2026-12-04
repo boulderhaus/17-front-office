@@ -474,7 +474,7 @@ describe("owner one-tap go-live", () => {
       for (const number of ["9005550101", "9765550101", "8765550101", "8095550101", "4165550101"]) {
         const refused = await api("/api/app/line/business-number", { number });
         expect(refused.status, number).toBe(400);
-        expect(((await refused.json()) as { error: string }).error).toMatch(/US number/);
+        expect(((await refused.json()) as { error: string }).error).toMatch(/regular US mobile or business number/);
       }
     });
 

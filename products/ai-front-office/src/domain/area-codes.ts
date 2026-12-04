@@ -98,9 +98,9 @@ const NOT_US_DIALABLE = new Set(
     // Premium rate, pay per call and government.
     "900 976 700 710",
     // Personal numbering (5XX).
-    "500 521 522 523 533 544 566 577 588",
+    "500 521 522 523 524 525 526 527 528 529 533 544 566 577 588",
     // Canada.
-    "204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 403 416 418 428 431 437 438 450 468 474 506 514 519 548 579 581 584 587 604 613 639 647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905",
+    "204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 403 416 418 428 431 437 438 450 468 474 506 514 519 548 579 581 584 587 604 613 639 647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905 942",
     // Caribbean and Atlantic.
     "242 246 264 268 284 345 441 473 649 658 664 721 758 767 784 809 829 849 868 869 876",
   ].flatMap((group) => group.split(" ")),
@@ -108,9 +108,11 @@ const NOT_US_DIALABLE = new Set(
 
 /** True for a +1 number whose area code is a US one we are willing to dial. Takes E.164 ("+19415550123"). */
 export function isUsDialable(e164: string | null | undefined): boolean {
-  const match = /^\+1([2-9]\d{2})[2-9]\d{6}$/.exec(e164 ?? "");
+  const match = /^\+1([2-9]\d{2})([2-9]\d{2})\d{4}$/.exec(e164 ?? "");
   if (!match) return false;
   const code = match[1]!;
+  // 976 as the exchange is the old pay-per-call prefix (+1 212 976 xxxx).
+  if (match[2] === "976") return false;
   // N11 codes (211, 311 ... 911) are services, never a mobile.
   if (code[1] === "1" && code[2] === "1") return false;
   return !NOT_US_DIALABLE.has(code);
