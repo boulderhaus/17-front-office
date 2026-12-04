@@ -450,6 +450,14 @@ describe("owner app fixes (walk 70039f169)", () => {
     expect(form.status).toBe(400);
     expect(await store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")).toBe("+19415550100");
   });
+
+  it("Settings flags urgent calls as blocked when the saved mobile is one Otto will not dial", async () => {
+    const { account, cookie } = await signUp("blocked@synthetic.example", "(941) 555-0100");
+    const read = async () => (await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json() as { urgentCalls: { blocked: boolean } }).urgentCalls.blocked;
+    expect(await read()).toBe(false);
+    await store.saveIntegrationSecret(account.tenantId, "notifications", "owner-primary", "+18765550101");
+    expect(await read()).toBe(true);
+  });
 });
 
 describe("sign-up page start (walk 70039f169)", () => {

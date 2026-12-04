@@ -351,7 +351,7 @@ export interface SettingsCatalog { trades: TradeOption[]; emergencies: Emergency
 export interface ApiSettings {
   /** Automated emergency calls to the owner's mobile: offered, and on only with the owner's recorded consent. */
   /** held: the urgent number may send every call to Otto, so urgent calls to it are skipped (push and email still go). */
-  urgentCalls?: { available: boolean; on: boolean; disclosure: string; held?: boolean }
+  urgentCalls?: { available: boolean; on: boolean; disclosure: string; held?: boolean; blocked?: boolean }
   /** Call recordings add-on: offered (its price is set), on, the price and how long recordings are kept. Older servers leave it out. */
   recordings?: ApiRecordings
   /** Backup for emergencies. Older servers leave it out. */
