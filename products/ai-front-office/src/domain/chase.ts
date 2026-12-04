@@ -1,4 +1,5 @@
 import type { BusinessConfig, CallRecord } from "./models.js";
+import { isUsDialable } from "./area-codes.js";
 import { isDayOff, localDate } from "./days-off.js";
 import { BLIND_CLOSURE_FLAG, callerSpeech } from "./call-transcript.js";
 
@@ -253,7 +254,7 @@ export function askedNotToBeCalled(callerWords: string): boolean {
 
 /** A US number Otto may call back. */
 export function isChaseableNumber(phone: string | null | undefined): phone is string {
-  return typeof phone === "string" && /^\+1[2-9]\d{2}[2-9]\d{6}$/.test(phone);
+  return typeof phone === "string" && /^\+1[2-9]\d{2}[2-9]\d{6}$/.test(phone) && isUsDialable(phone);
 }
 
 /**

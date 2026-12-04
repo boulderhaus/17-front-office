@@ -3342,8 +3342,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary"),
         dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner_sms_consent"),
       ]);
-      // A number already saved stays saveable (the form sends it back); a new +1 number must be one we can dial.
-      if (ownerPhone !== previousPhone && ownerPhone.startsWith("+1") && !isUsDialable(ownerPhone)) throw new HttpError(400, NOT_DIALABLE);
+      // A number already saved stays saveable (the form sends it back); a new number must be a US one we can dial.
+      if (ownerPhone !== previousPhone && !isUsDialable(ownerPhone)) throw new HttpError(400, NOT_DIALABLE);
       const textsNewNumber = textsOn(current, Boolean(consent)) && ownerPhone !== previousPhone;
       // The same per-shop daily cap as Settings › Alerts, before the number is saved: each new number is texted once.
       // A different mobile while texts are on gets a confirmation text, which needs a shop on a plan (same rule as Alerts).

@@ -436,6 +436,20 @@ describe("owner app fixes (walk 70039f169)", () => {
     expect(body.texts.on).toBe(false);
     expect((await store.getConfig(account.tenantId)).ownerNotificationRefs).toEqual([]);
   });
+
+  it("Settings refuses an international or Caribbean mobile, but keeps one already saved", async () => {
+    const { account, cookie, csrf } = await signUp("intl@synthetic.example", "(941) 555-0100");
+    const current = await (await fetch(`${baseUrl}/api/app/settings`, { headers: { cookie } })).json() as { values: Record<string, unknown> };
+    for (const phone of ["+442079460958", "+18765550101"]) {
+      const saved = await fetch(`${baseUrl}/api/app/settings`, { method: "PUT", headers: { cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ ...current.values, ownerPhone: phone }) });
+      expect(saved.status, phone).toBe(400);
+      expect(await store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")).toBe("+19415550100");
+    }
+    // The legacy server-rendered form takes the same path.
+    const form = await fetch(`${baseUrl}/app/config`, { method: "POST", redirect: "manual", headers: { cookie, accept: "text/html", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ownerPhone: "+442079460958" }) });
+    expect(form.status).toBe(400);
+    expect(await store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary")).toBe("+19415550100");
+  });
 });
 
 describe("sign-up page start (walk 70039f169)", () => {
