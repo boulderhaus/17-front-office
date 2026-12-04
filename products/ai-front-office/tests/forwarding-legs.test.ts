@@ -21,6 +21,8 @@ describe("which GSM network a carrier name is on", () => {
   // US Mobile Warp rides Verizon, GSM rides T-Mobile: the lookup name cannot say which, so the owner picks (CARRIER_CHOICES lists it under Verizon).
   it("US Mobile is ambiguous: unknown, so the owner picks the carrier", () => {
     expect(carrierFamily("US Mobile", "mobile")).toBe("unknown");
+    expect(carrierFamily("US Mobile", null)).toBe("unknown");
+    expect(carrierFamily("US Mobile", "")).toBe("unknown");
   });
 
   it.each(["AT&T Mobility", "AT&T Wireless", "New Cingular Wireless PCS", "Cricket Wireless", "Consumer Cellular"])("%s is the AT&T family", (name) => {

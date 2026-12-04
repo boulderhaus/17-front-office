@@ -368,6 +368,7 @@ export function isGoogleFi(name: string | null | undefined): boolean {
   return GOOGLE_FI.test(name ?? "");
 }
 
+const US_MOBILE = /us mobile/i;
 export function carrierFamily(name: string | null | undefined, lineType: string | null | undefined): CarrierFamily {
   const carrier = name ?? "";
   const type = (lineType ?? "").toLowerCase();
@@ -375,6 +376,8 @@ export function carrierFamily(name: string | null | undefined, lineType: string 
   if (type === "fixed line" || type === "voip") return "office";
   if (isGoogleFi(carrier)) return "office";
   if (VERIZON.test(carrier)) return "verizon";
+  // US Mobile runs on more than one network (Warp is Verizon, GSM is T-Mobile): never guess, the owner picks.
+  if (US_MOBILE.test(carrier)) return "unknown";
   if (GSM.test(carrier)) return "gsm";
   if (mobile) return "unknown";
   return carrier ? "office" : "unknown";
