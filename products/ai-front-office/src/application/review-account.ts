@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { isCompStatus } from "../domain/billing.js";
 import { createDemoConfig } from "../domain/config.js";
 import { readFounderToken, signFounderToken } from "../domain/founder-booking.js";
-import type { BusinessConfig, OwnerAccount } from "../domain/models.js";
+import type { BusinessConfig, CallbackTask, CallRecord, CollectedCallFields, EmergencyDecision, OwnerAccount } from "../domain/models.js";
 import type { Clock, Store } from "../ports.js";
 import { hashOwnerPassword } from "../security/owner-auth.js";
 
@@ -106,6 +106,7 @@ export async function ensureReviewAccount(store: Store, clock: Clock): Promise<R
       if (existing.role === "member") throw new ReviewAccountError(`${REVIEW_ACCOUNT_EMAIL} is a teammate in another shop. Nothing was changed.`);
       if (!await isCompTenant(store, existing.tenantId)) throw new ReviewAccountError(STRAY_SIGNUP);
       await finishSetup(store, existing.tenantId, now);
+      await seedSampleCalls(store, existing.tenantId, clock.now());
       // A new password every visit; it signs out every earlier session too.
       await store.updateOwnerPassword(existing.id, passwordHash, now);
       if (!existing.emailVerifiedAt) await store.markOwnerEmailVerified(existing.id, now, null);
@@ -127,6 +128,7 @@ export async function ensureReviewAccount(store: Store, clock: Clock): Promise<R
       providerEventCreatedAt: now, createdAt: now, updatedAt: now,
     });
     await finishSetup(store, tenantId, now);
+    await seedSampleCalls(store, tenantId, clock.now());
     return { email: account.email, password, tenantId, created: true };
   });
 }
@@ -135,5 +137,104 @@ export async function ensureReviewAccount(store: Store, clock: Clock): Promise<R
 async function finishSetup(store: Store, tenantId: string, now: string): Promise<void> {
   for (const key of ["hours_set_at", "completed_at"]) {
     if (!await store.getIntegrationSecret(tenantId, "onboarding", key)) await store.saveIntegrationSecret(tenantId, "onboarding", key, now);
+  }
+}
+
+interface SampleCall {
+  key: string;
+  minutesAgo: number;
+  minutes: number;
+  fields: Partial<CollectedCallFields> & Pick<CollectedCallFields, "callerName" | "problemDescription">;
+  emergency: EmergencyDecision;
+  outcome: CallRecord["outcome"];
+  transcript: string;
+  task: Pick<CallbackTask, "reason" | "priority" | "status" | "ownerOutcome" | "completionSource">;
+}
+
+const ROUTINE: EmergencyDecision = { emergency: false, severity: "routine", score: 0.06, evidence: [], immediateInstruction: null };
+
+/** App Review's sample shop (the review notes promise "sample calls, one marked Emergency"). Fictional 555-01xx numbers, no recordings. */
+const SAMPLE_CALLS: SampleCall[] = [
+  {
+    key: "emergency", minutesAgo: 12, minutes: 3,
+    fields: { callerName: "Dana K.", address: "120 Main Street, Sarasota, FL 34236", serviceCategory: "plumbing repair", problemDescription: "Burst pipe under the kitchen sink, water on the floor", accessNotes: "Water shutoff is in the garage", humanRequested: true },
+    emergency: { emergency: true, severity: "life_safety", score: 0.95, evidence: ["burst pipe", "flooding"], immediateInstruction: "Turn off the main water valve if you can reach it safely." },
+    outcome: "handoff_queued",
+    transcript: "Otto: Thanks for calling Review Demo Plumbing. How can I help?\nCaller: A pipe burst under my kitchen sink and water is all over the floor.\nOtto: I'm sorry. If you can reach it safely, turn off the main water valve. What's the address?\nCaller: 120 Main Street, Sarasota. The shutoff is in the garage.\nOtto: Got it. I'm marking this an emergency, and the owner will call you right back.",
+    task: { reason: "Emergency: call back now", priority: "high", status: "open", ownerOutcome: null, completionSource: null },
+  },
+  {
+    key: "urgent", minutesAgo: 95, minutes: 4,
+    fields: { callerName: "Chris P.", address: "48 Palm Avenue, Sarasota, FL 34236", serviceCategory: "water heater", problemDescription: "Water heater is leaking from the bottom", equipmentDetails: "40 gallon gas tank, about 12 years old" },
+    emergency: { emergency: true, severity: "urgent", score: 0.72, evidence: ["leaking water heater"], immediateInstruction: null },
+    outcome: "handoff_queued",
+    transcript: "Otto: Thanks for calling Review Demo Plumbing. How can I help?\nCaller: My water heater is leaking from the bottom.\nOtto: Sorry to hear that. How old is it, and is it gas or electric?\nCaller: Gas, maybe twelve years old.\nOtto: Thanks. I've marked this urgent and the owner will call you back soon.",
+    task: { reason: "Urgent callback requested", priority: "high", status: "open", ownerOutcome: null, completionSource: null },
+  },
+  {
+    key: "confirm", minutesAgo: 200, minutes: 3,
+    fields: { callerName: "Sam T.", address: "7 Orange Avenue, Sarasota, FL 34236", serviceCategory: "drain cleaning", problemDescription: "Slow shower drain in the main bathroom" },
+    emergency: ROUTINE, outcome: "pending_confirmation",
+    transcript: "Otto: Thanks for calling Review Demo Plumbing. How can I help?\nCaller: My shower drain is really slow.\nOtto: I can help with that. When works for you?\nCaller: Tomorrow morning.\nOtto: I've asked for tomorrow morning. The owner will confirm the time with you.",
+    task: { reason: "Confirm the requested time", priority: "normal", status: "open", ownerOutcome: null, completionSource: null },
+  },
+  {
+    key: "quote", minutesAgo: 340, minutes: 2,
+    fields: { callerName: "Riley M.", companyName: "Bayfront Rentals", address: "300 Bay Street, Sarasota, FL 34236", serviceCategory: "other", problemDescription: "Wants a quote to repipe a small rental house" },
+    emergency: ROUTINE, outcome: "handoff_queued",
+    transcript: "Otto: Thanks for calling Review Demo Plumbing. How can I help?\nCaller: I manage a rental and want a quote to repipe it.\nOtto: Happy to pass that on. What's the address?\nCaller: 300 Bay Street.\nOtto: Thanks. The owner will call you back about a quote.",
+    task: { reason: "Call back about a quote", priority: "normal", status: "open", ownerOutcome: null, completionSource: null },
+  },
+  {
+    key: "booked", minutesAgo: 1_380, minutes: 4,
+    fields: { callerName: "Jordan L.", address: "15 Fruitville Road, Sarasota, FL 34236", serviceCategory: "plumbing repair", problemDescription: "Kitchen faucet drips and needs replacing", explicitSlotConfirmation: true },
+    emergency: ROUTINE, outcome: "booked",
+    transcript: "Otto: Thanks for calling Review Demo Plumbing. How can I help?\nCaller: My kitchen faucet keeps dripping. I'd like it replaced.\nOtto: I can book that. Does tomorrow at 2 PM work?\nCaller: Yes.\nOtto: You're booked for tomorrow at 2 PM.",
+    task: { reason: "Confirm requested appointment", priority: "normal", status: "completed", ownerOutcome: null, completionSource: "verified_booking" },
+  },
+  {
+    key: "handled", minutesAgo: 2_900, minutes: 2,
+    fields: { callerName: "Alex W.", address: null, serviceCategory: "other", problemDescription: "Asked if the shop services tankless water heaters" },
+    emergency: ROUTINE, outcome: "handoff_queued",
+    transcript: "Otto: Thanks for calling Review Demo Plumbing. How can I help?\nCaller: Do you work on tankless water heaters?\nOtto: I'll have the owner call you back to answer that.",
+    task: { reason: "Call back", priority: "normal", status: "completed", ownerOutcome: "handled", completionSource: "owner" },
+  },
+];
+
+/**
+ * App Review's sample calls on the review shop. Idempotent: each sample keeps its id (found by its provider call id),
+ * and every visit moves the calls to look recent, so a reviewer days later still sees a fresh list. Never billable,
+ * no recordings; the shop is complimentary, so nothing about them is ever sent.
+ */
+export async function seedSampleCalls(store: Store, tenantId: string, at: Date): Promise<void> {
+  const stamp = (minutesAgo: number): string => new Date(at.getTime() - minutesAgo * 60_000).toISOString();
+  for (const [index, sample] of SAMPLE_CALLS.entries()) {
+    const providerCallId = `review-sample-${tenantId}-${sample.key}`;
+    const number = `+1941555${String(110 + index).padStart(4, "0")}`;
+    const existing = await store.getCallByProviderId(providerCallId);
+    if (existing && existing.tenantId !== tenantId) continue;
+    const startedAt = stamp(sample.minutesAgo);
+    const endedAt = stamp(sample.minutesAgo - sample.minutes);
+    const call: CallRecord = {
+      id: existing?.id ?? randomUUID(), tenantId, providerCallId, fromNumber: number, fromNumberVerified: true,
+      startedAt, endedAt, durationSeconds: sample.minutes * 60,
+      fields: {
+        companyName: null, callbackNumber: number, address: null, serviceCategory: null, serviceCategoryConfidence: 0.95,
+        equipmentDetails: null, accessNotes: null, requestedStart: sample.outcome === "pending_confirmation" || sample.outcome === "booked" ? stamp(sample.minutesAgo - 1_440) : null,
+        explicitSlotConfirmation: false, diagnosticFeeAccepted: false, humanRequested: false, confidence: 0.93,
+        ...sample.fields,
+      },
+      emergency: sample.emergency, outcome: sample.outcome, transcript: sample.transcript, recordingUrl: null,
+      consentState: "disclosed", billingDisposition: "not_billable", qualityFlags: [],
+      createdAt: existing?.createdAt ?? startedAt, updatedAt: endedAt,
+    };
+    await store.saveCall(call);
+    const task = await store.getCallbackTaskForCall(call.id);
+    const done = sample.task.status === "completed";
+    await store.saveCallbackTask({
+      id: task?.id ?? randomUUID(), tenantId, callId: call.id, ownerRef: "owner-primary", ...sample.task,
+      dueAt: stamp(sample.minutesAgo - 10), completedAt: done ? endedAt : null, bookedFor: null,
+      createdAt: task?.createdAt ?? endedAt, updatedAt: endedAt,
+    });
   }
 }
