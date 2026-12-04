@@ -143,7 +143,7 @@ const chase = scene({
   body: `${step(40, 700, 640, "2:14 PM", "Caller hangs up before leaving details", `<div class="chip gray hug">Call ended, no details left</div>`)}
 ${step(40, 1240, 560, "2:16 PM", "Otto calls them back", `<div class="chip say hug">“Hi, this is Otto from Gulf Coast Air, returning your call from a few minutes ago, what can we help with?”</div>`)}
 ${step({ right: 40 }, 2030, 720, "2:19 PM", "It lands on your Jobs board", `<div class="chip text hug"><b>Maria · Needs reply</b><br>Kitchen sink is backing up. Wants someone tomorrow morning.</div>`)}
-<div class=you>Calls become jobs you can track.<br>Chase tries <b>1 to 3</b> times, in your business hours.</div>`,
+<div class=you>Calls become jobs you can track.<br>You pick <b>1 to 3</b> tries, in your business hours.</div>`,
 });
 
 // Reorder what gen.mjs and cards.mjs wrote (see the order at the top), then write the scenes.
