@@ -22,6 +22,28 @@ const PHOTOS = HERE + "photos/";
 const RAW = STORE + "raw/";
 const W = 1320, H = 2868;
 const CARD_RADIUS = 36; // the app card corner, as gen.mjs's callouts
+// Pills, chips and bubbles hug their text (Brock 12-03: no empty run to the right of the last word). CSS can't shrink
+// a wrapped box to its widest line, so this measures the lines once the font is in and sets the width to the widest
+// one plus the padding. Works inside a scaled phone too (sizes are read back at the element's own scale).
+const HUG = `<script>
+document.fonts.ready.then(() => requestAnimationFrame(() => {
+  // Innermost first, so a card that hugs sees its chips already hugged.
+  for (const el of [...document.querySelectorAll(".hug")].reverse()) {
+    for (let pass = 0; pass < 2; pass++) {
+      const box = el.getBoundingClientRect(), scale = box.width / el.offsetWidth, style = getComputedStyle(el);
+      // Text nodes only: a child element's own box (a grid row, a block) spans the full width.
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
+      let widest = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        range.selectNodeContents(node);
+        for (const line of range.getClientRects()) widest = Math.max(widest, (line.right - box.left) / scale - parseFloat(style.paddingLeft) - parseFloat(style.borderLeftWidth));
+      }
+      for (const inner of el.querySelectorAll(".hug")) widest = Math.max(widest, (inner.getBoundingClientRect().right - box.left) / scale - parseFloat(style.paddingLeft) - parseFloat(style.borderLeftWidth));
+      el.style.width = Math.ceil(widest + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth) + 2) + "px";
+    }
+  }
+}));
+</script>`;
 
 // photo: [file, width, height]. The still fills the width and sits on the bottom edge; the band above it is the
 // still's top EXT rows stretched up and blurred, so the header reads as the same place. `frame` can draw it wider
@@ -46,7 +68,7 @@ ${css}
 </style><div class=b>
 <div class=ext><img src="file://${PHOTOS}${file}"></div><img class=photo src="file://${PHOTOS}${file}"><div class=scrim></div>
 <img class=logo src="file://${ICON}"><h1>${h}</h1><p class=lede>${sub}</p>
-${body}</div>`;
+${body}</div>${HUG}`;
 };
 
 // 01: every call answered. Ray on the ladder, drawn larger and shifted left so all of him and the ladder show
@@ -94,13 +116,14 @@ const missed = scene({
 .src{position:absolute;left:96px;top:2790px;width:1128px;text-align:center;font-size:26px;line-height:34px;font-weight:500;color:rgba(255,255,255,.85)}`,
   body: `${stat(40, 700, 640, "82%", "say they’ll call a competitor if you don’t answer.")}
 ${stat(640, 1160, 640, "78%", "have abandoned a business after an unanswered call.")}
-<div class=promise>Otto answers every call you can’t, <em>day and night</em>.</div>
+<div class="promise hug">Otto answers every call you can’t, <em>day and night</em>.</div>
 <img class=otto src="file://${OTTO}"><div class=srcbar></div>
 <div class=src>Source: CallRail survey of 1,000 U.S. consumers, 2025.</div>`,
 });
 
 // 05 (was 09): Chase. The three moments of the timeline as cards around the caller, then what the owner controls.
-const step = (x, y, w, time, what, chip) => `<div class="card step" style="left:${x}px;top:${y}px;width:${w}px"><div class=time><i></i>${time}</div><div class=what>${what}</div>${chip}</div>`;
+// x is the left edge, or {right} to keep the card against the right edge when it hugs its text.
+const step = (x, y, w, time, what, chip) => `<div class="card step hug" style="${typeof x === "number" ? `left:${x}px` : `right:${x.right}px`};top:${y}px;width:${w}px"><div class=time><i></i>${time}</div><div class=what>${what}</div>${chip}</div>`;
 const chase = scene({
   photo: ["caller-coPS-S04.jpg", 1536, 2720],
   h: "They hung up early?<br>Otto calls them <em>back</em>",
@@ -115,12 +138,12 @@ const chase = scene({
 .chip.say{background:#F4F8B5;color:#0B2545;font-style:italic}
 .chip.text{background:#E9E9EB;color:#0B2545}
 .chip.text b{font-weight:800}
-.you{position:absolute;left:40px;top:2600px;width:1240px;background:#0B2545;color:#fff;border-radius:${CARD_RADIUS}px;padding:40px 52px;font-size:44px;line-height:58px;font-weight:650;letter-spacing:-.5px;text-wrap:balance;box-shadow:0 34px 90px rgba(4,8,16,.5)}
+.you{position:absolute;left:40px;top:2594px;width:max-content;max-width:1240px;background:#0B2545;color:#fff;border-radius:${CARD_RADIUS}px;padding:40px 52px;font-size:48px;line-height:62px;font-weight:650;letter-spacing:-.5px;box-shadow:0 34px 90px rgba(4,8,16,.5)}
 .you b{color:#E9F447;font-weight:800}`,
-  body: `${step(40, 700, 640, "2:14 PM", "Caller hangs up before leaving details", `<div class="chip gray">Call ended, no details left</div>`)}
-${step(40, 1240, 560, "2:16 PM", "Otto calls them back", `<div class="chip say">“Hi, this is Otto from Gulf Coast Air, returning your call from a few minutes ago, what can we help with?”</div>`)}
-${step(560, 2030, 720, "2:19 PM", "Job details land in your texts", `<div class="chip text"><b>Otto: New call - Maria</b><br>Kitchen sink is backing up. Wants someone tomorrow morning.</div>`)}
-<div class=you>You pick how many tries, <b>1 to 3</b>. Otto only calls within your business hours.</div>`,
+  body: `${step(40, 700, 640, "2:14 PM", "Caller hangs up before leaving details", `<div class="chip gray hug">Call ended, no details left</div>`)}
+${step(40, 1240, 560, "2:16 PM", "Otto calls them back", `<div class="chip say hug">“Hi, this is Otto from Gulf Coast Air, returning your call from a few minutes ago, what can we help with?”</div>`)}
+${step({ right: 40 }, 2030, 720, "2:19 PM", "Job details land in your texts", `<div class="chip text hug"><b>Otto: New call - Maria</b><br>Kitchen sink is backing up. Wants someone tomorrow morning.</div>`)}
+<div class=you>You pick how many tries, <b>1 to 3</b>.<br>Otto only calls within your business hours.</div>`,
 });
 
 // Reorder what gen.mjs and cards.mjs wrote (see the order at the top), then write the scenes.

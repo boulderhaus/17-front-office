@@ -22,7 +22,29 @@ h1 em{font-family:Georgia,serif;font-style:italic;font-weight:600;letter-spacing
 .lede{position:absolute;left:90px;top:490px;width:1140px;text-align:center;font-size:57px;line-height:70px;font-weight:500;color:#26405F;text-wrap:balance}
 .otto{position:absolute;filter:drop-shadow(0 26px 40px rgba(11,37,69,.22))}`;
 
-const page = (css, body, script = "") => `<!doctype html><meta charset=utf-8><style>${base}\n${css}</style><div class=b><img class=logo src="file://${ICON}">${body}</div>${script}`;
+// Pills, chips and bubbles hug their text (Brock 12-03: no empty run to the right of the last word). CSS can't shrink
+// a wrapped box to its widest line, so this measures the lines once the font is in and sets the width to the widest
+// one plus the padding. Works inside a scaled phone too (sizes are read back at the element's own scale).
+const HUG = `<script>
+document.fonts.ready.then(() => requestAnimationFrame(() => {
+  // Innermost first, so a card that hugs sees its chips already hugged.
+  for (const el of [...document.querySelectorAll(".hug")].reverse()) {
+    for (let pass = 0; pass < 2; pass++) {
+      const box = el.getBoundingClientRect(), scale = box.width / el.offsetWidth, style = getComputedStyle(el);
+      // Text nodes only: a child element's own box (a grid row, a block) spans the full width.
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
+      let widest = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        range.selectNodeContents(node);
+        for (const line of range.getClientRects()) widest = Math.max(widest, (line.right - box.left) / scale - parseFloat(style.paddingLeft) - parseFloat(style.borderLeftWidth));
+      }
+      for (const inner of el.querySelectorAll(".hug")) widest = Math.max(widest, (inner.getBoundingClientRect().right - box.left) / scale - parseFloat(style.paddingLeft) - parseFloat(style.borderLeftWidth));
+      el.style.width = Math.ceil(widest + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth) + 2) + "px";
+    }
+  }
+}));
+</script>`;
+const page = (css, body, script = "") => `<!doctype html><meta charset=utf-8><style>${base}\n${css}</style><div class=b><img class=logo src="file://${ICON}">${body}</div>${script}${HUG}`;
 
 // Measured in the page once the font has loaded (Brock 12-03, same rule as the phone cards): the content starts
 // 48 px under the subtitle's last line and ends at `bottom`; the scale --f (1 to `most`) grows until the content
@@ -61,7 +83,7 @@ document.fonts.ready.then(() => {
   phone.style.transform = "scale(" + scale + ")";
 });
 </script>`;
-const bubble = (head, lines) => `<div class=bub><b>${head}</b>${lines.map((line) => `<span>${line}</span>`).join("")}</div>`;
+const bubble = (head, lines) => `<div class="bub hug"><b>${head}</b>${lines.map((line) => `<span>${line}</span>`).join("")}</div>`;
 const texts = page(`
 .ph{position:absolute;left:220px;top:700px;width:${PW}px;height:${PH}px;border-radius:${FRAME_RADIUS}px;background:#0B1424;padding:${BEZEL}px;transform-origin:0 0;box-shadow:0 30px 70px rgba(11,37,69,.25)}
 .scr{width:${SW}px;height:${SH}px;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:#fff;position:relative}
@@ -75,6 +97,9 @@ const texts = page(`
 .when{text-align:center;color:#8A94A3;font-size:28px;font-weight:600;margin:40px 0 18px}
 .bub{width:88%;background:#E9E9EB;border-radius:42px;padding:28px 36px;font-size:44px;line-height:58px;font-weight:500;display:grid}
 .bub b{font-weight:800}
+.compose{position:absolute;left:0;right:0;bottom:0;padding:20px 26px 78px;display:flex;align-items:center;gap:18px;background:#fff;border-top:2px solid #F1F1F3}
+.plus{width:78px;height:78px;border-radius:50%;background:#EFEFF2;color:#7C7C82;font-size:58px;line-height:78px;text-align:center;font-weight:300;flex:none}
+.field{flex:1;height:84px;border:2.5px solid #D9D9DE;border-radius:42px;padding:0 32px;display:flex;align-items:center;color:#A2A2A8;font-size:36px;font-weight:450}
 `, `<h1>Texts that tell you<br>the <em>whole job</em></h1><p class=lede>Who called, what they need and where. Right in the text.</p>
 <div class=ph><div class=scr><div class=bar><img src="file://${RAW}calls.png"></div><div class=isl></div>
 <div class=thread><div class=who><img src="file://${OTTO}"><div>Otto</div></div>
@@ -84,7 +109,7 @@ ${bubble("Otto: New call - Maria", ["Kitchen sink is backing up. Wants someone t
 ${bubble("Otto: EMERGENCY - gas leak at Dana’s", ["Smells gas at home and wants help fast.", "8 Bay St, Venice"])}
 <div class=when>Today 2:05 PM</div>
 ${bubble("Otto: Booked - Maria, Tue 10am", ["Water heater leaking in the garage.", "41 Palm Ave, Sarasota"])}
-</div></div></div>`, PHONE_LAYOUT);
+</div><div class=compose><div class=plus>+</div><div class=field>Text Message · SMS</div></div></div></div>`, PHONE_LAYOUT);
 
 // 08: missed calls are missed jobs. Two numbers from one survey, worded as the source words them.
 const SOURCE = "Source: CallRail survey of 1,000 U.S. consumers, 2025.";
