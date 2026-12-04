@@ -1,3 +1,4 @@
+import { isUsDialable } from "../domain/area-codes.js";
 import { forwardsBackToOtto, parseTestedFor } from "../domain/forwarding.js";
 import type { BusinessConfig } from "../domain/models.js";
 import type { Store } from "../ports.js";
@@ -11,7 +12,7 @@ export async function approvedTransferTargets(store: Store, config: BusinessConf
     store.getIntegrationSecret(config.tenantId, "forwarding", "business_number"),
     store.getIntegrationSecret(config.tenantId, "forwarding", "tested_for"),
   ]);
-  if (!owner || !/^\+1[2-9]\d{9}$/.test(owner)) return [];
+  if (!owner || !/^\+1[2-9]\d{9}$/.test(owner) || !isUsDialable(owner)) return [];
   // "Every call" picked, or the last passed test was for every call: the business phone may send everything to Otto,
   // so a transfer there loops back.
   if (forwardsBackToOtto({ mode: config.operationMode, businessNumber, phone: owner, testedFor: parseTestedFor(testedFor) })) return [];

@@ -2798,7 +2798,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Otto's AI setup helper calls right away. If it can't, our team emails the owner a link to book a call; the
       // support email below tells us the request came in.
       const device = helpRequest.device === "iphone" || helpRequest.device === "android" ? helpRequest.device : "other";
-      const callTo = ownerPhone && /^\+1[2-9]\d{9}$/.test(ownerPhone) ? ownerPhone : null;
+      const callTo = ownerPhone && /^\+1[2-9]\d{9}$/.test(ownerPhone) && isUsDialable(ownerPhone) ? ownerPhone : null;
       // Never ring a mobile that a test proved sends every call to Otto (Otto would call Otto). Only a test counts:
       // never the saved choice, never a code the app saw copied (iPhone walk 12-03: iOS blocked the pasted code, the
       // test failed, and this still refused): see everyCallLikelyOn. A clear or ring-first code the app saw dialed

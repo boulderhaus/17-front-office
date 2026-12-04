@@ -31,3 +31,15 @@ describe("an already saved blocked number is never dialed", () => {
     expect(requests).toBe(0);
   });
 });
+
+describe("warm transfer", () => {
+  it("never offers a blocked saved number", async () => {
+    const { approvedTransferTargets } = await import("../src/application/transfer-policy.js");
+    const secrets: Record<string, string> = { "notifications/ref": "+19005550101" };
+    const store = { getIntegrationSecret: async (_t: string, p: string, k: string) => secrets[`${p}/${k}`] ?? null } as never;
+    const config = { tenantId: "t", warmTransferEnabled: true, ownerTransferNumberRef: "ref", operationMode: "answer" } as never;
+    expect(await approvedTransferTargets(store, config, "+19415550101", undefined)).toEqual([]);
+    secrets["notifications/ref"] = "+19415550102";
+    expect(await approvedTransferTargets(store, config, "+19415550101", undefined)).toHaveLength(1);
+  });
+});
