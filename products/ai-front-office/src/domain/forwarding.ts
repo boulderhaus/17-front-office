@@ -282,7 +282,7 @@ export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">;
 
 // T-Mobile family, including the legacy names carrier lookups still return for T-Mobile numbers (Aerial
 // Communications, Omnipoint, VoiceStream, Powertel, SunCom, Sprint, Nextel) and the resellers on its network.
-const TMOBILE = /t-?mobile|metro ?pcs|metro by|\bmetro\b|\bmint\b|ultra mobile|\bultra\b|us mobile|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|sprint|nextel|assurance wireless/i;
+const TMOBILE = /t-?mobile|metro ?pcs|metro by|\bmetro\b|\bmint\b|ultra mobile|\bultra\b|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|sprint|nextel|assurance wireless/i;
 const ATT = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|consumer cellular|aio wireless|h2o|red pocket/i;
 
 /** T-Mobile family, AT&T family, or another GSM carrier, from the carrier name the lookup stored. */
@@ -357,7 +357,7 @@ export function parseRingFirstMisses(value: string | null | undefined): number {
 }
 
 const VERIZON = /verizon|cellco|xfinity|comcast.*mobile|spectrum mobile|charter.*mobile|visible|straight ?talk.*verizon|total wireless/i;
-const GSM = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|t-?mobile|metro ?pcs|metro by|mint|sprint|consumer cellular|us mobile|ultra mobile|tracfone|h2o|red pocket|boost|dish wireless|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|nextel|assurance wireless|aio wireless/i;
+const GSM = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|t-?mobile|metro ?pcs|metro by|mint|sprint|consumer cellular|ultra mobile|tracfone|h2o|red pocket|boost|dish wireless|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|nextel|assurance wireless|aio wireless/i;
 /**
  * Google Fi sets forwarding in its own app or on fi.google.com, never by a code or the iPhone's switch
  * (support.google.com/fi/answer/6201380, checked 2026-12-03). It is placed with the lines whose forwarding lives in
