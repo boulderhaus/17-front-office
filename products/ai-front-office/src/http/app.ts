@@ -40,7 +40,7 @@ import { SMS_CONSENT_VERSION } from "../admin/footer.js";
 import { renderDialHandoff, renderErrorPage } from "../admin/error-page.js";
 import { EMAILED_HANDOFF_TTL_MS, HANDOFF_PROVIDER, isShortHandoffId, readDialHandoffToken, readShortHandoff, SHORT_HANDOFF_PREFIX, shortHandoffId, shortHandoffRecord } from "../domain/dial-handoff.js";
 
-import { ALL_PARTY_CONSENT_STATES, serviceAreaState, stateForPhone, timezoneForState } from "../domain/area-codes.js";
+import { ALL_PARTY_CONSENT_STATES, isUsDialable, serviceAreaState, stateForPhone, timezoneForState } from "../domain/area-codes.js";
 import { areaForPhone } from "../domain/area-cities.js";
 import { ALWAYS_ON_LINE, ALWAYS_ON_WORDS, EMERGENCY_CHOICES } from "../domain/emergency-choices.js";
 import { otherServiceProblem, REPEAT_CALLER_DAILY_LIMIT } from "../domain/owner-inputs.js";
@@ -1647,7 +1647,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (!identity) delete values.password;
         return sendHtml(response, 400, signupPage(request, message, values, identity, fieldErrors));
       }
-      const phone = normalizeUsPhone(parsed.data.phone?.trim() ?? "");
+      const phone = normalizeDialablePhone(parsed.data.phone?.trim() ?? "");
       // Never an account without a mobile (signupFieldErrors already said so under the field).
       if (!phone) return sendHtml(response, 400, signupPage(request, "", values, identity, { phone: SIGNUP_PHONE_MISSING }));
       // Defaults from the owner's mobile: their state is the starting service area and timezone.
@@ -2431,7 +2431,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (await backupApi(request, response, url, account, (limit) => readApiJson(request, session, limit), {
       store: dependencies.store, clock: dependencies.clock, publicBaseUrl: dependencies.env.PUBLIC_BASE_URL,
-      callsAvailable: urgentOwnerCallsConfigured(dependencies.env), normalizePhone: normalizeUsPhone, planNeeded: PLAN_NEEDED,
+      callsAvailable: urgentOwnerCallsConfigured(dependencies.env), normalizePhone: normalizeDialablePhone, planNeeded: PLAN_NEEDED,
       maySend: async () => !stripeClient || maySendAsShop(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status),
       log: (entry) => log(entry),
     })) return;
@@ -2578,7 +2578,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const body = await readApiJson(request, session, 1_000) as { on?: unknown; phone?: unknown };
       if (typeof body.on !== "boolean") throw new HttpError(400, "Say on or off");
       const phoneInput = typeof body.phone === "string" ? body.phone.trim() : "";
-      const phone = phoneInput ? normalizeUsPhone(phoneInput) : null;
+      const phone = phoneInput ? normalizeDialablePhone(phoneInput) : null;
       if (phoneInput && !phone) throw new HttpError(400, "Enter a valid US mobile number, like (941) 555-0123");
       let optedInPhone: string | null = null;
       await dependencies.store.withLock(`config:${account.tenantId}`, async () => {
@@ -2673,7 +2673,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (!owner) throw new HttpError(403, "Only the owner can set up call forwarding");
       const body = await readApiJson(request, session, 1_000) as { number?: unknown; family?: unknown; network?: unknown };
       if (!limiter.allow(`business-number:${account.tenantId}`, 30, 60 * 60_000)) throw new HttpError(429, "Too many tries. Please try again in a bit.");
-      const number = typeof body.number === "string" ? normalizeUsPhone(body.number) : null;
+      const typedNumber = typeof body.number === "string" ? normalizeUsPhone(body.number) : null;
+      if (typedNumber && !isUsDialable(typedNumber)) throw new HttpError(400, NOT_DIALABLE);
+      const number = typedNumber;
       if (!number) throw new HttpError(400, "Enter your business phone number, like (941) 555-0123");
       const lineNumber = await dependencies.store.getIntegrationSecret(account.tenantId, "telnyx", "inbound_number");
       if (lineNumber && number === lineNumber) throw new HttpError(400, "That’s your Call Otto number. Enter the number your customers call today.");
@@ -3340,6 +3342,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner-primary"),
         dependencies.store.getIntegrationSecret(account.tenantId, "notifications", "owner_sms_consent"),
       ]);
+      // A number already saved stays saveable (the form sends it back); a new +1 number must be one we can dial.
+      if (ownerPhone !== previousPhone && ownerPhone.startsWith("+1") && !isUsDialable(ownerPhone)) throw new HttpError(400, NOT_DIALABLE);
       const textsNewNumber = textsOn(current, Boolean(consent)) && ownerPhone !== previousPhone;
       // The same per-shop daily cap as Settings › Alerts, before the number is saved: each new number is texted once.
       // A different mobile while texts are on gets a confirmation text, which needs a shop on a plan (same rule as Alerts).
@@ -5090,7 +5094,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       let bookFacts = facts;
       const typed = (form.get("callAt") ?? "").trim().slice(0, 40);
       if (typed) {
-        const number = normalizeUsPhone(typed);
+        const number = normalizeDialablePhone(typed);
         const problem = !number ? "Enter a 10-digit US number, like (941) 555-0123."
           : await teamCallReachesOtto(account.tenantId, number) ? "Otto answers every call to that number too. Give us another one, or leave it blank." : null;
         if (problem) {
@@ -7529,6 +7533,14 @@ function routeKey(pathname: string): string {
   return pathname;
 }
 
+/** For a number we will dial (owner mobile, backup, business line): a US one, not premium, personal or abroad. */
+function normalizeDialablePhone(value: string): string | null {
+  const number = normalizeUsPhone(value);
+  return number && isUsDialable(number) ? number : null;
+}
+
+const NOT_DIALABLE = "Otto can only call US numbers. Enter a US number, like (941) 555-0123.";
+
 function normalizeUsPhone(value: string): string | null {
   const digits = value.replace(/\D/g, "");
   const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
@@ -7593,7 +7605,7 @@ function signupFieldErrors(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyK
   // The mobile is required (walk 11-30): no account, and no card step, without a number we can reach the owner on.
   const phoneInput = (values.phone ?? "").trim();
   if (!phoneInput) errors.phone = SIGNUP_PHONE_MISSING;
-  else if (bad.has("phone") || !normalizeUsPhone(phoneInput)) errors.phone = "Enter a 10-digit US mobile number.";
+  else if (bad.has("phone") || !normalizeDialablePhone(phoneInput)) errors.phone = "Enter a 10-digit US mobile number.";
   if (bad.has("email")) errors.email = "Enter an email like you@yourshop.com.";
   if (!verified && (bad.has("password") || !values.password)) errors.password = `Make your password at least ${PASSWORD_MIN_LENGTH} characters.`;
   return errors;

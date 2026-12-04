@@ -86,3 +86,32 @@ export function serviceAreaState(terms: string[]): string | null {
   }
   return null;
 }
+
+/**
+ * Area codes that share +1 but are not US numbers we should ring: Canada, the Caribbean, premium and personal
+ * services. The AREA_CODES list above is not exhaustive (new overlays are added every year), so a US-only allow list
+ * would turn real shops away; this is a block list of the codes that cost money or reach abroad. US territories
+ * (Puerto Rico, Guam, the Virgin Islands, American Samoa) are domestic and stay allowed.
+ */
+const NOT_US_DIALABLE = new Set(
+  [
+    // Premium rate, pay per call and government.
+    "900 976 700 710",
+    // Personal numbering (5XX).
+    "500 521 522 523 533 544 566 577 588",
+    // Canada.
+    "204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 403 416 418 428 431 437 438 450 468 474 506 514 519 548 579 581 584 587 604 613 639 647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905",
+    // Caribbean and Atlantic.
+    "242 246 264 268 284 345 441 473 649 658 664 721 758 767 784 809 829 849 868 869 876",
+  ].flatMap((group) => group.split(" ")),
+);
+
+/** True for a +1 number whose area code is a US one we are willing to dial. Takes E.164 ("+19415550123"). */
+export function isUsDialable(e164: string | null | undefined): boolean {
+  const match = /^\+1([2-9]\d{2})[2-9]\d{6}$/.exec(e164 ?? "");
+  if (!match) return false;
+  const code = match[1]!;
+  // N11 codes (211, 311 ... 911) are services, never a mobile.
+  if (code[1] === "1" && code[2] === "1") return false;
+  return !NOT_US_DIALABLE.has(code);
+}
