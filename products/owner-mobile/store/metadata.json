@@ -40,7 +40,21 @@
         ]
       },
       {
-        "type": "Audio Data (call recordings the owner plays back)",
+        "type": "Physical Address",
+        "linked": true,
+        "purposes": [
+          "App Functionality"
+        ]
+      },
+      {
+        "type": "Audio Data",
+        "linked": true,
+        "purposes": [
+          "App Functionality"
+        ]
+      },
+      {
+        "type": "Other User Content",
         "linked": true,
         "purposes": [
           "App Functionality"
@@ -57,12 +71,11 @@
         "type": "User ID",
         "linked": true,
         "purposes": [
-          "App Functionality",
-          "Analytics"
+          "App Functionality"
         ]
       },
       {
-        "type": "Device ID (push token)",
+        "type": "Device ID",
         "linked": true,
         "purposes": [
           "App Functionality"
@@ -72,6 +85,15 @@
         "type": "Product Interaction",
         "linked": true,
         "purposes": [
+          "App Functionality",
+          "Analytics"
+        ]
+      },
+      {
+        "type": "Other Usage Data",
+        "linked": true,
+        "purposes": [
+          "App Functionality",
           "Analytics"
         ]
       },
@@ -79,7 +101,8 @@
         "type": "Crash Data",
         "linked": true,
         "purposes": [
-          "App Functionality"
+          "App Functionality",
+          "Analytics"
         ]
       }
     ]
