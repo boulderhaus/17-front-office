@@ -784,8 +784,7 @@ function EmergencyCallSwitch() {
           {urgent.disclosure}
           {/* The mobile is the business number and sends every call to Otto, so a call to it would ring Otto, not the
               owner. Walk 13: said as what happens and the one fix, never as a pending state. */}
-          {urgent.on && urgent.blocked && <span className="mt-1 block font-medium text-amber-900">Otto can’t ring this mobile number, so you get an alert and an email instead. Replace it with a US mobile in Alerts.</span>}
-          {urgent.on && !urgent.blocked && urgent.held && <span className="mt-1 block font-medium text-amber-900">Your mobile sends every call to Otto, so Otto can’t ring it. You get an alert and an email instead. To get the call, pick Ring my phone first.</span>}
+          {urgent.on && urgent.held && <span className="mt-1 block font-medium text-amber-900">Your mobile sends every call to Otto, so Otto can’t ring it. You get an alert and an email instead. To get the call, pick Ring my phone first.</span>}
         </>}
         onChange={(on) => void toggleUrgentCalls(on).then((ok) => { if (ok) flashSaved() })} />
       {!mobile && <Link to="/app/settings/alerts" className="inline-flex min-h-11 w-fit items-center text-sm font-semibold underline underline-offset-4">Add your mobile in Alerts first</Link>}

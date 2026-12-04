@@ -788,7 +788,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /** Every kind of phone a push can reach here: web push browsers and the app. */
   const pushReach: PushReach = { web: Boolean(vapid), ...nativePush };
   /** Automated emergency calls to the owner: offered when configured; on only with recorded consent. */
-  const urgentCallsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; disclosure: string; held: boolean; blocked: boolean }> => {
+  const urgentCallsState = async (tenantId: string): Promise<{ available: boolean; on: boolean; disclosure: string; held: boolean }> => {
     const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary");
     return {
       available: urgentOwnerCallsConfigured(dependencies.env),
@@ -797,8 +797,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // The urgent number is the business number and it may send every call to Otto: urgent calls are held (the
       // owner-call sender skips them), so Settings says so instead of a switch that looks on and does nothing.
       held: await dialsBackToOtto(dependencies.store, tenantId, phone),
-      // A mobile saved before the US-only rule that we will no longer dial (premium, Caribbean, abroad).
-      blocked: Boolean(phone) && !isUsDialable(phone),
     };
   };
   /** Settings › Call recordings: offered only while the add-on's Stripe price is set; on only after the owner turned it on. */
