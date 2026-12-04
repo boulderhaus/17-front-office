@@ -682,7 +682,7 @@ export function renderPrivacy(config: BusinessConfig): string {
 
 export function renderSupport(config: BusinessConfig): string {
   const support = supportContactHtml();
-  return legalDocument({ title: "Support", path: "/support", description: `How to reach Call Otto support, made by ${COMPANY.legalName}, and how to delete your account.`, heading: "Support", eyebrow: config.businessName, other: { href: "/privacy", label: "Privacy" }, body: `<h2>Contact us</h2><p>${support}. Tell us your shop name and what you need help with.</p><h2>Delete your account</h2><p>In the Call Otto app, go to Settings &gt; Your data &gt; Delete your account. This cancels your plan and deletes your calls, transcripts, recordings and settings. Jobs on your calendar stay there.</p><p>If you can't get into the app, ${support} and we will delete it for you.</p>` });
+  return legalDocument({ title: "Support", path: "/support", description: `How to reach Call Otto support, made by ${COMPANY.legalName}, and how to delete your account.`, heading: "Support", eyebrow: config.businessName, other: { href: "/privacy", label: "Privacy" }, body: `<h2>Contact us</h2><p>${support}. Tell us your shop name and what you need help with.</p><h2>Delete your account</h2><p>In the Call Otto app, go to Settings &gt; Your data &gt; Delete your account. This cancels your plan and deletes your calls, transcripts, recordings and settings. Jobs on your calendar stay there.</p><p>If you can't get into the app, email or call us (details above) and we will delete it for you.</p>` });
 }
 
 export function renderTerms(config: BusinessConfig, plans: Plan[] = []): string {
