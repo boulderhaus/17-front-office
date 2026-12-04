@@ -4901,6 +4901,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
           if (error instanceof HttpError) return { status: "not_started", say: error.message };
           throw error;
         }
+        // No call went out (the shop's daily test-call cap, or the provider refused it): the test is one they run by
+        // calling their business number from another phone, never "the test is calling".
+        if ((await readForwarding(tenantId)).check?.method !== "auto") return { status: "manual", say: "I can't place a test call right now. Call your business number from another phone and let it ring. Don't answer it. I'll tell you what happened." };
         return { status: "calling", say: "The test is calling your business phone now. Don't answer it. I'll tell you in a few seconds." };
       });
       return reply(started);
