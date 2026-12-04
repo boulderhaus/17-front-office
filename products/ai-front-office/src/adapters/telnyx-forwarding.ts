@@ -1,4 +1,5 @@
 import { withTimeout } from "../application/retry.js";
+import { isUsDialable } from "../domain/area-codes.js";
 
 const CHECK_STATE_PREFIX = "forwarding-check:";
 
@@ -59,6 +60,7 @@ export class TelnyxForwardingClient {
    * up, it says what it is and hangs up; otherwise it ends by itself after `time_limit_secs`.
    */
   async placeCheckCall(input: { connectionId: string; from: string; to: string; webhookUrl: string; tenantId: string; startedAt: string }): Promise<string | null> {
+    if (!isUsDialable(input.to)) return null;
     const result = await this.request<{ data?: { call_control_id?: unknown } }>("/calls", {
       method: "POST",
       body: JSON.stringify({

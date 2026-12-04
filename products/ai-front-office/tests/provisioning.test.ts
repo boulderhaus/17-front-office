@@ -528,6 +528,12 @@ describe("owner one-tap go-live", () => {
       const { api } = await liveShop();
       expect((await api("/api/app/line/business-number", { number: "+19415550123" })).status).toBe(400);
       expect((await api("/api/app/line/business-number", { number: "555" })).status).toBe(400);
+      // Premium and non-US area codes are never dialed (toll fraud).
+      for (const number of ["9005550101", "9765550101", "8765550101", "8095550101", "4165550101"]) {
+        const refused = await api("/api/app/line/business-number", { number });
+        expect(refused.status, number).toBe(400);
+        expect(((await refused.json()) as { error: string }).error).toMatch(/regular US mobile or business number/);
+      }
     });
 
     it("Test my forwarding rings the business phone, confirms when it reaches the shop, and leaves no call record", async () => {

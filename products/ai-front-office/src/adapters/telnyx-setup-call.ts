@@ -1,4 +1,5 @@
 import { withTimeout } from "../application/retry.js";
+import { isUsDialable } from "../domain/area-codes.js";
 import { isGoogleFi } from "../domain/forwarding.js";
 import { DEFAULT_TELNYX_VOICE, ottoSpeechSettings, TOOL_CALL_AUDIO } from "../voice/system-prompt.js";
 import { forwardingClear, forwardingSteps, forwardToDigits } from "../domain/forwarding-steps.js";
@@ -359,6 +360,7 @@ export class TelnyxSetupCaller {
 
   /** Ring the owner now. Returns the call's id, or null if Telnyx didn't take it. */
   async dial(input: { connectionId: string; from: string; to: string; webhookUrl: string; tenantId: string }): Promise<string | null> {
+    if (!isUsDialable(input.to)) return null;
     const result = await this.request<{ data?: { call_control_id?: unknown } }>("/calls", {
       method: "POST",
       body: JSON.stringify({
