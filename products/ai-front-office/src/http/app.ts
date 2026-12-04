@@ -4751,6 +4751,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /** The last forwarding test, in one plain line for the helper. */
   function setupTestSummary(state: ForwardingState): SetupTestSummary {
     const status = forwardingCheckStatus(state.check, state.confirmedAt, dependencies.clock.now().toISOString());
+    // A test the owner runs from another phone (no call of ours went out) waits on them; it is never "calling".
+    if (status === "calling" && state.check?.method !== "auto") return { status: "not_run", detail: "A test is waiting for the owner to call their business number from another phone." };
     return SETUP_TEST_WORDS[status] ?? { status: "not_run", detail: "No test yet." };
   }
 

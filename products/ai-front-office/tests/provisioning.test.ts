@@ -1064,6 +1064,23 @@ describe("owner one-tap go-live", () => {
       expect(email?.tenantId).toBe(account.tenantId);
     });
 
+    it("the setup helper's opening facts never say a call-from-another-phone test is calling", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection", TELNYX_TEMPLATE_ASSISTANT_ID: "template-assistant" }, carriers: { "+19415550177": { name: "AT&T Mobility", type: "mobile" } } });
+      const { api, telnyx, baseUrl, privateKey, clock, account, store } = made;
+      await api("/api/app/line/business-number", { number: "9415550177" });
+      expect((await api("/api/app/line/help", { device: "iphone" })).status).toBe(200);
+      // A test the owner runs from another phone (no call of ours) started a moment ago.
+      await store.saveIntegrationSecret(account.tenantId, "forwarding", "check", JSON.stringify({ startedAt: clock.now().toISOString(), method: "manual", callControlId: null, code: null, choice: "every-call", autoFailed: true }));
+      const dial = telnyx.calls.filter((call) => call.url.endsWith("/v2/calls")).at(-1);
+      const state = (dial?.body as { client_state: string }).client_state;
+      const answered = JSON.stringify({ data: { record_type: "event", event_type: "call.answered", id: "evt-help-answered-manual", occurred_at: clock.now().toISOString(), payload: { call_control_id: "v3:check-call", client_state: state } } });
+      expect((await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(answered, privateKey, clock.now()), body: answered })).status).toBe(200);
+      const start = telnyx.calls.find((call) => call.url.endsWith("/actions/ai_assistant_start"));
+      const lastTest = (start?.body as { assistant: { dynamic_variables: Record<string, string> } }).assistant.dynamic_variables.last_test;
+      expect(lastTest).toMatch(/another phone/);
+      expect(lastTest).not.toMatch(/is calling/);
+    });
+
     it("Set it up with me: Otto's AI setup helper calls the owner right away with their exact code, and never loops into their own line", async () => {
       const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection", TELNYX_TEMPLATE_ASSISTANT_ID: "template-assistant" }, carriers: { "+19415550177": { name: "AT&T Mobility", type: "mobile" } } });
       const { api, dashboard, telnyx, baseUrl, privateKey, clock, account, store } = made;
