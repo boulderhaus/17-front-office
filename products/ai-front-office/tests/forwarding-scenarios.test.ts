@@ -271,6 +271,10 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
         // A passed test shows "Forwarding works" instead of the help card; every other held row says why.
         if (row.outcome !== "passed") expect(heldText, `${row.carrier}/${row.mode}/${row.outcome}: the held reason`).toContain("our call would reach Otto, not you");
         if (/code above/i.test(heldText)) expect(heldHtml, `${row.carrier}/${row.mode}/${row.outcome}: "code above" with no code shown`).toMatch(/data-code="[^"]+"/);
+        // Never "test again" where the screen has no Test button (Grok on #204: Fi with ring first held).
+        if (/test again/i.test(heldText)) expect(heldHtml, `${row.carrier}/${row.mode}/${row.outcome}: "test again" with no Test button`).toMatch(/Test (?:it|again)<\/button>/);
+        // Google Fi can't ring the phone first: its held card never offers that, or a Call me that can't lift.
+        if (row.carrier === "fi" && row.outcome !== "passed") expect(heldHtml, `${row.carrier}/${row.mode}/${row.outcome}: a button Fi can't use`).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?(?:Ring my phone first|Call me (?:now|again))<\/button>/);
       } finally { vi.useRealTimers(); }
     }
     // Held means no dial and the screen's reason; placed means exactly one dial, to the owner's mobile.
@@ -284,7 +288,7 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
   }
 
   it("W3-11: after the held help stage, forwarding off plus a test that rings the phone lets Call me now call", async () => {
-    for (const carrier of ["att", "tmobile", "office"] as Carrier[]) {
+    for (const carrier of ["verizon", "att", "tmobile", "office"] as Carrier[]) {
       const row: Row = { carrier, mode: "ring", outcome: "help", expected: TABLE.find(([c, m, o]) => c === carrier && m === "ring" && o === "help")![3] };
       expect((await observe(row)).held, `${carrier}: held first`).toBe(true);
       // The owner turned forward-all off and tested again: the phone answered, so the line no longer sends every call.
