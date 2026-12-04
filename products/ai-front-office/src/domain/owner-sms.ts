@@ -337,6 +337,7 @@ export function lineLiveSms(businessName: string, link: string): string {
  * The morning recap: what's ahead, in everyday words. A recap hour set after noon reads "daily recap".
  *
  *   Otto: Your morning recap
+ *
  *   3 to call back (1 urgent)
  *   2 visits in the next 24 hrs
  *
@@ -417,9 +418,10 @@ function quoteWords(words: string, max: number): string {
   return fitSentences(words.replace(/"/g, "'"), max);
 }
 
-/** "Otto: " and the headline, the detail lines that are known, a blank line, and the one labelled link. */
+/** "Otto: " and the headline, a blank line, the detail lines that are known, a blank line, and the one labelled link. */
 function ownerText(headline: string, details: ReadonlyArray<string | null>, label: string, link: string): string {
-  return `${OWNER_SMS_PREFIX}${[headline, ...details.filter((line): line is string => Boolean(line)), "", `${label}: ${link}`].join("\n")}`;
+  const lines = details.filter((line): line is string => Boolean(line));
+  return `${OWNER_SMS_PREFIX}${[headline, ...(lines.length ? ["", ...lines] : []), "", `${label}: ${link}`].join("\n")}`;
 }
 
 /** The most a text may be before the STOP line: two GSM-7 segments with room for it, the first text to a number carries. */

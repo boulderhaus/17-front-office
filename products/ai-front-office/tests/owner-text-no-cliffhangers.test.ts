@@ -182,17 +182,17 @@ describe("no cliffhangers in owner texts (Brock, Dec 2)", () => {
   it("a voicemail quote is cut at a sentence or clause and closes cleanly; one that trailed off goes back to its last sentence", () => {
     // Whole sentences only: the long second one is left for the call.
     const long = voicemailSms({ callerName: "Maria", transcript: "Hi this is Maria. My AC stopped working this morning and the house is getting really hot, please call me back, thanks so much", transcribed: true, link: LINK });
-    expect(long.split("\n")[1]).toBe('"Hi this is Maria."');
+    expect(long.split("\n")[2]).toBe('"Hi this is Maria."');
     expectSendable(long);
     const both = voicemailSms({ callerName: "Maria", transcript: "Hi this is Maria. My AC stopped working this morning. Please call me back.", transcribed: true, link: LINK });
-    expect(both.split("\n")[1]).toBe('"Hi this is Maria. My AC stopped working this morning. Please call me back"');
+    expect(both.split("\n")[2]).toBe('"Hi this is Maria. My AC stopped working this morning. Please call me back"');
     // One long sentence: nothing to quote whole, so the line points to the call.
     const run = voicemailSms({ callerName: "Maria", transcript: "Hi this is Maria and my AC stopped working this morning and the house is getting really hot so please call me back as soon as you can", transcribed: true, link: LINK });
-    expect(run.split("\n")[1]).toBe(DETAILS_IN_THE_CALL);
+    expect(run.split("\n")[2]).toBe(DETAILS_IN_THE_CALL);
     const trailed = voicemailSms({ callerName: "Maria", transcript: "Yeah hi. I'm having some trouble with the furnace. I I need...", transcribed: true, link: LINK });
-    expect(trailed.split("\n")[1]).toBe('"Yeah hi. I\'m having some trouble with the furnace"');
+    expect(trailed.split("\n")[2]).toBe('"Yeah hi. I\'m having some trouble with the furnace"');
     const short = voicemailSms({ callerName: "Maria", transcript: "AC is out, please call me back.", transcribed: true, link: LINK });
-    expect(short.split("\n")[1]).toBe('"AC is out, please call me back"');
+    expect(short.split("\n")[2]).toBe('"AC is out, please call me back"');
     // A problem or summary that trailed off where it came from never brings its dots along.
     const problem = ownerCallSms({ call: { fields: { ...fields, problemDescription: "Yeah. Hey. I'm having some trouble. I I need..." }, emergency: null }, link: LINK });
     expect(problem.split("\n")[2]).toBe("Yeah. Hey. I'm having some trouble.");
@@ -379,7 +379,7 @@ describe("owner texts: where a sentence really ends, and hazards that were fixed
     expect(fitSentences("Call Dr. Lee back about the leak. She is home all day.", 40)).toBe("Call Dr. Lee back about the leak.");
     // A voicemail that trailed off goes back to its last real sentence, never to "3 p.m.".
     const voicemail = voicemailSms({ callerName: "Maria", transcript: "Hi it's Maria. Come by at 3 p.m. I I need...", transcribed: true, link: LINK });
-    expect(voicemail.split("\n")[1]).toBe('"Hi it\'s Maria"');
+    expect(voicemail.split("\n")[2]).toBe('"Hi it\'s Maria"');
   });
 
   it("a semicolon ends the thought for hazards, and a hazard that was repaired, resolved, replaced or taken care of isn't named", () => {
