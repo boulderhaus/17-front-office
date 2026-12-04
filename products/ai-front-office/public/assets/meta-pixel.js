@@ -8,6 +8,13 @@
   var id = idMeta && idMeta.getAttribute("content");
   if (!id || !/^\d+$/.test(id) || window.fbq) return;
 
+  // An ad's landing link (?fbclid=): keep the click in Meta's own first-party cookie now, as fbevents.js would, so the
+  // sign-up still has it if Meta's script is blocked. 90 days, readable by that script.
+  var click = /[?&]fbclid=([A-Za-z0-9_-]{1,500})(?:&|$)/.exec(location.search);
+  if (click && !/(?:^|;\s*)_fbc=/.test(document.cookie)) {
+    document.cookie = "_fbc=fb.1." + Date.now() + "." + click[1] + "; path=/; max-age=7776000; samesite=lax" + (location.protocol === "https:" ? "; secure" : "");
+  }
+
   // Meta's standard stub: queue calls until fbevents.js replaces it.
   var fbq = function () {
     if (fbq.callMethod) fbq.callMethod.apply(fbq, arguments);

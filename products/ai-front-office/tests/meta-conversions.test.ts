@@ -195,7 +195,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     expect(app.sent).toHaveLength(0);
   });
 
-  it("sends one Subscribe to the Conversions API with hashed email and phone and the browser's event_id, once across retries", async () => {
+  it("sends one Subscribe to the Conversions API with hashed email (no phone) and the browser's event_id, once across retries", async () => {
     const app = await start();
     const owner = await app.signup({ cookie: `_fbp=${FBP}; _fbc=${FBC}`, "x-real-ip": "203.0.113.7" });
     await app.paid(owner.account.tenantId);
@@ -215,7 +215,6 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     expect(typeof event!.event_time).toBe("number");
     expect(event!.user_data).toEqual({
       em: [sha("owner@example.test")],
-      ph: [sha("15555550123")],
       external_id: [sha(owner.account.tenantId)],
       fbp: FBP,
       fbc: FBC,
@@ -229,14 +228,29 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     expect(app.sent).toHaveLength(1);
   });
 
-  it("keeps the click id from an ad's landing link when the browser has no _fbc yet", async () => {
+  it("keeps the click id from an ad's landing link in the page, never from the server", async () => {
     const app = await start();
     const landing = await fetch(`${app.baseUrl}/?fbclid=SyntheticClick123`, { headers: { "user-agent": WEB_UA } });
-    const fbc = /_fbc=(fb\.1\.\d+\.SyntheticClick123)/.exec(landing.headers.get("set-cookie") ?? "")?.[1];
-    expect(fbc).toBeDefined();
+    // The server sets no cookie: a GPC check that only the page can make must come first (meta-pixel.js).
+    expect(landing.headers.get("set-cookie") ?? "").not.toContain("_fbc");
+    const script = await (await fetch(`${app.baseUrl}/assets/meta-pixel.js`)).text();
+    expect(script.indexOf("globalPrivacyControl")).toBeLessThan(script.indexOf("fbclid"));
+    const fbc = "fb.1.1764856800000.SyntheticClick123";
     const owner = await app.signup({ cookie: `_fbc=${fbc}` });
     const saved = JSON.parse((await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "signup_attribution"))!) as Record<string, unknown>;
     expect(saved).toMatchObject({ origin: "web", fbc });
+  });
+
+  it("queues the Subscribe again when Stripe retries an event whose first delivery saved nothing", async () => {
+    const app = await start();
+    const owner = await app.signup({ cookie: `_fbp=${FBP}` });
+    // Not paying yet when the checkout event first lands (its subscription event is still on the way): nothing queued.
+    expect((await app.webhook(app.completed(owner.account.tenantId))).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(app.sent).toHaveLength(0);
+    await app.paid(owner.account.tenantId);
+    expect((await app.webhook(app.completed(owner.account.tenantId))).status).toBe(200);
+    await vi.waitFor(() => expect(app.sent).toHaveLength(1));
   });
 
   it("sends nothing without a Conversions API token", async () => {

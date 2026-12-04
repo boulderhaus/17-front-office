@@ -37,7 +37,6 @@ export interface MetaAttribution {
 
 const FBP = /^fb\.[0-2]\.\d{10,16}\.\d{1,20}$/;
 const FBC = /^fb\.[0-2]\.\d{10,16}\.[A-Za-z0-9_-]{1,500}$/;
-const FBCLID = /^[A-Za-z0-9_-]{1,500}$/;
 
 /** The browser asked not to be tracked (Global Privacy Control), by header or by the page's own check. */
 export function prefersNoTracking(request: IncomingMessage, form?: URLSearchParams): boolean {
@@ -65,16 +64,6 @@ export function metaBrowserIds(request: IncomingMessage): { fbp?: string; fbc?: 
   return { ...(fbp && FBP.test(fbp) ? { fbp } : {}), ...(fbc && FBC.test(fbc) ? { fbc } : {}) };
 }
 
-/**
- * An ad's landing link (?fbclid=) on a browser with no _fbc yet: the click cookie Meta's own script would set, set here
- * too, so the sign-up keeps it even if the script is blocked. Readable by that script (not HttpOnly), 90 days.
- */
-export function clickIdCookie(request: IncomingMessage, url: URL, nowMs: number, secure: boolean): string | null {
-  const fbclid = url.searchParams.get("fbclid");
-  if (!fbclid || !FBCLID.test(fbclid) || metaBrowserIds(request).fbc) return null;
-  return `_fbc=fb.1.${nowMs}.${fbclid}; Path=/; Max-Age=${90 * 24 * 60 * 60}; SameSite=Lax${secure ? "; Secure" : ""}`;
-}
-
 export interface MetaSubscribe { value: number; currency: string; eventId: string }
 
 const escapeAttribute = (value: string): string => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -97,31 +86,26 @@ export function allowMetaPixel(response: ServerResponse): void {
 
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
 
-/** Meta's normalisation: email trimmed and lower case; phone digits only with the country code (US numbers get 1). */
+/** Meta's normalisation: email trimmed and lower case. */
 export function hashedEmail(email: string): string {
   return sha256(email.trim().toLowerCase());
 }
-export function hashedPhone(phone: string): string | null {
-  let digits = phone.replace(/\D/g, "");
-  if (digits.length === 10) digits = `1${digits}`;
-  return digits.length >= 11 ? sha256(digits) : null;
-}
-
 export interface SubscribeEventInput {
   eventId: string;
   eventTime: number;
   sourceUrl: string;
   email: string;
-  phone: string | null;
   tenantId: string;
   value: number;
   currency: string;
   attribution: MetaAttribution;
 }
 
-/** One Conversions API Subscribe event (https://developers.facebook.com/docs/marketing-api/conversions-api). */
+/**
+ * One Conversions API Subscribe event (https://developers.facebook.com/docs/marketing-api/conversions-api). No phone
+ * number: the privacy notice (SMS consent data) says phone numbers go only to providers that run the messaging service.
+ */
 export function subscribeEvent(input: SubscribeEventInput): Record<string, unknown> {
-  const phone = input.phone ? hashedPhone(input.phone) : null;
   const { attribution } = input;
   return {
     event_name: "Subscribe",
@@ -131,7 +115,6 @@ export function subscribeEvent(input: SubscribeEventInput): Record<string, unkno
     event_source_url: input.sourceUrl,
     user_data: {
       em: [hashedEmail(input.email)],
-      ...(phone ? { ph: [phone] } : {}),
       external_id: [sha256(input.tenantId)],
       ...(attribution.fbp ? { fbp: attribution.fbp } : {}),
       ...(attribution.fbc ? { fbc: attribution.fbc } : {}),

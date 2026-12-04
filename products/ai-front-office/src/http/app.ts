@@ -10,7 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
-import { META_ATTRIBUTION_KEY, META_MAX_SEND_ROUNDS, META_PROVIDER, META_RETRY_WAITS_MS, META_SUBSCRIBE_PENDING_KEY, META_SUBSCRIBE_SENT_KEY, allowMetaPixel, clickIdCookie, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
+import { META_ATTRIBUTION_KEY, META_MAX_SEND_ROUNDS, META_PROVIDER, META_RETRY_WAITS_MS, META_SUBSCRIBE_PENDING_KEY, META_SUBSCRIBE_SENT_KEY, allowMetaPixel, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
 import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, handoffReturnWords, handoffVia, isHandoffState, renderHandoffExpired, renderHandoffPage, renderHandoffReturn, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
 import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
@@ -1001,13 +1001,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const analyticsPage = (html: string, loader = true): string => injectAnalytics(html, { key: dependencies.env.POSTHOG_KEY, ingestionHost: dependencies.env.POSTHOG_HOST, loader });
   /**
    * The Meta Pixel on a public page (home, sign-up): off without META_PIXEL_ID, under Global Privacy Control, and in the
-   * iPhone app's web view (meta-conversions.ts). An ad's click id is kept in Meta's own first-party cookie.
+   * iPhone app's web view (meta-conversions.ts).
    */
-  const metaPage = (request: IncomingMessage, response: ServerResponse, url: URL, html: string): string => {
+  const metaPage = (request: IncomingMessage, response: ServerResponse, html: string): string => {
     const pixelId = dependencies.env.META_PIXEL_ID;
     if (!pixelId || prefersNoTracking(request) || isOwnerAppRequest(request.headers["user-agent"])) return html;
-    const click = clickIdCookie(request, url, dependencies.clock.now().getTime(), dependencies.env.NODE_ENV === "production");
-    if (click) response.appendHeader("set-cookie", click);
     allowMetaPixel(response);
     return injectMetaPixel(html, pixelId);
   };
@@ -1453,7 +1451,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (method === "GET" && url.pathname === "/") {
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
-      return sendHtml(response, 200, metaPage(request, response, url, analyticsPage(renderLanding(config, undefined, { supportEmail: dependencies.env.SUPPORT_EMAIL ?? null, trialDays: stripeClient ? trialDays : 0, plans: plansForSale, textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED }))));
+      return sendHtml(response, 200, metaPage(request, response, analyticsPage(renderLanding(config, undefined, { supportEmail: dependencies.env.SUPPORT_EMAIL ?? null, trialDays: stripeClient ? trialDays : 0, plans: plansForSale, textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED }))));
     }
     if (method === "GET" && url.pathname.startsWith("/web/assets/")) return serveWebAsset(response, url.pathname.slice("/web/assets/".length));
     // The demo account is closed to visitors (founder decision 2026-11-26): its pages send them to the homepage
@@ -1609,7 +1607,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const preset: Record<string, string> = {};
       const presetPlan = normalizePlanId(url.searchParams.get("plan"));
       if (presetPlan && plans.some((plan) => plan.id === presetPlan)) preset.plan = presetPlan;
-      return sendHtml(response, 200, metaPage(request, response, url, analyticsPage(signupPage(request, "", preset, signIn.pendingIdentity(request)))));
+      return sendHtml(response, 200, metaPage(request, response, analyticsPage(signupPage(request, "", preset, signIn.pendingIdentity(request)))));
     }
     if (method === "POST" && url.pathname === "/signup") {
       // Another site must not be able to start a sign-up in this browser (a planted pending account would collect the
@@ -3962,13 +3960,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // One per shop: a shop already sent, or with one waiting, gets no second.
       if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY)) return skip("already_sent");
       if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY)) return;
-      const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary").catch(() => null);
       const metaEvent = subscribeEvent({
         eventId: metaEventId(sessionId),
         eventTime: typeof event.created === "number" ? event.created : Math.floor(dependencies.clock.now().getTime() / 1_000),
         sourceUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/signup`,
         email: account.email,
-        phone,
         tenantId,
         ...await planValue(tenantId),
         attribution,
@@ -6003,7 +5999,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const object = event.data.object as { metadata?: { tenant_id?: unknown }; client_reference_id?: unknown };
       const metaTenant = typeof object.metadata?.tenant_id === "string" ? object.metadata.tenant_id : typeof object.client_reference_id === "string" ? object.client_reference_id : firstChargeFromEvent(event)?.tenantId ?? null;
       if (metaTenant) {
-        void (firstReceipt ? queueMetaSubscribe(event) : Promise.resolve()).then(() => flushMetaSubscribe(metaTenant))
+        // Queued on a retry too (it keeps one per shop), so a failed save is made good when Stripe sends it again.
+        void queueMetaSubscribe(event).then(() => flushMetaSubscribe(metaTenant))
           .catch((error) => log({ level: "warn", event: "meta_conversion_failed", tenantId: metaTenant, error: safeError(error) }));
       }
     }
