@@ -143,7 +143,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     const html = await response.text();
     expect(html).toContain(`<meta name="meta-pixel-id" content="${PIXEL}">`);
     const subscribe = /<meta name="meta-pixel-subscribe" content="([^"]+)">/.exec(html)?.[1];
-    expect(JSON.parse(subscribe!.replace(/&quot;/g, "\""))).toEqual({ value: 49, currency: "USD", eventId: metaEventId("cs_synthetic_session_1") });
+    expect(JSON.parse(subscribe!.replace(/&quot;/g, "\""))).toEqual({ value: 49, currency: "USD", eventId: metaEventId(owner.account.tenantId) });
     expect(response.headers.get("content-security-policy")).toContain("https://connect.facebook.net");
   });
 
@@ -207,7 +207,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     const [event] = request!.body.data as Array<Record<string, any>>;
     expect(event).toMatchObject({
       event_name: "Subscribe",
-      event_id: metaEventId("cs_synthetic_session_1"),
+      event_id: metaEventId(owner.account.tenantId),
       action_source: "website",
       event_source_url: "https://callotto.example/signup",
       custom_data: { value: 49, currency: "USD" },
@@ -299,5 +299,28 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     expect((await app.webhook(app.completed(owner.account.tenantId, "evt_synthetic_2", "cs_synthetic_session_3"))).status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(app.sent).toHaveLength(2);
+  });
+
+  it("fires the browser Subscribe once per shop: a later checkout's success page after the server event adds none", async () => {
+    const app = await start();
+    const owner = await app.signup({ cookie: `_fbp=${FBP}` });
+    await app.paid(owner.account.tenantId);
+    app.sessions.set("cs_synthetic_session_7", owner.account.tenantId);
+    await app.store.saveIntegrationSecret(owner.account.tenantId, "meta", "subscribe_sent_at", "2026-11-01T00:00:00.000Z");
+    const html = await (await fetch(`${app.baseUrl}/app/start?checkout=success&session_id=cs_synthetic_session_7`, { headers: { cookie: owner.cookie, "user-agent": WEB_UA } })).text();
+    expect(html).not.toContain("meta-pixel");
+  });
+
+  it("an unpaid invoice for the shop (shop named on its subscription) also sends a Subscribe still waiting", async () => {
+    const app = await start({}, { metaFails: true });
+    const owner = await app.signup({ cookie: `_fbp=${FBP}` });
+    await app.paid(owner.account.tenantId);
+    expect((await app.webhook(app.completed(owner.account.tenantId))).status).toBe(200);
+    await vi.waitFor(() => expect(app.sent).toHaveLength(2), { timeout: 5_000 });
+    await vi.waitFor(async () => expect(JSON.parse((await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "subscribe_pending"))!)).toMatchObject({ tries: 1 }));
+    app.meta.failing = false;
+    const invoice = { id: "evt_synthetic_invoice", type: "invoice.created", created: 1_764_856_900, data: { object: { id: "in_synthetic", object: "invoice", amount_paid: 0, status: "draft", parent: { subscription_details: { subscription: "sub_synthetic", metadata: { tenant_id: owner.account.tenantId } } } } } };
+    expect((await app.webhook(invoice)).status).toBe(200);
+    await vi.waitFor(async () => expect(await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "subscribe_sent_at")).not.toBeNull());
   });
 });

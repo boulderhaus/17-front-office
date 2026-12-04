@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
  * - META_PIXEL_ID: the Meta Pixel on the public home and sign-up pages, and a Subscribe on the web card step's success
  *   page (/app/start?checkout=success). Never on any other owner page, and never in the iPhone app's web view.
  * - META_CAPI_TOKEN: the same Subscribe from the server (Conversions API) on the shop's first completed plan checkout,
- *   with the same event_id (from the Checkout Session id), so Meta counts the two as one.
+ *   with the same event_id (one per shop), so Meta counts the two as one.
  *
  * Global Privacy Control (Sec-GPC: 1, or navigator.globalPrivacyControl on the page) turns both off for that browser:
  * no pixel, nothing stored at sign-up, so no server event. A sign-up made in the iPhone app is recorded as such and is
@@ -44,9 +44,12 @@ export function prefersNoTracking(request: IncomingMessage, form?: URLSearchPara
   return (Array.isArray(header) ? header[0] : header)?.trim() === "1" || form?.get("gpc") === "1";
 }
 
-/** The event_id both the page and the server send for one checkout, so Meta keeps one. */
-export function metaEventId(checkoutSessionId: string): string {
-  return `subscribe-${createHash("sha256").update(`meta-subscribe:${checkoutSessionId}`).digest("hex").slice(0, 32)}`;
+/**
+ * The event_id the page and the server both send for a shop's Subscribe: one per shop (the server sends once per shop),
+ * so a second checkout's success page, or a reload, is the same event to Meta and never a second sign-up.
+ */
+export function metaEventId(tenantId: string): string {
+  return `subscribe-${createHash("sha256").update(`meta-subscribe:${tenantId}`).digest("hex").slice(0, 32)}`;
 }
 
 function cookie(request: IncomingMessage, name: string): string | undefined {

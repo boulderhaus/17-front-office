@@ -3932,7 +3932,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!stripeClient || status === "creator" || isCompStatus(status)) return null;
     const checkout = await stripeClient.retrieveCheckoutSession(sessionId).catch(() => null);
     if (!checkout || checkout.tenantId !== account.tenantId || checkout.status !== "complete") return null;
-    return { ...await planValue(account.tenantId), eventId: metaEventId(sessionId) };
+    // Counted once per shop: after the server's Subscribe went (a day's grace for this same return), no second one.
+    const sentAt = await dependencies.store.getIntegrationSecret(account.tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY);
+    if (sentAt && dependencies.clock.now().getTime() - Date.parse(sentAt) > 24 * 60 * 60_000) return null;
+    return { ...await planValue(account.tenantId), eventId: metaEventId(account.tenantId) };
   }
 
   /**
@@ -3946,7 +3949,6 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const session = event.data.object as { id?: unknown; mode?: unknown; status?: unknown; client_reference_id?: unknown; success_url?: unknown };
     const tenantId = typeof session.client_reference_id === "string" ? session.client_reference_id : null;
     if (!tenantId || typeof session.id !== "string" || session.mode !== "subscription" || session.status !== "complete") return;
-    const sessionId = session.id;
     const skip = (reason: string) => log({ level: "info", event: "meta_conversion_skipped", tenantId, reason });
     if (typeof session.success_url === "string" && new URL(session.success_url, "https://x.invalid").pathname.startsWith("/handoff")) return skip("app_checkout");
     const attribution = await metaAttribution(tenantId);
@@ -3961,7 +3963,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY)) return skip("already_sent");
       if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY)) return;
       const metaEvent = subscribeEvent({
-        eventId: metaEventId(sessionId),
+        eventId: metaEventId(tenantId),
         eventTime: typeof event.created === "number" ? event.created : Math.floor(dependencies.clock.now().getTime() / 1_000),
         sourceUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/signup`,
         email: account.email,
@@ -6006,8 +6008,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // one per shop), then sent in the background, so Meta being slow or down never holds or fails this webhook. Any
     // Stripe event for the shop sends one still waiting.
     if (dependencies.env.META_CAPI_TOKEN) {
-      const object = event.data.object as { metadata?: { tenant_id?: unknown }; client_reference_id?: unknown };
-      const metaTenant = typeof object.metadata?.tenant_id === "string" ? object.metadata.tenant_id : typeof object.client_reference_id === "string" ? object.client_reference_id : firstChargeFromEvent(event)?.tenantId ?? null;
+      type Meta = { tenant_id?: unknown } | undefined;
+      const object = event.data.object as { metadata?: Meta; client_reference_id?: unknown; subscription_details?: { metadata?: Meta }; parent?: { subscription_details?: { metadata?: Meta } } };
+      // Checkout and subscription events carry the shop on the object; invoices (paid or not) on their subscription.
+      const named = [object.metadata?.tenant_id, object.client_reference_id, object.parent?.subscription_details?.metadata?.tenant_id, object.subscription_details?.metadata?.tenant_id]
+        .find((value): value is string => typeof value === "string");
+      const metaTenant = named ?? firstChargeFromEvent(event)?.tenantId ?? null;
       if (metaTenant) {
         await queueMetaSubscribe(event).catch((error) => log({ level: "warn", event: "meta_conversion_queue_failed", tenantId: metaTenant, error: safeError(error) }));
         void flushMetaSubscribe(metaTenant).catch((error) => log({ level: "warn", event: "meta_conversion_failed", tenantId: metaTenant, error: safeError(error) }));
