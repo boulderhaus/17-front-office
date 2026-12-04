@@ -13,7 +13,7 @@
     "assets": "python3 scripts/make_assets.py",
     "ios:sim": "xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build",
     "android:debug": "cd android && ./gradlew assembleDebug",
-    "test": "node --test \"store/*.test.mjs\""
+    "test": "node --test \"store/*.test.mjs\" \"scripts/*.test.mjs\""
   },
   "dependencies": {
     "@capacitor/android": "8.6.2",

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Archive, export, check and upload one TestFlight build of Call Otto for iPhone (co.callotto.app).
 # Adapted from 5-mental/ios/scripts/build-and-upload.sh. Signs with the team's distribution certificate in the build
-# keychain and the "Call Otto App Store 2" profile (node scripts/ios-profile.mjs installs it). Uploading puts the build in
+# keychain and the App Store profile node scripts/ios-profile.mjs installed (its name is in ~/.cache/callotto-ios/profile-name). Uploading puts the build in
 # TestFlight only; it never submits for review. Logs go to files and every status is judged, not piped away.
 #   scripts/testflight.sh <build number> [--no-upload]
 set -euo pipefail
@@ -13,6 +13,11 @@ unset CALLOTTO_SERVER_URL CALLOTTO_APP_ID
 SERVER_URL="https://callotto.co/app"
 STATE="$HOME/.cache/callotto-ios"; mkdir -p "$STATE"
 ARCHIVE="$STATE/CallOtto-$BUILD.xcarchive"; EXPORT="$STATE/export-$BUILD"
+PROFILE=$(head -1 "$STATE/profile-name" 2>/dev/null || true)
+[ -n "$PROFILE" ] || { echo "no profile name in $STATE/profile-name: run node scripts/ios-profile.mjs first"; exit 1; }
+# The export options name the same profile; the checked-in plist is the template.
+cp ios/ExportOptions.plist "$STATE/ExportOptions-$BUILD.plist"
+/usr/libexec/PlistBuddy -c "Set :provisioningProfiles:co.callotto.app $PROFILE" "$STATE/ExportOptions-$BUILD.plist"
 echo "== Call Otto iOS build $BUILD ($(git rev-parse --short HEAD)) =="
 # shellcheck disable=SC1090
 source "$HOME/.secrets/apple/build-keychain.env"
@@ -25,13 +30,13 @@ rm -rf "$ARCHIVE" "$EXPORT"
 set +e
 nice -n 10 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE" -derivedDataPath "$STATE/DerivedData" CURRENT_PROJECT_VERSION="$BUILD" \
-  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="iPhone Distribution" PROVISIONING_PROFILE_SPECIFIER="Call Otto App Store 2" DEVELOPMENT_TEAM=3D8C673T25 \
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="iPhone Distribution" PROVISIONING_PROFILE_SPECIFIER="$PROFILE" DEVELOPMENT_TEAM=3D8C673T25 \
   archive > "$STATE/archive-$BUILD.log" 2>&1
 set -e
 grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" "$STATE/archive-$BUILD.log" | tail -5
 grep -q "ARCHIVE SUCCEEDED" "$STATE/archive-$BUILD.log" && [ -d "$ARCHIVE" ] || { echo "archive failed (log: $STATE/archive-$BUILD.log)"; exit 1; }
 set +e
-xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT" -exportOptionsPlist ios/ExportOptions.plist > "$STATE/export-$BUILD.log" 2>&1
+xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT" -exportOptionsPlist "$STATE/ExportOptions-$BUILD.plist" > "$STATE/export-$BUILD.log" 2>&1
 set -e
 grep -E "error:|EXPORT (SUCCEEDED|FAILED)" "$STATE/export-$BUILD.log" | tail -5
 IPA=$(find "$EXPORT" -maxdepth 1 -name '*.ipa' | head -1); [ -n "$IPA" ] || { echo "ipa missing (log: $STATE/export-$BUILD.log)"; exit 1; }
@@ -44,6 +49,7 @@ echo "$ENT" | grep -q '"aps-environment" => "production"' || { echo "aps-environ
 echo "$ENT" | grep -q '"get-task-allow" => 1' && { echo "IPA still has get-task-allow"; exit 1; }
 echo "$ENT" | grep -q 'applinks:callotto.co' || { echo "associated domains missing"; exit 1; }
 echo "$ENT" | grep -q 'webcredentials:callotto.co' || { echo "webcredentials missing from the IPA (the Apple/Google sign-in return needs it)"; exit 1; }
+echo "$ENT" | grep -q '"com.apple.developer.usernotifications.time-sensitive" => true' || { echo "Time Sensitive notifications entitlement missing (urgent alerts wouldn't break through Focus)"; exit 1; }
 echo "$ENT" | grep -A1 '"com.apple.developer.applesignin" =>' | grep -q '0 => "Default"' || { echo "Sign in with Apple entitlement missing from the IPA"; exit 1; }
 [ "$(plist MinimumOSVersion)" = "17.4" ] || { echo "minimum iOS is $(plist MinimumOSVersion), not 17.4"; exit 1; }
 [ "$(plist CFBundleIdentifier)" = "co.callotto.app" ] || { echo "wrong bundle id $(plist CFBundleIdentifier)"; exit 1; }
