@@ -10,7 +10,7 @@ import { firstPaidAt } from "./billing-jobs.js";
  * Google or Microsoft vouching for it at sign-in, an emailed sign-in link being used, or our confirmation link opened
  * signed in. "sign_up" is the same proof carried into the shop screen of a sign-up (Google, Microsoft or the link).
  */
-export type CreatorProof = { method: "google" | "microsoft" | "email_link" | "confirmation"; at: "sign_up" | "sign_in" };
+export type CreatorProof = { method: "google" | "microsoft" | "apple" | "email_link" | "confirmation"; at: "sign_up" | "sign_in" };
 
 export interface CreatorAccessOptions {
   /** CREATOR_ACCESS_ENABLED. Off: nothing is ever claimed (shops already on creator access still end on time). */

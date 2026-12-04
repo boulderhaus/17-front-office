@@ -1069,7 +1069,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
   }
   /** The proof a verified identity carries: Google, Microsoft, or the emailed link. */
-  const proofMethod = (provider: "google" | "microsoft" | "email"): CreatorProof["method"] => provider === "email" ? "email_link" : provider;
+  const proofMethod = (provider: "google" | "microsoft" | "apple" | "email"): CreatorProof["method"] => provider === "email" ? "email_link" : provider;
   /** The plans as a shop without the add-on sees them: the public site, sign-up, and that shop's own app. */
   const plansForSale = withoutAddOn(plans);
   const couponId = introCouponId(dependencies.env);
@@ -1806,7 +1806,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // Just deleted in the phone app: one line saying so, once (a cookie set by the delete, never a link anyone can send).
       const deleted = readCookie(request, ACCOUNT_DELETED_NOTICE) === "1";
       if (deleted) response.setHeader("set-cookie", clearAccountDeletedNoticeCookie(dependencies.env.NODE_ENV === "production"));
-      return sendHtml(response, 200, renderOwnerLogin("", signIn.loginOptions(request, { next: safeNext(url.searchParams.get("next")), ...(deleted ? { notice: "Your account was deleted." } : {}) })));
+      // Back from the app's Google or Apple sign-in window with a problem (fixed words only: app-sign-in.ts).
+      const appError = signIn.appError(url);
+      return sendHtml(response, appError ? 400 : 200, renderOwnerLogin(appError ?? "", signIn.loginOptions(request, { next: safeNext(url.searchParams.get("next")), ...(deleted ? { notice: "Your account was deleted." } : {}) })));
     }
     if (method === "POST" && url.pathname === "/login") {
       // Another site can't post its own email and password here to sign this browser into its shop.

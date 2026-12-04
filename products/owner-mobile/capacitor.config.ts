@@ -29,6 +29,9 @@ const config: CapacitorConfig = {
     errorPath: "offline.html",
   },
   ios: {
+    // OttoSignIn/1: this build signs in with Google (ASWebAuthenticationSession) and Apple natively, so the server
+    // shows those buttons (ai-front-office src/http/app-sign-in.ts). Android has no native sign-in yet.
+    appendUserAgent: "CallOttoApp/1.0 OttoSignIn/1",
     contentInset: "never",
     // Swipe back and forward like Safari.
     allowsLinkPreview: false,

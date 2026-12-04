@@ -1,4 +1,6 @@
+import AuthenticationServices
 import Capacitor
+import CryptoKit
 import SafariServices
 import UIKit
 import WebKit
@@ -34,6 +36,7 @@ public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin {
     static let appPaths = ["/app", "/login", "/logout", "/forgot", "/reset", "/auth", "/api", "/signup", "/start"]
 
     let downloads = DownloadCoordinator()
+    let signIn = AppSignIn()
 
     /// Same origin (scheme, host and port) as the app, and one of its paths. Host alone isn't enough:
     /// https://callotto.co:8443 is another origin (Codex review of #190).
@@ -64,6 +67,13 @@ public class OttoShellPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         // New windows and frames (Stripe's card form, a map preview) keep Capacitor's own rules.
         guard scheme == "http" || scheme == "https", navigationAction.targetFrame?.isMainFrame == true else { return nil }
+        // "Continue with Google" / "Continue with Apple" on the app's sign-in and sign-up pages: done natively (AppSignIn),
+        // never in this web view (Google refuses web views).
+        if let provider = AppSignIn.provider(for: url, trusted: trusted) {
+            signIn.webView = bridge?.webView
+            if provider == "google" { signIn.google(from: url) } else { signIn.apple(from: url) }
+            return true
+        }
         if SafariOpening.isMoneyPage(url, trusted: trusted) {
             DispatchQueue.main.async { UIApplication.shared.open(url) }
             return true
@@ -440,5 +450,189 @@ enum AppOrigins {
         if let configured = Origin(serverURL), configured != production { return [production, configured] }
         #endif
         return [production]
+    }
+}
+
+/// "Continue with Google" and "Continue with Apple" in the app (build 4; the server half is ai-front-office
+/// src/http/app-sign-in.ts). Both end the same way: the server hands back a one-time code, and this loads
+/// /auth/app/finish?code=...&verifier=... in the app's own web view, which signs in exactly as the web does.
+///
+/// - Google refuses web views, so its sign-in runs in ASWebAuthenticationSession (meant for this) on our own
+///   /auth/google/app, carrying a random `state` and the SHA-256 `challenge` of a `verifier` that never leaves the app
+///   until the finish. The window returns to callotto://signin; anything without this opening's state is ignored.
+/// - Apple is native (ASAuthorizationAppleIDProvider): a one-time nonce from /auth/apple/nonce goes to Apple as its
+///   SHA-256, and Apple's identity token goes to /auth/apple/app with the nonce and the challenge.
+/// Cancelling either leaves the page as it was; a failure shows the sign-in page with one fixed line.
+@MainActor
+final class AppSignIn: NSObject, ASWebAuthenticationPresentationContextProviding, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+    weak var webView: WKWebView?
+    private var session: ASWebAuthenticationSession?
+    private var appleAttempt: (nonce: String, verifier: String, query: String, origin: URL)?
+    private var busy = false
+
+    /// "google" or "apple" for the app's own /auth/google or /auth/apple link; nil for anything else.
+    static func provider(for url: URL, trusted: [Origin]) -> String? {
+        guard let origin = Origin(url), trusted.contains(origin) else { return nil }
+        switch url.path {
+        case "/auth/google": return "google"
+        case "/auth/apple": return "apple"
+        default: return nil
+        }
+    }
+
+    func google(from link: URL) {
+        guard !busy, let origin = Self.origin(of: link) else { return }
+        let state = SecureSheet.newState()
+        let verifier = Self.randomVerifier()
+        guard var parts = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return }
+        parts.path = "/auth/google/app"
+        parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "state" && $0.name != "challenge" }
+            + [URLQueryItem(name: "state", value: state), URLQueryItem(name: "challenge", value: Self.challenge(verifier))]
+        guard let start = parts.url else { return }
+        let session = ASWebAuthenticationSession(url: start, callbackURLScheme: SecureSheet.scheme) { [weak self] callback, error in
+            Task { @MainActor in self?.googleReturned(callback, error: error, state: state, verifier: verifier, origin: origin) }
+        }
+        session.presentationContextProvider = self
+        // Safari's own Google sign-in is reused (one tap when already signed in); iOS asks the owner first.
+        session.prefersEphemeralWebBrowserSession = false
+        self.session = session
+        busy = session.start()
+        if !busy { self.session = nil }
+    }
+
+    private func googleReturned(_ callback: URL?, error: Error?, state: String, verifier: String, origin: URL) {
+        session = nil
+        busy = false
+        if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin { return }
+        guard let callback = callback else {
+            if error != nil { showError("failed", provider: "google", origin: origin) }
+            return
+        }
+        guard callback.scheme?.lowercased() == SecureSheet.scheme, callback.host?.lowercased() == "signin",
+              let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+              let echoed = items.first(where: { $0.name == "state" })?.value, Self.same(echoed, state) else { return }
+        if let code = items.first(where: { $0.name == "code" })?.value {
+            finish(code: code, verifier: verifier, origin: origin)
+        } else {
+            showError(items.first(where: { $0.name == "error" })?.value ?? "failed", provider: "google", origin: origin)
+        }
+    }
+
+    func apple(from link: URL) {
+        guard !busy, let origin = Self.origin(of: link) else { return }
+        busy = true
+        var request = URLRequest(url: origin.appendingPathComponent("auth/apple/nonce"))
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            let nonce = (response as? HTTPURLResponse)?.statusCode == 200 ? Self.field("nonce", in: data) : nil
+            Task { @MainActor in
+                guard let self = self else { return }
+                guard let nonce = nonce else {
+                    self.busy = false
+                    self.showError("failed", provider: "apple", origin: origin)
+                    return
+                }
+                self.appleAttempt = (nonce: nonce, verifier: Self.randomVerifier(), query: link.query ?? "", origin: origin)
+                let request = ASAuthorizationAppleIDProvider().createRequest()
+                request.requestedScopes = [.fullName, .email]
+                request.nonce = Self.sha256Hex(nonce)
+                let controller = ASAuthorizationController(authorizationRequests: [request])
+                controller.delegate = self
+                controller.presentationContextProvider = self
+                controller.performRequests()
+            }
+        }.resume()
+    }
+
+    func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        guard let attempt = appleAttempt else { return }
+        appleAttempt = nil
+        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+              let tokenData = credential.identityToken, let token = String(data: tokenData, encoding: .utf8) else {
+            busy = false
+            showError("failed", provider: "apple", origin: attempt.origin)
+            return
+        }
+        // Apple shares the name only the first time; the server keeps it only for a new account.
+        let name = credential.fullName.map { PersonNameComponentsFormatter().string(from: $0) } ?? ""
+        let body: [String: String] = ["identityToken": token, "nonce": attempt.nonce, "challenge": Self.challenge(attempt.verifier), "name": name, "query": attempt.query]
+        var request = URLRequest(url: attempt.origin.appendingPathComponent("auth/apple/app"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            let code = Self.field("code", in: data)
+            let error = Self.field("error", in: data)
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.busy = false
+                if let code = code { self.finish(code: code, verifier: attempt.verifier, origin: attempt.origin) } else { self.showError(error ?? "failed", provider: "apple", origin: attempt.origin) }
+            }
+        }.resume()
+    }
+
+    func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        let origin = appleAttempt?.origin
+        appleAttempt = nil
+        busy = false
+        if (error as? ASAuthorizationError)?.code == .canceled { return }
+        if let origin = origin { showError("failed", provider: "apple", origin: origin) }
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { anchor() }
+    func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor { anchor() }
+
+    private func anchor() -> ASPresentationAnchor {
+        webView?.window ?? UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first(where: \.isKeyWindow) }.first ?? ASPresentationAnchor()
+    }
+
+    /// The app's web view spends the code (with the verifier only this app knows) and gets the normal session.
+    private func finish(code: String, verifier: String, origin: URL) {
+        guard var parts = URLComponents(url: origin.appendingPathComponent("auth/app/finish"), resolvingAgainstBaseURL: false) else { return }
+        parts.queryItems = [URLQueryItem(name: "code", value: code), URLQueryItem(name: "verifier", value: verifier)]
+        if let url = parts.url { webView?.load(URLRequest(url: url)) }
+    }
+
+    /// The sign-in page with one fixed line (the server picks the words for these codes; anything else shows none).
+    private func showError(_ code: String, provider: String, origin: URL) {
+        let known = ["cancelled", "expired", "failed", "unverified", "no_email"]
+        guard var parts = URLComponents(url: origin.appendingPathComponent("login"), resolvingAgainstBaseURL: false) else { return }
+        parts.queryItems = [URLQueryItem(name: "app_error", value: known.contains(code) ? code : "failed"), URLQueryItem(name: "with", value: provider)]
+        if let url = parts.url { webView?.load(URLRequest(url: url)) }
+    }
+
+    nonisolated static func origin(of url: URL) -> URL? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.path = ""
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
+    }
+
+    nonisolated static func randomVerifier() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            bytes = (0..<32).map { _ in UInt8.random(in: 0...255) }
+        }
+        return base64url(Data(bytes))
+    }
+
+    nonisolated static func challenge(_ verifier: String) -> String { base64url(Data(SHA256.hash(data: Data(verifier.utf8)))) }
+
+    nonisolated static func sha256Hex(_ value: String) -> String { SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined() }
+
+    nonisolated static func base64url(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    nonisolated static func field(_ name: String, in data: Data?) -> String? {
+        guard let data = data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return object[name] as? String
+    }
+
+    nonisolated static func same(_ left: String, _ right: String) -> Bool {
+        let a = Array(left.utf8), b = Array(right.utf8)
+        guard a.count == b.count else { return false }
+        return zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
     }
 }
