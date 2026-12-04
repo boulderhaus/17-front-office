@@ -10,6 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
+import { META_ATTRIBUTION_KEY, META_PROVIDER, allowMetaPixel, clickIdCookie, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
 import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, handoffReturnWords, handoffVia, isHandoffState, renderHandoffExpired, renderHandoffPage, renderHandoffReturn, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
 import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
@@ -998,6 +999,18 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const founder = new FounderFollowup({ store: dependencies.store, env: dependencies.env, clock: dependencies.clock, calendars: founderCalendars, log });
   const graceContext: GraceContext = { store: dependencies.store, env: dependencies.env, clock: dependencies.clock, fetcher: dependencies.fetcher, log };
   const analyticsPage = (html: string, loader = true): string => injectAnalytics(html, { key: dependencies.env.POSTHOG_KEY, ingestionHost: dependencies.env.POSTHOG_HOST, loader });
+  /**
+   * The Meta Pixel on a public page (home, sign-up): off without META_PIXEL_ID, under Global Privacy Control, and in the
+   * iPhone app's web view (meta-conversions.ts). An ad's click id is kept in Meta's own first-party cookie.
+   */
+  const metaPage = (request: IncomingMessage, response: ServerResponse, url: URL, html: string): string => {
+    const pixelId = dependencies.env.META_PIXEL_ID;
+    if (!pixelId || prefersNoTracking(request) || isOwnerAppRequest(request.headers["user-agent"])) return html;
+    const click = clickIdCookie(request, url, dependencies.clock.now().getTime(), dependencies.env.NODE_ENV === "production");
+    if (click) response.appendHeader("set-cookie", click);
+    allowMetaPixel(response);
+    return injectMetaPixel(html, pixelId);
+  };
   let ownerWebIndex: Promise<string | null> | null = null;
   const WEB_TYPES: Record<string, string> = { js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", woff2: "font/woff2", woff: "font/woff", svg: "image/svg+xml", png: "image/png", mp3: "audio/mpeg" };
   const recordingUrls = new Map<string, { url: string | null; expiresAt: number }>();
@@ -1394,6 +1407,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.end(asset);
       return;
     }
+    if (method === "GET" && url.pathname === "/assets/meta-pixel.js") {
+      if (!dependencies.env.META_PIXEL_ID) throw new HttpError(404, "Not found");
+      const asset = await readFile(resolve(process.cwd(), "public/assets/meta-pixel.js"));
+      response.statusCode = 200;
+      response.setHeader("content-type", "text/javascript; charset=utf-8");
+      response.setHeader("cache-control", "public, max-age=3600");
+      response.end(asset);
+      return;
+    }
     if (method === "GET" && url.pathname === "/assets/copy-number.js") {
       const asset = await readFile(resolve(process.cwd(), "public/assets/copy-number.js"));
       response.setHeader("content-type", "text/javascript; charset=utf-8");
@@ -1431,7 +1453,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     }
     if (method === "GET" && url.pathname === "/") {
       const config = await dependencies.store.getConfig(dependencies.env.DEFAULT_TENANT_ID);
-      return sendHtml(response, 200, analyticsPage(renderLanding(config, undefined, { supportEmail: dependencies.env.SUPPORT_EMAIL ?? null, trialDays: stripeClient ? trialDays : 0, plans: plansForSale, textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED })));
+      return sendHtml(response, 200, metaPage(request, response, url, analyticsPage(renderLanding(config, undefined, { supportEmail: dependencies.env.SUPPORT_EMAIL ?? null, trialDays: stripeClient ? trialDays : 0, plans: plansForSale, textsLive: dependencies.env.TELNYX_MESSAGING_APPROVED }))));
     }
     if (method === "GET" && url.pathname.startsWith("/web/assets/")) return serveWebAsset(response, url.pathname.slice("/web/assets/".length));
     // The demo account is closed to visitors (founder decision 2026-11-26): its pages send them to the homepage
@@ -1587,7 +1609,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const preset: Record<string, string> = {};
       const presetPlan = normalizePlanId(url.searchParams.get("plan"));
       if (presetPlan && plans.some((plan) => plan.id === presetPlan)) preset.plan = presetPlan;
-      return sendHtml(response, 200, analyticsPage(signupPage(request, "", preset, signIn.pendingIdentity(request))));
+      return sendHtml(response, 200, metaPage(request, response, url, analyticsPage(signupPage(request, "", preset, signIn.pendingIdentity(request)))));
     }
     if (method === "POST" && url.pathname === "/signup") {
       // Another site must not be able to start a sign-up in this browser (a planted pending account would collect the
@@ -1778,6 +1800,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       response.setHeader("set-cookie", identity ? [sessionCookie, signIn.clearPendingIdentity()] : sessionCookie);
       log({ level: "info", event: "owner_workspace_created", accountId: account.id, tenantId, ...(identity ? { signInMethod: identity.provider } : {}) });
       telemetry.capture("owner_signed_up", account.id, tenantId, { operation_mode: config.operationMode });
+      await recordMetaAttribution(request, form, tenantId, ip);
       // Free creator access (off unless CREATOR_ACCESS_ENABLED): a proven email with a grant skips the card entirely,
       // no Checkout and no Stripe customer, straight to setup. A password sign-up proves nothing about the email, so its
       // grant waits for the emailed confirmation link (opened signed in, it claims it).
@@ -2077,12 +2100,14 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     ownerWebIndex ??= readFile(resolve(dependencies.ownerWeb.dir, "index.html"), "utf8").then((html) => analyticsPage(html, false)).catch(() => null);
     return ownerWebIndex;
   }
-  async function sendOwnerWeb(response: ServerResponse, microphone = false): Promise<boolean> {
+  async function sendOwnerWeb(response: ServerResponse, microphone = false, subscribe?: MetaSubscribe): Promise<boolean> {
     const html = await loadOwnerWebIndex();
     if (!html) return false;
     // Only the signed-in owner app may use the microphone ("Say it" in Names and words); every other page sends microphone=().
     if (microphone) response.setHeader("permissions-policy", "camera=(), microphone=(self), geolocation=()");
-    sendHtml(response, 200, html);
+    // The web card step's success page alone carries the Meta Pixel (checkoutPixel decides).
+    if (subscribe && dependencies.env.META_PIXEL_ID) allowMetaPixel(response);
+    sendHtml(response, 200, subscribe && dependencies.env.META_PIXEL_ID ? injectMetaPixel(html, dependencies.env.META_PIXEL_ID, subscribe) : html);
     return true;
   }
   async function serveWebAsset(response: ServerResponse, name: string): Promise<void> {
@@ -3523,6 +3548,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       && isUnpaidSignup(account.status, (await dependencies.store.getSubscription(account.tenantId))?.status) && await loadOwnerWebIndex()) {
       return redirect(response, "/app/start");
     }
+    if (method === "GET" && !member && /^\/app\/start\/?$/.test(url.pathname) && url.searchParams.get("checkout") === "success") {
+      const subscribe = await checkoutPixel(request, account, url.searchParams.get("session_id"));
+      if (subscribe && await sendOwnerWeb(response, true, subscribe)) return;
+    }
     if (method === "GET" && isOwnerAppPath(url.pathname) && await sendOwnerWeb(response, true)) return;
     // Setup steps live in the React app; without it, the server-rendered dashboard has the same buttons.
     if (method === "GET" && /^\/app\/start\/?$/.test(url.pathname)) return redirect(response, "/app");
@@ -3864,6 +3893,84 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       return sendJson(response, 200, path ? { live: path.live, done: path.done, html: renderCallPath(call.id, path) } : { live: false, done: 0, html: "" });
     }
     throw new HttpError(404, "Not found");
+  }
+
+  // ---- Meta ad conversions (meta-conversions.ts) -----------------------------------------------------------------
+  /**
+   * Where a new shop signed up, for Meta: an app sign-up is only marked "app" (never sent), a web sign-up keeps Meta's
+   * browser ids, IP and user agent for the server event. Under Global Privacy Control nothing is stored at all, so
+   * nothing is ever sent. Off without META_PIXEL_ID. A failure here never stops a sign-up.
+   */
+  async function recordMetaAttribution(request: IncomingMessage, form: URLSearchParams, tenantId: string, ip: string): Promise<void> {
+    if (!dependencies.env.META_PIXEL_ID || prefersNoTracking(request, form)) return;
+    const at = dependencies.clock.now().toISOString();
+    const userAgent = String(request.headers["user-agent"] ?? "").slice(0, 500);
+    const record: MetaAttribution = isOwnerAppRequest(userAgent)
+      ? { origin: "app", at }
+      : { origin: "web", at, ...metaBrowserIds(request), ...(ip !== "unknown" ? { ip } : {}), ...(userAgent ? { userAgent } : {}) };
+    await dependencies.store.saveIntegrationSecret(tenantId, META_PROVIDER, META_ATTRIBUTION_KEY, JSON.stringify(record))
+      .catch((error) => log({ level: "warn", event: "meta_attribution_save_failed", tenantId, error: safeError(error) }));
+  }
+
+  async function metaAttribution(tenantId: string): Promise<MetaAttribution | null> {
+    return parseAttribution(await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_ATTRIBUTION_KEY).catch(() => null));
+  }
+
+  /** What the plan is worth to Meta: its monthly price. */
+  async function planValue(tenantId: string): Promise<{ value: number; currency: string }> {
+    const config = await dependencies.store.getConfig(tenantId);
+    return { value: Math.round(config.flatMonthlyPriceCents) / 100, currency: "USD" };
+  }
+
+  /**
+   * The web card step's success page: the Subscribe for the browser pixel, or null. Only a web sign-up (never the app,
+   * never under GPC), only in a browser, only for this shop's own checkout or once it is paying.
+   */
+  async function checkoutPixel(request: IncomingMessage, account: OwnerAccount, sessionId: string | null): Promise<MetaSubscribe | null> {
+    if (!dependencies.env.META_PIXEL_ID || prefersNoTracking(request) || isOwnerAppRequest(request.headers["user-agent"])) return null;
+    if (!sessionId || !/^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) return null;
+    if ((await metaAttribution(account.tenantId))?.origin !== "web") return null;
+    const status = (await dependencies.store.getSubscription(account.tenantId))?.status;
+    if (status === "creator" || isCompStatus(status)) return null;
+    if (!isPaidStatus(status) && await openCheckoutId(account.tenantId) !== sessionId) return null;
+    return { ...await planValue(account.tenantId), eventId: metaEventId(sessionId) };
+  }
+
+  /**
+   * The server half of the Subscribe: once per shop, on a completed plan checkout from a web sign-up that left its
+   * attribution (so never an app sign-up, a checkout paid through the app's Safari handoff, or a GPC browser). Never
+   * awaited by the webhook and never throws; logs carry no email, phone or token.
+   */
+  async function sendMetaSubscribe(event: StripeEvent): Promise<void> {
+    const pixelId = dependencies.env.META_PIXEL_ID;
+    const token = dependencies.env.META_CAPI_TOKEN;
+    if (!pixelId || !token || event.type !== "checkout.session.completed") return;
+    const session = event.data.object as { id?: unknown; mode?: unknown; status?: unknown; client_reference_id?: unknown; success_url?: unknown };
+    const tenantId = typeof session.client_reference_id === "string" ? session.client_reference_id : null;
+    if (!tenantId || typeof session.id !== "string" || session.mode !== "subscription" || session.status !== "complete") return;
+    const skip = (reason: string) => log({ level: "info", event: "meta_conversion_skipped", tenantId, reason });
+    if (typeof session.success_url === "string" && new URL(session.success_url, "https://x.invalid").pathname.startsWith("/handoff")) return skip("app_checkout");
+    const attribution = await metaAttribution(tenantId);
+    if (!attribution) return skip("no_attribution");
+    if (attribution.origin !== "web") return skip("app_signup");
+    const status = (await dependencies.store.getSubscription(tenantId))?.status;
+    if (status !== "active" && status !== "trialing") return skip("not_paying");
+    const account = await dependencies.store.getOwnerAccountByTenant(tenantId);
+    if (!account) return skip("no_account");
+    if (!await dependencies.store.claimWebhook(`meta-subscribe:${tenantId}`)) return skip("already_sent");
+    const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary").catch(() => null);
+    const metaEvent = subscribeEvent({
+      eventId: metaEventId(session.id),
+      eventTime: typeof event.created === "number" ? event.created : Math.floor(dependencies.clock.now().getTime() / 1_000),
+      sourceUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/signup`,
+      email: account.email,
+      phone,
+      tenantId,
+      ...await planValue(tenantId),
+      attribution,
+    });
+    const metaStatus = await sendMetaEvent({ fetcher: dependencies.fetcher ?? fetch, pixelId, token, version: dependencies.env.META_GRAPH_API_VERSION, event: metaEvent });
+    log({ level: metaStatus >= 200 && metaStatus < 300 ? "info" : "warn", event: "meta_conversion_sent", tenantId, status: metaStatus });
   }
 
   /** Stripe Checkout for this shop, or where to go instead (already paid, payment processing, fix billing). */
@@ -5850,6 +5957,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (event.type === "checkout.session.completed") {
       const tenantId = typeof event.data.object.client_reference_id === "string" ? event.data.object.client_reference_id : null;
       if (tenantId) telemetry.capture("checkout_completed", tenantId, tenantId, { stripe_event_type: event.type });
+      // Meta's Subscribe: in the background, so Meta being slow or down never holds or fails Stripe's webhook.
+      void sendMetaSubscribe(event).catch((error) => log({ level: "warn", event: "meta_conversion_failed", tenantId, error: safeError(error) }));
     }
     return sendJson(response, 200, { received: true });
   }
