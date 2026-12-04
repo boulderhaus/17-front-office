@@ -4912,6 +4912,8 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       const state = await readForwarding(tenantId);
       const status = forwardingCheckStatus(state.check, state.confirmedAt, now.toISOString());
       const words = SETUP_TEST_WORDS[status];
+      // A test the owner runs from another phone (no call of ours went out) is waiting on them, not "calling".
+      if (status === "calling" && state.check?.method !== "auto") return reply({ status, say: "I'm waiting for your call. Call your business number from another phone and let it ring." });
       return reply({ status, say: words?.say ?? "There's no test yet." });
     }
     if (tool === "email_steps") {

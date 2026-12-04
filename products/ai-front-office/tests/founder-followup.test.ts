@@ -1174,6 +1174,10 @@ describe("Call me now: Otto's support call", () => {
     expect(started.status).toBe("manual");
     expect(started.say).toMatch(/another phone/);
     expect(started.say).not.toMatch(/is calling/);
+    // Asked how it went while waiting: still the call from another phone, never "the test is calling".
+    const waiting = await (await made.tool("get_test_result", { provider_call_id: "v3:help-call" })).json() as { say: string };
+    expect(waiting.say).toMatch(/another phone/);
+    expect(waiting.say).not.toMatch(/is calling/);
     expect(made.recorded.filter((call) => call.url === "https://api.telnyx.com/v2/calls" && (call.body as { to?: string }).to === "+19415550177")).toHaveLength(0);
   });
 
