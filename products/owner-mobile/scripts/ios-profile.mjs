@@ -1,4 +1,4 @@
-// Installs the "Call Otto App Store" provisioning profile for co.callotto.app, signed by the team's distribution
+// Installs the "Call Otto App Store 2" provisioning profile for co.callotto.app, signed by the team's distribution
 // certificate that already lives in this Mac's build keychain (~/.secrets/apple/distribution.cer; the same one the
 // No-mind and Nitelite uploads use). Reuses an active profile for that certificate, otherwise creates one beside any
 // older one. Never creates or revokes a certificate and never deletes a profile. Nothing secret is printed.
@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { APP_BUNDLE_ID, client } from "../store/asc-lib.mjs";
 
-export const PROFILE_NAME = "Call Otto App Store";
+export const PROFILE_NAME = "Call Otto App Store 2";
 const api = client({ write: true });
 const must = (result, what) => { if (!result.ok) { console.log(`stopped: ${what}`); process.exit(1); } return result.json; };
 

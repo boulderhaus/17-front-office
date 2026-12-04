@@ -32,7 +32,7 @@ left fields under the keyboard in this app's layout.
 - Simulator against a local server: `npm run sync:local` (http://localhost:8799/app), then `npm run ios:sim`.
   Use the Debug build for that: a Release build trusts only https://callotto.co (exact origin), so it opens any other
   server in the browser sheet and its pages get no plugins.
-- Release (iOS), unattended: `node scripts/ios-profile.mjs` once (installs the "Call Otto App Store" profile for the
+- Release (iOS), unattended: `node scripts/ios-profile.mjs` once (installs the "Call Otto App Store 2" profile for the
   team's distribution certificate in the build keychain), then `scripts/testflight.sh <build number>`: sync, archive,
   export, check the IPA (production push, app links, bundle id, build number, loads https://callotto.co/app) and upload
   to TestFlight. It never submits for review. Archives and logs land in `~/.cache/callotto-ios`.
