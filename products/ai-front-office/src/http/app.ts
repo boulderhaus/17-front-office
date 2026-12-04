@@ -681,6 +681,9 @@ const WEBSITE_NOT_AVAILABLE = "Filling from your website isn’t available right
 const PLAN_NEEDED = "This turns on once your plan is active. Add or update your card in Plan and billing.";
 /** Opt-in confirmation texts one shop may cause in any 24 hours (a new or changed mobile each sends one), counted in the database. */
 const OPT_IN_TEXTS_PER_DAY = 3;
+/** Forwarding test calls ring a number the owner typed from our shared line: capped per shop, in the database. */
+const FORWARDING_CHECKS_PER_DAY = 20;
+const FORWARDING_CHECK_NUMBERS_PER_DAY = 3;
 const UNPAID_OPEN_PATH = /^\/app\/(?:start|settings|sheet)(?:\/|$)/i;
 const OWNER_APP_PATH = /^\/app(?:\/(?:start|jobs|calendar|team|settings|settings\/[a-z-]{1,40}|sheet\/(?:billing|chase|recordings)|calls|calls\/[0-9a-f-]{36}))?\/?$/i;
 const DEMO_APP_PATH = /^\/demo(?:\/(?:jobs|calendar|calls|calls\/[A-Za-z0-9-]{1,64}))?\/?$/;
@@ -4625,6 +4628,26 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!lineNumber) throw new HttpError(409, "Turn on your Call Otto line first.");
     if (!state.businessNumber) throw new HttpError(409, "Add your business phone number first.");
     if (!limiter.allow(`forwarding-check:${tenantId}`, 6, 60 * 60_000)) throw new HttpError(429, "That’s a lot of checks. Please wait a few minutes and try again.");
+    // Our test call rings the number the owner typed from the shared line, so it is capped in the database (a restart or
+    // a second replica never resets it): 20 a day, and 3 different numbers a day, per shop (red-team P2-6).
+    if (dependencies.env.TELNYX_CHECK_CONNECTION_ID && dependencies.env.TELNYX_FROM_NUMBER && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE) {
+      await dependencies.store.withLock(`forwarding-check-cap:${tenantId}`, async () => {
+        const nowMs = dependencies.clock.now().getTime();
+        let recent: Array<{ number: string; at: number }> = [];
+        try {
+          const parsed = JSON.parse(await dependencies.store.getIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers") ?? "[]") as unknown;
+          if (Array.isArray(parsed)) recent = parsed.filter((entry): entry is { number: string; at: number } => typeof entry?.number === "string" && typeof entry?.at === "number" && nowMs - entry.at < 24 * 60 * 60_000 && entry.at <= nowMs);
+        } catch { recent = []; }
+        const numbers = new Set(recent.map((entry) => entry.number));
+        if (!numbers.has(state.businessNumber!) && numbers.size >= FORWARDING_CHECK_NUMBERS_PER_DAY) {
+          throw new HttpError(429, `You’ve tested ${FORWARDING_CHECK_NUMBERS_PER_DAY} different numbers today. Try again tomorrow, or use the one you already tested.`);
+        }
+        if (!await claimDailyAllowance(dependencies.store, dependencies.clock, tenantId, "forwarding-check", FORWARDING_CHECKS_PER_DAY)) {
+          throw new HttpError(429, `You’ve used today’s ${FORWARDING_CHECKS_PER_DAY} test calls. Try again tomorrow, or call your business phone from another phone to test it.`);
+        }
+        await dependencies.store.saveIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers", JSON.stringify([...recent, { number: state.businessNumber!, at: nowMs }]));
+      });
+    }
     // What the owner is set up for right now (their choice and the code on screen): a pass records it.
     const config = await dependencies.store.getConfig(tenantId);
     const code = state.carrier ? shopForwardingPlan(state.carrier, lineNumber, config.operationMode, config.answerAfterRings, state.ringFirstMisses).on : null;

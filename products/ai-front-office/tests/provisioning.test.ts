@@ -466,6 +466,50 @@ describe("owner one-tap go-live", () => {
       expect((await dashboard()).line.business.plan?.on).toBe("**21*19415550123#");
     });
 
+    it("caps test calls at 20 a day per shop, durably: the 21st is refused after a restart", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
+      const servers: Server[] = [];
+      try {
+        let statuses: number[] = [];
+        // Each batch of five runs on a fresh handler: the in-memory 6 an hour limiter starts over, only the database count survives.
+        for (let batch = 0; batch < 5; batch += 1) {
+          const handler = createRequestHandler({ env: made.env, store: made.store, calendar: new InMemoryCalendar(), clock: made.clock, integrations: {}, logger: () => undefined, fetcher: made.telnyx.fetcher });
+          const restarted = createServer(handler);
+          servers.push(restarted);
+          await new Promise<void>((resolve) => restarted.listen(0, "127.0.0.1", resolve));
+          const base = `http://127.0.0.1:${(restarted.address() as { port: number }).port}`;
+          const { csrf } = await (await fetch(`${base}/api/app/dashboard`, { headers: { cookie: made.cookie } })).json() as { csrf: string };
+          for (let i = 0; i < (batch < 4 ? 5 : 1); i += 1) {
+            const sent = await fetch(`${base}/api/app/line/check`, { method: "POST", headers: { cookie: made.cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: "{}" });
+            statuses.push(sent.status);
+            if (sent.status === 429) expect(((await sent.json()) as { error: string }).error).toMatch(/20 test calls/);
+          }
+        }
+        expect(statuses.slice(0, 20).every((status) => status === 200)).toBe(true);
+        expect(statuses[20]).toBe(429);
+        // A day later the allowance is back.
+        made.clock.at = new Date(made.clock.at.getTime() + 25 * 60 * 60_000);
+        expect((await made.api("/api/app/line/check")).status).toBe(200);
+      } finally {
+        await Promise.all(servers.map((one) => new Promise<void>((resolve) => one.close(() => resolve()))));
+      }
+    });
+
+    it("refuses test calls to a 4th different business number in a day", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      for (const number of ["9415550171", "9415550172", "9415550173"]) {
+        expect((await made.api("/api/app/line/business-number", { number })).status).toBe(200);
+        expect((await made.api("/api/app/line/check")).status).toBe(200);
+      }
+      // The same number again is fine.
+      expect((await made.api("/api/app/line/check")).status).toBe(200);
+      expect((await made.api("/api/app/line/business-number", { number: "9415550174" })).status).toBe(200);
+      const refused = await made.api("/api/app/line/check");
+      expect(refused.status).toBe(429);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/3 different numbers/);
+    });
+
     it("refuses the Call Otto number itself and a bad number", async () => {
       const { api } = await liveShop();
       expect((await api("/api/app/line/business-number", { number: "+19415550123" })).status).toBe(400);
