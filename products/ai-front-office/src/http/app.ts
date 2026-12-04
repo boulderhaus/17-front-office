@@ -10,7 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
-import { META_ATTRIBUTION_KEY, META_PROVIDER, META_RETRY_WAITS_MS, META_SUBSCRIBE_SENT_KEY, allowMetaPixel, clickIdCookie, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
+import { META_ATTRIBUTION_KEY, META_MAX_SEND_ROUNDS, META_PROVIDER, META_RETRY_WAITS_MS, META_SUBSCRIBE_PENDING_KEY, META_SUBSCRIBE_SENT_KEY, allowMetaPixel, clickIdCookie, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
 import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, handoffReturnWords, handoffVia, isHandoffState, renderHandoffExpired, renderHandoffPage, renderHandoffReturn, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
 import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
@@ -3924,30 +3924,31 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
 
   /**
    * The web card step's success page: the Subscribe for the browser pixel, or null. Only a web sign-up (never the app,
-   * never under GPC), only in a browser, only for this shop's own checkout or once it is paying.
+   * never under GPC), only in a browser, and only for a Checkout Session Stripe says is this shop's and complete.
    */
   async function checkoutPixel(request: IncomingMessage, account: OwnerAccount, sessionId: string | null): Promise<MetaSubscribe | null> {
     if (!dependencies.env.META_PIXEL_ID || prefersNoTracking(request) || isOwnerAppRequest(request.headers["user-agent"])) return null;
     if (!sessionId || !/^cs_[A-Za-z0-9_]{6,200}$/.test(sessionId)) return null;
     if ((await metaAttribution(account.tenantId))?.origin !== "web") return null;
     const status = (await dependencies.store.getSubscription(account.tenantId))?.status;
-    if (status === "creator" || isCompStatus(status)) return null;
-    if (!isPaidStatus(status) && await openCheckoutId(account.tenantId) !== sessionId) return null;
+    if (!stripeClient || status === "creator" || isCompStatus(status)) return null;
+    const checkout = await stripeClient.retrieveCheckoutSession(sessionId).catch(() => null);
+    if (!checkout || checkout.tenantId !== account.tenantId || checkout.status !== "complete") return null;
     return { ...await planValue(account.tenantId), eventId: metaEventId(sessionId) };
   }
 
   /**
    * The server half of the Subscribe: once per shop, on a completed plan checkout from a web sign-up that left its
-   * attribution (so never an app sign-up, a checkout paid through the app's Safari handoff, or a GPC browser). Never
-   * awaited by the webhook and never throws; logs carry no email, phone or token.
+   * attribution (so never an app sign-up, a checkout paid through the app's Safari handoff, or a GPC browser). The event
+   * is saved as pending first, then sent (flushMetaSubscribe), so a failure or a restart never loses it. Never awaited
+   * by the webhook; logs carry no email, phone or token.
    */
-  async function sendMetaSubscribe(event: StripeEvent): Promise<void> {
-    const pixelId = dependencies.env.META_PIXEL_ID;
-    const token = dependencies.env.META_CAPI_TOKEN;
-    if (!pixelId || !token || event.type !== "checkout.session.completed") return;
+  async function queueMetaSubscribe(event: StripeEvent): Promise<void> {
+    if (!dependencies.env.META_PIXEL_ID || !dependencies.env.META_CAPI_TOKEN || event.type !== "checkout.session.completed") return;
     const session = event.data.object as { id?: unknown; mode?: unknown; status?: unknown; client_reference_id?: unknown; success_url?: unknown };
     const tenantId = typeof session.client_reference_id === "string" ? session.client_reference_id : null;
     if (!tenantId || typeof session.id !== "string" || session.mode !== "subscription" || session.status !== "complete") return;
+    const sessionId = session.id;
     const skip = (reason: string) => log({ level: "info", event: "meta_conversion_skipped", tenantId, reason });
     if (typeof session.success_url === "string" && new URL(session.success_url, "https://x.invalid").pathname.startsWith("/handoff")) return skip("app_checkout");
     const attribution = await metaAttribution(tenantId);
@@ -3957,12 +3958,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (status !== "active" && status !== "trialing") return skip("not_paying");
     const account = await dependencies.store.getOwnerAccountByTenant(tenantId);
     if (!account) return skip("no_account");
-    // One per shop: marked sent only once Meta took it, under a lock so two webhooks never both send.
     await dependencies.store.withLock(`meta-subscribe:${tenantId}`, async () => {
+      // One per shop: a shop already sent, or with one waiting, gets no second.
       if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY)) return skip("already_sent");
+      if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY)) return;
       const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary").catch(() => null);
       const metaEvent = subscribeEvent({
-        eventId: metaEventId(session.id as string),
+        eventId: metaEventId(sessionId),
         eventTime: typeof event.created === "number" ? event.created : Math.floor(dependencies.clock.now().getTime() / 1_000),
         sourceUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/signup`,
         email: account.email,
@@ -3971,20 +3973,46 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         ...await planValue(tenantId),
         attribution,
       });
-      // A network failure, a timeout, 429 or a 5xx is tried again (three tries in about 12 s); any other answer is final.
-      for (const [attempt, wait] of META_RETRY_WAITS_MS.entries()) {
+      await dependencies.store.saveIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY, JSON.stringify({ event: metaEvent, tries: 0 }));
+    });
+  }
+
+  /**
+   * Sends the shop's pending Subscribe, if any: after the checkout that queued it, and again on each later Stripe event
+   * for the shop (Stripe sends several around a sign-up, then one a month) until Meta takes it or it has been tried
+   * META_MAX_SEND_ROUNDS times. Marked sent only once Meta answered 2xx; a 4xx other than 429 is final.
+   */
+  async function flushMetaSubscribe(tenantId: string): Promise<void> {
+    const pixelId = dependencies.env.META_PIXEL_ID;
+    const token = dependencies.env.META_CAPI_TOKEN;
+    if (!pixelId || !token) return;
+    if (!await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY)) return;
+    await dependencies.store.withLock(`meta-subscribe:${tenantId}`, async () => {
+      const saved = await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY);
+      if (!saved) return;
+      if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY)) {
+        await dependencies.store.deleteIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY);
+        return;
+      }
+      let pending: { event: Record<string, unknown>; tries: number };
+      try { pending = JSON.parse(saved) as typeof pending; } catch { return dependencies.store.deleteIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY); }
+      let metaStatus = 0;
+      for (const wait of META_RETRY_WAITS_MS) {
         if (wait) await new Promise((resolve) => setTimeout(resolve, wait).unref());
-        const metaStatus = await sendMetaEvent({ fetcher: dependencies.fetcher ?? fetch, pixelId, token, version: dependencies.env.META_GRAPH_API_VERSION, event: metaEvent }).catch(() => 0);
-        if (metaStatus >= 200 && metaStatus < 300) {
-          await dependencies.store.saveIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY, dependencies.clock.now().toISOString());
-          log({ level: "info", event: "meta_conversion_sent", tenantId, status: metaStatus, attempt: attempt + 1 });
-          return;
-        }
-        const retryable = metaStatus === 0 || metaStatus === 429 || metaStatus >= 500;
-        if (!retryable || attempt === META_RETRY_WAITS_MS.length - 1) {
-          log({ level: "warn", event: "meta_conversion_failed", tenantId, status: metaStatus, attempt: attempt + 1 });
-          return;
-        }
+        metaStatus = await sendMetaEvent({ fetcher: dependencies.fetcher ?? fetch, pixelId, token, version: dependencies.env.META_GRAPH_API_VERSION, event: pending.event }).catch(() => 0);
+        if ((metaStatus >= 200 && metaStatus < 300) || !(metaStatus === 0 || metaStatus === 429 || metaStatus >= 500)) break;
+      }
+      const tries = pending.tries + 1;
+      if (metaStatus >= 200 && metaStatus < 300) {
+        await dependencies.store.saveIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY, dependencies.clock.now().toISOString());
+        await dependencies.store.deleteIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY);
+        log({ level: "info", event: "meta_conversion_sent", tenantId, status: metaStatus, tries });
+      } else if ((metaStatus !== 0 && metaStatus !== 429 && metaStatus < 500) || tries >= META_MAX_SEND_ROUNDS) {
+        await dependencies.store.deleteIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY);
+        log({ level: "warn", event: "meta_conversion_dropped", tenantId, status: metaStatus, tries });
+      } else {
+        await dependencies.store.saveIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY, JSON.stringify({ ...pending, tries }));
+        log({ level: "warn", event: "meta_conversion_failed", tenantId, status: metaStatus, tries });
       }
     });
   }
@@ -5969,12 +5997,20 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       });
     }
     const firstReceipt = await dependencies.store.claimWebhook(`stripe:${event.id}`);
+    // Meta's Subscribe (queueMetaSubscribe): in the background, so Meta being slow or down never holds or fails this
+    // webhook. Any Stripe event for the shop, a retry included, sends one still waiting.
+    if (dependencies.env.META_CAPI_TOKEN) {
+      const object = event.data.object as { metadata?: { tenant_id?: unknown }; client_reference_id?: unknown };
+      const metaTenant = typeof object.metadata?.tenant_id === "string" ? object.metadata.tenant_id : typeof object.client_reference_id === "string" ? object.client_reference_id : firstChargeFromEvent(event)?.tenantId ?? null;
+      if (metaTenant) {
+        void (firstReceipt ? queueMetaSubscribe(event) : Promise.resolve()).then(() => flushMetaSubscribe(metaTenant))
+          .catch((error) => log({ level: "warn", event: "meta_conversion_failed", tenantId: metaTenant, error: safeError(error) }));
+      }
+    }
     if (!firstReceipt) return sendJson(response, 200, { received: true, duplicate: true });
     if (event.type === "checkout.session.completed") {
       const tenantId = typeof event.data.object.client_reference_id === "string" ? event.data.object.client_reference_id : null;
       if (tenantId) telemetry.capture("checkout_completed", tenantId, tenantId, { stripe_event_type: event.type });
-      // Meta's Subscribe: in the background, so Meta being slow or down never holds or fails Stripe's webhook.
-      void sendMetaSubscribe(event).catch((error) => log({ level: "warn", event: "meta_conversion_failed", tenantId, error: safeError(error) }));
     }
     return sendJson(response, 200, { received: true });
   }

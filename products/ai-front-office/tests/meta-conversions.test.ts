@@ -37,15 +37,20 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     await mkdir(join(webDir, "assets"));
     await writeFile(join(webDir, "index.html"), '<!doctype html><html><head><title>Call Otto</title></head><body><div id="root"></div></body></html>');
     const sent: Sent[] = [];
+    const meta = { failing: options.metaFails === true };
+    // Checkout Sessions Stripe knows: id to the shop it was made for, all complete.
+    const sessions = new Map<string, string>();
     const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       if (url.startsWith("https://graph.facebook.com/")) {
         sent.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
-        if (options.metaFails) throw new Error("synthetic network failure");
+        if (meta.failing) throw new Error("synthetic network failure");
         if (options.metaFailsFirst && sent.length === 1) return Response.json({ error: { message: "synthetic outage" } }, { status: 503 });
         return Response.json({ events_received: 1 });
       }
       // Stripe is never reached for real: the sign-up's card step fails over to /app/start, which is all these need.
+      const session = /^https:\/\/api\.stripe\.com\/v1\/checkout\/sessions\/([^/?]+)$/.exec(url)?.[1];
+      if (session && sessions.has(session)) return Response.json({ id: session, status: "complete", payment_status: "paid", client_reference_id: sessions.get(session), subscription: "sub_synthetic" });
       if (url.startsWith("https://api.stripe.com/")) return Response.json({ error: { message: "synthetic stripe off" } }, { status: 400 });
       throw new Error(`Unexpected request in test: ${url}`);
     }) as typeof fetch;
@@ -77,7 +82,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
       id, type: "checkout.session.completed", created: 1_764_856_800,
       data: { object: { id: session, object: "checkout.session", mode: "subscription", status: "complete", payment_status: "paid", client_reference_id: tenantId, metadata: { tenant_id: tenantId }, success_url: "https://callotto.example/app/start?checkout=success&session_id={CHECKOUT_SESSION_ID}", ...extraObject } },
     });
-    return { baseUrl, store, sent, signup, paid, webhook, completed };
+    return { baseUrl, store, sent, meta, sessions, signup, paid, webhook, completed };
   }
 
   it("loads no pixel anywhere without META_PIXEL_ID", async () => {
@@ -127,6 +132,13 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     const app = await start();
     const owner = await app.signup({ cookie: `_fbp=${FBP}; _fbc=${FBC}` });
     await app.paid(owner.account.tenantId);
+    // Only a session Stripe says is this shop's and complete: a made-up id, or another shop's, loads nothing.
+    app.sessions.set("cs_synthetic_other_shop", "shop_someone_else");
+    for (const id of ["cs_synthetic_made_up", "cs_synthetic_other_shop"]) {
+      const other = await fetch(`${app.baseUrl}/app/start?checkout=success&session_id=${id}`, { headers: { cookie: owner.cookie, "user-agent": WEB_UA } });
+      expect(await other.text()).not.toContain("meta-pixel");
+    }
+    app.sessions.set("cs_synthetic_session_1", owner.account.tenantId);
     const response = await fetch(`${app.baseUrl}/app/start?checkout=success&session_id=cs_synthetic_session_1`, { headers: { cookie: owner.cookie, "user-agent": WEB_UA } });
     const html = await response.text();
     expect(html).toContain(`<meta name="meta-pixel-id" content="${PIXEL}">`);
@@ -146,6 +158,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     for (const owner of [byHeader, byPage]) {
       expect(await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "signup_attribution")).toBeNull();
       await app.paid(owner.account.tenantId);
+      app.sessions.set("cs_synthetic_session_9", owner.account.tenantId);
       const html = await (await fetch(`${app.baseUrl}/app/start?checkout=success&session_id=cs_synthetic_session_9`, { headers: { cookie: owner.cookie, "user-agent": WEB_UA } })).text();
       expect(html).not.toContain("meta-pixel");
       expect((await app.webhook(app.completed(owner.account.tenantId, `evt_${owner.account.id}`, "cs_synthetic_session_9"))).status).toBe(200);
@@ -170,6 +183,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     expect(saved.fbc).toBeUndefined();
     await app.paid(owner.account.tenantId);
     // Signed in on the web later and paid there: still an app sign-up, so nothing.
+    app.sessions.set("cs_synthetic_session_1", owner.account.tenantId);
     const html = await (await fetch(`${app.baseUrl}/app/start?checkout=success&session_id=cs_synthetic_session_1`, { headers: { cookie: owner.cookie, "user-agent": WEB_UA } })).text();
     expect(html).not.toContain("meta-pixel");
     expect((await app.webhook(app.completed(owner.account.tenantId))).status).toBe(200);
@@ -234,12 +248,23 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     expect(app.sent).toHaveLength(0);
   });
 
-  it("still answers Stripe 200 when Meta fails", async () => {
+  it("still answers Stripe 200 when Meta fails, keeps the event, and sends it on the shop's next Stripe event", async () => {
     const app = await start({}, { metaFails: true });
     const owner = await app.signup({ cookie: `_fbp=${FBP}` });
     await app.paid(owner.account.tenantId);
     expect((await app.webhook(app.completed(owner.account.tenantId))).status).toBe(200);
-    await vi.waitFor(() => expect(app.sent).toHaveLength(1));
+    await vi.waitFor(async () => {
+      expect(app.sent).toHaveLength(2);
+      expect(JSON.parse((await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "subscribe_pending"))!)).toMatchObject({ tries: 1 });
+    }, { timeout: 5_000 });
+    expect(await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "subscribe_sent_at")).toBeNull();
+    // Meta is back; Stripe retries the same event: the waiting Subscribe goes, the same one, and is marked sent.
+    app.meta.failing = false;
+    expect((await app.webhook(app.completed(owner.account.tenantId))).status).toBe(200);
+    await vi.waitFor(async () => expect(await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "subscribe_sent_at")).not.toBeNull());
+    expect(app.sent).toHaveLength(3);
+    expect(app.sent[2]!.body).toEqual(app.sent[0]!.body);
+    expect(await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "subscribe_pending")).toBeNull();
   });
 
   it("names Meta on the privacy page and says how Global Privacy Control opts out", async () => {

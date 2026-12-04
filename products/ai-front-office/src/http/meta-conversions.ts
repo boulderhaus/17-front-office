@@ -17,8 +17,12 @@ export const META_PROVIDER = "meta";
 export const META_ATTRIBUTION_KEY = "signup_attribution";
 /** When the server Subscribe was accepted by Meta: set once, so a shop is counted once. */
 export const META_SUBSCRIBE_SENT_KEY = "subscribe_sent_at";
-/** Waits before each Conversions API try (a failure that may pass: network, timeout, 429, 5xx). */
-export const META_RETRY_WAITS_MS: readonly number[] = [0, 2_000, 10_000];
+/** The Subscribe waiting to be sent (the Conversions API payload and how many rounds were tried). */
+export const META_SUBSCRIBE_PENDING_KEY = "subscribe_pending";
+/** Waits before each try in one round (a failure that may pass: network, timeout, 429, 5xx). */
+export const META_RETRY_WAITS_MS: readonly number[] = [0, 1_000];
+/** Rounds (one per Stripe event for the shop) before a Subscribe Meta never took is dropped. */
+export const META_MAX_SEND_ROUNDS = 10;
 export const META_PIXEL_SCRIPT = "/assets/meta-pixel.js";
 
 /** What a sign-up left for the server event. Only a web sign-up carries browser ids; an app sign-up is just "app". */
