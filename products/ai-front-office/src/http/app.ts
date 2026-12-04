@@ -3976,28 +3976,37 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   /**
    * Sends the shop's pending Subscribe, if any: after the checkout that queued it, and again on each later Stripe event
    * for the shop (Stripe sends several around a sign-up, then one a month) until Meta takes it or it has been tried
-   * META_MAX_SEND_ROUNDS times. Marked sent only once Meta answered 2xx; a 4xx other than 429 is final.
+   * META_MAX_SEND_ROUNDS times. Marked sent only once Meta answered 2xx; a 4xx other than 429 is final. The lock is held
+   * only to read and to record, never across Meta's answer, so an outage never ties up the store; two sends that overlap
+   * carry the same event_id, which Meta keeps once.
    */
   async function flushMetaSubscribe(tenantId: string): Promise<void> {
     const pixelId = dependencies.env.META_PIXEL_ID;
     const token = dependencies.env.META_CAPI_TOKEN;
     if (!pixelId || !token) return;
-    if (!await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY)) return;
-    await dependencies.store.withLock(`meta-subscribe:${tenantId}`, async () => {
+    const lock = `meta-subscribe:${tenantId}`;
+    const pending = await dependencies.store.withLock(lock, async () => {
       const saved = await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY);
-      if (!saved) return;
+      if (!saved) return null;
       if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY)) {
         await dependencies.store.deleteIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY);
-        return;
+        return null;
       }
-      let pending: { event: Record<string, unknown>; tries: number };
-      try { pending = JSON.parse(saved) as typeof pending; } catch { return dependencies.store.deleteIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY); }
-      let metaStatus = 0;
-      for (const wait of META_RETRY_WAITS_MS) {
-        if (wait) await new Promise((resolve) => setTimeout(resolve, wait).unref());
-        metaStatus = await sendMetaEvent({ fetcher: dependencies.fetcher ?? fetch, pixelId, token, version: dependencies.env.META_GRAPH_API_VERSION, event: pending.event }).catch(() => 0);
-        if ((metaStatus >= 200 && metaStatus < 300) || !(metaStatus === 0 || metaStatus === 429 || metaStatus >= 500)) break;
+      try { return JSON.parse(saved) as { event: Record<string, unknown>; tries: number }; } catch {
+        await dependencies.store.deleteIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_PENDING_KEY);
+        return null;
       }
+    });
+    if (!pending) return;
+    let metaStatus = 0;
+    for (const wait of META_RETRY_WAITS_MS) {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait).unref());
+      metaStatus = await sendMetaEvent({ fetcher: dependencies.fetcher ?? fetch, pixelId, token, version: dependencies.env.META_GRAPH_API_VERSION, event: pending.event }).catch(() => 0);
+      if ((metaStatus >= 200 && metaStatus < 300) || !(metaStatus === 0 || metaStatus === 429 || metaStatus >= 500)) break;
+    }
+    await dependencies.store.withLock(lock, async () => {
+      // Another send finished first: it recorded the outcome.
+      if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY)) return;
       const tries = pending.tries + 1;
       if (metaStatus >= 200 && metaStatus < 300) {
         await dependencies.store.saveIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY, dependencies.clock.now().toISOString());
@@ -5993,15 +6002,15 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       });
     }
     const firstReceipt = await dependencies.store.claimWebhook(`stripe:${event.id}`);
-    // Meta's Subscribe (queueMetaSubscribe): in the background, so Meta being slow or down never holds or fails this
-    // webhook. Any Stripe event for the shop, a retry included, sends one still waiting.
+    // Meta's Subscribe: saved as pending here, before Stripe is answered (queueMetaSubscribe, on a retry too: it keeps
+    // one per shop), then sent in the background, so Meta being slow or down never holds or fails this webhook. Any
+    // Stripe event for the shop sends one still waiting.
     if (dependencies.env.META_CAPI_TOKEN) {
       const object = event.data.object as { metadata?: { tenant_id?: unknown }; client_reference_id?: unknown };
       const metaTenant = typeof object.metadata?.tenant_id === "string" ? object.metadata.tenant_id : typeof object.client_reference_id === "string" ? object.client_reference_id : firstChargeFromEvent(event)?.tenantId ?? null;
       if (metaTenant) {
-        // Queued on a retry too (it keeps one per shop), so a failed save is made good when Stripe sends it again.
-        void queueMetaSubscribe(event).then(() => flushMetaSubscribe(metaTenant))
-          .catch((error) => log({ level: "warn", event: "meta_conversion_failed", tenantId: metaTenant, error: safeError(error) }));
+        await queueMetaSubscribe(event).catch((error) => log({ level: "warn", event: "meta_conversion_queue_failed", tenantId: metaTenant, error: safeError(error) }));
+        void flushMetaSubscribe(metaTenant).catch((error) => log({ level: "warn", event: "meta_conversion_failed", tenantId: metaTenant, error: safeError(error) }));
       }
     }
     if (!firstReceipt) return sendJson(response, 200, { received: true, duplicate: true });

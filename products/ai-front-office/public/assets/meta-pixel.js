@@ -9,9 +9,10 @@
   if (!id || !/^\d+$/.test(id) || window.fbq) return;
 
   // An ad's landing link (?fbclid=): keep the click in Meta's own first-party cookie now, as fbevents.js would, so the
-  // sign-up still has it if Meta's script is blocked. 90 days, readable by that script.
+  // sign-up still has it if Meta's script is blocked. A newer click replaces an older one. 90 days, readable by that script.
   var click = /[?&]fbclid=([A-Za-z0-9_-]{1,500})(?:&|$)/.exec(location.search);
-  if (click && !/(?:^|;\s*)_fbc=/.test(document.cookie)) {
+  var held = /(?:^|;\s*)_fbc=([^;]*)/.exec(document.cookie);
+  if (click && !(held && held[1].split(".").slice(3).join(".") === click[1])) {
     document.cookie = "_fbc=fb.1." + Date.now() + "." + click[1] + "; path=/; max-age=7776000; samesite=lax" + (location.protocol === "https:" ? "; secure" : "");
   }
 
