@@ -636,6 +636,7 @@ const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 const SERVICE_PROVIDERS: ReadonlyArray<readonly [name: string, role: string]> = [
   ["Telnyx", "phone numbers, answering calls with the AI voice assistant, transcripts and recordings, text messages, and automated owner calls"],
   ["Google", "Google Calendar, only for people who connect it (see Google Calendar data)"],
+  ["Google Maps Platform (Places)", "turning what a caller says about a location into a street address"],
   ["Stripe", "subscription payments. Card details go straight to Stripe; Call Otto never sees or stores full card numbers"],
   ["Resend", "account email"],
   ["Railway", "hosting for the app and its database"],

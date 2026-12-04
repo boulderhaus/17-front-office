@@ -61,7 +61,13 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     // 2026-12-02: call recordings are a paid add-on, off until the owner turns it on, kept 90 days.
     ["Calls answered for the business are transcribed so the owner can follow up. A call is recorded only if the business has turned on call recordings, a paid add-on; the greeting then tells the caller that calls are recorded, and the recording is deleted after 90 days, or sooner with the call or the account.", "Calls answered for the business are transcribed so the owner can follow up, and recorded unless the business has chosen transcript-only."],
     ["up to 3 times the plan’s included calls in a billing period. Each counted call beyond that is", "up to fair use: 3 times the plan’s included calls in a billing period. Each counted call beyond fair use is"],
+    // The processor list names Google Maps Platform (Places), which turns a caller's spoken location into an address.
+    ["Google Maps Platform (Places) : turning what a caller says about a location into a street address. ", ""],
   ];
+
+  it("lists Google Maps Platform (Places) as a processor of what a caller says about a location", () => {
+    expect(text(inside(pages.privacy, "main"))).toContain("Google Maps Platform (Places) : turning what a caller says about a location into a street address.");
+  });
 
   it("states the Dec 2 prices (Solo $49, Team $149, Fleet $299), never an old one", () => {
     for (const name of ["terms", "termsWithOffer"] as const) {
