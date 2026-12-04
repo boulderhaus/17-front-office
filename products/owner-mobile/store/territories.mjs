@@ -6,7 +6,9 @@
 export function territoryVerdict(listing) {
   const rows = listing?.ok ? listing.json?.data : null;
   if (!Array.isArray(rows) || rows.length === 0) return { ok: false, reason: `couldn't read territory availability (${listing?.status ?? "no answer"}); set United States only in App Store Connect (Pricing and Availability)` };
-  const on = rows.filter((row) => row.attributes?.available === true).map((row) => row.relationships?.territory?.data?.id ?? row.id).sort();
+  // Each row must say yes or no for a named territory; a row that doesn't is unreadable, never "off".
+  if (rows.some((row) => typeof row?.attributes?.available !== "boolean" || typeof row?.relationships?.territory?.data?.id !== "string")) return { ok: false, reason: "couldn't read every territory row; check Pricing and Availability in App Store Connect" };
+  const on = rows.filter((row) => row.attributes.available).map((row) => row.relationships.territory.data.id).sort();
   if (!on.includes("USA")) return { ok: false, reason: "not available in the United States" };
   if (listing.json.availableInNewTerritories !== false) return { ok: false, reason: "new territories turn on automatically; turn that off in App Store Connect (Pricing and Availability)" };
   const others = on.filter((id) => id !== "USA");

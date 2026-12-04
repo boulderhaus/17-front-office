@@ -38,3 +38,8 @@ test("a later page with no data fails the read instead of passing on the first p
   const read = await readTerritories(async (_method, path) => pages[path], "1");
   assert.equal(territoryVerdict(read).ok, false);
 });
+
+test("a row without a yes/no or a territory is unreadable, never counted as off", () => {
+  assert.equal(territoryVerdict(listing([row("USA", true), { type: "territoryAvailabilities", attributes: {}, relationships: { territory: { data: { type: "territories", id: "CAN" } } } }])).ok, false);
+  assert.equal(territoryVerdict(listing([row("USA", true), { type: "territoryAvailabilities", attributes: { available: true } }])).ok, false);
+});
