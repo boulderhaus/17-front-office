@@ -4640,10 +4640,10 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         } catch { recent = []; }
         const numbers = new Set(recent.map((entry) => entry.number));
         if (!numbers.has(state.businessNumber!) && numbers.size >= FORWARDING_CHECK_NUMBERS_PER_DAY) {
-          throw new HttpError(429, `You’ve tested ${FORWARDING_CHECK_NUMBERS_PER_DAY} different numbers today. Try again tomorrow, or use the one you already tested.`);
+          throw new HttpError(429, `You’ve tested ${FORWARDING_CHECK_NUMBERS_PER_DAY} different numbers in the last day. Please try again later, or test one of those numbers.`);
         }
         if (!await claimDailyAllowance(dependencies.store, dependencies.clock, tenantId, "forwarding-check", FORWARDING_CHECKS_PER_DAY)) {
-          throw new HttpError(429, `You’ve used today’s ${FORWARDING_CHECKS_PER_DAY} test calls. Try again tomorrow, or call your business phone from another phone to test it.`);
+          throw new HttpError(429, `You’ve used ${FORWARDING_CHECKS_PER_DAY} test calls in the last day. Please try again later.`);
         }
         await dependencies.store.saveIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers", JSON.stringify([...recent, { number: state.businessNumber!, at: nowMs }]));
       });
