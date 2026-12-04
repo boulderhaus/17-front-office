@@ -466,6 +466,64 @@ describe("owner one-tap go-live", () => {
       expect((await dashboard()).line.business.plan?.on).toBe("**21*19415550123#");
     });
 
+    it("caps our test calls at 20 a day per shop, durably: after a restart the 21st becomes a call-from-another-phone test", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
+      const servers: Server[] = [];
+      try {
+        let statuses: number[] = [];
+        // Each batch of five runs on a fresh handler: the in-memory 6 an hour limiter starts over, only the database count survives.
+        for (let batch = 0; batch < 5; batch += 1) {
+          const handler = createRequestHandler({ env: made.env, store: made.store, calendar: new InMemoryCalendar(), clock: made.clock, integrations: {}, logger: () => undefined, fetcher: made.telnyx.fetcher });
+          const restarted = createServer(handler);
+          servers.push(restarted);
+          await new Promise<void>((resolve) => restarted.listen(0, "127.0.0.1", resolve));
+          const base = `http://127.0.0.1:${(restarted.address() as { port: number }).port}`;
+          const { csrf } = await (await fetch(`${base}/api/app/dashboard`, { headers: { cookie: made.cookie } })).json() as { csrf: string };
+          for (let i = 0; i < (batch < 4 ? 5 : 1); i += 1) {
+            const sent = await fetch(`${base}/api/app/line/check`, { method: "POST", headers: { cookie: made.cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: "{}" });
+            statuses.push(sent.status);
+          }
+        }
+        expect(statuses.every((status) => status === 200)).toBe(true);
+        // The 21st places no call: the owner is asked to call from another phone instead (a manual test is never capped).
+        expect(made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls"))).toHaveLength(20);
+        expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", autoFailed: true });
+        // A day later the allowance is back.
+        made.clock.at = new Date(made.clock.at.getTime() + 25 * 60 * 60_000);
+        expect((await made.api("/api/app/line/check")).status).toBe(200);
+      } finally {
+        await Promise.all(servers.map((one) => new Promise<void>((resolve) => one.close(() => resolve()))));
+      }
+    });
+
+    it("places no test call when the tested-numbers list can't be read (fails closed)", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
+      const read = made.store.getIntegrationSecret.bind(made.store);
+      made.store.getIntegrationSecret = async (tenantId, provider, key) => {
+        if (provider === "allowance" && key === "forwarding-check-numbers") throw new Error("database unavailable");
+        return read(tenantId, provider, key);
+      };
+      expect((await made.api("/api/app/line/check")).status).toBeGreaterThanOrEqual(500);
+      expect(made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls"))).toHaveLength(0);
+    });
+
+    it("places no test call to a 4th different business number in a day", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      for (const number of ["9415550171", "9415550172", "9415550173"]) {
+        expect((await made.api("/api/app/line/business-number", { number })).status).toBe(200);
+        expect((await made.api("/api/app/line/check")).status).toBe(200);
+      }
+      // The same number again is fine.
+      expect((await made.api("/api/app/line/check")).status).toBe(200);
+      expect((await made.api("/api/app/line/business-number", { number: "9415550174" })).status).toBe(200);
+      expect((await made.api("/api/app/line/check")).status).toBe(200);
+      // No call to the 4th number; the owner tests it by calling from another phone.
+      expect(made.telnyx.calls.some((call) => call.url.endsWith("/v2/calls") && (call.body as { to?: string })?.to === "+19415550174")).toBe(false);
+      expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", autoFailed: true });
+    });
+
     it("refuses the Call Otto number itself and a bad number", async () => {
       const { api } = await liveShop();
       expect((await api("/api/app/line/business-number", { number: "+19415550123" })).status).toBe(400);
@@ -1004,6 +1062,23 @@ describe("owner one-tap go-live", () => {
       expect(email?.body).toContain("Forwards to: (941) 555-0123 (Otto line)");
       expect(email?.body).not.toMatch(/\+1\d{10}/);
       expect(email?.tenantId).toBe(account.tenantId);
+    });
+
+    it("the setup helper's opening facts never say a call-from-another-phone test is calling", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection", TELNYX_TEMPLATE_ASSISTANT_ID: "template-assistant" }, carriers: { "+19415550177": { name: "AT&T Mobility", type: "mobile" } } });
+      const { api, telnyx, baseUrl, privateKey, clock, account, store } = made;
+      await api("/api/app/line/business-number", { number: "9415550177" });
+      expect((await api("/api/app/line/help", { device: "iphone" })).status).toBe(200);
+      // A test the owner runs from another phone (no call of ours) started a moment ago.
+      await store.saveIntegrationSecret(account.tenantId, "forwarding", "check", JSON.stringify({ startedAt: clock.now().toISOString(), method: "manual", callControlId: null, code: null, choice: "every-call", autoFailed: true }));
+      const dial = telnyx.calls.filter((call) => call.url.endsWith("/v2/calls")).at(-1);
+      const state = (dial?.body as { client_state: string }).client_state;
+      const answered = JSON.stringify({ data: { record_type: "event", event_type: "call.answered", id: "evt-help-answered-manual", occurred_at: clock.now().toISOString(), payload: { call_control_id: "v3:check-call", client_state: state } } });
+      expect((await fetch(`${baseUrl}/webhooks/telnyx`, { method: "POST", headers: signed(answered, privateKey, clock.now()), body: answered })).status).toBe(200);
+      const start = telnyx.calls.find((call) => call.url.endsWith("/actions/ai_assistant_start"));
+      const lastTest = (start?.body as { assistant: { dynamic_variables: Record<string, string> } }).assistant.dynamic_variables.last_test;
+      expect(lastTest).toMatch(/another phone/);
+      expect(lastTest).not.toMatch(/is calling/);
     });
 
     it("Set it up with me: Otto's AI setup helper calls the owner right away with their exact code, and never loops into their own line", async () => {
