@@ -1,4 +1,4 @@
-// Uploads the six 6.9-inch iPhone screenshots (out/iphone69-01..06.png, 1320x2868) to the iOS version that is being
+// Uploads the nine 6.9-inch iPhone screenshots (out/iphone69-01..09.png, 1320x2868) to the iOS version that is being
 // prepared, in order. Dry run by default; `--apply` uploads. `--replace` first removes screenshots already in that slot
 // (without it, a slot that already has screenshots is left alone). Never submits.
 // The App Store Connect API files 6.9-inch screenshots under the APP_IPHONE_67 display type.
@@ -12,7 +12,7 @@ const REPLACE = process.argv.includes("--replace");
 const HERE = new URL(".", import.meta.url).pathname;
 const meta = JSON.parse(readFileSync(HERE + "metadata.json", "utf8"));
 const DISPLAY_TYPE = "APP_IPHONE_67";
-const FILES = [1, 2, 3, 4, 5, 6].map((n) => `iphone69-0${n}.png`);
+const FILES = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `iphone69-0${n}.png`);
 const api = client({ write: APPLY });
 
 const pngSize = (buf) => ({ width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) });
@@ -57,7 +57,7 @@ for (const shot of shots) {
   ids.push(id);
 }
 if (!(await api("PATCH", `/v1/appScreenshotSets/${set.id}/relationships/appScreenshots`, { data: ids.map((id) => ({ type: "appScreenshots", id })) })).ok) process.exit(1);
-// Apple processes each upload. Success means a good read listing all six uploaded ids as COMPLETE; a failed read, a
+// Apple processes each upload. Success means a good read listing every uploaded id as COMPLETE; a failed read, a
 // missing id or running out of attempts exits non-zero.
 let verdict = { state: "pending", lines: [] };
 for (let attempt = 0; attempt < 40 && verdict.state === "pending"; attempt += 1) {
