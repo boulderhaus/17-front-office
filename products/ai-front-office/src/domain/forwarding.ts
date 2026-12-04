@@ -419,7 +419,7 @@ export function forwardingPlan(family: CarrierFamily, frontOfficeNumber: string,
     return {
       family, on, off, everyCallOff, everyCallOffDialLink: telLink(everyCallOff), dialLink: telLink(on), offDialLink: telLink(off), forwardsAll: always,
       ringSeconds: always ? null : seconds,
-      what: always ? everyCall : network === "tmobile" ? `Your phone rings about ${seconds} seconds first. Calls you miss or decline go to Call Otto.` : "Your phone rings a few times first. Calls you miss or decline go to Call Otto.",
+      what: always ? everyCall : network === "tmobile" ? `Your phone rings about ${seconds} seconds first. Calls you miss go to Call Otto.` : "Your phone rings a few times first. Calls you miss go to Call Otto.",
       tips: [],
       confirm: "You’ll see “Setting Registration Succeeded.”",
       network,

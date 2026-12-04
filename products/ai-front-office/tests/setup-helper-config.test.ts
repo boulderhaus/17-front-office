@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryStore } from "../src/adapters/in-memory.js";
-import { buildSetupAssistant, SETUP_HELP_INSTRUCTIONS, setupHelpVariables } from "../src/adapters/telnyx-setup-call.js";
+import { buildSetupAssistant, SETUP_HELP_INSTRUCTIONS, setupHelpVariables, setupSteps } from "../src/adapters/telnyx-setup-call.js";
 import { PLATFORM_TENANT_ID } from "../src/ports.js";
 import { DEFAULT_TELNYX_VOICE, ottoSpeechSettings } from "../src/voice/system-prompt.js";
 import { applySetupHelper, planSetupHelper } from "../scripts/configure-telnyx.js";
@@ -66,5 +66,22 @@ describe("the support call selftest", () => {
     expect(setupVerdict({ tools, record, book: false, elapsedMs: 7 * 60_000 }).pass).toBe(false);
     expect(labOwnerScript(true)).toContain("talk to a person");
     expect(labOwnerScript(false)).not.toContain("talk to a person");
+  });
+});
+
+describe("the setup helper never promises declined calls to AT&T or T-Mobile ring-first owners", () => {
+  const base = { businessName: "Shop", businessNumber: "+15555550100", carrierName: "AT&T", family: "gsm" as const, code: "**61*+15555550101**20#", offCode: "##61#", confirm: null, ottoNumber: "+15555550101", device: "iphone" as const, forwardsAll: false };
+  it("gsm ring first says only missed calls go to Call Otto", () => {
+    const vars = setupHelpVariables(base);
+    expect(vars.mode_rule).not.toMatch(/decline|no signal/i);
+    expect(vars.mode_rule).toMatch(/miss/i);
+    const explain = setupSteps(base).find((s) => s.includes("Ask which they want")) ?? "";
+    expect(explain).toMatch(/Ring my phone first/);
+    expect(explain).not.toMatch(/decline/i);
+  });
+  it("verizon ring first keeps the decline wording", () => {
+    const vars = setupHelpVariables({ ...base, family: "verizon", carrierName: "Verizon" });
+    expect(vars.mode_rule).toMatch(/decline/i);
+    expect((setupSteps({ ...base, family: "verizon" }).find((s) => s.includes("Ask which they want")) ?? "")).toMatch(/decline/i);
   });
 });

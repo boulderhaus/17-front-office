@@ -110,7 +110,7 @@ describe("the forwarding plan per network", () => {
     expect(plan.dialLink).toBe("tel:%2A%2A61%2A13125550100%2A%2A10%23");
     expect(plan.offDialLink).toBe("tel:%23%23002%23");
     // Seconds are promised only where the carrier publishes a ring time.
-    expect(plan.what).toBe("Your phone rings about 10 seconds first. Calls you miss or decline go to Call Otto.");
+    expect(plan.what).toBe("Your phone rings about 10 seconds first. Calls you miss go to Call Otto.");
     expect(forwardingPlan("gsm", OTTO, "overflow", 4, { carrierName: "T-Mobile USA" }).on).toBe("**61*13125550100**25#");
     expect(JSON.stringify(plan)).not.toContain("**004");
   });
@@ -142,7 +142,7 @@ describe("the forwarding plan per network", () => {
       const first = forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName });
       expect(first).toMatchObject({ on: "**61*13125550100**10#", off: "##002#", retry: null, extras: ["**62*13125550100#", "**67*13125550100#"], offEach: ["##61#", "##62#", "##67#"] });
       // No seconds promised off T-Mobile: "a few times".
-      expect(first.what).toBe("Your phone rings a few times first. Calls you miss or decline go to Call Otto.");
+      expect(first.what).toBe("Your phone rings a few times first. Calls you miss go to Call Otto.");
       expect(forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName, misses: 1 })).toMatchObject({ on: "**61*13125550100**10#", retry: "clear" });
       const instead = forwardingPlan("gsm", OTTO, "overflow", 2, { carrierName, misses: 2 });
       // AT&T's other form has no 1 and no ring time; other networks keep the ring time.
