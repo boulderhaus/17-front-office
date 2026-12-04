@@ -272,8 +272,8 @@ export function forwardsBackToOtto(input: { mode: ForwardingMode; businessNumber
 export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile" | "fi"; label: string }> = [
   // 2026-12-03: Verizon / AT&T / T-Mobile / Other, with the resellers named under the network they run on.
   { family: "verizon", label: "Verizon (also Visible, Total Wireless, Straight Talk, US Mobile Warp, Xfinity Mobile, Spectrum Mobile)" },
-  { family: "gsm", network: "att", label: "AT&T (also Cricket)" },
-  { family: "gsm", network: "tmobile", label: "T-Mobile (also Metro, Mint)" },
+  { family: "gsm", network: "att", label: "AT&T (also Cricket, US Mobile Dark Star)" },
+  { family: "gsm", network: "tmobile", label: "T-Mobile (also Metro, Mint, US Mobile Light Speed)" },
   // Fi's forwarding lives in the Google Fi app, so it is its own pick, never the T-Mobile codes.
   { family: "office", network: "fi", label: "Google Fi" },
   { family: "gsm", label: "Another cell company" },

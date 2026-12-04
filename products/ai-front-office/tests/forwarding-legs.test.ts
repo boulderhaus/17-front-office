@@ -18,7 +18,7 @@ describe("which GSM network a carrier name is on", () => {
     expect(carrierFamily(name, "mobile")).toBe("gsm");
   });
 
-  // US Mobile Warp rides Verizon, GSM rides T-Mobile: the lookup name cannot say which, so the owner picks (CARRIER_CHOICES lists it under Verizon).
+  // US Mobile Warp rides Verizon, GSM rides T-Mobile: the lookup name cannot say which, so the owner picks (CARRIER_CHOICES names Warp, Dark Star and Light Speed under their networks).
   it("US Mobile is ambiguous: unknown, so the owner picks the carrier", () => {
     expect(carrierFamily("US Mobile", "mobile")).toBe("unknown");
     expect(carrierFamily("US Mobile", null)).toBe("unknown");
