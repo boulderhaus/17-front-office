@@ -71,7 +71,8 @@
         "type": "User ID",
         "linked": true,
         "purposes": [
-          "App Functionality"
+          "App Functionality",
+          "Analytics"
         ]
       },
       {
