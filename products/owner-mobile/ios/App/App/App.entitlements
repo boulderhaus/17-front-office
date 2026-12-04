@@ -6,6 +6,11 @@
 	<key>aps-environment</key>
 	<string>development</string>
 	<!-- Emailed sign-in links and call links open in the app; saved callotto.co passwords fill the sign-in form. -->
+	<!-- Sign in with Apple (build 4): the App ID has the capability (App Store Connect API, APPLE_ID_AUTH). -->
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:callotto.co</string>

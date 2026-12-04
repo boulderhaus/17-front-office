@@ -41,4 +41,15 @@ describe.skipIf(!databaseUrl)("PostgreSQL platform secrets (migration 017)", () 
     expect(await store.getIntegrationSecret(PLATFORM_TENANT_ID, provider, "token:a")).toBeNull();
     expect(await store.getIntegrationSecret(tenantId, provider, "token:a")).toBe("shop-value");
   });
+
+  it("purges only the named providers' platform secrets saved before the cut-off (the app sign-in sweep)", async () => {
+    const swept = `app-sign-in-${randomUUID()}`, kept = `founder-${randomUUID()}`;
+    for (const [provider, key] of [[swept, "old"], [swept, "new"], [kept, "old"]] as const) await store.saveIntegrationSecret(PLATFORM_TENANT_ID, provider, key, "x");
+    await pool.query("UPDATE platform_secrets SET updated_at = now() - interval '2 hours' WHERE secret_key = 'old' AND provider IN ($1, $2)", [swept, kept]);
+    expect(await store.purgePlatformSecrets([swept], new Date(Date.now() - 60 * 60_000).toISOString())).toBe(1);
+    expect(await store.getIntegrationSecret(PLATFORM_TENANT_ID, swept, "old")).toBeNull();
+    expect(await store.getIntegrationSecret(PLATFORM_TENANT_ID, swept, "new")).toBe("x");
+    expect(await store.getIntegrationSecret(PLATFORM_TENANT_ID, kept, "old")).toBe("x");
+    expect(await store.purgePlatformSecrets([], new Date().toISOString())).toBe(0);
+  });
 });

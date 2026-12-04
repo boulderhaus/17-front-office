@@ -12,7 +12,13 @@ import { normalizePlanId } from "../domain/plans.js";
 import type { Clock, Store } from "../ports.js";
 import { createSignInLinkToken, hashSignInLinkToken, isPasswordless, mintOwnerSession, ownerSessionCookie, PASSWORDLESS_HASH, SIGN_IN_LINK_OUTBOX_TENANT } from "../security/owner-auth.js";
 import { isOwnerAppRequest } from "./app-links.js";
-import { HttpError, isCrossSiteFormPost, parseForm, readBody, readCookie, redirect, sendHtml, type RateLimiter } from "./security.js";
+import { renderHandoffPage } from "./app-handoff.js";
+import {
+  APP_SIGN_IN_RETURN_PATH, APPLE_JWKS_URL, AppleTokenError, appleAudience, appleIdentity, appleNonceValid, appSignInError, appSignInReturn, canSignInNatively,
+  canUseGoogleInApp, checkAppleClaims, createAppleNonce, createAppSignInCode, isAppState, isChallenge, spendAppleNonce, spendAppSignInCode,
+  type AppSignInErrorCode, type AppSignInOutcome,
+} from "./app-sign-in.js";
+import { HttpError, isCrossSiteFormPost, parseForm, readBody, readCookie, redirect, sendHtml, sendJson, type RateLimiter } from "./security.js";
 
 /**
  * Owner sign-in without a password: "Continue with Google", "Continue with Microsoft" and "Email me a sign-in link".
@@ -41,7 +47,8 @@ const LINK_TOKEN = /^[A-Za-z0-9_-]{20,100}$/;
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
 
 export type IdentityProvider = "google" | "microsoft";
-export interface VerifiedIdentity { provider: IdentityProvider | "email"; email: string; name: string | null }
+/** Apple signs in only in the iPhone app (app-sign-in.ts); its identity is otherwise handled like Google's. */
+export interface VerifiedIdentity { provider: IdentityProvider | "apple" | "email"; email: string; name: string | null }
 /**
  * Sign-up's first screen done, shop details next: a verified email (Google, Microsoft, email link) or an email and
  * password typed on sign-up (unverified, like any password sign-up; its hash rides encrypted in the same cookie).
@@ -137,14 +144,24 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   };
   const jwks = new JwksCache(deps.fetcher);
   const sign = (purpose: string, value: string): string => createHmac("sha256", key).update(`${purpose}:${value}`).digest("base64url");
+  /** Apple nonces are signed with a key derived for them alone (security review of #202). */
+  const appleNonceKey = createHmac("sha256", key).update("derive:apple-sign-in-nonce").digest();
+  const signAppleNonce = (value: string): string => createHmac("sha256", appleNonceKey).update(value).digest("base64url");
 
   /** The buttons this browser can use: none for a provider without an app registration, no Google in an in-app browser. */
-  const providersFor = (request: IncomingMessage): SignInProviders => ({
-    google: Boolean(providers.google.client) && !isInAppBrowser(request.headers["user-agent"]),
-    // The Call Otto phone app signs in with email only: Google refuses web views, and Apple wants an app with a
-    // third-party sign-in to offer its own as well. The emailed link opens in the app (app links).
-    microsoft: Boolean(providers.microsoft.client) && !isOwnerAppRequest(request.headers["user-agent"]),
-  });
+  const providersFor = (request: IncomingMessage): SignInProviders => {
+    const agent = request.headers["user-agent"];
+    // The iPhone app from build 4 (canSignInNatively) does Google in ASWebAuthenticationSession and Sign in with Apple
+    // natively (app-sign-in.ts); App Review 4.8 wants Apple wherever Google is offered in the app. Older app builds
+    // sign in with email only (Google refuses web views). Microsoft stays off in the app.
+    const native = canSignInNatively(agent);
+    return {
+      // In the app, Google only on iOS 17.4+ (its window returns on a verified https address; app-sign-in.ts).
+      google: Boolean(providers.google.client) && (native ? canUseGoogleInApp(agent) : !isInAppBrowser(agent)),
+      microsoft: Boolean(providers.microsoft.client) && !isOwnerAppRequest(agent),
+      ...(native ? { apple: true } : {}),
+    };
+  };
   const loginOptions = (request: IncomingMessage, extra: LoginPageOptions = {}): LoginPageOptions => ({ ...providersFor(request), emailLink: emailEnabled, ...extra });
   const loginPage = (request: IncomingMessage, response: ServerResponse, status: number, error: string, extra: LoginPageOptions = {}): void =>
     sendHtml(response, status, renderOwnerLogin(error, loginOptions(request, extra)));
@@ -153,9 +170,13 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   const otherWayIn = emailEnabled ? "Use the email link instead." : "Try another way in.";
   const linkCookie = (value: string, maxAgeSeconds: number): string => `${LINK_COOKIE}=${value}; Path=/login/link; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
 
-  function startAttempt(provider: ProviderConfig, next: string | null, picks: string): { state: string; nonce: string; challenge: string; cookie: string } {
-    // The sign-up picks ride in the signed state; sign-up re-checks them anyway.
-    const payload = b64(JSON.stringify({ p: provider.name, r: randomBytes(18).toString("base64url"), x: clock.now().getTime() + ATTEMPT_TTL_MS, ...(picks ? { k: picks } : {}) }));
+  /** The app's half of an attempt started from the iPhone app (GET /auth/google/app): its state and challenge. */
+  type AppAttempt = { state: string; challenge: string };
+
+  function startAttempt(provider: ProviderConfig, next: string | null, picks: string, app: AppAttempt | null = null): { state: string; nonce: string; challenge: string; cookie: string } {
+    // The sign-up picks ride in the signed state; sign-up re-checks them anyway. So does the app's state and challenge,
+    // so the callback knows to hand the result back to the app (and to which opening) rather than to this browser.
+    const payload = b64(JSON.stringify({ p: provider.name, r: randomBytes(18).toString("base64url"), x: clock.now().getTime() + ATTEMPT_TTL_MS, ...(picks ? { k: picks } : {}), ...(app ? { a: { s: app.state, c: app.challenge } } : {}) }));
     const state = `${STATE_PREFIX}${payload}.${sign(`owner-sign-in:${provider.name}`, payload)}`;
     const verifier = randomBytes(32).toString("base64url");
     const nonce = randomBytes(18).toString("base64url");
@@ -168,17 +189,18 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   }
 
   /** The verifier, nonce, landing page and sign-up picks of an attempt whose state and cookie both check out; null otherwise. */
-  function readAttempt(provider: ProviderConfig, state: string | null, cookie: string | undefined): { verifier: string; nonce: string; next: string | null; picks: string } | null {
+  function readAttempt(provider: ProviderConfig, state: string | null, cookie: string | undefined): { verifier: string; nonce: string; next: string | null; picks: string; app: AppAttempt | null } | null {
     if (!state?.startsWith(STATE_PREFIX) || !cookie) return null;
     const [payload, signature, extra] = state.slice(STATE_PREFIX.length).split(".");
     if (!payload || !signature || extra !== undefined || !same(signature, sign(`owner-sign-in:${provider.name}`, payload))) return null;
-    const stateData = parseJson(payload) as { p?: unknown; x?: unknown; k?: unknown } | null;
+    const stateData = parseJson(payload) as { p?: unknown; x?: unknown; k?: unknown; a?: { s?: unknown; c?: unknown } } | null;
     const cookieData = parseJson(cookie) as { s?: unknown; v?: unknown; n?: unknown; next?: unknown } | null;
     if (!stateData || stateData.p !== provider.name || typeof stateData.x !== "number" || stateData.x <= clock.now().getTime()) return null;
     if (!cookieData || typeof cookieData.s !== "string" || !same(cookieData.s, state) || typeof cookieData.v !== "string" || typeof cookieData.n !== "string") return null;
     return {
       verifier: cookieData.v, nonce: cookieData.n, next: safeNext(typeof cookieData.next === "string" ? cookieData.next : null),
       picks: typeof stateData.k === "string" ? signupPicks(new URLSearchParams(stateData.k)) : "",
+      app: stateData.a && isAppState(stateData.a.s as string) && isChallenge(stateData.a.c as string) ? { state: stateData.a.s as string, challenge: stateData.a.c as string } : null,
     };
   }
 
@@ -215,7 +237,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     const [payload, signature, extra] = (readCookie(request, PENDING_COOKIE) ?? "").split(".");
     if (!payload || !signature || extra !== undefined || !same(signature, sign("owner-pending-identity", payload))) return null;
     const data = parseJson(payload) as { p?: unknown; e?: unknown; n?: unknown; x?: unknown; h?: unknown } | null;
-    if (!data || (data.p !== "google" && data.p !== "microsoft" && data.p !== "email" && data.p !== "password") || typeof data.x !== "number" || data.x <= clock.now().getTime()) return null;
+    if (!data || (data.p !== "google" && data.p !== "microsoft" && data.p !== "apple" && data.p !== "email" && data.p !== "password") || typeof data.x !== "number" || data.x <= clock.now().getTime()) return null;
     const email = emailSchema.safeParse(data.e);
     if (!email.success) return null;
     if (data.p === "password") {
@@ -230,9 +252,9 @@ export function createOwnerSignIn(deps: SignInDependencies) {
 
   const clearPendingIdentity = (): string => `${PENDING_COOKIE}=; Path=/signup; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
 
-  async function start(provider: ProviderConfig, request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  async function start(provider: ProviderConfig, request: IncomingMessage, response: ServerResponse, url: URL, app: AppAttempt | null = null): Promise<void> {
     if (!provider.client) return loginPage(request, response, 404, `${provider.label} sign-in isn’t available right now.`);
-    const attempt = startAttempt(provider, safeNext(url.searchParams.get("next")), signupPicks(url.searchParams));
+    const attempt = startAttempt(provider, safeNext(url.searchParams.get("next")), signupPicks(url.searchParams), app);
     const authorization = new URL(provider.authorizeUrl);
     authorization.search = new URLSearchParams({
       client_id: provider.client.id,
@@ -259,19 +281,127 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     if (!provider.client) return fail(404, `${provider.label} sign-in isn’t available right now.`);
     const attempt = readAttempt(provider, url.searchParams.get("state"), readCookie(request, provider.cookie));
     if (!attempt) return fail(400, "That sign-in expired. Try again.");
-    if (url.searchParams.get("error")) return fail(200, `${provider.label} sign-in was cancelled. Try again, or use another way in.`);
+    // Started from the iPhone app: every ending goes back to the app (its sign-in window closes), never this browser.
+    const toApp = (result: { code: string } | { error: AppSignInErrorCode }): void => {
+      response.setHeader("set-cookie", cookies);
+      redirect(response, appSignInReturn(base, attempt.app!.state, result));
+    };
+    if (url.searchParams.get("error")) return attempt.app ? toApp({ error: "cancelled" }) : fail(200, `${provider.label} sign-in was cancelled. Try again, or use another way in.`);
     const code = url.searchParams.get("code");
-    if (!code) return fail(400, "That sign-in expired. Try again.");
+    if (!code) return attempt.app ? toApp({ error: "expired" }) : fail(400, "That sign-in expired. Try again.");
     try {
       const claims = await verifyIdToken(provider, provider.client, await exchangeCode(provider, provider.client, code, attempt.verifier), attempt.nonce);
       const { identity, vouched } = trustedIdentity(provider, claims);
+      if (attempt.app) {
+        const outcome = await appOutcome(provider.name as "google", identity, vouched, attempt.next, attempt.picks);
+        if (!outcome) return toApp({ error: "failed" });
+        log({ level: "info", event: "owner_app_sign_in_code", provider: provider.name, outcome: outcome.kind });
+        return toApp({ code: await createAppSignInCode(store, outcome, attempt.app.challenge, clock.now()) });
+      }
       if (!vouched) return await proveByEmail(request, response, provider, identity, attempt.next, cookies, attempt.picks);
       return await finish(request, response, identity, attempt.next, cookies, attempt.picks);
     } catch (error) {
       if (!(error instanceof SignInError)) throw error;
-      log({ level: "warn", event: "owner_sign_in_rejected", provider: provider.name, reason: error.reason });
-      return fail(error.status, error.message);
+      log({ level: "warn", event: "owner_sign_in_rejected", provider: provider.name, reason: error.reason, ...(attempt.app ? { app: true } : {}) });
+      return attempt.app ? toApp({ error: appErrorCode(error.reason) }) : fail(error.status, error.message);
     }
+  }
+
+  /**
+   * What an app sign-in's code stands for: the proved identity, or (the provider can't vouch for the address) the
+   * emailed sign-in link that went out instead, same limits as on the web. Null when no link can be sent.
+   */
+  async function appOutcome(provider: "google" | "apple", identity: VerifiedIdentity, vouched: boolean, next: string | null, picks: string): Promise<AppSignInOutcome | null> {
+    if (vouched) return { kind: "identity", provider, email: identity.email, name: identity.name, next, picks };
+    log({ level: "info", event: "owner_sign_in_email_check", provider, app: true });
+    if (!emailEnabled) return null;
+    await sendProofLink(identity.email, next, picks);
+    return { kind: "link_sent", provider, email: identity.email };
+  }
+
+  /** The emailed link that proves an address a provider can't vouch for (the per-email limit applies). */
+  async function sendProofLink(email: string, next: string | null, picks: string): Promise<void> {
+    if (!limiter.allow(`owner-login-link-email:${email}`, 5, 60 * 60_000)) return;
+    const account = await store.getOwnerAccountByEmail(email);
+    if (account?.status !== "suspended") await sendLink(email, account, next, picks);
+  }
+
+  const appErrorCode = (reason: string): AppSignInErrorCode =>
+    reason === "email_unverified" || reason === "unverified" ? "unverified" : reason === "no_email" ? "no_email" : reason === "expired" || reason === "nonce" || reason === "nonce_used" ? "expired" : "failed";
+
+  /**
+   * Sign in with Apple from the iPhone app: Apple's identity token, the one-time nonce it was made for (spent here, so
+   * the same token can't be used twice) and the app's challenge. Answers { code } (the app finishes with
+   * GET /auth/app/finish) or { error }.
+   */
+  async function appleApp(request: IncomingMessage, response: ServerResponse, ip: string): Promise<void> {
+    response.setHeader("cache-control", "no-store");
+    if (!limiter.allow(`${ip}:apple-sign-in`, 20, 15 * 60_000)) return sendJson(response, 429, { error: "failed" });
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(await readBody(request, 12_000)) as Record<string, unknown>;
+    } catch {
+      return sendJson(response, 400, { error: "failed" });
+    }
+    const token = typeof body.identityToken === "string" && body.identityToken.length <= 8_000 ? body.identityToken : null;
+    const nonce = typeof body.nonce === "string" && body.nonce.length <= 200 ? body.nonce : null;
+    const challenge = typeof body.challenge === "string" && isChallenge(body.challenge) ? body.challenge : null;
+    if (!token || !nonce || !challenge) return sendJson(response, 400, { error: "failed" });
+    // Ours and fresh first (no store read); used-once only after Apple's token checks out (no row for a bad token).
+    if (!appleNonceValid(signAppleNonce, nonce, clock.now())) {
+      log({ level: "warn", event: "owner_sign_in_rejected", provider: "apple", reason: "nonce_invalid", app: true });
+      return sendJson(response, 400, { error: "expired" });
+    }
+    try {
+      const claims = await verifyAppleToken(token, nonce);
+      if (!await spendAppleNonce(store, nonce, clock.now())) throw new AppleTokenError("nonce_used");
+      const { email, vouched } = appleIdentity(claims);
+      const name = typeof body.name === "string" && body.name.trim().length >= 2 ? body.name.trim().slice(0, 120) : null;
+      const query = new URLSearchParams(typeof body.query === "string" && body.query.length <= 400 ? body.query.replace(/^\?/, "") : "");
+      const outcome = await appOutcome("apple", { provider: "apple", email, name }, vouched, safeNext(query.get("next")), signupPicks(query));
+      if (!outcome) return sendJson(response, 403, { error: "failed" });
+      log({ level: "info", event: "owner_app_sign_in_code", provider: "apple", outcome: outcome.kind, relay: email.endsWith("@privaterelay.appleid.com") });
+      return sendJson(response, 200, { code: await createAppSignInCode(store, outcome, challenge, clock.now()) });
+    } catch (error) {
+      const reason = error instanceof AppleTokenError || error instanceof SignInError ? error.reason : null;
+      if (!reason) throw error;
+      log({ level: "warn", event: "owner_sign_in_rejected", provider: "apple", reason, app: true });
+      return sendJson(response, reason === "jwks_unreachable" ? 502 : 400, { error: appErrorCode(reason) });
+    }
+  }
+
+  /** Signature (Apple's keys), then issuer, audience (the app's bundle id), expiry and nonce (app-sign-in.ts). */
+  async function verifyAppleToken(token: string, nonce: string): Promise<Record<string, unknown>> {
+    const [headerText, claimsText, signatureText, extra] = token.split(".");
+    if (!headerText || !claimsText || !signatureText || extra !== undefined) throw new AppleTokenError("malformed");
+    const header = parseJson(headerText) as { alg?: unknown; kid?: unknown } | null;
+    const claims = parseJson(claimsText) as Record<string, unknown> | null;
+    if (!header || !claims || header.alg !== "RS256" || typeof header.kid !== "string") throw new AppleTokenError("header");
+    let publicKey: KeyObject | null;
+    try {
+      publicKey = await jwks.key(APPLE_JWKS_URL, header.kid);
+    } catch {
+      throw new AppleTokenError("jwks_unreachable");
+    }
+    if (!publicKey || !verify("sha256", Buffer.from(`${headerText}.${claimsText}`), publicKey, Buffer.from(signatureText, "base64url"))) throw new AppleTokenError("signature");
+    checkAppleClaims(claims, { audience: appleAudience(env), nonce, now: clock.now().getTime(), skewMs: CLOCK_SKEW_MS });
+    return claims;
+  }
+
+  /**
+   * The app's own web view finishing an app sign-in: spends the code with the app's verifier (once, two minutes), then
+   * signs in exactly as the web does (finish), or shows "Check your email" when a link went out instead. Only the app
+   * opens this, so a code can't be used to sign someone's browser into another person's shop.
+   */
+  async function appFinish(request: IncomingMessage, response: ServerResponse, url: URL, ip: string): Promise<void> {
+    response.setHeader("cache-control", "no-store");
+    if (!isOwnerAppRequest(request.headers["user-agent"])) return loginPage(request, response, 400, "Finish signing in from the Call Otto app.");
+    if (!limiter.allow(`${ip}:app-sign-in-finish`, 30, 15 * 60_000)) throw new HttpError(429, "Too many sign-in attempts");
+    const outcome = await spendAppSignInCode(store, url.searchParams.get("code") ?? "", url.searchParams.get("verifier") ?? "", clock.now());
+    if (!outcome) return loginPage(request, response, 400, "That sign-in expired. Try again.");
+    const label = outcome.provider === "apple" ? "Apple" : "Google";
+    if (outcome.kind === "link_sent") return sendHtml(response, 200, renderSignInLinkSent(outcome.email, `${label} can’t vouch for that address, so we emailed you a sign-in link.`));
+    return finish(request, response, { provider: outcome.provider, email: outcome.email, name: outcome.name }, outcome.next, [], outcome.picks);
   }
 
   async function exchangeCode(provider: ProviderConfig, client: { id: string; secret: string }, code: string, verifier: string): Promise<string> {
@@ -347,10 +477,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     response.setHeader("set-cookie", cookies);
     log({ level: "info", event: "owner_sign_in_email_check", provider: provider.name });
     if (!emailEnabled) return loginPage(request, response, 403, `${provider.label} can’t vouch for that address. Try another way in.`);
-    if (limiter.allow(`owner-login-link-email:${identity.email}`, 5, 60 * 60_000)) {
-      const account = await store.getOwnerAccountByEmail(identity.email);
-      if (account?.status !== "suspended") await sendLink(identity.email, account, next, picks);
-    }
+    await sendProofLink(identity.email, next, picks);
     return sendHtml(response, 200, renderSignInLinkSent(identity.email, `${provider.label} can’t vouch for that address, so we emailed you a sign-in link.`));
   }
 
@@ -444,6 +571,25 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   async function route(request: IncomingMessage, response: ServerResponse, url: URL, method: string, ip: string): Promise<boolean> {
     const path = url.pathname;
     if (method === "GET" && (path === "/auth/google" || path === "/auth/microsoft")) await start(path === "/auth/google" ? providers.google : providers.microsoft, request, response, url);
+    else if (method === "GET" && path === "/auth/google/app") {
+      // Opened by the iPhone app's sign-in window (ASWebAuthenticationSession, Safari's own user agent).
+      const state = url.searchParams.get("state");
+      const challenge = url.searchParams.get("challenge");
+      if (!isAppState(state) || !isChallenge(challenge)) loginPage(request, response, 400, "That sign-in expired. Try again.");
+      else await start(providers.google, request, response, url, { state, challenge });
+    } else if (method === "GET" && path === APP_SIGN_IN_RETURN_PATH) {
+      // The app's Google window stops at this address before it loads; a browser that lands here gets this page only.
+      response.setHeader("cache-control", "no-store");
+      response.setHeader("referrer-policy", "no-referrer");
+      sendHtml(response, 400, renderHandoffPage("Finish signing in from the Call Otto app.", "Open Call Otto on your iPhone and tap Continue with Google there."));
+    } else if (method === "GET" && path === "/auth/apple/nonce") {
+      // Signed and dated: asking writes nothing (security review of #202).
+      response.setHeader("cache-control", "no-store");
+      if (!limiter.allow(`${ip}:apple-nonce`, 30, 15 * 60_000)) sendJson(response, 429, { error: "failed" });
+      else sendJson(response, 200, { nonce: createAppleNonce(signAppleNonce, clock.now()) });
+    } else if (method === "POST" && path === "/auth/apple/app") await appleApp(request, response, ip);
+    else if (method === "GET" && path === "/auth/app/finish") await appFinish(request, response, url, ip);
+    else if (method === "GET" && path === "/auth/apple") loginPage(request, response, 404, "Sign in with Apple works in the Call Otto iPhone app.");
     else if (method === "GET" && path === MICROSOFT_SIGN_IN_CALLBACK) await callback(providers.microsoft, request, response, url);
     else if (method === "POST" && path === "/login/email") await requestLink(request, response, ip);
     else if (method === "GET" && path === "/login/link") {
@@ -463,6 +609,8 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     /** The Google callback for a sign-in attempt (app.ts sends it here before the owner session check). */
     googleCallback: (request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> => callback(providers.google, request, response, url),
     loginOptions,
+    /** /login?app_error=...&with=google|apple, from the app after its sign-in window: fixed words, or null. */
+    appError: (url: URL): string | null => appSignInError(url.searchParams.get("app_error"), url.searchParams.get("with"), emailEnabled),
     pendingIdentity,
     startPasswordSignup,
     clearPendingIdentity,
