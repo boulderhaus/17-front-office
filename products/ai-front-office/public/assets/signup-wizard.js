@@ -191,7 +191,7 @@
 (() => {
   // Global Privacy Control set only in the page (no Sec-GPC header): the sign-up form says so, so the server stores
   // nothing for Meta ad measurement (src/http/meta-conversions.ts). On every render, error pages included.
-  if (navigator.globalPrivacyControl !== true) return;
+  if (typeof navigator === "undefined" || navigator.globalPrivacyControl !== true) return;
   for (const form of document.querySelectorAll('form[action="/signup"]')) {
     if (form.querySelector('input[name="gpc"]')) continue;
     const flag = document.createElement("input");
