@@ -15,6 +15,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
  */
 export const META_PROVIDER = "meta";
 export const META_ATTRIBUTION_KEY = "signup_attribution";
+/** When the server Subscribe was accepted by Meta: set once, so a shop is counted once. */
+export const META_SUBSCRIBE_SENT_KEY = "subscribe_sent_at";
+/** Waits before each Conversions API try (a failure that may pass: network, timeout, 429, 5xx). */
+export const META_RETRY_WAITS_MS: readonly number[] = [0, 2_000, 10_000];
 export const META_PIXEL_SCRIPT = "/assets/meta-pixel.js";
 
 /** What a sign-up left for the server event. Only a web sign-up carries browser ids; an app sign-up is just "app". */

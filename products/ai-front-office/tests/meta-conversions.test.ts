@@ -30,7 +30,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
   let server: Server | null = null;
   afterEach(async () => { if (server) await new Promise<void>((resolve) => server!.close(() => resolve())); server = null; });
 
-  async function start(extra: Record<string, string> = {}, options: { metaFails?: boolean } = {}) {
+  async function start(extra: Record<string, string> = {}, options: { metaFails?: boolean; metaFailsFirst?: boolean } = {}) {
     const store = new InMemoryStore();
     await store.saveConfig(createDemoConfig());
     const webDir = await mkdtemp(join(tmpdir(), "afo-web-"));
@@ -42,6 +42,7 @@ describe("Meta conversions: Pixel and Conversions API", () => {
       if (url.startsWith("https://graph.facebook.com/")) {
         sent.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
         if (options.metaFails) throw new Error("synthetic network failure");
+        if (options.metaFailsFirst && sent.length === 1) return Response.json({ error: { message: "synthetic outage" } }, { status: 503 });
         return Response.json({ events_received: 1 });
       }
       // Stripe is never reached for real: the sign-up's card step fails over to /app/start, which is all these need.
@@ -108,6 +109,8 @@ describe("Meta conversions: Pixel and Conversions API", () => {
       expect(csp).toMatch(/img-src 'self'[^;]* https:\/\/www\.facebook\.com/);
       expect(csp).toMatch(/connect-src 'self'[^;]* https:\/\/www\.facebook\.com/);
     }
+    // GPC set only in the page: the sign-up form carries gpc=1 on every render (signup-wizard.js).
+    expect(await (await fetch(`${app.baseUrl}/assets/signup-wizard.js`)).text()).toContain('flag.name = "gpc"');
     const script = await fetch(`${app.baseUrl}/assets/meta-pixel.js`);
     expect(script.status).toBe(200);
     expect(await script.text()).toContain("globalPrivacyControl");
@@ -244,5 +247,18 @@ describe("Meta conversions: Pixel and Conversions API", () => {
     const html = await (await fetch(`${app.baseUrl}/privacy`)).text();
     expect(html).toContain("<strong>Meta</strong>: the Meta Pixel and Conversions API, to measure which ads lead to sign-ups");
     expect(html).toMatch(/Global Privacy Control/);
+  });
+
+  it("tries again when Meta is down, and counts the shop as sent only once Meta took it", async () => {
+    const app = await start({}, { metaFailsFirst: true });
+    const owner = await app.signup({ cookie: `_fbp=${FBP}` });
+    await app.paid(owner.account.tenantId);
+    expect((await app.webhook(app.completed(owner.account.tenantId))).status).toBe(200);
+    await vi.waitFor(() => expect(app.sent).toHaveLength(2), { timeout: 5_000 });
+    expect(app.sent[1]!.body).toEqual(app.sent[0]!.body);
+    await vi.waitFor(async () => expect(await app.store.getIntegrationSecret(owner.account.tenantId, "meta", "subscribe_sent_at")).not.toBeNull());
+    expect((await app.webhook(app.completed(owner.account.tenantId, "evt_synthetic_2", "cs_synthetic_session_3"))).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(app.sent).toHaveLength(2);
   });
 });

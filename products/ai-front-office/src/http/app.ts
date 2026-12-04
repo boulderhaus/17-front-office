@@ -10,7 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
-import { META_ATTRIBUTION_KEY, META_PROVIDER, allowMetaPixel, clickIdCookie, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
+import { META_ATTRIBUTION_KEY, META_PROVIDER, META_RETRY_WAITS_MS, META_SUBSCRIBE_SENT_KEY, allowMetaPixel, clickIdCookie, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
 import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, handoffReturnWords, handoffVia, isHandoffState, renderHandoffExpired, renderHandoffPage, renderHandoffReturn, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
 import { nativeDeviceId, nativePushPlatforms, parseNativeDevice, pushDeviceCount, markSessionSignedOut, readNativeBinding, registerNativeDevice, removeNativeDevices, revokeNativeDevice, signOutPhone, type PushReach } from "../adapters/native-push.js";
 import { lineLiveNotifications, ownerPushNotification } from "../application/owner-alerts.js";
@@ -3957,20 +3957,36 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (status !== "active" && status !== "trialing") return skip("not_paying");
     const account = await dependencies.store.getOwnerAccountByTenant(tenantId);
     if (!account) return skip("no_account");
-    if (!await dependencies.store.claimWebhook(`meta-subscribe:${tenantId}`)) return skip("already_sent");
-    const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary").catch(() => null);
-    const metaEvent = subscribeEvent({
-      eventId: metaEventId(session.id),
-      eventTime: typeof event.created === "number" ? event.created : Math.floor(dependencies.clock.now().getTime() / 1_000),
-      sourceUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/signup`,
-      email: account.email,
-      phone,
-      tenantId,
-      ...await planValue(tenantId),
-      attribution,
+    // One per shop: marked sent only once Meta took it, under a lock so two webhooks never both send.
+    await dependencies.store.withLock(`meta-subscribe:${tenantId}`, async () => {
+      if (await dependencies.store.getIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY)) return skip("already_sent");
+      const phone = await dependencies.store.getIntegrationSecret(tenantId, "notifications", "owner-primary").catch(() => null);
+      const metaEvent = subscribeEvent({
+        eventId: metaEventId(session.id as string),
+        eventTime: typeof event.created === "number" ? event.created : Math.floor(dependencies.clock.now().getTime() / 1_000),
+        sourceUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/signup`,
+        email: account.email,
+        phone,
+        tenantId,
+        ...await planValue(tenantId),
+        attribution,
+      });
+      // A network failure, a timeout, 429 or a 5xx is tried again (three tries in about 12 s); any other answer is final.
+      for (const [attempt, wait] of META_RETRY_WAITS_MS.entries()) {
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait).unref());
+        const metaStatus = await sendMetaEvent({ fetcher: dependencies.fetcher ?? fetch, pixelId, token, version: dependencies.env.META_GRAPH_API_VERSION, event: metaEvent }).catch(() => 0);
+        if (metaStatus >= 200 && metaStatus < 300) {
+          await dependencies.store.saveIntegrationSecret(tenantId, META_PROVIDER, META_SUBSCRIBE_SENT_KEY, dependencies.clock.now().toISOString());
+          log({ level: "info", event: "meta_conversion_sent", tenantId, status: metaStatus, attempt: attempt + 1 });
+          return;
+        }
+        const retryable = metaStatus === 0 || metaStatus === 429 || metaStatus >= 500;
+        if (!retryable || attempt === META_RETRY_WAITS_MS.length - 1) {
+          log({ level: "warn", event: "meta_conversion_failed", tenantId, status: metaStatus, attempt: attempt + 1 });
+          return;
+        }
+      }
     });
-    const metaStatus = await sendMetaEvent({ fetcher: dependencies.fetcher ?? fetch, pixelId, token, version: dependencies.env.META_GRAPH_API_VERSION, event: metaEvent });
-    log({ level: metaStatus >= 200 && metaStatus < 300 ? "info" : "warn", event: "meta_conversion_sent", tenantId, status: metaStatus });
   }
 
   /** Stripe Checkout for this shop, or where to go instead (already paid, payment processing, fix billing). */
