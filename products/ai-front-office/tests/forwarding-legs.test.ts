@@ -10,12 +10,19 @@ const OTTO = "+13125550100";
 
 describe("which GSM network a carrier name is on", () => {
   it.each([
-    "T-Mobile USA, Inc.", "T-Mobile", "TMobile", "MetroPCS", "Metro by T-Mobile", "Mint Mobile", "Ultra Mobile", "US Mobile",
+    "T-Mobile USA, Inc.", "T-Mobile", "TMobile", "MetroPCS", "Metro by T-Mobile", "Mint Mobile", "Ultra Mobile",
     // Legacy names carrier lookups still return for T-Mobile numbers.
     "Aerial Communications", "Omnipoint Communications", "VoiceStream Wireless", "Powertel Memphis Licenses", "Sprint Spectrum L.P.", "Nextel Communications", "SunCom Wireless",
   ])("%s is the T-Mobile family", (name) => {
     expect(gsmNetwork(name)).toBe("tmobile");
     expect(carrierFamily(name, "mobile")).toBe("gsm");
+  });
+
+  // US Mobile Warp rides Verizon, GSM rides T-Mobile: the lookup name cannot say which, so the owner picks (CARRIER_CHOICES names Warp, Dark Star and Light Speed under their networks).
+  it("US Mobile is ambiguous: unknown, so the owner picks the carrier", () => {
+    expect(carrierFamily("US Mobile", "mobile")).toBe("unknown");
+    expect(carrierFamily("US Mobile", null)).toBe("unknown");
+    expect(carrierFamily("US Mobile", "")).toBe("unknown");
   });
 
   it.each(["AT&T Mobility", "AT&T Wireless", "New Cingular Wireless PCS", "Cricket Wireless", "Consumer Cellular"])("%s is the AT&T family", (name) => {

@@ -294,6 +294,9 @@ describe("review 12-03 (second reviewer): ring-first codes 2 and 3, and the fail
     expect(helper).toContain("Google Fi has no Ring my phone first");
     expect(helper).toContain("Never tell them to look for a calls-not-answered option; Fi doesn't have one.");
     for (const name of ["Total Wireless", "Straight Talk", "US Mobile Warp", "Visible"]) expect(CARRIER_CHOICES[0]!.label).toContain(name);
+    // US Mobile runs on all three: Warp is Verizon, Dark Star is AT&T, Light Speed is T-Mobile (P2-9).
+    expect(CARRIER_CHOICES.find((choice) => choice.network === "att")!.label).toContain("US Mobile Dark Star");
+    expect(CARRIER_CHOICES.find((choice) => choice.network === "tmobile" && choice.family === "gsm")!.label).toContain("US Mobile Light Speed");
   });
 });
 

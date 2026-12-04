@@ -272,8 +272,8 @@ export function forwardsBackToOtto(input: { mode: ForwardingMode; businessNumber
 export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">; network?: "att" | "tmobile" | "fi"; label: string }> = [
   // 2026-12-03: Verizon / AT&T / T-Mobile / Other, with the resellers named under the network they run on.
   { family: "verizon", label: "Verizon (also Visible, Total Wireless, Straight Talk, US Mobile Warp, Xfinity Mobile, Spectrum Mobile)" },
-  { family: "gsm", network: "att", label: "AT&T (also Cricket)" },
-  { family: "gsm", network: "tmobile", label: "T-Mobile (also Metro, Mint)" },
+  { family: "gsm", network: "att", label: "AT&T (also Cricket, US Mobile Dark Star)" },
+  { family: "gsm", network: "tmobile", label: "T-Mobile (also Metro, Mint, US Mobile Light Speed)" },
   // Fi's forwarding lives in the Google Fi app, so it is its own pick, never the T-Mobile codes.
   { family: "office", network: "fi", label: "Google Fi" },
   { family: "gsm", label: "Another cell company" },
@@ -282,7 +282,7 @@ export const CARRIER_CHOICES: Array<{ family: Exclude<CarrierFamily, "unknown">;
 
 // T-Mobile family, including the legacy names carrier lookups still return for T-Mobile numbers (Aerial
 // Communications, Omnipoint, VoiceStream, Powertel, SunCom, Sprint, Nextel) and the resellers on its network.
-const TMOBILE = /t-?mobile|metro ?pcs|metro by|\bmetro\b|\bmint\b|ultra mobile|\bultra\b|us mobile|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|sprint|nextel|assurance wireless/i;
+const TMOBILE = /t-?mobile|metro ?pcs|metro by|\bmetro\b|\bmint\b|ultra mobile|\bultra\b|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|sprint|nextel|assurance wireless/i;
 const ATT = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|consumer cellular|aio wireless|h2o|red pocket/i;
 
 /** T-Mobile family, AT&T family, or another GSM carrier, from the carrier name the lookup stored. */
@@ -357,7 +357,7 @@ export function parseRingFirstMisses(value: string | null | undefined): number {
 }
 
 const VERIZON = /verizon|cellco|xfinity|comcast.*mobile|spectrum mobile|charter.*mobile|visible|straight ?talk.*verizon|total wireless/i;
-const GSM = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|t-?mobile|metro ?pcs|metro by|mint|sprint|consumer cellular|us mobile|ultra mobile|tracfone|h2o|red pocket|boost|dish wireless|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|nextel|assurance wireless|aio wireless/i;
+const GSM = /at&t|at ?& ?t|\batt\b|new cingular|cingular|cricket|t-?mobile|metro ?pcs|metro by|mint|sprint|consumer cellular|ultra mobile|tracfone|h2o|red pocket|boost|dish wireless|aerial comm|omnipoint|voicestream|voice stream|powertel|suncom|nextel|assurance wireless|aio wireless/i;
 /**
  * Google Fi sets forwarding in its own app or on fi.google.com, never by a code or the iPhone's switch
  * (support.google.com/fi/answer/6201380, checked 2026-12-03). It is placed with the lines whose forwarding lives in
@@ -368,6 +368,7 @@ export function isGoogleFi(name: string | null | undefined): boolean {
   return GOOGLE_FI.test(name ?? "");
 }
 
+const US_MOBILE = /us mobile/i;
 export function carrierFamily(name: string | null | undefined, lineType: string | null | undefined): CarrierFamily {
   const carrier = name ?? "";
   const type = (lineType ?? "").toLowerCase();
@@ -375,6 +376,8 @@ export function carrierFamily(name: string | null | undefined, lineType: string 
   if (type === "fixed line" || type === "voip") return "office";
   if (isGoogleFi(carrier)) return "office";
   if (VERIZON.test(carrier)) return "verizon";
+  // US Mobile runs on more than one network (Warp is Verizon, GSM is T-Mobile): never guess, the owner picks.
+  if (US_MOBILE.test(carrier)) return "unknown";
   if (GSM.test(carrier)) return "gsm";
   if (mobile) return "unknown";
   return carrier ? "office" : "unknown";
