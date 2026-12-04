@@ -2,6 +2,7 @@
 // Dry run by default: prints what it would change. `node asc-apply.mjs --apply` writes. Never submits, never uploads
 // a build. Key handling lives in asc-lib.mjs; nothing secret is printed.
 //
+// Checks (never writes) that the app is on the United States storefront only; anything else fails the run.
 // Writes: name, subtitle, privacy policy URL, categories, age rating answers, copyright, and the version's description,
 // keywords, promotional text, support and marketing URLs.
 // Leaves alone unless --review is passed: App Review notes, review contact and demo login. Those need Brock's own details,
@@ -9,6 +10,7 @@
 // data lives in the repo.
 import { readFileSync } from "node:fs";
 import { client, findApp } from "./asc-lib.mjs";
+import { readTerritories, territoryVerdict } from "./territories.mjs";
 
 const APPLY = process.argv.includes("--apply");
 const REVIEW = process.argv.includes("--review");
@@ -30,6 +32,11 @@ const RATING_NO = ["advertising", "ageAssurance", "datingAndRelationships", "gam
 const { app, version } = await findApp(api);
 if (!app) { console.log("No app record for co.callotto.app yet. Create it in App Store Connect first (My Apps > + > New App)."); process.exit(1); }
 console.log("app", app.id, app.attributes.name);
+// Checked, never written: availability is set by hand (US only). Any other storefront fails the run.
+const territories = territoryVerdict(await readTerritories(api, app.id));
+console.log("availability:", territories.reason);
+// Stop before any write: a listing on the wrong storefronts isn't one to fill in.
+if (!territories.ok) { console.log("FAILED: availability:", territories.reason); process.exit(1); }
 const info = (await api("GET", `/v1/apps/${app.id}/appInfos`)).json.data?.find((item) => item.attributes.appStoreState !== "READY_FOR_SALE") ?? null;
 if (info) {
   const loc = (await api("GET", `/v1/appInfos/${info.id}/appInfoLocalizations`)).json.data?.find((item) => item.attributes.locale === meta.locale);
