@@ -45,6 +45,7 @@ describe("owner summaries", () => {
     expect(notifications.map((item) => item.channel).sort()).toEqual(["email", "sms"]);
     expect(notifications.find((item) => item.channel === "sms")?.body).toBe([
       "Otto: Your morning recap",
+      "",
       "1 to call back",
       "No visits in the next 24 hrs",
       "",

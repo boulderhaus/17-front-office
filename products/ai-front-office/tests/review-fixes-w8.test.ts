@@ -76,13 +76,13 @@ describe("finding 2: no text we send carries a phone number", () => {
   it("voicemail texts name the caller when known, never their number, with plain quotes and the call-back link", () => {
     const heard = voicemailSms({ callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK });
     // The sentence it trailed off in goes with the dots (never a cut inside a sentence); the number never shows.
-    expect(heard).toBe(`Otto: New voicemail\n${DETAILS_IN_THE_CALL}\n\nCall back: ${LINK}`);
+    expect(heard).toBe(`Otto: New voicemail\n\n${DETAILS_IN_THE_CALL}\n\nCall back: ${LINK}`);
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "Please call me back.", transcribed: true, link: LINK }))
-      .toBe(`Otto: New voicemail - Maria\n"Please call me back"\n\nCall back: ${LINK}`);
+      .toBe(`Otto: New voicemail - Maria\n\n"Please call me back"\n\nCall back: ${LINK}`);
     expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK }))
-      .toBe(`Otto: New voicemail\nNo words we could make out\n\nCall back: ${LINK}`);
+      .toBe(`Otto: New voicemail\n\nNo words we could make out\n\nCall back: ${LINK}`);
     const paused = voicemailSms({ callerName: "941 555 0123", transcript: null, transcribed: false, note: pausedVoicemailNote(null), link: LINK });
-    expect(paused).toBe(`Otto: New voicemail\nWe couldn't transcribe it\nPlan paused: update billing, or turn off call forwarding\n\nCall back: ${LINK}`);
+    expect(paused).toBe(`Otto: New voicemail\n\nWe couldn't transcribe it\nPlan paused: update billing, or turn off call forwarding\n\nCall back: ${LINK}`);
     for (const text of [heard, paused]) { expect(text).not.toMatch(PHONE); expect(text).not.toMatch(/[‘’“”…]/); }
   });
 

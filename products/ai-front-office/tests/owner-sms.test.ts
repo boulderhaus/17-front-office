@@ -222,15 +222,31 @@ describe("owner texts, exactly as they read", () => {
     expect(ownerCallNews({ call: { fields: asked, emergency: null }, wants: "Wants Tue 10am", told })).toEqual({ problem: null, place: null, when: "Wants Tue 10am" });
   });
 
+  it("voicemail/recap/callback texts: blank line after headline and before link", () => {
+    const at = new Date("2026-11-30T12:05:00Z");
+    const texts = [
+      dailyRecapSms({ callsToReturn: 3, urgent: 1, visitsBooked: 2, link: APP, now: at, timeZone: "America/New_York" }),
+      voicemailSms({ callerName: "Maria Gonzalez", transcript: "AC is out, please call me back.", transcribed: true, link: LINK }),
+      voicemailSms({ callerName: null, transcript: null, transcribed: false, note: "Plan paused: update billing", link: LINK }),
+      customerTextFailedSms(call, LINK),
+    ];
+    for (const text of texts) {
+      const lines = text.split("\n");
+      expect(lines[1], text).toBe("");
+      expect(lines.at(-2), text).toBe("");
+      expect(lines.at(-1)).toMatch(/^[A-Za-z ]+: https:\/\//);
+    }
+  });
+
   it("morning recap, customer text failed, line live and voicemail", () => {
     const at = new Date("2026-11-30T12:05:00Z"); // 7:05 AM in New York
     const tz = "America/New_York";
     expect(dailyRecapSms({ callsToReturn: 3, urgent: 1, visitsBooked: 2, link: APP, now: at, timeZone: tz }))
-      .toBe(["Otto: Your morning recap", "3 to call back (1 urgent)", "2 visits in the next 24 hrs", "", `Open Otto: ${APP}`].join("\n"));
+      .toBe(["Otto: Your morning recap", "", "3 to call back (1 urgent)", "2 visits in the next 24 hrs", "", `Open Otto: ${APP}`].join("\n"));
     expect(dailyRecapSms({ callsToReturn: 0, urgent: 0, visitsBooked: 0, link: APP, now: at, timeZone: tz }))
-      .toBe(["Otto: Your morning recap", "Nothing to call back", "No visits in the next 24 hrs", "", `Open Otto: ${APP}`].join("\n"));
+      .toBe(["Otto: Your morning recap", "", "Nothing to call back", "No visits in the next 24 hrs", "", `Open Otto: ${APP}`].join("\n"));
     expect(dailyRecapSms({ callsToReturn: 1, urgent: 0, visitsBooked: 1, link: APP, now: new Date("2026-11-30T19:00:00Z"), timeZone: tz }))
-      .toBe(["Otto: Your daily recap", "1 to call back", "1 visit in the next 24 hrs", "", `Open Otto: ${APP}`].join("\n"));
+      .toBe(["Otto: Your daily recap", "", "1 to call back", "1 visit in the next 24 hrs", "", `Open Otto: ${APP}`].join("\n"));
 
     expect(customerTextFailedSms(call, LINK)).toBe(["Otto: Maria didn't get our text", "", `Call them back: ${LINK}`].join("\n"));
     expect(customerTextFailedSms({ fields: { ...fields, callerName: null } }, LINK)).toBe(["Otto: A caller didn't get our text", "", `Call them back: ${LINK}`].join("\n"));
@@ -248,13 +264,13 @@ describe("owner texts, exactly as they read", () => {
     expect(long).not.toMatch(/missed calls/);
 
     expect(voicemailSms({ callerName: "Maria Gonzalez", transcript: "AC is out, please call me back.", transcribed: true, note: pausedVoicemailNote(forwardingStopCode("verizon")), link: LINK }))
-      .toBe(["Otto: New voicemail - Maria", '"AC is out, please call me back"', "Plan paused: update billing, or dial *73 to stop forwarding", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: New voicemail - Maria", "", '"AC is out, please call me back"', "Plan paused: update billing, or dial *73 to stop forwarding", "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: null, transcript: "“AC is out”, call me at 941 555 0123…", transcribed: true, link: LINK }))
       // It trailed off in its only sentence, so nothing is quoted (Codex on #183: never a cut inside a sentence).
-      .toBe(["Otto: New voicemail", DETAILS_IN_THE_CALL, "", `Call back: ${LINK}`].join("\n"));
-    expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK })).toBe(["Otto: New voicemail", "No words we could make out", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: New voicemail", "", DETAILS_IN_THE_CALL, "", `Call back: ${LINK}`].join("\n"));
+    expect(voicemailSms({ callerName: null, transcript: null, transcribed: true, link: LINK })).toBe(["Otto: New voicemail", "", "No words we could make out", "", `Call back: ${LINK}`].join("\n"));
     expect(voicemailSms({ callerName: "941 555 0123", transcript: null, transcribed: false, note: pausedVoicemailNote(forwardingStopCode(null)), link: LINK }))
-      .toBe(["Otto: New voicemail", "We couldn't transcribe it", "Plan paused: update billing, or turn off call forwarding", "", `Call back: ${LINK}`].join("\n"));
+      .toBe(["Otto: New voicemail", "", "We couldn't transcribe it", "Plan paused: update billing, or turn off call forwarding", "", `Call back: ${LINK}`].join("\n"));
     expect(pausedVoicemailNote(forwardingStopCode("gsm"))).toBe("Plan paused: update billing, or dial ##002# to stop forwarding");
   });
 
