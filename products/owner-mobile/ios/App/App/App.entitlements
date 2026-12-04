@@ -11,6 +11,10 @@
 	<array>
 		<string>Default</string>
 	</array>
+	<!-- Urgent call alerts break through Focus (push interruption-level time-sensitive, native-push.ts). The App ID
+	     has the Time Sensitive Notifications capability (developer portal; the API can't set it). -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:callotto.co</string>
