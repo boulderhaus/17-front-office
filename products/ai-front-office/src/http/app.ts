@@ -4629,9 +4629,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     if (!state.businessNumber) throw new HttpError(409, "Add your business phone number first.");
     if (!limiter.allow(`forwarding-check:${tenantId}`, 6, 60 * 60_000)) throw new HttpError(429, "That’s a lot of checks. Please wait a few minutes and try again.");
     // Our test call rings the number the owner typed from the shared line, so it is capped in the database (a restart or
-    // a second replica never resets it): 20 a day, and 3 different numbers a day, per shop (red-team P2-6).
+    // a second replica never resets it): 20 a day, and 3 different numbers a day, per shop (red-team P2-6). Past the cap
+    // we place no call and the test becomes a call-from-another-phone one: the owner can always still test.
+    let capped = false;
     if (dependencies.env.TELNYX_CHECK_CONNECTION_ID && dependencies.env.TELNYX_FROM_NUMBER && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE) {
-      await dependencies.store.withLock(`forwarding-check-cap:${tenantId}`, async () => {
+      capped = await dependencies.store.withLock(`forwarding-check-cap:${tenantId}`, async () => {
         const nowMs = dependencies.clock.now().getTime();
         let recent: Array<{ number: string; at: number }> = [];
         try {
@@ -4640,13 +4642,13 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         } catch { recent = []; }
         const numbers = new Set(recent.map((entry) => entry.number));
         if (!numbers.has(state.businessNumber!) && numbers.size >= FORWARDING_CHECK_NUMBERS_PER_DAY) {
-          throw new HttpError(429, `You’ve tested ${FORWARDING_CHECK_NUMBERS_PER_DAY} different numbers in the last day. Please try again later, or test one of those numbers.`);
+          return true;
         }
-        if (!await claimDailyAllowance(dependencies.store, dependencies.clock, tenantId, "forwarding-check", FORWARDING_CHECKS_PER_DAY)) {
-          throw new HttpError(429, `You’ve used ${FORWARDING_CHECKS_PER_DAY} test calls in the last day. Please try again later.`);
-        }
+        if (!await claimDailyAllowance(dependencies.store, dependencies.clock, tenantId, "forwarding-check", FORWARDING_CHECKS_PER_DAY)) return true;
         await dependencies.store.saveIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers", JSON.stringify([...recent, { number: state.businessNumber!, at: nowMs }]));
+        return false;
       });
+      if (capped) log({ level: "warn", event: "forwarding_check_capped", tenantId });
     }
     // What the owner is set up for right now (their choice and the code on screen): a pass records it.
     const config = await dependencies.store.getConfig(tenantId);
@@ -4659,7 +4661,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     let method: "auto" | "manual" = "manual";
     let callControlId: string | null = null;
     const autoConfigured = Boolean(connectionId && from && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE);
-    if (connectionId && from && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE) {
+    if (connectionId && from && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE && !capped) {
       callControlId = await new TelnyxForwardingClient({ apiKey: dependencies.env.TELNYX_API_KEY, ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}) })
         .placeCheckCall({ connectionId, from, to: state.businessNumber, tenantId: tenantId, startedAt, webhookUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx` })
         .catch((error) => { log({ level: "error", event: "forwarding_check_call_failed", tenantId: tenantId, error: safeError(error) }); return null; });

@@ -466,7 +466,7 @@ describe("owner one-tap go-live", () => {
       expect((await dashboard()).line.business.plan?.on).toBe("**21*19415550123#");
     });
 
-    it("caps test calls at 20 a day per shop, durably: the 21st is refused after a restart", async () => {
+    it("caps our test calls at 20 a day per shop, durably: after a restart the 21st becomes a call-from-another-phone test", async () => {
       const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
       expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
       const servers: Server[] = [];
@@ -483,11 +483,12 @@ describe("owner one-tap go-live", () => {
           for (let i = 0; i < (batch < 4 ? 5 : 1); i += 1) {
             const sent = await fetch(`${base}/api/app/line/check`, { method: "POST", headers: { cookie: made.cookie, "content-type": "application/json", "x-csrf-token": csrf }, body: "{}" });
             statuses.push(sent.status);
-            if (sent.status === 429) expect(((await sent.json()) as { error: string }).error).toMatch(/20 test calls/);
           }
         }
-        expect(statuses.slice(0, 20).every((status) => status === 200)).toBe(true);
-        expect(statuses[20]).toBe(429);
+        expect(statuses.every((status) => status === 200)).toBe(true);
+        // The 21st places no call: the owner is asked to call from another phone instead (a manual test is never capped).
+        expect(made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls"))).toHaveLength(20);
+        expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", autoFailed: true });
         // A day later the allowance is back.
         made.clock.at = new Date(made.clock.at.getTime() + 25 * 60 * 60_000);
         expect((await made.api("/api/app/line/check")).status).toBe(200);
@@ -496,7 +497,7 @@ describe("owner one-tap go-live", () => {
       }
     });
 
-    it("refuses test calls to a 4th different business number in a day", async () => {
+    it("places no test call to a 4th different business number in a day", async () => {
       const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
       for (const number of ["9415550171", "9415550172", "9415550173"]) {
         expect((await made.api("/api/app/line/business-number", { number })).status).toBe(200);
@@ -505,9 +506,10 @@ describe("owner one-tap go-live", () => {
       // The same number again is fine.
       expect((await made.api("/api/app/line/check")).status).toBe(200);
       expect((await made.api("/api/app/line/business-number", { number: "9415550174" })).status).toBe(200);
-      const refused = await made.api("/api/app/line/check");
-      expect(refused.status).toBe(429);
-      expect(((await refused.json()) as { error: string }).error).toMatch(/3 different numbers/);
+      expect((await made.api("/api/app/line/check")).status).toBe(200);
+      // No call to the 4th number; the owner tests it by calling from another phone.
+      expect(made.telnyx.calls.some((call) => call.url.endsWith("/v2/calls") && (call.body as { to?: string })?.to === "+19415550174")).toBe(false);
+      expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", autoFailed: true });
     });
 
     it("refuses the Call Otto number itself and a bad number", async () => {
