@@ -1,7 +1,7 @@
 #!/bin/bash
 # Archive, export, check and upload one TestFlight build of Call Otto for iPhone (co.callotto.app).
 # Adapted from 5-mental/ios/scripts/build-and-upload.sh. Signs with the team's distribution certificate in the build
-# keychain and the "Call Otto App Store" profile (node scripts/ios-profile.mjs installs it). Uploading puts the build in
+# keychain and the "Call Otto App Store 2" profile (node scripts/ios-profile.mjs installs it). Uploading puts the build in
 # TestFlight only; it never submits for review. Logs go to files and every status is judged, not piped away.
 #   scripts/testflight.sh <build number> [--no-upload]
 set -euo pipefail
@@ -25,7 +25,7 @@ rm -rf "$ARCHIVE" "$EXPORT"
 set +e
 nice -n 10 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE" -derivedDataPath "$STATE/DerivedData" CURRENT_PROJECT_VERSION="$BUILD" \
-  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="iPhone Distribution" PROVISIONING_PROFILE_SPECIFIER="Call Otto App Store" DEVELOPMENT_TEAM=3D8C673T25 \
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="iPhone Distribution" PROVISIONING_PROFILE_SPECIFIER="Call Otto App Store 2" DEVELOPMENT_TEAM=3D8C673T25 \
   archive > "$STATE/archive-$BUILD.log" 2>&1
 set -e
 grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" "$STATE/archive-$BUILD.log" | tail -5
@@ -43,6 +43,8 @@ ENT=$(codesign -d --entitlements - --xml "$APPDIR" 2>/dev/null | plutil -p - 2>/
 echo "$ENT" | grep -q '"aps-environment" => "production"' || { echo "aps-environment is not production"; exit 1; }
 echo "$ENT" | grep -q '"get-task-allow" => 1' && { echo "IPA still has get-task-allow"; exit 1; }
 echo "$ENT" | grep -q 'applinks:callotto.co' || { echo "associated domains missing"; exit 1; }
+echo "$ENT" | grep -A1 '"com.apple.developer.applesignin" =>' | grep -q '0 => "Default"' || { echo "Sign in with Apple entitlement missing from the IPA"; exit 1; }
+[ "$(plist MinimumOSVersion)" = "17.4" ] || { echo "minimum iOS is $(plist MinimumOSVersion), not 17.4"; exit 1; }
 [ "$(plist CFBundleIdentifier)" = "co.callotto.app" ] || { echo "wrong bundle id $(plist CFBundleIdentifier)"; exit 1; }
 [ "$(plist CFBundleVersion)" = "$BUILD" ] || { echo "build number is $(plist CFBundleVersion), not $BUILD"; exit 1; }
 [ "$(plist CFBundleDisplayName)" = "Call Otto" ] || { echo "display name is $(plist CFBundleDisplayName)"; exit 1; }
@@ -50,7 +52,7 @@ echo "$ENT" | grep -q 'applinks:callotto.co' || { echo "associated domains missi
 [ -f "$APPDIR/PrivacyInfo.xcprivacy" ] || { echo "PrivacyInfo.xcprivacy missing from the app"; exit 1; }
 LOADS=$(plutil -extract server.url raw "$APPDIR/capacitor.config.json" 2>/dev/null || true)
 [ "$LOADS" = "$SERVER_URL" ] || { echo "the app loads '$LOADS', not $SERVER_URL"; exit 1; }
-echo "  co.callotto.app $(plist CFBundleShortVersionString) ($BUILD) · loads $LOADS · entitlements ok"
+echo "  co.callotto.app $(plist CFBundleShortVersionString) ($BUILD) · loads $LOADS · iOS $(plist MinimumOSVersion)+ · entitlements ok (incl. Sign in with Apple)"
 rm -rf "$EXPORT/check"
 git rev-parse HEAD > "$STATE/build-$BUILD.commit"
 if [ "$UPLOAD" = 1 ]; then
