@@ -17,3 +17,17 @@ describe("isUsDialable: toll-fraud guard for numbers Otto dials", () => {
     for (const number of ["", "9415550101", "+442079460958", "+1941555010"]) expect(isUsDialable(number), number).toBe(false);
   });
 });
+
+describe("an already saved blocked number is never dialed", () => {
+  it("the forwarding check and setup call refuse it before any request", async () => {
+    const { TelnyxForwardingClient } = await import("../src/adapters/telnyx-forwarding.js");
+    const { TelnyxSetupCaller } = await import("../src/adapters/telnyx-setup-call.js");
+    let requests = 0;
+    const fetcher = (async () => { requests += 1; return new Response("{}"); }) as typeof fetch;
+    const check = new TelnyxForwardingClient({ apiKey: "k", fetcher });
+    expect(await check.placeCheckCall({ connectionId: "c", from: "+19415550100", to: "+19005550101", webhookUrl: "https://x.test/w", tenantId: "t", startedAt: "now" })).toBeNull();
+    const setup = new TelnyxSetupCaller({ apiKey: "k", fetcher } as never);
+    expect(await setup.dial({ connectionId: "c", from: "+19415550100", to: "+18765550101", webhookUrl: "https://x.test/w", tenantId: "t" })).toBeNull();
+    expect(requests).toBe(0);
+  });
+});

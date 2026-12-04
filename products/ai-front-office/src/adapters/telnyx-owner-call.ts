@@ -1,4 +1,5 @@
 import { withTimeout } from "../application/retry.js";
+import { isUsDialable } from "../domain/area-codes.js";
 import type { OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type Clock, type NotificationPort } from "../ports.js";
 import type { Environment } from "../config/environment.js";
@@ -57,7 +58,7 @@ export class TelnyxOwnerCallSender implements NotificationPort {
   async send(notification: OutboxNotification): Promise<{ providerReceipt: string }> {
     if (notification.channel !== "voice") throw new Error("Owner calls only send voice notifications");
     const to = await this.options.resolveDestination(notification.tenantId, notification.destinationRef);
-    if (!to || !/^\+1[2-9]\d{9}$/.test(to)) throw new NotificationHeldError("No owner mobile number to call");
+    if (!to || !/^\+1[2-9]\d{9}$/.test(to) || !isUsDialable(to)) throw new NotificationHeldError("No owner mobile number to call");
     if (this.options.allowedDestinations && !this.options.allowedDestinations.has(to)) throw new NotificationHeldError("Provider test mode: owner number is not allowlisted");
     // A failed lookup throws (retried later), never dials blind into a number that may forward to Otto.
     if (await this.options.forwardsToOtto?.(notification.tenantId, to)) throw new NotificationHeldError("Owner number forwards every call to Call Otto; urgent call skipped, push and email still sent");
