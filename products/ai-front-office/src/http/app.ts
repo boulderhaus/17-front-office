@@ -796,7 +796,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       disclosure: OWNER_CALL_CONSENT_SETTINGS_DETAIL,
       // The urgent number is the business number and it may send every call to Otto: urgent calls are held (the
       // owner-call sender skips them), so Settings says so instead of a switch that looks on and does nothing.
-      held: await dialsBackToOtto(dependencies.store, tenantId, phone),
+      held: Boolean(phone && !isUsDialable(phone)) || await dialsBackToOtto(dependencies.store, tenantId, phone),
     };
   };
   /** Settings › Call recordings: offered only while the add-on's Stripe price is set; on only after the owner turned it on. */

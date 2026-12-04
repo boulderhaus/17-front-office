@@ -96,7 +96,7 @@ export function serviceAreaState(terms: string[]): string | null {
 const NOT_US_DIALABLE = new Set(
   [
     // Premium rate, pay per call and government.
-    "900 976 700 710",
+    "900 976 700 710 600",
     // Personal numbering (5XX).
     "500 521 522 523 524 525 526 527 528 529 533 544 566 577 588",
     // Canada.
