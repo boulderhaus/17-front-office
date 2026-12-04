@@ -43,6 +43,7 @@ ENT=$(codesign -d --entitlements - --xml "$APPDIR" 2>/dev/null | plutil -p - 2>/
 echo "$ENT" | grep -q '"aps-environment" => "production"' || { echo "aps-environment is not production"; exit 1; }
 echo "$ENT" | grep -q '"get-task-allow" => 1' && { echo "IPA still has get-task-allow"; exit 1; }
 echo "$ENT" | grep -q 'applinks:callotto.co' || { echo "associated domains missing"; exit 1; }
+echo "$ENT" | grep -q 'webcredentials:callotto.co' || { echo "webcredentials missing from the IPA (the Apple/Google sign-in return needs it)"; exit 1; }
 echo "$ENT" | grep -A1 '"com.apple.developer.applesignin" =>' | grep -q '0 => "Default"' || { echo "Sign in with Apple entitlement missing from the IPA"; exit 1; }
 [ "$(plist MinimumOSVersion)" = "17.4" ] || { echo "minimum iOS is $(plist MinimumOSVersion), not 17.4"; exit 1; }
 [ "$(plist CFBundleIdentifier)" = "co.callotto.app" ] || { echo "wrong bundle id $(plist CFBundleIdentifier)"; exit 1; }
