@@ -195,6 +195,7 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
   afterAll(async () => { vi.unstubAllGlobals(); await new Promise<void>((resolve) => server.close(() => resolve())); });
 
   const set = (key: string, value: unknown) => store.saveIntegrationSecret(tenantId, "forwarding", key, typeof value === "string" ? value : JSON.stringify(value));
+  let lastHtml = "";
   const at = (seconds: number) => new Date(clock.at.getTime() - 60_000 + seconds * 1_000).toISOString();
 
   /** Writes the shop's forwarding state for one row, the way the server stores it. Returns what the app kept on the device. */
@@ -248,6 +249,7 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     const { renderToStaticMarkup } = await load<{ renderToStaticMarkup: (node: unknown) => string }>("../web/node_modules/react-dom/server.node.js");
     const { ForwardingCard } = await load<{ ForwardingCard: unknown }>("../web/src/components/app/forwarding-card.tsx");
     const html = renderToStaticMarkup(React.createElement(ForwardingCard, { dashboard }));
+    lastHtml = html;
     const plain = (fragment: string) => fragment.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;/g, "’").replace(/\s+/g, " ").trim();
     const part = (step: string) => new RegExp(`<li[^>]*data-step="${step}"[^>]*>([\\s\\S]*?)</li>`).exec(html)?.[1] ?? null;
     const forward = part("forward");
@@ -277,6 +279,18 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     expect(ROWS.map((row) => `${row.carrier}/${row.mode}/${row.outcome}`)).toEqual(wanted);
     expect(ROWS).toHaveLength(55);
   });
+
+  it("gsm ring passed with only code 1: no 'decline' claim", async () => {
+    // A pass proves no answer (**61) only; busy and unreachable (**67, **62) are never tested.
+    for (const carrier of ["att", "tmobile"] as Carrier[]) {
+      const row = ROWS.find((r) => r.carrier === carrier && r.mode === "ring" && r.outcome === "passed")!;
+      await observe(row);
+      expect(lastHtml, carrier).toContain("Forwarding works");
+      expect(lastHtml, carrier).not.toMatch(/decline/i);
+    }
+    const plan = forwardingPlan("gsm", LINE, "overflow", 2, { carrierName: CARRIERS.att.name });
+    expect(plan.what).not.toMatch(/decline/i);
+  }, 60_000);
 
   it("every scenario shows the step, test button, code and Call me now hold the table says", async () => {
     const seen: Array<[Carrier, Mode, Outcome, Expected]> = [];
