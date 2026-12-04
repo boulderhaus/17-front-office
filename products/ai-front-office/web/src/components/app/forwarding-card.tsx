@@ -661,9 +661,12 @@ function endedLine(call: SupportCall): { text: string; ok: boolean } {
 function loopedLine(book: boolean): string {
   return `Otto answers every call on your mobile, so our call would reach Otto, not you. Pick Ring my phone first while we talk, or ${book ? "book a time" : "email our team"}.`
 }
-/** The same, once Ring my phone first is already picked: the code above turns every call off. */
+/**
+ * The same, once Ring my phone first is already picked. W3-11: the help stage shows no code, so this never points at
+ * one ("Dial the code above" with nothing above); it names the fix in words that are true on every screen.
+ */
 function loopedRingLine(book: boolean, label = "Call me again"): string {
-  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Dial the code above, then tap ${label}, or ${book ? "book a time" : "email our team"}.`
+  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Turn off forward all calls (your phone company can do it for you), then tap ${label}, or ${book ? "book a time" : "email our team"}.`
 }
 
 /**

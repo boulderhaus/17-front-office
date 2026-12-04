@@ -260,6 +260,19 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     expect(help.status).toBe(200);
     const after = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { line: { helpCall: { outcome: string | null } | null } };
     const held = dials.length === 0 && after.line.helpCall?.outcome === "looped";
+    // W3-11: the screen after a held "Call me now" (rendered at the server's time) never points at a code that isn't
+    // on it. The help stage of ring first shows no code, yet said "Dial the code above".
+    if (held) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(clock.at.getTime() + 5_000));
+      try {
+        const heldHtml = renderToStaticMarkup(React.createElement(ForwardingCard, { dashboard: after }));
+        const heldText = plain(heldHtml);
+        // A passed test shows "Forwarding works" instead of the help card; every other held row says why.
+        if (row.outcome !== "passed") expect(heldText, `${row.carrier}/${row.mode}/${row.outcome}: the held reason`).toContain("our call would reach Otto, not you");
+        if (/code above/i.test(heldText)) expect(heldHtml, `${row.carrier}/${row.mode}/${row.outcome}: "code above" with no code shown`).toMatch(/data-code="[^"]+"/);
+      } finally { vi.useRealTimers(); }
+    }
     // Held means no dial and the screen's reason; placed means exactly one dial, to the owner's mobile.
     if (!held) expect(dials).toEqual([MOBILE]);
     return {
