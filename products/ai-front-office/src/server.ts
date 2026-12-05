@@ -196,13 +196,11 @@ const runWorker = async (): Promise<void> => {
       if (purgedWebhooks > 0) logger({ level: "info", event: "webhook_retention_cycle", purged: purgedWebhooks });
       if (purgedToolLedger > 0) logger({ level: "info", event: "tool_ledger_retention_cycle", purged: purgedToolLedger });
       if (purgedSignIn > 0) logger({ level: "info", event: "app_sign_in_retention_cycle", purged: purgedSignIn });
-      // Sign in with Apple revocations Apple didn't take when an account was deleted (http/apple-siwa.ts).
-      try {
-        const apple = await retryPendingAppleRevocations({ store: runtime.store, fetcher: fetch, config: appleSiwa, now: () => new Date(), log: logger });
-        if (apple.revoked + apple.gaveUp > 0) logger({ level: "info", event: "apple_siwa_revoke_retry", ...apple });
-      } catch (error) {
-        logger({ level: "error", event: "apple_siwa_revoke_retry_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
-      }
+      // Sign in with Apple revocations Apple didn't take when an account was deleted (http/apple-siwa.ts). Not awaited:
+      // a bounded batch of Apple calls runs beside the other jobs and never holds up this cycle.
+      void retryPendingAppleRevocations({ store: runtime.store, fetcher: fetch, config: appleSiwa, now: () => new Date(), log: logger })
+        .then((apple) => { if (apple.revoked + apple.gaveUp > 0) logger({ level: "info", event: "apple_siwa_revoke_retry", ...apple }); })
+        .catch((error: unknown) => logger({ level: "error", event: "apple_siwa_revoke_retry_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" }));
     }
     if (Date.now() >= nextSummaryAt) {
       nextSummaryAt = Date.now() + 60_000;

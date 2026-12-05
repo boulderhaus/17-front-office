@@ -5,7 +5,7 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
-import { APPLE_REVOKE_MAX_TRIES, APPLE_REVOKE_URL, APPLE_TOKEN_URL, appleClientSecret, appleRefreshTokens, appleSiwaConfigFrom, pendingAppleRevocations, retryPendingAppleRevocations } from "../src/http/apple-siwa.js";
+import { APPLE_REVOKE_BATCH, APPLE_REVOKE_MAX_TRIES, APPLE_REVOKE_URL, APPLE_TOKEN_URL, appleClientSecret, appleRefreshTokens, appleSiwaConfigFrom, pendingAppleRevocations, retryPendingAppleRevocations } from "../src/http/apple-siwa.js";
 import { hashOwnerPassword } from "../src/security/owner-auth.js";
 
 // App Review 5.1.1(v): deleting an account made with Sign in with Apple revokes its Apple tokens. The app sends
@@ -289,5 +289,40 @@ describe("deleting the account revokes Sign in with Apple", () => {
     expect(await giveUp()).toEqual({ revoked: 0, waiting: 0, gaveUp: 1 });
     expect(JSON.stringify(logs)).toContain("apple_siwa_revoke_gave_up");
     expect(JSON.stringify(logs)).not.toContain("synthetic-refresh-token");
+  });
+
+  it("keeps the tokens under the email when the retry list can't be saved, so a failed revoke is never lost", async () => {
+    const h = await harness();
+    h.revoke = () => new Response(null, { status: 503 });
+    await ownerAccount(h, RELAY);
+    const withLock = h.store.withLock.bind(h.store);
+    h.store.withLock = (async (key: string, work: () => Promise<unknown>) => {
+      if (key.includes("pending-revocations")) throw new Error("lock timeout");
+      return withLock(key, work);
+    }) as typeof h.store.withLock;
+    expect((await signInAndDelete(h, "synthetic-authorization-code")).status).toBe(303);
+    expect(await h.store.getOwnerAccountByEmail(RELAY)).toBeNull();
+    expect(await appleRefreshTokens(h.store, RELAY)).toEqual([{ sub: SUB, refreshToken: "synthetic-refresh-token" }]);
+    expect(JSON.stringify(h.logs)).toContain("apple_siwa_revoke_queue_failed");
+  });
+
+  it("calls Apple for at most one batch per run, retried tokens going to the back", async () => {
+    const h = await harness();
+    const now = new Date(h.now());
+    await h.store.saveIntegrationSecret("platform", "apple-siwa-refresh", "pending-revocations", JSON.stringify(
+      Array.from({ length: APPLE_REVOKE_BATCH + 5 }, (_, index) => ({ refreshToken: `synthetic-${index}`, tries: 1, since: now.toISOString(), tenantId: "shop_x" }))));
+    const config = appleSiwaConfigFrom({ ...APPLE_ENV });
+    let calls = 0;
+    const fetcher = (async () => { calls += 1; return new Response(null, { status: 503 }); }) as unknown as typeof fetch;
+    expect(await retryPendingAppleRevocations({ store: h.store, fetcher, config, now: () => now, log: () => undefined })).toEqual({ revoked: 0, waiting: APPLE_REVOKE_BATCH + 5, gaveUp: 0 });
+    expect(calls).toBe(APPLE_REVOKE_BATCH);
+    expect((await pendingAppleRevocations(h.store))[0]!.refreshToken).toBe(`synthetic-${APPLE_REVOKE_BATCH}`);
+  });
+
+  it("tells people on /support where to remove Call Otto from their Apple sign-ins themselves", async () => {
+    const h = await harness();
+    const page = await (await fetch(`${h.baseUrl}/support`)).text();
+    expect(page).toContain("Sign in with Apple");
+    expect(page).toContain("Settings &gt; your name &gt; Sign in with Apple");
   });
 });
