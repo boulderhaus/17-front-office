@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { withTimeout } from "../application/retry.js";
 import { BACKUP_AGREED_WORDS, BACKUP_CONFIRM_PROMPT, BACKUP_STOPPED_WORDS, backupAlertPrompt } from "../domain/emergency-backup.js";
+import { isUsDialable } from "../domain/area-codes.js";
 import type { OutboxNotification } from "../domain/models.js";
 import { NotificationHeldError, type Clock, type NotificationPort } from "../ports.js";
 
@@ -83,7 +84,7 @@ export class TelnyxBackupCallSender implements NotificationPort {
 
   /** One provider request, never retried here: a timeout may still have created the call. */
   private async dial(notification: OutboxNotification, target: { kind: BackupCallKind; attempt: number; stamp: string }, phone: string): Promise<BackupDialOutcome> {
-    if (!/^\+1[2-9]\d{9}$/.test(phone)) return { kind: "refused", reason: "No backup mobile number to call" };
+    if (!/^\+1[2-9]\d{9}$/.test(phone) || !isUsDialable(phone)) return { kind: "refused", reason: "No backup mobile number to call" };
     if (this.options.allowedDestinations && !this.options.allowedDestinations.has(phone)) return { kind: "refused", reason: "Provider test mode: backup number is not allowlisted" };
     let response: Response;
     try {

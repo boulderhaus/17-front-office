@@ -265,6 +265,33 @@ describe("GET /admin/review-account", () => {
 });
 
 describe("the review account in the owner app", () => {
+  it("App Review: Calls shows sample calls, one marked Emergency, none billable, and a second visit doesn't duplicate them", async () => {
+    const made = await app();
+    const reviewer = await made.reviewAccount();
+    const session = await made.signedIn(reviewer.email, reviewer.password);
+    const dashboard = await session.dashboard();
+    const calls = dashboard.calls as Array<Record<string, any>>;
+    expect(calls.length).toBeGreaterThanOrEqual(5);
+    expect(calls.filter((call) => call.emergency?.severity === "life_safety")).toHaveLength(1);
+    expect(calls.some((call) => call.outcome === "booked")).toBe(true);
+    // Every number is a fictional 555-01xx one; nothing has a recording.
+    for (const call of calls) expect(call.phone).toMatch(/^\+1\d{3}55501\d{2}$/);
+    const account = (await made.store.getOwnerAccountByEmail(REVIEW_ACCOUNT_EMAIL))!;
+    const stored = await made.store.listCalls(account.tenantId, 50);
+    expect(stored.every((call) => call.billingDisposition === "not_billable" && call.recordingUrl === null)).toBe(true);
+    const tasks = await made.store.listCallbackTasks(account.tenantId, 100);
+    expect(tasks.some((task) => task.status === "open" && task.priority === "high")).toBe(true);
+
+    // Opened again days later: the same calls, moved to look recent, never doubled.
+    made.clock.at = new Date(made.clock.at.getTime() + 3 * 24 * HOUR);
+    await made.reviewAccount();
+    const again = await made.store.listCalls(account.tenantId, 50);
+    expect(again.map((call) => call.id).sort()).toEqual(stored.map((call) => call.id).sort());
+    expect(Math.max(...again.map((call) => Date.parse(call.startedAt)))).toBeGreaterThan(made.clock.at.getTime() - 24 * HOUR);
+    expect(await made.store.listCallbackTasks(account.tenantId, 100)).toHaveLength(tasks.length);
+    expect(made.paidProviders()).toEqual([]);
+  });
+
   it("opens as on a plan, and Settings > Calendar starts Google's consent screen with the two calendar scopes", async () => {
     const made = await app();
     const reviewer = await made.reviewAccount();

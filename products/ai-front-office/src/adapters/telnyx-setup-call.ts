@@ -1,4 +1,5 @@
 import { withTimeout } from "../application/retry.js";
+import { isUsDialable } from "../domain/area-codes.js";
 import { isGoogleFi } from "../domain/forwarding.js";
 import { DEFAULT_TELNYX_VOICE, ottoSpeechSettings, TOOL_CALL_AUDIO } from "../voice/system-prompt.js";
 import { forwardingClear, forwardingSteps, forwardToDigits } from "../domain/forwarding-steps.js";
@@ -119,7 +120,7 @@ export function setupSteps(facts: SetupCallFacts): string[] {
   // After a ring-first test that never rang: the clear code the screen shows for it (the same decision, forwardingClear).
   const retryClear = forwardingClear({ neverRang: true, leavingEveryCall: Boolean(facts.everyCallOn), plan: { off: facts.offCode, everyCallOff: facts.everyCallOffCode ?? null } })?.code ?? null;
   if (facts.code) {
-    steps.push(`Ask which they want, and explain each in one sentence, every call first. Otto answers every call: no phone settings to change, Otto answers right away, and their phone won't ring for calls to this number (calls they make and texts work like before). Ring my phone first: their phone rings${ringFor ? ` for ${ringFor}` : ""} first and Otto takes the calls they miss or decline. ${facts.device === "android" ? "On Android there's nothing else to change. " : ""}Suggest every call unless they want their phone to ring. Their screen shows both choices at the top, and ${picked} is picked now; if they want the other one, they tap it and the steps on screen change to match.`);
+    steps.push(`Ask which they want, and explain each in one sentence, every call first. Otto answers every call: no phone settings to change, Otto answers right away, and their phone won't ring for calls to this number (calls they make and texts work like before). Ring my phone first: their phone rings${ringFor ? ` for ${ringFor}` : ""} first and Otto takes ${facts.family === "gsm" ? "the calls they miss" : "the calls they miss or decline"}. ${facts.device === "android" ? "On Android there's nothing else to change. " : ""}Suggest every call unless they want their phone to ring. Their screen shows both choices at the top, and ${picked} is picked now; if they want the other one, they tap it and the steps on screen change to match.`);
     // Ring first that never rang: the same next step the screen shows. "help" gives no ring-first code at all, and
     // "instead" clears nothing first.
     const retry = facts.forwardsAll ? null : facts.ringFirstRetry ?? null;
@@ -183,7 +184,9 @@ export function setupHelpVariables(facts: SetupCallFacts, test: SetupTestSummary
     setup_steps: setupSteps(facts).join("\n"),
     mode_rule: facts.forwardsAll
       ? "Right now every call to their business number goes to Call Otto once forwarding is on; their phone doesn't ring for those. Calls they make and texts work like before."
-      : "Right now their phone rings first. Only calls they miss, decline, or can't get (no signal) go to Call Otto.",
+      : facts.family === "gsm"
+        ? "Right now their phone rings first. Only calls they miss go to Call Otto."
+        : "Right now their phone rings first. Only calls they miss, decline, or can't get (no signal) go to Call Otto.",
     last_test: `${test.status}: ${test.detail}`,
   };
 }
@@ -359,6 +362,7 @@ export class TelnyxSetupCaller {
 
   /** Ring the owner now. Returns the call's id, or null if Telnyx didn't take it. */
   async dial(input: { connectionId: string; from: string; to: string; webhookUrl: string; tenantId: string }): Promise<string | null> {
+    if (!isUsDialable(input.to)) return null;
     const result = await this.request<{ data?: { call_control_id?: unknown } }>("/calls", {
       method: "POST",
       body: JSON.stringify({

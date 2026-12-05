@@ -195,6 +195,7 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
   afterAll(async () => { vi.unstubAllGlobals(); await new Promise<void>((resolve) => server.close(() => resolve())); });
 
   const set = (key: string, value: unknown) => store.saveIntegrationSecret(tenantId, "forwarding", key, typeof value === "string" ? value : JSON.stringify(value));
+  let lastHtml = "";
   const at = (seconds: number) => new Date(clock.at.getTime() - 60_000 + seconds * 1_000).toISOString();
 
   /** Writes the shop's forwarding state for one row, the way the server stores it. Returns what the app kept on the device. */
@@ -248,6 +249,7 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     const { renderToStaticMarkup } = await load<{ renderToStaticMarkup: (node: unknown) => string }>("../web/node_modules/react-dom/server.node.js");
     const { ForwardingCard } = await load<{ ForwardingCard: unknown }>("../web/src/components/app/forwarding-card.tsx");
     const html = renderToStaticMarkup(React.createElement(ForwardingCard, { dashboard }));
+    lastHtml = html;
     const plain = (fragment: string) => fragment.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;/g, "’").replace(/\s+/g, " ").trim();
     const part = (step: string) => new RegExp(`<li[^>]*data-step="${step}"[^>]*>([\\s\\S]*?)</li>`).exec(html)?.[1] ?? null;
     const forward = part("forward");
@@ -260,6 +262,23 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     expect(help.status).toBe(200);
     const after = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { line: { helpCall: { outcome: string | null } | null } };
     const held = dials.length === 0 && after.line.helpCall?.outcome === "looped";
+    // W3-11: the screen after a held "Call me now" (rendered at the server's time) never points at a code that isn't
+    // on it. The help stage of ring first shows no code, yet said "Dial the code above".
+    if (held) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(clock.at.getTime() + 5_000));
+      try {
+        const heldHtml = renderToStaticMarkup(React.createElement(ForwardingCard, { dashboard: after }));
+        const heldText = plain(heldHtml);
+        // A passed test shows "Forwarding works" instead of the help card; every other held row says why.
+        if (row.outcome !== "passed") expect(heldText, `${row.carrier}/${row.mode}/${row.outcome}: the held reason`).toContain("our call would reach Otto, not you");
+        if (/code above/i.test(heldText)) expect(heldHtml, `${row.carrier}/${row.mode}/${row.outcome}: "code above" with no code shown`).toMatch(/data-code="[^"]+"/);
+        // Never "test again" where the screen has no Test button (Grok on #204: Fi with ring first held).
+        if (/test again/i.test(heldText)) expect(heldHtml, `${row.carrier}/${row.mode}/${row.outcome}: "test again" with no Test button`).toMatch(/Test (?:it|again)<\/button>/);
+        // Google Fi can't ring the phone first: its held card never offers that, or a Call me that can't lift.
+        if (row.carrier === "fi" && row.outcome !== "passed") expect(heldHtml, `${row.carrier}/${row.mode}/${row.outcome}: a button Fi can't use`).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?(?:Ring my phone first|Call me (?:now|again))<\/button>/);
+      } finally { vi.useRealTimers(); }
+    }
     // Held means no dial and the screen's reason; placed means exactly one dial, to the owner's mobile.
     if (!held) expect(dials).toEqual([MOBILE]);
     return {
@@ -270,6 +289,22 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     };
   }
 
+  it("W3-11: after the held help stage, forwarding off plus a test that rings the phone lets Call me now call", async () => {
+    for (const carrier of ["verizon", "att", "tmobile", "office"] as Carrier[]) {
+      const row: Row = { carrier, mode: "ring", outcome: "help", expected: TABLE.find(([c, m, o]) => c === carrier && m === "ring" && o === "help")![3] };
+      expect((await observe(row)).held, `${carrier}: held first`).toBe(true);
+      // The owner turned forward-all off and tested again: the phone answered, so the line no longer sends every call.
+      await set("check", { startedAt: at(30), method: "auto", screenedAt: at(32), answeredAt: at(32), endedAt: at(38), choice: "ring-first", code: null });
+      await store.deleteIntegrationSecret(tenantId, "forwarding", "setup_call");
+      handler = make();
+      dials.length = 0;
+      const dashboard = await (await fetch(`${baseUrl}/api/app/dashboard`, { headers: { cookie } })).json() as { csrf: string };
+      const help = await fetch(`${baseUrl}/api/app/line/help`, { method: "POST", headers: { cookie, "content-type": "application/json", "x-csrf-token": dashboard.csrf }, body: JSON.stringify({ device: "iphone", dialed: null }) });
+      expect(help.status).toBe(200);
+      expect(dials, `${carrier}: Call me now after the new test`).toEqual([MOBILE]);
+    }
+  }, 60_000);
+
   it("the table covers every carrier family x choice x outcome exactly once", () => {
     const carriers: Carrier[] = ["verizon", "att", "tmobile", "fi", "office"];
     const outcomes: Outcome[] = ["never", "passed", "phone", "voicemail", "help", "relaunch"];
@@ -277,6 +312,18 @@ describe.skipIf(!hasWeb)("forwarding scenarios: carrier x choice x what happened
     expect(ROWS.map((row) => `${row.carrier}/${row.mode}/${row.outcome}`)).toEqual(wanted);
     expect(ROWS).toHaveLength(55);
   });
+
+  it("gsm ring passed with only code 1: no 'decline' claim", async () => {
+    // A pass proves no answer (**61) only; busy and unreachable (**67, **62) are never tested.
+    for (const carrier of ["att", "tmobile"] as Carrier[]) {
+      const row = ROWS.find((r) => r.carrier === carrier && r.mode === "ring" && r.outcome === "passed")!;
+      await observe(row);
+      expect(lastHtml, carrier).toContain("Forwarding works");
+      expect(lastHtml, carrier).not.toMatch(/decline/i);
+    }
+    const plan = forwardingPlan("gsm", LINE, "overflow", 2, { carrierName: CARRIERS.att.name });
+    expect(plan.what).not.toMatch(/decline/i);
+  }, 60_000);
 
   it("every scenario shows the step, test button, code and Call me now hold the table says", async () => {
     const seen: Array<[Carrier, Mode, Outcome, Expected]> = [];

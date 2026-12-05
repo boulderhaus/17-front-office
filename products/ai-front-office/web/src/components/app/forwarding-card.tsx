@@ -574,7 +574,8 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
             )}
             {looped && (
               <div className="grid gap-2.5 rounded-lg bg-brand-paper p-3.5">
-                {choice === "always" ? (
+                {/* Google Fi can't ring the phone first, and its held call can't lift here: no button that can't work. */}
+                {fiLine ? null : choice === "always" ? (
                   <Button type="button" size="tap" variant="outline" className={cn(fullButton, outlineButton)} disabled={busy === "mode"} onClick={() => void setMode("ring")}>
                     {busy === "mode" ? <Loader2 className="motion-safe:animate-spin" /> : <PhoneIncoming />}Ring my phone first
                   </Button>
@@ -584,7 +585,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                   </Button>
                 )}
                 {/* Walk 13: what happened, right under the button (never a bare retry button). */}
-                <p className="flex items-start gap-2 text-[15px]" role="status"><PhoneCall aria-hidden className="mt-0.5 size-4.5 shrink-0" /><span>{helpPlaced ? `We called ${maskPhone(line.helpCall!.to)}, but your phone sent our call to Otto. ` : ""}{choice === "always" ? loopedLine(Boolean(bookLink)) : loopedRingLine(Boolean(bookLink), callMeLabel)}</span></p>
+                <p className="flex items-start gap-2 text-[15px]" role="status"><PhoneCall aria-hidden className="mt-0.5 size-4.5 shrink-0" /><span>{helpPlaced ? `We called ${maskPhone(line.helpCall!.to)}, but your phone sent our call to Otto. ` : ""}{fiLine ? fiLoopedLine(Boolean(bookLink)) : choice === "always" ? loopedLine(Boolean(bookLink)) : loopedRingLine(Boolean(bookLink), callMeLabel)}</span></p>
                 {bookLink
                   ? <a className={cn(linkButton, "inline-flex items-center gap-2 font-normal")} href={bookLink}><CalendarClock aria-hidden className="size-4" />Book a time with our team</a>
                   // Booking isn't open (no team calendar yet): our team's email, never a page that says so (walk 12).
@@ -658,12 +659,20 @@ function endedLine(call: SupportCall): { text: string; ok: boolean } {
  * Every call is on, going by the latest test, so our setup call would only reach Otto (walk 11-30). The way out:
  * a time with our team, or (booking not open) our team's email.
  */
+/** Google Fi, held: Fi has no ring first and forwards in its own app, so the way to talk is our team's time or email. */
+function fiLoopedLine(book: boolean): string {
+  return `Google Fi sends every call to Otto, so our call would reach Otto, not you. ${book ? "Book a time" : "Email our team"} and we’ll call you to set it up.`
+}
 function loopedLine(book: boolean): string {
   return `Otto answers every call on your mobile, so our call would reach Otto, not you. Pick Ring my phone first while we talk, or ${book ? "book a time" : "email our team"}.`
 }
-/** The same, once Ring my phone first is already picked: the code above turns every call off. */
+/**
+ * The same, once Ring my phone first is already picked. W3-11: the help stage shows no code, so this never points at
+ * one ("Dial the code above" with nothing above); it names the fix in words that are true on every screen. Only a
+ * new test that rings the phone lifts the hold (everyCallLikelyOn), so the test comes before tapping again.
+ */
 function loopedRingLine(book: boolean, label = "Call me again"): string {
-  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Dial the code above, then tap ${label}, or ${book ? "book a time" : "email our team"}.`
+  return `Your mobile still sends every call to Otto, so our call would reach Otto, not you. Turn off forward all calls (your phone company can do it for you), test again, then tap ${label}. Or ${book ? "book a time" : "email our team"}.`
 }
 
 /**

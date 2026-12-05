@@ -1,31 +1,36 @@
-// App Store product page header (creative asset): 3840x1646, opaque PNG. Art only, no wordmark and no words
-// (Brock 12-02; the live header in App Store Connect): the mascot in the middle of the brand yellow, between two
-// tilted phones showing the call list and the lock-screen alert. No prices, URLs or other platforms.
+// App Store product page header (creative asset): 3840x1646, opaque PNG. Only the brand's yellow glow (Brock 12-03:
+// no mascot, no phones, no wordmark, no words): the cards' yellow (#E9F447) warming to their pale cream in a soft
+// oval glow a little below the middle. Drawn pixel by pixel on a canvas with a little random dither, so the wide,
+// gentle gradient never bands. No prices, URLs or other platforms.
 // Render: node header.mjs (Google Chrome) writes out/header-3840x1646.png.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 const HERE = new URL(".", import.meta.url).pathname;
-const RAW = HERE + "raw/";
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-// Phone corners as on the real display (screen radius about 14% of its width, 55 pt of 393 pt; the bezel's outer
-// radius is the screen radius plus the bezel), so the phones never read as tablets (Brock 12-03).
-const SCREEN_W = 618, BEZEL = 11;
-const SCREEN_RADIUS = Math.round(SCREEN_W * 55 / 393), FRAME_RADIUS = SCREEN_RADIUS + BEZEL;
-const phone = (img, left, top, rot) => `<div class=ph style="left:${left}px;top:${top}px;transform:rotate(${rot}deg)"><div class=scr><img src="file://${RAW}${img}"><div class=isl></div></div></div>`;
-const html = `<!doctype html><meta charset=utf-8><style>
-*{margin:0;box-sizing:border-box}html,body{width:3840px;height:1646px;overflow:hidden}
-.b{position:relative;width:3840px;height:1646px;overflow:hidden;background:radial-gradient(ellipse 60% 80% at 50% 50%,#F4F8B5 0%,#E9F447 70%)}
-.ph{position:absolute;width:640px;height:1386px;border-radius:${FRAME_RADIUS}px;background:#0B1424;padding:${BEZEL}px;box-shadow:0 40px 90px rgba(11,37,69,.28)}
-.scr{width:${SCREEN_W}px;height:1364px;border-radius:${SCREEN_RADIUS}px;overflow:hidden;position:relative;background:#FAF8F1}
-.scr img{width:618px;height:1364px;object-fit:cover;object-position:50% 0}
-.isl{position:absolute;left:208px;top:16px;width:202px;height:60px;border-radius:30px;background:#05080F}
-.otto{position:absolute;left:50%;top:50%;height:690px;width:auto;transform:translate(-50%,-50%) rotate(-3deg);filter:drop-shadow(0 30px 50px rgba(11,37,69,.18))}
-</style><div class=b>
-${phone("calls.png", 560, 170, -8)}${phone("lock.png", 2640, 130, 7)}
-<img class=otto src="file://${HERE}src/otto-mascot.png">
-</div>`;
+// [distance from the glow's centre (1 = the edge of the oval), r, g, b]; eased between stops.
+const STOPS = [[0, 248, 249, 216], [0.28, 245, 248, 184], [0.55, 240, 246, 140], [0.9, 233, 244, 71]];
+const html = `<!doctype html><meta charset=utf-8><style>*{margin:0}html,body{width:3840px;height:1646px;overflow:hidden;background:#E9F447}canvas{display:block}</style>
+<canvas width=3840 height=1646></canvas><script>
+const W = 3840, H = 1646, STOPS = ${JSON.stringify(STOPS)};
+const ctx = document.querySelector("canvas").getContext("2d"), img = ctx.createImageData(W, H), px = img.data;
+const ease = (t) => t * t * (3 - 2 * t);
+const color = (d) => {
+  if (d >= STOPS[STOPS.length - 1][0]) return STOPS[STOPS.length - 1].slice(1);
+  for (let i = 1; i < STOPS.length; i++) if (d <= STOPS[i][0]) {
+    const [d0, ...a] = STOPS[i - 1], [d1, ...b] = STOPS[i], t = ease((d - d0) / (d1 - d0));
+    return a.map((v, k) => v + (b[k] - v) * t);
+  }
+};
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const d = Math.hypot((x - W / 2) / (0.62 * W), (y - 0.56 * H) / (1.05 * H));
+  const c = color(d), o = (y * W + x) * 4;
+  for (let k = 0; k < 3; k++) px[o + k] = Math.round(c[k] + Math.random() + Math.random() - 1);
+  px[o + 3] = 255;
+}
+ctx.putImageData(img, 0, 0);
+</script>`;
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "otto-header-"));
 fs.writeFileSync(path.join(work, "header.html"), html);
 fs.mkdirSync(HERE + "out", { recursive: true });

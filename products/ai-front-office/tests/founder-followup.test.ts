@@ -1165,6 +1165,22 @@ describe("Call me now: Otto's support call", () => {
     expect(await (await made.tool("get_test_result", { provider_call_id: "v3:help-call" })).json()).toMatchObject({ status: "not_reached", minutes_on_call: 2.1, offer_team_time: true });
   });
 
+  it("start_forwarding_test past the daily test-call cap places no call and says to call from another phone", async () => {
+    const made = await onTheCall();
+    // Three other numbers tested in the last day: the business number would be a 4th, so no test call is placed.
+    const at = made.clock.now().getTime() - 60_000;
+    await made.store.saveIntegrationSecret(made.account.tenantId, "allowance", "forwarding-check-numbers", JSON.stringify(["+19415550171", "+19415550172", "+19415550173"].map((number) => ({ number, at }))));
+    const started = await (await made.tool("start_forwarding_test", { provider_call_id: "v3:help-call" })).json() as { status: string; say: string };
+    expect(started.status).toBe("manual");
+    expect(started.say).toMatch(/another phone/);
+    expect(started.say).not.toMatch(/is calling/);
+    // Asked how it went while waiting: still the call from another phone, never "the test is calling".
+    const waiting = await (await made.tool("get_test_result", { provider_call_id: "v3:help-call" })).json() as { say: string };
+    expect(waiting.say).toMatch(/another phone/);
+    expect(waiting.say).not.toMatch(/is calling/);
+    expect(made.recorded.filter((call) => call.url === "https://api.telnyx.com/v2/calls" && (call.body as { to?: string }).to === "+19415550177")).toHaveLength(0);
+  });
+
   it("email_steps emails the owner the forwarding steps", async () => {
     const made = await onTheCall();
     expect(await (await made.tool("email_steps", { provider_call_id: "v3:help-call" })).json()).toMatchObject({ status: "sent" });

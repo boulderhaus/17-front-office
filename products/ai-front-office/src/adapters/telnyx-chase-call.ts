@@ -1,3 +1,4 @@
+import { isUsDialable } from "../domain/area-codes.js";
 import type { ChaseDialInput, ChaseDialOutcome } from "../application/chase.js";
 
 /**
@@ -96,7 +97,7 @@ export class TelnyxChaseCaller {
 
   /** One provider request, never retried here: a timeout may still have created the call. */
   async dial(input: ChaseDialInput): Promise<ChaseDialOutcome> {
-    if (!/^\+1[2-9]\d{9}$/.test(input.to)) return { kind: "refused", reason: "No number to call back" };
+    if (!/^\+1[2-9]\d{9}$/.test(input.to) || !isUsDialable(input.to)) return { kind: "refused", reason: "No number to call back" };
     if (!/^\+1[2-9]\d{9}$/.test(input.from)) return { kind: "refused", reason: "No Call Otto number to call from" };
     if (this.options.allowedDestinations && !this.options.allowedDestinations.has(input.to)) return { kind: "refused", reason: "Provider test mode: number is not allowlisted" };
     let answer: { ok: boolean; status: number; payload: unknown };
