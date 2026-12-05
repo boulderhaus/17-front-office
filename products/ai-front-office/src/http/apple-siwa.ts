@@ -147,6 +147,17 @@ export async function saveAppleRefreshToken(store: Store, email: string, sub: st
   });
 }
 
+/** Forgets these refresh tokens under this email (and the record, once empty). */
+async function forgetAppleRefreshTokens(store: Store, email: string, handled: ReadonlySet<string>): Promise<void> {
+  const key = keyOf(email);
+  await store.withLock(`apple-siwa:${key}`, async () => {
+    const record = parseRecord(await store.getIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, key));
+    const left = Object.fromEntries(Object.entries(record).filter(([, token]) => !handled.has(token)));
+    if (Object.keys(left).length) await store.saveIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, key, JSON.stringify(left));
+    else await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, key);
+  });
+}
+
 /** The refresh tokens kept for this email, one per Apple `sub`. */
 export async function appleRefreshTokens(store: Store, email: string): Promise<{ sub: string; refreshToken: string }[]> {
   const record = parseRecord(await store.getIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, keyOf(email)));
@@ -244,8 +255,9 @@ export async function revokeAppleSignIns(options: {
         continue;
       }
     }
-    // Revoked or safely queued: forgotten under the email.
-    await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, keyOf(email)).catch(() =>
+    // Revoked or safely queued: forgotten under the email. Only these tokens, under the email's lock, so one saved by
+    // a sign-in meanwhile stays.
+    await forgetAppleRefreshTokens(store, email, new Set(tokens.map((token) => token.refreshToken))).catch(() =>
       log({ level: "error", event: "apple_siwa_forget_failed", tenantId }));
   }
 }

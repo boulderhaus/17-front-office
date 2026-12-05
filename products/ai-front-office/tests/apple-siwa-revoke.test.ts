@@ -325,6 +325,18 @@ describe("deleting the account revokes Sign in with Apple", () => {
     expect(await appleRefreshTokens(h.store, RELAY)).toEqual([{ sub: SUB, refreshToken: "synthetic-refresh-token" }]);
   });
 
+  it("forgets only the tokens it handled, so one saved by a sign-in meanwhile stays", async () => {
+    const h = await harness();
+    const { saveAppleRefreshToken, revokeAppleSignIns } = await import("../src/http/apple-siwa.js");
+    await saveAppleRefreshToken(h.store, RELAY, SUB, "synthetic-old-token");
+    const fetcher = (async () => {
+      await saveAppleRefreshToken(h.store, RELAY, "000555.other.device", "synthetic-new-token");
+      return new Response(null, { status: 200 });
+    }) as unknown as typeof fetch;
+    await revokeAppleSignIns({ store: h.store, fetcher, config: appleSiwaConfigFrom(APPLE_ENV), emails: [RELAY], now: () => new Date(h.now()), log: () => undefined, tenantId: "shop_x" });
+    expect(await appleRefreshTokens(h.store, RELAY)).toEqual([{ sub: "000555.other.device", refreshToken: "synthetic-new-token" }]);
+  });
+
   it("calls Apple for at most one batch per run, retried tokens going to the back", async () => {
     const h = await harness();
     const now = new Date(h.now());

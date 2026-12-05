@@ -3779,7 +3779,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       // tokens. Never throws; a revoke Apple refuses is logged and the deletion goes on. Unconfigured, no Apple call.
       await revokeAppleSignIns({
         store: dependencies.store, fetcher: dependencies.fetcher ?? fetch, config: appleSiwa, now: () => dependencies.clock.now(), log, tenantId: account.tenantId,
-        emails: [account.email, ...(await dependencies.store.listTeamAccounts(account.tenantId).catch(() => [])).map((person) => person.email)],
+        emails: [account.email, ...(await dependencies.store.listTeamAccounts(account.tenantId).catch(() => {
+          // Teammates' Apple sign-ins can't be found; logged so support can revoke them by hand. The owner's still is.
+          log({ level: "error", event: "apple_siwa_revoke_failed", tenantId: account.tenantId, step: "list_team" });
+          return [];
+        })).map((person) => person.email)],
       });
       await dependencies.store.deleteWorkspace(account.tenantId);
       log({ level: "warn", event: "owner_workspace_deleted", tenantId: account.tenantId });
