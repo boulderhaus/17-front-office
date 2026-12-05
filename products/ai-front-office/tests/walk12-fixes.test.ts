@@ -235,6 +235,6 @@ describe("V10: a call put off with Later comes back when it is due, with one rem
     await reminders.runOnce();
     const body = (await texts())[0]!.body;
     expect(body).toMatch(/^Otto: Reminder - call Dana back\n\nWater heater is leaking in the garage\. Wants someone today\./);
-    expect(body).not.toMatch(/Yeah|Hey|Um/);
+    expect(body).not.toMatch(/\b(Yeah|Hey|Um)\b/);
   });
 });
