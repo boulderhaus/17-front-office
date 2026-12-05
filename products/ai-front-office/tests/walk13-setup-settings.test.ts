@@ -202,3 +202,14 @@ describe("walk 13 (orchestrator): setup help and the easiest choice", () => {
     expect(IPHONE_RING_FIRST_STEP).not.toMatch(/—/);
   });
 });
+
+describe("settings list: Help and privacy", () => {
+  it("Settings lists Help and privacy linking /support and /privacy", () => {
+    const index = between(web("pages/settings.tsx"), "function SettingsIndex", "function UnsavedBar");
+    expect(index).toContain('href="/support"');
+    expect(index).toContain('href="/privacy"');
+    expect(index).toContain("Help and privacy");
+    // Same row styling as the settings rows above it.
+    expect(index.match(/flex min-h-15 items-center gap-3 px-4 py-2\.5 hover:bg-muted\/50/g)?.length).toBeGreaterThanOrEqual(3);
+  });
+});
