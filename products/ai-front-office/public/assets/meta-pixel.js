@@ -32,6 +32,10 @@
   script.src = "https://connect.facebook.net/en_US/fbevents.js";
   document.head.appendChild(script);
 
+  // Only the events named here: no automatic button-click or form-field collection (/signup has the phone field), and
+  // no PageView on history changes (the success page is the signed-in owner app).
+  fbq.disablePushState = true;
+  fbq("set", "autoConfig", false, id);
   fbq("init", id);
   fbq("track", "PageView");
 
