@@ -12,3 +12,11 @@ export function recordingState(status: number): "ready" | "none" {
 export function cantRecordLine(inApp: boolean): string {
   return inApp ? "This phone can’t record here. Type how it sounds." : "This browser can’t record. Type how it sounds."
 }
+
+/**
+ * Whether Say it may ask for the microphone. Never inside the iOS app: its Info.plist has no microphone usage
+ * string (Grok done-done audit P1-2, 12-05), so the owner types how the word sounds there.
+ */
+export function canRecordHere(device: { inApp: boolean; getUserMedia: boolean; mediaRecorder: boolean }): boolean {
+  return !device.inApp && device.getUserMedia && device.mediaRecorder
+}
