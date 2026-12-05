@@ -9,6 +9,7 @@ import { backupGotItWords } from "../domain/emergency-backup.js";
 import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from "./backup-routes.js";
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
+import { appleSiwaConfigFrom, appleSiwaConfigProblem, revokeAppleSignIns } from "./apple-siwa.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
 import { META_ATTRIBUTION_KEY, META_MAX_SEND_ROUNDS, META_PROVIDER, META_RETRY_WAITS_MS, META_SUBSCRIBE_PENDING_KEY, META_SUBSCRIBE_SENT_KEY, allowMetaPixel, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
 import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, handoffReturnWords, handoffVia, isHandoffState, renderHandoffExpired, renderHandoffPage, renderHandoffReturn, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
@@ -987,6 +988,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
   const signIn = createOwnerSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, fetcher: (input, init) => (dependencies.fetcher ?? globalThis.fetch)(input, init), limiter, log,
     afterSignIn: async (account, method) => { await applyCreatorAccess(account, { method: proofMethod(method), at: "sign_in" }); } });
   /** The founder admin's "Email me a sign-in link" (off unless ADMIN_SIGN_IN_EMAIL and RESEND_* are set). */
+  const appleSiwa = appleSiwaConfigFrom(dependencies.env);
+  const appleSiwaProblem = appleSiwaConfigProblem(dependencies.env);
+  if (appleSiwaProblem) log({ level: "error", event: "apple_siwa_config_invalid", problem: appleSiwaProblem });
   const adminSignIn = createAdminSignIn({ env: dependencies.env, store: dependencies.store, clock: dependencies.clock, limiter, log });
   /** What every admin page's header needs: whether the Creator access section exists on this server. */
   const adminChrome = (): AdminChrome => ({ creatorAccess: creatorAccess.enabled });
@@ -3771,6 +3775,12 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       await releaseProvisionedLine(account.tenantId);
       // Chase: any call back in flight for the shop is stopped and hung up first.
       if (chase && chaseFor(account.tenantId)) await chase.cancel({ tenantId: account.tenantId }, "the shop was deleted").catch((error) => log({ level: "error", event: "chase_cancel_failed", tenantId: account.tenantId, error: safeError(error) }));
+      // Sign in with Apple (App Review 5.1.1(v)): revoke each Apple sign-in of the people this deletes, then forget the
+      // tokens. Never throws; a revoke Apple refuses is logged and the deletion goes on. Unconfigured, no Apple call.
+      await revokeAppleSignIns({
+        store: dependencies.store, fetcher: dependencies.fetcher ?? fetch, config: appleSiwa, now: () => dependencies.clock.now(), log, tenantId: account.tenantId,
+        emails: [account.email, ...(await dependencies.store.listTeamAccounts(account.tenantId).catch(() => [])).map((person) => person.email)],
+      });
       await dependencies.store.deleteWorkspace(account.tenantId);
       log({ level: "warn", event: "owner_workspace_deleted", tenantId: account.tenantId });
       // The phone app lands on its own sign-in screen, saying so once (walk 12-03: the website opened in a browser

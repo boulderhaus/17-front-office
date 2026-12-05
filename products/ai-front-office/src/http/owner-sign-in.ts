@@ -4,7 +4,7 @@ import { z } from "zod";
 import { clientForNewConnections } from "../adapters/google-oauth-clients.js";
 import { formatBrandedEmailBody } from "../adapters/resend.js";
 import { renderOwnerLogin, renderSignInLinkConfirm, renderSignInLinkSent, type LoginPageOptions, type SignInProviders, type VerifiedSignupEmail } from "../admin/render.js";
-import { withTimeout } from "../application/retry.js";
+import { redactError, withTimeout } from "../application/retry.js";
 import { TeamService } from "../application/team-service.js";
 import type { Environment } from "../config/environment.js";
 import type { OwnerAccount } from "../domain/models.js";
@@ -18,6 +18,7 @@ import {
   canUseGoogleInApp, checkAppleClaims, createAppleNonce, createAppSignInCode, isAppState, isChallenge, spendAppleNonce, spendAppSignInCode,
   type AppSignInErrorCode, type AppSignInOutcome,
 } from "./app-sign-in.js";
+import { appleSiwaConfigFrom, exchangeAppleCode, saveAppleRefreshToken } from "./apple-siwa.js";
 import { HttpError, isCrossSiteFormPost, parseForm, readBody, readCookie, redirect, sendHtml, sendJson, type RateLimiter } from "./security.js";
 
 /**
@@ -143,6 +144,8 @@ export function createOwnerSignIn(deps: SignInDependencies) {
     },
   };
   const jwks = new JwksCache(deps.fetcher);
+  /** Sign in with Apple's key for trading the app's authorization code (apple-siwa.ts); null leaves sign-in as it was. */
+  const appleSiwa = appleSiwaConfigFrom(env);
   const sign = (purpose: string, value: string): string => createHmac("sha256", key).update(`${purpose}:${value}`).digest("base64url");
   /** Apple nonces are signed with a key derived for them alone (security review of #202). */
   const appleNonceKey = createHmac("sha256", key).update("derive:apple-sign-in-nonce").digest();
@@ -360,6 +363,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
       const query = new URLSearchParams(typeof body.query === "string" && body.query.length <= 400 ? body.query.replace(/^\?/, "") : "");
       const outcome = await appOutcome("apple", { provider: "apple", email, name }, vouched, safeNext(query.get("next")), signupPicks(query));
       if (!outcome) return sendJson(response, 403, { error: "failed" });
+      await keepAppleRefreshToken(body.authorizationCode, email, claims.sub as string);
       log({ level: "info", event: "owner_app_sign_in_code", provider: "apple", outcome: outcome.kind, relay: email.endsWith("@privaterelay.appleid.com") });
       return sendJson(response, 200, { code: await createAppSignInCode(store, outcome, challenge, clock.now()) });
     } catch (error) {
@@ -367,6 +371,21 @@ export function createOwnerSignIn(deps: SignInDependencies) {
       if (!reason) throw error;
       log({ level: "warn", event: "owner_sign_in_rejected", provider: "apple", reason, app: true });
       return sendJson(response, reason === "jwks_unreachable" ? 502 : 400, { error: appErrorCode(reason) });
+    }
+  }
+
+  /**
+   * Trades the app's Apple authorization code (build 5 on; older builds send none) for a refresh token and keeps it, so
+   * deleting the account can revoke Sign in with Apple (App Review 5.1.1(v)). Runs only after the identity token
+   * checked out. Never in the way of sign-in: a failure is logged, without the code or any token.
+   */
+  async function keepAppleRefreshToken(code: unknown, email: string, sub: string): Promise<void> {
+    if (!appleSiwa || typeof code !== "string" || !/^[\x21-\x7e]{1,2000}$/.test(code)) return;
+    try {
+      const refreshToken = await exchangeAppleCode({ fetcher: deps.fetcher, config: appleSiwa, code, now: clock.now() });
+      await saveAppleRefreshToken(store, email, sub, refreshToken);
+    } catch (error) {
+      log({ level: "warn", event: "apple_siwa_token_exchange_failed", error: redactError(error) });
     }
   }
 
