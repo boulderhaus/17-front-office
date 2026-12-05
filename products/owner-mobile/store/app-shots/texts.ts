@@ -19,6 +19,10 @@ const out = calls.map(({ key, when, sms }) => ({ key, when, sms: brandOwnerSms(s
 // Kevin's Text button: the draft the owner sends from their own phone (src/domain/owner-text-draft.ts), as Calls has it.
 const kevin = { outcome: "handoff_queued", durationSeconds: 97, emergency: null, fields: { callerName: "Kevin Brooks", problemDescription: "Upstairs AC blowing warm air", address: "640 Hudson Ave, Sarasota, FL 34236", requestedStart: null } } as never;
 const draft = ownerTextDraft({ shop: "Gulf Coast Air", timeZone: "America/New_York", now: new Date("2026-12-07T14:41:00Z"), phone: "+19415550186", call: kevin, task: { status: "open" } });
-fs.writeFileSync(new URL("texts.json", import.meta.url), JSON.stringify({ alerts: out, kevinDraft: draft?.body ?? null }, null, 2) + "\n");
+// Brock 12-05 round 2: on the card, the question reads "a good time to come out and fix it" (card only; the product's
+// draft is unchanged).
+const kevinDraft = (draft?.body ?? "").replace("a good time to call you back?", "a good time to come out and fix it?");
+if (!kevinDraft.endsWith("come out and fix it?")) throw new Error(`unexpected draft: ${draft?.body}`);
+fs.writeFileSync(new URL("texts.json", import.meta.url), JSON.stringify({ alerts: out, kevinDraft }, null, 2) + "\n");
 console.log(draft?.body);
 console.log(JSON.stringify(out.map((t) => [t.sms, t.push.title, t.push.body]), null, 1));

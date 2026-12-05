@@ -14,27 +14,29 @@ const page = (h, s, body, { navy = false, css = "" } = {}) => `<!doctype html><m
 // ownerCallPushMessage), in iOS's lock-screen notification style, drawn in the screen's own pixels (1206x2622).
 const esc = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const notification = ({ when, push }, top) => `<div class=note style="top:${top}px"><img src="file://${ICON}"><div><div class=nt><b>${esc(push.title)}</b><span>${when}</span></div><div class=nb>${esc(push.body)}</div></div></div>`;
-const NOTE_TOP = 700, NOTE_STEP = 300;
+// Brock 12-05 round 2: the alerts pop out of the phone, lying on top of it and wider than it. In card pixels, the
+// first just under the lock-screen clock, the stack above the card's lower third.
+const NOTE_TOP = 1232, NOTE_STEP = 252;
 const lock = page("You’re always<br>in the <em>loop</em>", "Every job Otto books lands on your phone the moment it’s booked.",
-  phone(`<div class=lock><img src="file://${RAW}lock.png" style="left:0;top:0;width:1206px">
-<div class=patch></div>${TEXTS.alerts.map((text, i) => notification(text, NOTE_TOP + i * NOTE_STEP)).join("")}</div><div class=isl></div>`),
+  phone(`<div class=lock><img src="file://${RAW}lock.png" style="left:0;top:0;width:1206px"><div class=patch></div></div><div class=isl></div>`)
+  + TEXTS.alerts.map((text, i) => notification(text, NOTE_TOP + i * NOTE_STEP)).join(""),
   { css: `/* Scaled to the screen's full height (the lock screen has no app background to fill a gap with), centred. */
 .lock{position:absolute;left:${Math.round((SW - 1206 * SH / 2622) / 2)}px;top:0;width:1206px;height:2622px;transform:scale(${SH / 2622});transform-origin:0 0;overflow:hidden}
 .lock img{position:absolute}
-/* The simulator's own alert near the bottom is covered by wallpaper from just under it. */
-.patch{position:absolute;left:0;top:1960px;width:1206px;height:300px;background:url("file://${RAW}lock.png") 0 -2300px/1206px auto;filter:blur(8px)}
-.note{position:absolute;left:42px;width:1122px;height:276px;border-radius:66px;background:rgba(246,248,250,.86);box-shadow:0 6px 30px rgba(4,20,40,.18);display:flex;gap:34px;align-items:center;padding:0 44px 0 40px}
-.note img{position:static;width:120px;height:120px;border-radius:28px;flex:none}
+/* The simulator's own alert near the bottom is covered by wallpaper from just above it. */
+.patch{position:absolute;left:0;top:1960px;width:1206px;height:300px;background:url("file://${RAW}lock.png") 0 -1690px/1206px auto;filter:blur(8px)}
+.note{position:absolute;left:40px;width:1240px;height:232px;border-radius:56px;background:rgba(248,249,251,.97);box-shadow:0 18px 50px rgba(4,20,40,.28),0 2px 8px rgba(4,20,40,.12);display:flex;gap:30px;align-items:center;padding:0 44px 0 36px}
+.note img{width:108px;height:108px;border-radius:25px;flex:none}
 .note>div{flex:1;min-width:0}
-.nt{display:flex;justify-content:space-between;align-items:baseline;gap:20px;font-size:48px;line-height:60px;color:#0B0D12}
+.nt{display:flex;justify-content:space-between;align-items:baseline;gap:20px;font-size:44px;line-height:54px;color:#0B0D12}
 .nt b{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.nt span{flex:none;font-size:40px;color:rgba(20,24,32,.55)}
-.nb{font-size:46px;line-height:58px;color:#1B1F27;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}` });
+.nt span{flex:none;font-size:36px;color:rgba(20,24,32,.55)}
+.nb{font-size:40px;line-height:51px;color:#1B1F27;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}` });
 
 // 03: the call screen of a booked job (the Booked badge, the details table with Outcome Booked and Booked for), and the
-// call's own transcript lifted off below it, from Maria's address to her booking.
-const details = page("Everything captured<br>for <em>you</em>", "Who called, what they need, where, and when Otto booked them.",
-  phone(appScreen("call.png")) + pop({ file: WEB + "transcript.png", crop: [48, 2484, 1110, 912], x: 276, y: 2200, k: 0.62, rot: -1.5 }));
+// call's own transcript lifted off it, hanging off the phone's right side (Brock 12-05 round 2), Otto offering the\n// time and Maria booking it.
+const details = page("Every detail captured<br>for <em>you</em>", "Who called, what they need, where, and when Otto booked them.",
+  phone(appScreen("call.png")) + pop({ file: WEB + "transcript.png", crop: [48, 2484, 1110, 912], x: 626, y: 2190, k: 0.55, rot: 1.5 }));
 
 // 04: Calls, the home screen: the one caller to call back, with Call and Text right on the card. The callout is what
 // Text opens: Messages with the reply already written (the product's own draft, src/domain/owner-text-draft.ts, from
@@ -56,15 +58,16 @@ const reply = page("Call or text back<br>in one <em>tap</em>", "Your dialer and 
 .fld{flex:1;font-size:40px;line-height:52px}
 .send{flex:none;width:68px;height:68px;border-radius:50%;background:#0A84FF;color:#fff;font-size:44px;font-weight:800;display:grid;place-items:center}` });
 
-// 06: Jobs on its Booked tab (Needs reply 1, Waiting 1, Booked 7, Done 3; Booked pills on Maria, Dan and Priya), and
-// Maria's job lifted off: what she needs, where, and the visit Otto booked.
+// 06: Jobs on its Booked tab (Needs reply 1, Waiting 1, Booked 7, Done 3; all seven listed, each with its Booked pill), and
+// Maria's job lifted off over the top of the phone, so all seven booked jobs stay in view: what she needs, where, and
+// the visit Otto booked.
 const jobs = page("Track every job.<br>See where it <em>stands</em>", "Needs reply, waiting, booked, done. Every job Otto books lands here.",
-  phone(appScreen("jobs.png")) + pop({ file: WEB + "maria-card.png", crop: [40, 220, 1126, 1390], x: 470, y: 1930, k: 0.6, rot: 2 }));
+  phone(appScreen("jobs.png")) + pop({ file: WEB + "maria-card.png", crop: [40, 220, 1126, 820], x: 604, y: 664, k: 0.56, rot: 2 }));
 
 // 07: How calls are answered: the steps Otto follows on every call, each one the owner's to switch. The callout is the
 // first step of that list (above the screen): the greeting, in the shop's own words.
 const rules = page("Your business,<br>your <em>rules</em>", "Pick what Otto asks, offers and answers on every call.",
-  phone(appScreen("flow.png")) + pop({ file: WEB + "flow-tall.png", crop: [40, 2254, 1126, 360], x: 120, y: 2420, k: 0.9, rot: -1.5 }));
+  phone(appScreen("flow.png")) + pop({ file: WEB + "flow-tall.png", crop: [40, 2254, 1126, 290], x: 120, y: 2470, k: 0.9, rot: -1.5 }));
 
 writeCard(2, lock);
 writeCard(3, details);

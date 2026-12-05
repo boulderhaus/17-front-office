@@ -36,7 +36,7 @@ for (const arg of process.argv.slice(2)) {
   await sleep(2500);
   await send("Runtime.evaluate", { expression: "window.scrollTo(0, 0)" });
   await sleep(300);
-  if (js) { const r = await send("Runtime.evaluate", { expression: js, awaitPromise: true }); if (r.result?.exceptionDetails) console.error(name, r.result.exceptionDetails.text); else if (typeof r.result?.result?.value === "string") console.log(name, r.result.result.value); await sleep(900); }
+  if (js) { const r = await send("Runtime.evaluate", { expression: js, awaitPromise: true, replMode: true }); if (r.result?.exceptionDetails) console.error(name, r.result.exceptionDetails.text); else if (typeof r.result?.result?.value === "string") console.log(name, r.result.result.value); await sleep(900); }
   const shot = await send("Page.captureScreenshot", { format: "png" });
   fs.writeFileSync(path.join(HERE, "web", `${name}.png`), Buffer.from(shot.result.data, "base64"));
   console.log(path.join(HERE, "web", `${name}.png`));

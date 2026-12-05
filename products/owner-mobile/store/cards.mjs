@@ -12,7 +12,9 @@ const bubble = (sms) => `<div class="bub hug">${sms.split("\n").map((line) => {
   const link = /^([^:]{1,20}: )(https?:\/\/\S+)$/.exec(line);
   return link ? `<span>${esc(link[1])}<u>${esc(link[2])}</u></span>` : `<span>${esc(line)}</span>`;
 }).join("")}</div>`;
-const pick = (key) => TEXTS.alerts.find((text) => text.key === key).sms;
+// Brock 12-05 round 2: the bubbles drop the "Otto: " the product puts in front (the thread is already Otto's). Card
+// only; owner-sms.ts is unchanged.
+const pick = (key) => TEXTS.alerts.find((text) => text.key === key).sms.replace(/^Otto: /, "");
 const BAR = Math.round(160 * K);
 const texts = `<!doctype html><meta charset=utf-8><style>${baseCss}
 .bar{position:absolute;left:0;top:0;width:${SW}px;height:${BAR}px;overflow:hidden;background:#fff}

@@ -47,14 +47,15 @@ const env = (name, fallback) => Number(process.env[name] || fallback);
 
 // 01: more customers booked. Ray on the ladder, drawn larger and shifted left so all of him and the ladder show
 // (Brock 12-03). Brock 12-05: not a screen that looks like work, a week full of confirmed visits: the owner app's own
-// Calendar, week view (app-shots/web/week-tall.png), Monday to Thursday lifted off at a readable size.
+// Calendar, week view (app-shots/web/week-tall.png), Monday to Thursday lifted off at a readable size, centred and level (Brock 12-05 round 2).
 const booked = scene({
   photo: ["ladder-co18-S09.jpg", 1536, 2720],
   frame: { width: env("PHOTO_W", 1580), left: env("PHOTO_L", -250), drop: env("PHOTO_DROP", 125) },
-  h: "More customers booked<br>while you’re <em>busy</em>",
+  h: "Book more clients<br>with <em>Otto</em>",
   sub: "Otto answers the calls you miss and books the jobs on your calendar.",
-  css: "",
-  body: pop({ file: WEB + "week-tall.png", crop: [54, 868, 1098, 1010], x: env("CAL_X", 250), y: env("CAL_Y", 1900), k: env("CAL_K", 0.86), rot: -1.5, fill: "#fff" }),
+  // Brock 12-05 round 2: the first card's title is set bigger than the rest; the subtitle moves down to match.
+  css: `h1{font-size:108px;line-height:114px;letter-spacing:-3.4px;top:276px}.lede{top:536px}`,
+  body: pop({ file: WEB + "week-tall.png", crop: [54, 868, 1098, 1010], x: Math.round((W - (1098 * 0.86 + 68)) / 2), y: env("CAL_Y", 1900), k: 0.86, rot: 0, fill: "#fff" }),
 });
 
 // 05: Chase. Brock 12-05: too busy to call back, Otto calls back for you. The call back as a flow, drawn the way the
@@ -72,7 +73,7 @@ const chase = scene({
   scrim: 1000,
   css: `.flow{left:40px;top:${env("FLOW_Y", 700)}px;width:${env("FLOW_W", 690)}px;padding:40px 44px 44px}
 .flow h2{font-size:34px;line-height:42px;font-weight:700;color:#5A6B80;margin-bottom:26px}
-.flow ol{list-style:none;display:grid}
+.flow ol{list-style:none;display:grid;padding:0}
 .flow li{position:relative;display:grid;grid-template-columns:64px 1fr;gap:26px;padding-bottom:34px}
 .flow li::after{content:"";position:absolute;left:30px;top:64px;bottom:0;width:5px;border-radius:3px;background:#C9D0D8}
 .flow li.last{padding-bottom:0}.flow li.last::after{display:none}
@@ -80,7 +81,7 @@ const chase = scene({
 .flow li.last .node{background:#E9F447;color:#0B2545;font-size:36px}
 .flow b{display:block;font-size:44px;line-height:54px;font-weight:750;letter-spacing:-.8px;padding-top:4px}
 .flow li span:not(.node){display:block;font-size:34px;line-height:44px;color:#5A6B80;margin-top:4px}
-.say{left:40px;top:${env("SAY_Y", 1760)}px;width:560px;padding:34px 38px 38px}
+.say{left:40px;top:${env("SAY_Y", 1940)}px;width:560px;padding:34px 38px 38px}
 .say .time{display:flex;align-items:center;gap:14px;font-size:32px;line-height:40px;font-weight:700;color:#5A6B80}
 .say .time i{width:26px;height:26px;border-radius:50%;background:#E9F447;border:6px solid #0B2545;flex:none}
 .say .what{margin-top:10px;font-size:46px;line-height:56px;font-weight:750;letter-spacing:-.9px}
@@ -96,7 +97,8 @@ ${flowStep(3, "Booked Wed 11:30 AM", "", true)}</ol></div>
 });
 
 // 08: missed calls are missed opportunities (Brock 12-05: not every missed call is a missed job). The positive number
-// up top, the two CallRail numbers down by the promise and the mascot, the sources on the card.
+// up top, the two CallRail numbers down by the promise and the mascot. Brock 12-05 round 2: the sources on the card are
+// a superscript and the publication's name in very small type at the bottom.
 // The top number: ServiceTitan, "Typical call-booking rate for ServiceTitan users? The number might shock you into
 // action" (Pat McManamon, Oct 25 2022, https://www.servicetitan.com/blog/data-call-booking-rates), from data on 3,000+
 // U.S. and Canadian trade businesses: for companies with 5 to 14 technicians, every 5% increase "equates to
@@ -112,21 +114,23 @@ const missed = scene({
   css: `.big{left:40px;top:700px;width:1240px;padding:44px 56px 50px}
 .big .num{font-size:190px;line-height:1;font-weight:850;letter-spacing:-8px;display:inline-block;background:linear-gradient(transparent 62%,#E9F447 62%,#E9F447 92%,transparent 92%)}
 .big .num small{font-size:64px;letter-spacing:-1px;font-weight:700;margin-right:22px;vertical-align:.9em}
+.big .num sup{font-size:56px;letter-spacing:0;vertical-align:2.1em;margin-left:6px;font-weight:700}
 .big .line{margin-top:18px;font-size:50px;line-height:62px;font-weight:650;letter-spacing:-1px;text-wrap:balance}
-.pair{left:40px;top:${env("PAIR_Y", 1950)}px;width:720px;padding:34px 44px 38px;display:grid;gap:26px}
+.pair{left:40px;top:${env("PAIR_Y", 1880)}px;width:770px;padding:34px 44px 38px;display:grid;gap:26px}
 .pair div{display:grid;grid-template-columns:auto 1fr;gap:26px;align-items:center}
 .pair b{font-size:92px;line-height:1;font-weight:850;letter-spacing:-4px}
+.pair b sup{font-size:30px;letter-spacing:0;vertical-align:1.6em;margin-left:4px}
 .pair span{font-size:36px;line-height:46px;font-weight:650;letter-spacing:-.5px}
 .promise{position:absolute;left:40px;top:${env("PROMISE_Y", 2330)}px;width:780px;background:#0B2545;color:#fff;border-radius:${CARD_RADIUS}px;padding:40px 52px;font-size:48px;line-height:62px;font-weight:700;letter-spacing:-.6px;text-wrap:balance;box-shadow:0 34px 90px rgba(4,8,16,.5)}
 .promise em{font-family:Georgia,serif;font-style:italic;font-weight:600;color:#E9F447}
 .otto{position:absolute;left:850px;top:2210px;height:500px;transform:rotate(4deg);filter:drop-shadow(0 26px 40px rgba(0,0,0,.45))}
 .srcbar{position:absolute;left:0;top:2720px;width:${W}px;height:148px;background:linear-gradient(180deg,rgba(8,14,26,0),rgba(8,14,26,.8))}
-.src{position:absolute;left:60px;top:2768px;width:1200px;text-align:center;font-size:24px;line-height:32px;font-weight:500;color:rgba(255,255,255,.88)}`,
-  body: `<div class="card big"><div class=num><small>about</small>$100K</div><div class=line>more a year for a shop with 5 to 14 techs, from less than one more booked call each weekday.</div></div>
-<div class="card pair"><div><b>82%</b><span>say they’ll call a competitor if you don’t answer.</span></div><div><b>78%</b><span>have abandoned a business after an unanswered call.</span></div></div>
+.src{position:absolute;left:60px;top:2808px;width:1200px;text-align:center;font-size:20px;line-height:28px;font-weight:500;color:rgba(255,255,255,.8)}`,
+  body: `<div class="card big"><div class=num><small>about</small>$100K<sup>1</sup></div><div class=line>more a year for a shop with 5 to 14 techs, from less than one more booked call each weekday.</div></div>
+<div class="card pair"><div><b>82%<sup>2</sup></b><span>say they’ll call a competitor if you don’t answer.</span></div><div><b>78%<sup>2</sup></b><span>have abandoned a business after an unanswered call.</span></div></div>
 <div class="promise hug">Otto answers every call you can’t, <em>day and night</em>.</div>
 <img class=otto src="file://${OTTO}"><div class=srcbar></div>
-<div class=src>Sources: ServiceTitan data, 3,000+ trade businesses, 2022. CallRail survey, 1,000 U.S. consumers, 2025.</div>`,
+<div class=src>¹ ServiceTitan&nbsp;&nbsp;² CallRail</div>`,
 });
 
 writeCard(1, booked);
