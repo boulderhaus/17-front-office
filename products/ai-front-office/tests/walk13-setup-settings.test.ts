@@ -210,6 +210,11 @@ describe("settings list: Help and privacy", () => {
     expect(index).toContain('href="/privacy"');
     expect(index).toContain("Help and privacy");
     // Same row styling as the settings rows above it.
+    // The side menu (computer and phone drawer) has them too, above Sign out.
+    const menu = web("components/app/shell.tsx");
+    expect(menu.indexOf('href="/support"')).toBeGreaterThan(-1);
+    expect(menu.indexOf('href="/privacy"')).toBeGreaterThan(menu.indexOf('href="/support"'));
+    expect(menu.indexOf('href="/privacy"')).toBeLessThan(menu.indexOf('href="/logout"'));
     expect(index.match(/flex min-h-15 items-center gap-3 px-4 py-2\.5 hover:bg-muted\/50/g)?.length).toBeGreaterThanOrEqual(3);
   });
 });
