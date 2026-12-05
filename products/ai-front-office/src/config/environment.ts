@@ -282,6 +282,14 @@ const schema = z.object({
   OWNER_APP_APPLE_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   OWNER_APP_ANDROID_PACKAGE: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   OWNER_APP_ANDROID_SHA256: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  /**
+   * Sign in with Apple token revocation on account delete (App Review 5.1.1(v), http/apple-siwa.ts): the Apple team
+   * id, the key id of a Sign in with Apple key (developer.apple.com > Keys) and that key's .p8 PEM text (literal \n
+   * escapes are fine). Set all three or none; unset, sign-in and delete behave as before. The key is a secret.
+   */
+  APPLE_TEAM_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  APPLE_SIWA_KEY_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
+  APPLE_SIWA_PRIVATE_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().optional()),
   RESEND_API_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().startsWith("re_").optional()),
   RESEND_FROM_EMAIL: z.preprocess((value) => value === "" ? undefined : value, z.string().email().optional()),
   /** Display name on owner emails: "Call Otto <hello@callotto.co>". No angle brackets or quotes, so it cannot break the header. */

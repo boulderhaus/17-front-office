@@ -464,7 +464,8 @@ enum AppOrigins {
 ///   claim (security review of #202). A return without this opening's state, origin and path is ignored, and the app
 ///   never accepts a callotto://signin link at all (openedURL takes only Safari checkout and billing returns).
 /// - Apple is native (ASAuthorizationAppleIDProvider): a one-time nonce from /auth/apple/nonce goes to Apple as its
-///   SHA-256, and Apple's identity token goes to /auth/apple/app with the nonce and the challenge.
+///   SHA-256, and Apple's identity token goes to /auth/apple/app with the nonce, the challenge and Apple's one-time
+///   authorization code (the server keeps a refresh token so deleting the account revokes Sign in with Apple).
 /// Cancelling either leaves the page as it was; a failure shows the sign-in page with one fixed line.
 @MainActor
 final class AppSignIn: NSObject, ASWebAuthenticationPresentationContextProviding, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
@@ -566,7 +567,12 @@ final class AppSignIn: NSObject, ASWebAuthenticationPresentationContextProviding
         }
         // Apple shares the name only the first time; the server keeps it only for a new account.
         let name = credential.fullName.map { PersonNameComponentsFormatter().string(from: $0) } ?? ""
-        let body: [String: String] = ["identityToken": token, "nonce": attempt.nonce, "challenge": Self.challenge(attempt.verifier), "name": name, "query": attempt.query]
+        var body: [String: String] = ["identityToken": token, "nonce": attempt.nonce, "challenge": Self.challenge(attempt.verifier), "name": name, "query": attempt.query]
+        // Apple's one-time authorization code: the server trades it for a refresh token so deleting the account can
+        // revoke Sign in with Apple (App Review 5.1.1(v)). Optional; sign-in works without it.
+        if let codeData = credential.authorizationCode, let authorizationCode = String(data: codeData, encoding: .utf8) {
+            body["authorizationCode"] = authorizationCode
+        }
         var request = URLRequest(url: attempt.origin.appendingPathComponent("auth/apple/app"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
