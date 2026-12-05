@@ -306,6 +306,25 @@ describe("deleting the account revokes Sign in with Apple", () => {
     expect(JSON.stringify(h.logs)).toContain("apple_siwa_revoke_queue_failed");
   });
 
+  it("leaves the tokens in place when they can't be read at delete time, rather than forgetting them unread", async () => {
+    const h = await harness();
+    await ownerAccount(h, RELAY);
+    const { body, verifier } = await appleSignIn(h, "synthetic-authorization-code");
+    expect(body.code).toBeTruthy();
+    expect(verifier).toBeTruthy();
+    const get = h.store.getIntegrationSecret.bind(h.store);
+    let reads = 0;
+    h.store.getIntegrationSecret = (async (tenant: string, provider: string, key: string) => {
+      if (provider === "apple-siwa-refresh" && key !== "pending-revocations") { reads += 1; throw new Error("read failed"); }
+      return get(tenant, provider, key);
+    }) as typeof h.store.getIntegrationSecret;
+    const { revokeAppleSignIns } = await import("../src/http/apple-siwa.js");
+    await revokeAppleSignIns({ store: h.store, fetcher: (async () => new Response(null)) as unknown as typeof fetch, config: appleSiwaConfigFrom(APPLE_ENV), emails: [RELAY], now: () => new Date(h.now()), log: (entry) => { h.logs.push(entry); }, tenantId: "shop_x" });
+    expect(reads).toBe(1);
+    h.store.getIntegrationSecret = get;
+    expect(await appleRefreshTokens(h.store, RELAY)).toEqual([{ sub: SUB, refreshToken: "synthetic-refresh-token" }]);
+  });
+
   it("calls Apple for at most one batch per run, retried tokens going to the back", async () => {
     const h = await harness();
     const now = new Date(h.now());

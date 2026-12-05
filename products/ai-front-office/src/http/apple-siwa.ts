@@ -159,7 +159,6 @@ const PENDING_KEY = "pending-revocations";
 export const APPLE_REVOKE_MAX_TRIES = 72;
 /** At most this many Apple calls per hourly run (each times out at 5 s), so a backlog can't hold up other jobs long. */
 export const APPLE_REVOKE_BATCH = 20;
-const PENDING_CAP = 1_000;
 
 interface PendingRevocation { refreshToken: string; tries: number; since: string; tenantId: string }
 
@@ -185,7 +184,7 @@ export async function pendingAppleRevocations(store: Store): Promise<PendingRevo
 /** Changes the pending list under its lock. The lock is never held across an Apple call. */
 async function updatePending(store: Store, change: (pending: PendingRevocation[]) => PendingRevocation[]): Promise<void> {
   await store.withLock(`apple-siwa:${PENDING_KEY}`, async () => {
-    const next = change(await readPending(store)).slice(-PENDING_CAP);
+    const next = change(await readPending(store));
     if (next.length) await store.saveIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY, JSON.stringify(next));
     else await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY);
   });
@@ -205,11 +204,13 @@ export async function revokeAppleSignIns(options: {
 }): Promise<void> {
   const { store, fetcher, config, now, log, tenantId } = options;
   for (const email of new Set(options.emails.map((value) => value.trim().toLowerCase()))) {
-    let tokens: { sub: string; refreshToken: string }[] = [];
+    let tokens: { sub: string; refreshToken: string }[];
     try {
       tokens = await appleRefreshTokens(store, email);
     } catch {
+      // Left in place (never lost unread); a later sign-in or delete under this email tries again.
       log({ level: "error", event: "apple_siwa_revoke_failed", tenantId, step: "read" });
+      continue;
     }
     const unrevoked: string[] = [];
     for (const { refreshToken } of tokens) {
@@ -226,19 +227,24 @@ export async function revokeAppleSignIns(options: {
       }
     }
     if (unrevoked.length) {
-      try {
-        const since = now().toISOString();
-        await updatePending(store, (pending) => {
-          const known = new Set(pending.map((item) => item.refreshToken));
-          return [...pending, ...unrevoked.filter((token) => !known.has(token)).map((refreshToken) => ({ refreshToken, tries: 1, since, tenantId }))];
-        });
-      } catch {
-        // Kept under the email instead (nothing is lost); a later sign-in or delete under it tries again.
+      const since = now().toISOString();
+      const queue = () => updatePending(store, (pending) => {
+        const known = new Set(pending.map((item) => item.refreshToken));
+        return [...pending, ...unrevoked.filter((token) => !known.has(token)).map((refreshToken) => ({ refreshToken, tries: 1, since, tenantId }))];
+      });
+      // The list's lock is only ever held for a read and a write, so contention passes: three tries, a moment apart.
+      let queued = false;
+      for (let attempt = 0; attempt < 3 && !queued; attempt += 1) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+        queued = await queue().then(() => true, () => false);
+      }
+      if (!queued) {
+        // Kept under the email instead (nothing is lost); the error names the shop so support can retry it by hand.
         log({ level: "error", event: "apple_siwa_revoke_queue_failed", tenantId, tokens: unrevoked.length });
         continue;
       }
     }
-    // Forgotten under the email even when the read failed, so nothing is left behind tied to the deleted account.
+    // Revoked or safely queued: forgotten under the email.
     await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, keyOf(email)).catch(() =>
       log({ level: "error", event: "apple_siwa_forget_failed", tenantId }));
   }
