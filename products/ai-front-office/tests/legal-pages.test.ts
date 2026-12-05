@@ -67,6 +67,9 @@ describe("Privacy and Terms: a document layout that changes no words (LEGAL-01)"
     // 2026-12-04: Meta ad measurement (Pixel and Conversions API) is named, with how Global Privacy Control opts out.
     ["Meta : the Meta Pixel and Conversions API, to measure which ads lead to sign-ups (see Ad measurement). ", ""],
     ["Ad measurement Call Otto uses the Meta Pixel and Meta's Conversions API to measure which of its ads lead to sign-ups. The Pixel runs on the public home and sign-up pages and on the page shown after a plan is bought on the website, and Meta may set its own cookie there. When a shop that signed up on the website buys a plan, Call Otto tells Meta once, with the account email sent hashed (as a scrambled code, not the address itself), which Meta uses to match it to its own accounts, the shop's plan price, the ad click and browser ids Meta set, and the IP address and browser type used to sign up. Sign-ups made in the Call Otto phone app are never shared with Meta. Caller details and Google user data are never sent to Meta. If your browser sends a Global Privacy Control signal, the Pixel does not load and nothing about your sign-up is shared with Meta. ", ""],
+    // 2026-12-05 (Grok done-done audit P1-3): the Meta sharing is named next to "does not sell", and the date moved.
+    ["The service does not sell caller or owner data. It shares limited sign-up details with Meta to measure its own ads (see Ad measurement ).", "The service does not sell caller or owner data."],
+    ["Updated December 5, 2026.", "Updated November 24, 2026."],
   ];
 
   it("lists Google Maps Platform (Places) as a processor of what a caller says about a location", () => {
