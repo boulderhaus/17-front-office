@@ -7,7 +7,7 @@ import { api } from "@/lib/api"
 import type { ApiSettings } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { isNativeApp } from "@/lib/native"
-import { cantRecordLine } from "@/lib/recording"
+import { canRecordHere, cantRecordLine } from "@/lib/recording"
 import { blankRow, mergeRows, pendingWords, readPendingWords, rowsFrom, textFrom, withHeard, withLine, WORD_NEEDS_SOUND, wordKey, writePendingWords, type WordRow } from "@/lib/words"
 
 const sessionStore = (): Storage | null => { try { return window.sessionStorage } catch { return null } }
@@ -27,7 +27,7 @@ function recordType(): string | undefined {
   if (!recorder?.isTypeSupported) return undefined
   return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find((type) => recorder.isTypeSupported(type))
 }
-const canRecord = () => typeof window !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof window.MediaRecorder === "function"
+const canRecord = () => typeof window !== "undefined" && canRecordHere({ inApp: isNativeApp(), getUserMedia: Boolean(navigator.mediaDevices?.getUserMedia), mediaRecorder: typeof window.MediaRecorder === "function" })
 
 function base64Of(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
