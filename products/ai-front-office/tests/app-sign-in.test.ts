@@ -163,6 +163,15 @@ describe("which sign-in buttons each place gets", () => {
     expect(canSignInNatively("Mozilla/5.0 OttoSignIn/1")).toBe(false);
   });
 
+  it("app UA signup subhead names Apple", async () => {
+    const h = await harness();
+    const sub = (html: string) => /<section class="formintro">.*?<p>(.*?)<\/p>/s.exec(html)?.[1];
+    const app = await (await fetch(`${h.baseUrl}/signup`, { headers: { "user-agent": APP_UA } })).text();
+    expect(sub(app)).toBe("Start with Apple, Google or your email.");
+    const web = await (await fetch(`${h.baseUrl}/signup`, { headers: { "user-agent": SAFARI_UA } })).text();
+    expect(sub(web)).toBe("Start with Google or your email.");
+  });
+
   it("shows fixed words after a failed app sign-in, never text from the address", async () => {
     const h = await harness();
     const html = await (await fetch(`${h.baseUrl}/login?app_error=failed&with=apple`, { headers: { "user-agent": APP_UA } })).text();
