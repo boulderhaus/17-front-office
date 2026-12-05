@@ -46,7 +46,7 @@ APPDIR=$(find "$EXPORT/check/Payload" -maxdepth 1 -name '*.app' | head -1)
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APPDIR/Info.plist" 2>/dev/null; }
 ENT=$(codesign -d --entitlements - --xml "$APPDIR" 2>/dev/null | plutil -p - 2>/dev/null)
 echo "$ENT" | grep -q '"aps-environment" => "production"' || { echo "aps-environment is not production"; exit 1; }
-echo "$ENT" | grep -q '"get-task-allow" => 1' && { echo "IPA still has get-task-allow"; exit 1; }
+echo "$ENT" | grep -Eq '"get-task-allow" => (1|true)$' &&{ echo "IPA still has get-task-allow"; exit 1; }
 echo "$ENT" | grep -q 'applinks:callotto.co' || { echo "associated domains missing"; exit 1; }
 echo "$ENT" | grep -q 'webcredentials:callotto.co' || { echo "webcredentials missing from the IPA (the Apple/Google sign-in return needs it)"; exit 1; }
 echo "$ENT" | grep -q '"com.apple.developer.usernotifications.time-sensitive" => true' || { echo "Time Sensitive notifications entitlement missing (urgent alerts wouldn't break through Focus)"; exit 1; }
