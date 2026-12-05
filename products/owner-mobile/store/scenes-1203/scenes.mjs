@@ -1,49 +1,19 @@
-// Photo-scene versions of three App Store cards (6.9-inch, 1320x2868), for Brock's review (12-03). Same words,
-// numbers, app crops and source line as gen.mjs and cards.mjs; the plain yellow background becomes a real scene from
-// our own ad stills, the way the approved Nitelite and Lovebug tests do it: the still scaled to the card width and
-// pinned to the bottom, its top rows carried upward (stretched and blurred, never mirrored) behind the headline, a dark
-// scrim, white type, and the card's own pieces floated over the photo with the app's card corner.
-// Brock 12-03: spread the scenes through the set, so the order of the review set is
-//   01 scene: every call answered (Ray on the ladder)   02-04 gen.mjs 02-04   05 scene: Chase (homeowner at night)
-//   06-07 gen.mjs 05-06   08 scene: missed calls (Ray in the crawlspace)   09 cards.mjs's texts card (yellow)
+// The three photo cards of the store set (6.9-inch, 1320x2868): 01, 05 and 08. A real scene from our own ad stills,
+// the way the approved Nitelite and Lovebug tests do it: the still scaled to the card width and pinned to the bottom,
+// its top rows carried upward (stretched and blurred, never mirrored) behind the headline, a dark scrim, white type,
+// and the card's own pieces floated over the photo with the app's card corner. No phone on these three: the other six
+// cards carry the iPhone, at one size and place (common.mjs).
+// Brock 12-05: Otto books jobs and brings in money; no emergency anywhere.
 // Stills (synthetic adults generated for our ads, no real person; copies in photos/):
-//   ladder-co18-S09.jpg      15-ad-pipeline/projects/co-18/kit/07-keyframes/S09-keyframe.png (Ray on a ladder at dawn reading his phone)
-//   crawlspace-coPS-S05.jpg  15-ad-pipeline/projects/co-ps/kit/07-keyframes/S05-keyframe.png (Ray in a crawlspace, phone in the dirt)
-//   caller-coPS-S04.jpg      15-ad-pipeline/projects/co-ps/kit/07-keyframes/S04-keyframe.png (a homeowner on the phone at night)
-// Run through build.sh (it renders gen.mjs and cards.mjs into scenes-1203/src first; this reorders them).
-import fs from "node:fs";
-const HERE = new URL(".", import.meta.url).pathname;
-const STORE = HERE + "../";
-const SRC = process.env.CARDS_SRC || STORE + "src/";
-const FONT = STORE + "../../ai-front-office/web/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
-const ICON = STORE + "../assets/icon-1024.png";
-const OTTO = STORE + "src/otto-mascot.png";
-const PHOTOS = HERE + "photos/";
-const RAW = STORE + "raw/";
-const W = 1320, H = 2868;
-const CARD_RADIUS = 36; // the app card corner, as gen.mjs's callouts
-// Pills, chips and bubbles hug their text (Brock 12-03: no empty run to the right of the last word). CSS can't shrink
-// a wrapped box to its widest line, so this measures the lines once the font is in and sets the width to the widest
-// one plus the padding. Works inside a scaled phone too (sizes are read back at the element's own scale).
-const HUG = `<script>
-document.fonts.ready.then(() => requestAnimationFrame(() => {
-  // Innermost first, so a card that hugs sees its chips already hugged.
-  for (const el of [...document.querySelectorAll(".hug")].reverse()) {
-    for (let pass = 0; pass < 2; pass++) {
-      const box = el.getBoundingClientRect(), scale = box.width / el.offsetWidth, style = getComputedStyle(el);
-      // Text nodes only: a child element's own box (a grid row, a block) spans the full width.
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
-      let widest = 0;
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        range.selectNodeContents(node);
-        for (const line of range.getClientRects()) widest = Math.max(widest, (line.right - box.left) / scale - parseFloat(style.paddingLeft) - parseFloat(style.borderLeftWidth));
-      }
-      for (const inner of el.querySelectorAll(".hug")) widest = Math.max(widest, (inner.getBoundingClientRect().right - box.left) / scale - parseFloat(style.paddingLeft) - parseFloat(style.borderLeftWidth));
-      el.style.width = Math.ceil(widest + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth) + 2) + "px";
-    }
-  }
-}));
-</script>`;
+//   ladder-co18-S09.jpg          15-ad-pipeline/projects/co-18/kit/07-keyframes/S09-keyframe.png (Ray on a ladder at dawn reading his phone)
+//   crawlspace-coPS-S05.jpg      15-ad-pipeline/projects/co-ps/kit/07-keyframes/S05-keyframe.png (Ray in a crawlspace, phone in the dirt)
+//   caller-smile-coPS-S04.jpg    15-ad-pipeline/projects/co-ps/kit/07-keyframes/S04-keyframe.png (a homeowner on the phone at night),
+//                                edited to smile (Brock 12-05) by smile-edit.mjs with the paid Gemini key; the unedited
+//                                still is caller-coPS-S04.jpg
+// Render: node gen.mjs && node cards.mjs && node scenes-1203/scenes.mjs && sh render.sh
+import { CARD_RADIUS, FONT, HUG, ICON, OTTO, SRC, TWO_LINES, W, H, WEB, pop, writeCard } from "../common.mjs";
+const PHOTOS = new URL(".", import.meta.url).pathname + "photos/";
+void SRC;
 
 // photo: [file, width, height]. The still fills the width and sits on the bottom edge; the band above it is the
 // still's top EXT rows stretched up and blurred, so the header reads as the same place. `frame` can draw it wider
@@ -64,95 +34,106 @@ h1{position:absolute;left:40px;top:282px;width:1240px;text-align:center;font-wei
 h1 em{font-family:Georgia,serif;font-style:italic;font-weight:600;letter-spacing:-1.5px;color:#E9F447}
 .lede{position:absolute;left:90px;top:490px;width:1140px;text-align:center;font-size:57px;line-height:70px;font-weight:500;color:rgba(255,255,255,.94);text-wrap:balance;text-shadow:0 2px 18px rgba(4,8,16,.55)}
 .card{position:absolute;background:#fff;border-radius:${CARD_RADIUS}px;box-shadow:0 34px 90px rgba(4,8,16,.50),0 6px 18px rgba(4,8,16,.22)}
+.pop{position:absolute;overflow:hidden;box-shadow:0 34px 90px rgba(4,8,16,.50),0 6px 18px rgba(4,8,16,.22);outline:3px solid rgba(11,37,69,.08)}
+.pop img{position:absolute;max-width:none}
+.popin{position:absolute;overflow:hidden}
 ${css}
 </style><div class=b>
 <div class=ext><img src="file://${PHOTOS}${file}"></div><img class=photo src="file://${PHOTOS}${file}"><div class=scrim></div>
 <img class=logo src="file://${ICON}"><h1>${h}</h1><p class=lede>${sub}</p>
-${body}</div>${HUG}`;
-};
-
-// 01: every call answered. Ray on the ladder, drawn larger and shifted left so all of him and the ladder show
-// (Brock 12-03); the Calls screen in the same iPhone frame the other cards use (bezel, display corners, island,
-// status bar), standing to his right; and the emergency call lifted off it at full size with room around it, as on
-// gen.mjs's card 01, so it reads at thumbnail size.
-const SW = 852, SH = 1879, BEZEL = 14, PW = SW + 2 * BEZEL, PH = SH + 2 * BEZEL;
-const SCREEN_RADIUS = Math.round(SW * 55 / 393), FRAME_RADIUS = SCREEN_RADIUS + BEZEL;
-const POP_PAD = 34; // as gen.mjs
-const pop = ([img, cx, cy, cw, ch, x, y, rot, fill, inner = 0]) => {
-  const P = POP_PAD, w = cw + 2 * P, h = ch + 2 * P, r = Math.round(Math.min(CARD_RADIUS, Math.min(w, h) * 0.1));
-  return `<div class=pop style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;border-radius:${r}px;background:${fill};transform:rotate(${rot}deg)"><div class=popin style="left:${P}px;top:${P}px;width:${cw}px;height:${ch}px;border-radius:${inner}px"><img src="file://${RAW}${img}" style="left:${-cx}px;top:${-cy}px"></div></div>`;
+${body}</div>${HUG}${TWO_LINES}`;
 };
 const env = (name, fallback) => Number(process.env[name] || fallback);
-const answered = scene({
+
+// 01: more customers booked. Ray on the ladder, drawn larger and shifted left so all of him and the ladder show
+// (Brock 12-03). Brock 12-05: not a screen that looks like work, a week full of confirmed visits: the owner app's own
+// Calendar, week view (app-shots/web/week-tall.png), Monday to Thursday lifted off at a readable size, centred and level (Brock 12-05 round 2).
+const booked = scene({
   photo: ["ladder-co18-S09.jpg", 1536, 2720],
   frame: { width: env("PHOTO_W", 1580), left: env("PHOTO_L", -250), drop: env("PHOTO_DROP", 125) },
-  h: "Every call answered,<br>even when you <em>can’t</em>",
-  sub: "Otto picks up, takes the job details and tells you who needs you.",
-  css: `.ph{position:absolute;width:${PW}px;height:${PH}px;border-radius:${FRAME_RADIUS}px;background:#0B1424;padding:${BEZEL}px;transform-origin:0 0;box-shadow:0 34px 90px rgba(4,8,16,.55),0 0 0 3px rgba(255,255,255,.10)}
-.scr{width:${SW}px;height:${SH}px;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:#FAF8F1;position:relative}
-.scr img{position:absolute;left:0;top:0;width:${SW}px;height:${SH}px;object-fit:cover;object-position:50% 0}
-.isl{position:absolute;left:286px;top:22px;width:280px;height:82px;border-radius:41px;background:#05080F}
-.pop{position:absolute;overflow:hidden;box-shadow:0 34px 90px rgba(4,8,16,.50),0 6px 18px rgba(4,8,16,.22);outline:3px solid rgba(11,37,69,.08)}
-.popin{position:absolute;overflow:hidden}
-.popin img{position:absolute;width:1206px;height:2622px;max-width:none}`,
-  body: `<div class=ph style="left:${env("PH_X", 742)}px;top:${env("PH_Y", 690)}px;transform:scale(${env("PH_SCALE", 0.6)})"><div class=scr><img src="file://${RAW}calls.png"><div class=isl></div></div></div>
-${pop(["calls.png", 54, 804, 1098, 509, env("POP_X", 74), env("POP_Y", 2228), -2, "#fff", 44])}`,
+  h: "Book more clients<br>with <em>Otto</em>",
+  sub: "Otto answers the calls you miss and books the jobs on your calendar.",
+  // Brock 12-05 round 2: the first card's title is set bigger than the rest; the subtitle moves down to match.
+  css: `h1{font-size:108px;line-height:114px;letter-spacing:-3.4px;top:276px}.lede{top:536px}`,
+  body: pop({ file: WEB + "week-tall.png", crop: [54, 868, 1098, 1010], x: Math.round((W - (1098 * 0.86 + 68)) / 2), y: env("CAL_Y", 1900), k: 0.86, rot: 0, fill: "#fff" }),
 });
 
-// 08 (was 08): the two CallRail numbers as cards, the promise, the set's one big mascot and the source line.
-const stat = (x, y, w, number, line) => `<div class="card stat" style="left:${x}px;top:${y}px;width:${w}px"><div class=num>${number}</div><div class=line>${line}</div></div>`;
-const missed = scene({
-  photo: ["crawlspace-coPS-S05.jpg", 1536, 2752],
-  h: "Every missed call<br>is a missed <em>job</em>",
-  sub: "Callers don’t wait for a call back.",
-  scrim: 980,
-  css: `.stat{padding:40px 44px 44px}
-.num{font-size:150px;line-height:1;font-weight:850;letter-spacing:-6px;display:inline-block;background:linear-gradient(transparent 62%,#E9F447 62%,#E9F447 92%,transparent 92%)}
-.line{margin-top:14px;font-size:42px;line-height:53px;font-weight:650;letter-spacing:-.8px;text-wrap:balance}
-.promise{position:absolute;left:40px;top:2090px;width:760px;background:#0B2545;color:#fff;border-radius:${CARD_RADIUS}px;padding:44px 52px;font-size:48px;line-height:62px;font-weight:700;letter-spacing:-.6px;text-wrap:balance;box-shadow:0 34px 90px rgba(4,8,16,.5)}
-.promise em{font-family:Georgia,serif;font-style:italic;font-weight:600;color:#E9F447}
-.otto{position:absolute;left:830px;top:2200px;height:520px;transform:rotate(4deg);filter:drop-shadow(0 26px 40px rgba(0,0,0,.45))}
-.srcbar{position:absolute;left:0;top:2740px;width:${W}px;height:128px;background:linear-gradient(180deg,rgba(8,14,26,0),rgba(8,14,26,.75))}
-.src{position:absolute;left:96px;top:2790px;width:1128px;text-align:center;font-size:26px;line-height:34px;font-weight:500;color:rgba(255,255,255,.85)}`,
-  body: `${stat(40, 700, 640, "82%", "say they’ll call a competitor if you don’t answer.")}
-${stat(640, 1160, 640, "78%", "have abandoned a business after an unanswered call.")}
-<div class="promise hug">Otto answers every call you can’t, <em>day and night</em>.</div>
-<img class=otto src="file://${OTTO}"><div class=srcbar></div>
-<div class=src>Source: CallRail survey of 1,000 U.S. consumers, 2025.</div>`,
-});
-
-// 05 (was 09): Chase. The three moments of the timeline as cards around the caller, then what the owner controls.
-// x is the left edge, or {right} to keep the card against the right edge when it hugs its text.
-const step = (x, y, w, time, what, chip) => `<div class="card step hug" style="${typeof x === "number" ? `left:${x}px` : `right:${x.right}px`};top:${y}px;width:${w}px"><div class=time><i></i>${time}</div><div class=what>${what}</div>${chip}</div>`;
+// 05: Chase. Brock 12-05: too busy to call back, Otto calls back for you. The call back as a flow, drawn the way the
+// app draws its call steps (Settings, What Otto does on a call: a numbered rail, the last stop yellow): reached her,
+// got the details, booked. Then what Otto said, and what the owner controls. Wording follows the product
+// (src/domain/chase.ts: the first try about 2 minutes after, 1 to 3 tries, always within business hours). Rosa and her
+// Wednesday visit are the same made-up caller as on the Calendar and Jobs cards.
+const flowStep = (n, title, line, last) => `<li class="${last ? "last" : ""}"><span class=node>${last ? "✓" : n}</span><div><b>${title}</b>${line ? `<span>${line}</span>` : ""}</div></li>`;
 const chase = scene({
-  photo: ["caller-coPS-S04.jpg", 1536, 2720],
-  h: "They hung up early?<br>Otto calls them <em>back</em>",
-  sub: "Chase turns a call that dropped into a job.",
+  photo: ["caller-smile-coPS-S04.jpg", 1536, 2752],
+  // Drawn lower, so the flow card sits above her face, never over it.
+  frame: { drop: env("CHASE_DROP", 260) },
+  h: "Too busy to call back?<br>Otto calls them <em>for you</em>",
+  sub: "Otto calls back the callers you missed, gets the details and books the job.",
   scrim: 1000,
-  css: `.step{padding:34px 38px 38px}
-.time{display:flex;align-items:center;gap:14px;font-size:32px;line-height:40px;font-weight:700;color:#5A6B80}
-.time i{width:26px;height:26px;border-radius:50%;background:#E9F447;border:6px solid #0B2545;flex:none}
-.what{margin-top:10px;font-size:46px;line-height:56px;font-weight:750;letter-spacing:-.9px;text-wrap:balance}
-.chip{margin-top:18px;border-radius:24px;padding:20px 26px;font-size:34px;line-height:45px;font-weight:550}
-.chip.gray{background:#F1F2F4;color:#5A6B80}
-.chip.say{background:#F4F8B5;color:#0B2545;font-style:italic}
-.chip.text{background:#E9E9EB;color:#0B2545}
-.chip.text b{font-weight:800}
+  css: `.flow{left:40px;top:${env("FLOW_Y", 700)}px;width:${env("FLOW_W", 690)}px;padding:40px 44px 44px}
+.flow h2{font-size:34px;line-height:42px;font-weight:700;color:#5A6B80;margin-bottom:26px}
+.flow ol{list-style:none;display:grid;padding:0}
+.flow li{position:relative;display:grid;grid-template-columns:64px 1fr;gap:26px;padding-bottom:34px}
+.flow li::after{content:"";position:absolute;left:30px;top:64px;bottom:0;width:5px;border-radius:3px;background:#C9D0D8}
+.flow li.last{padding-bottom:0}.flow li.last::after{display:none}
+.node{width:64px;height:64px;border-radius:50%;background:#0B2545;color:#fff;display:grid;place-items:center;font-size:32px;font-weight:800}
+.flow li.last .node{background:#E9F447;color:#0B2545;font-size:36px}
+.flow b{display:block;font-size:44px;line-height:54px;font-weight:750;letter-spacing:-.8px;padding-top:4px}
+.flow li span:not(.node){display:block;font-size:34px;line-height:44px;color:#5A6B80;margin-top:4px}
+.say{left:40px;top:${env("SAY_Y", 1940)}px;width:560px;padding:34px 38px 38px}
+.say .time{display:flex;align-items:center;gap:14px;font-size:32px;line-height:40px;font-weight:700;color:#5A6B80}
+.say .time i{width:26px;height:26px;border-radius:50%;background:#E9F447;border:6px solid #0B2545;flex:none}
+.say .what{margin-top:10px;font-size:46px;line-height:56px;font-weight:750;letter-spacing:-.9px}
+.say .chip{margin-top:18px;border-radius:24px;padding:20px 26px;font-size:34px;line-height:45px;font-weight:550;background:#F4F8B5;color:#0B2545;font-style:italic}
 .you{position:absolute;left:40px;top:2594px;width:max-content;max-width:1240px;background:#0B2545;color:#fff;border-radius:${CARD_RADIUS}px;padding:40px 52px;font-size:48px;line-height:62px;font-weight:650;letter-spacing:-.5px;box-shadow:0 34px 90px rgba(4,8,16,.5)}
 .you b{color:#E9F447;font-weight:800}`,
-  body: `${step(40, 700, 640, "2:14 PM", "Caller hangs up before leaving details", `<div class="chip gray hug">Call ended, no details left</div>`)}
-${step(40, 1240, 560, "2:16 PM", "Otto calls them back", `<div class="chip say hug">“Hi, this is Otto from Gulf Coast Air, returning your call from a few minutes ago, what can we help with?”</div>`)}
-${step({ right: 40 }, 2030, 720, "2:19 PM", "It lands on your Jobs board", `<div class="chip text hug"><b>Maria · Needs reply</b><br>Kitchen sink is backing up. Wants someone tomorrow morning.</div>`)}
-<div class=you>Calls become jobs you can track.<br>You pick <b>1 to 3</b> tries, in your business hours.</div>`,
+  body: `<div class="card flow"><h2>Otto’s call back · 2:16 PM</h2><ol>
+${flowStep(1, "Reached Rosa", "She picked up.")}
+${flowStep(2, "Got the job details", "Mini split clicking at night")}
+${flowStep(3, "Booked Wed 11:30 AM", "", true)}</ol></div>
+<div class="card say"><div class=time><i></i>2:16 PM</div><div class=what>Otto calls them back</div><div class="chip">“Hi, this is Otto from Gulf Coast Air, returning your call from a few minutes ago. What can we help with?”</div></div>
+<div class=you>Otto calls back within minutes.<br>You pick <b>1 to 3</b> tries, in your business hours.</div>`,
 });
 
-// Reorder what gen.mjs and cards.mjs wrote (see the order at the top), then write the scenes.
-const move = (from, to) => fs.renameSync(SRC + from + ".html", SRC + to + ".html");
-for (const n of ["08", "09"]) fs.rmSync(SRC + n + ".html", { force: true }); // cards.mjs's stats and Chase: scenes now
-move("07", "09"); // the texts card, yellow
-move("06", "07");
-move("05", "06");
-fs.writeFileSync(SRC + "01.html", answered);
-fs.writeFileSync(SRC + "05.html", chase);
-fs.writeFileSync(SRC + "08.html", missed);
-console.log(`review set 01-09 in ${SRC}`);
+// 08: missed calls are missed opportunities (Brock 12-05: not every missed call is a missed job). The positive number
+// up top, the two CallRail numbers down by the promise and the mascot. Brock 12-05 round 2: the sources on the card are
+// a superscript and the publication's name in very small type at the bottom.
+// The top number: ServiceTitan, "Typical call-booking rate for ServiceTitan users? The number might shock you into
+// action" (Pat McManamon, Oct 25 2022, https://www.servicetitan.com/blog/data-call-booking-rates), from data on 3,000+
+// U.S. and Canadian trade businesses: for companies with 5 to 14 technicians, every 5% increase "equates to
+// approximately $100,000 in additional revenue" and "can be achieved with less than one additional call booked per
+// weekday". Quoted as modestly as the source says it; no Call Otto price anywhere on the card.
+// The CallRail numbers: CallRail survey of 1,000 U.S. consumers, 2025 (82% call a competitor when a business doesn't
+// answer; 78% have abandoned a business after an unanswered call).
+const missed = scene({
+  photo: ["crawlspace-coPS-S05.jpg", 1536, 2752],
+  h: "Missed calls are<br>missed <em>opportunities</em>",
+  sub: "Otto answers when you can’t, so more of those calls turn into booked jobs.",
+  scrim: 980,
+  css: `.big{left:40px;top:700px;width:1240px;padding:44px 56px 50px}
+.big .num{font-size:190px;line-height:1;font-weight:850;letter-spacing:-8px;display:inline-block;background:linear-gradient(transparent 62%,#E9F447 62%,#E9F447 92%,transparent 92%)}
+.big .num small{font-size:64px;letter-spacing:-1px;font-weight:700;margin-right:22px;vertical-align:.9em}
+.big .num sup{font-size:56px;letter-spacing:0;vertical-align:2.1em;margin-left:6px;font-weight:700}
+.big .line{margin-top:18px;font-size:50px;line-height:62px;font-weight:650;letter-spacing:-1px;text-wrap:balance}
+.pair{left:40px;top:${env("PAIR_Y", 1880)}px;width:770px;padding:34px 44px 38px;display:grid;gap:26px}
+.pair div{display:grid;grid-template-columns:auto 1fr;gap:26px;align-items:center}
+.pair b{font-size:92px;line-height:1;font-weight:850;letter-spacing:-4px}
+.pair b sup{font-size:30px;letter-spacing:0;vertical-align:1.6em;margin-left:4px}
+.pair span{font-size:36px;line-height:46px;font-weight:650;letter-spacing:-.5px}
+.promise{position:absolute;left:40px;top:${env("PROMISE_Y", 2330)}px;width:780px;background:#0B2545;color:#fff;border-radius:${CARD_RADIUS}px;padding:40px 52px;font-size:48px;line-height:62px;font-weight:700;letter-spacing:-.6px;text-wrap:balance;box-shadow:0 34px 90px rgba(4,8,16,.5)}
+.promise em{font-family:Georgia,serif;font-style:italic;font-weight:600;color:#E9F447}
+.otto{position:absolute;left:850px;top:2210px;height:500px;transform:rotate(4deg);filter:drop-shadow(0 26px 40px rgba(0,0,0,.45))}
+.srcbar{position:absolute;left:0;top:2720px;width:${W}px;height:148px;background:linear-gradient(180deg,rgba(8,14,26,0),rgba(8,14,26,.8))}
+.src{position:absolute;left:60px;top:2808px;width:1200px;text-align:center;font-size:20px;line-height:28px;font-weight:500;color:rgba(255,255,255,.8)}`,
+  body: `<div class="card big"><div class=num><small>about</small>$100K<sup>1</sup></div><div class=line>more a year for a shop with 5 to 14 techs, from less than one more booked call each weekday.</div></div>
+<div class="card pair"><div><b>82%<sup>2</sup></b><span>say they’ll call a competitor if you don’t answer.</span></div><div><b>78%<sup>2</sup></b><span>have abandoned a business after an unanswered call.</span></div></div>
+<div class="promise hug">Otto answers every call you can’t, <em>day and night</em>.</div>
+<img class=otto src="file://${OTTO}"><div class=srcbar></div>
+<div class=src>¹ ServiceTitan&nbsp;&nbsp;² CallRail</div>`,
+});
+
+writeCard(1, booked);
+writeCard(5, chase);
+writeCard(8, missed);
+console.log("cards 01, 05, 08");

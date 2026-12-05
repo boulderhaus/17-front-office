@@ -1,5 +1,5 @@
 #!/bin/sh
-# Brock's 12-03 review copy of the store set (cards 1, 5 and 8 as photo scenes; see scenes.mjs), rendered into
+# A review copy of the store set (cards 1, 5 and 8 are the photo scenes; see scenes.mjs), rendered into
 # scenes-1203/out with before/after sheets against ../out. The approved set itself is rendered into ../out by
 # ../render.sh (see there). Never touches ../out or ../src. Needs ai-front-office/web's node_modules for the Geist
 # font, and Pillow.
