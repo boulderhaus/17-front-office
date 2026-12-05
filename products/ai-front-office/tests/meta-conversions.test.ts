@@ -91,7 +91,8 @@ describe("Meta conversions: Pixel and Conversions API", () => {
       const response = await fetch(`${app.baseUrl}${path}`, { headers: { "user-agent": WEB_UA } });
       const html = await response.text();
       expect(html).not.toContain("meta-pixel");
-      expect(html).not.toContain("facebook");
+      // The domain verification tag is not the pixel: it loads nothing and sends nothing.
+      expect(html.replace(/<meta name="facebook-domain-verification" content="[^"]*">/, "")).not.toContain("facebook");
       expect(response.headers.get("content-security-policy")).not.toContain("facebook");
     }
     const owner = await app.signup();
