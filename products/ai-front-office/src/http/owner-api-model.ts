@@ -118,6 +118,8 @@ export interface ApiDashboard {
       callerId: string | null;
       /** We tried to call the business phone and couldn't, so this test waits for a call from another phone. */
       autoFailed: boolean;
+      /** We placed no test call because the shop used today's allowance of them: the owner calls from another phone. */
+      capped: boolean;
       /** What the owner was set up for when this test started: a result for another choice or code is stale. */
       choice: ForwardingChoice | null;
       code: string | null;
@@ -395,6 +397,8 @@ export interface ForwardingCheckRecord {
   choice?: ForwardingChoice | null;
   /** Our call to the business phone couldn't be placed, so the owner calls from another phone instead. */
   autoFailed?: boolean | null;
+  /** Past the daily cap on our test calls: no call was placed, and the card names the daily limit. */
+  capped?: boolean | null;
   /** This test ended in voicemail and was counted as a ring-first miss: one test moves the codes on only once. */
   missCounted?: boolean;
   /** Our own check call reached Otto this many ms after it was placed. */
@@ -414,7 +418,7 @@ export interface ForwardingState {
   businessNumber: string | null;
   carrier: CarrierInfo | null;
   confirmedAt: string | null;
-  check: { startedAt: string; method: "auto" | "manual"; answeredAt?: string | null; endedAt?: string | null; hangupCause?: string | null; hangupSource?: string | null; screenedAt?: string | null; amdResult?: string | null; code?: string | null; choice?: ForwardingChoice | null; autoFailed?: boolean | null; forwardedAfterMs?: number | null; atOnce?: boolean | null; rangFirst?: boolean | null } | null;
+  check: { startedAt: string; method: "auto" | "manual"; answeredAt?: string | null; endedAt?: string | null; hangupCause?: string | null; hangupSource?: string | null; screenedAt?: string | null; amdResult?: string | null; code?: string | null; choice?: ForwardingChoice | null; autoFailed?: boolean | null; capped?: boolean | null; forwardedAfterMs?: number | null; atOnce?: boolean | null; rangFirst?: boolean | null } | null;
   helpRequestedAt: string | null;
   helpCall?: { to: string; startedAt: string; answeredAt: string | null; endedAt: string | null; outcome: "done" | "missed" | "voicemail" | "looped" | "failed" | null; booked: boolean } | null;
   /** What the owner was set up for when a test last passed (see TestedFor). */
@@ -535,7 +539,7 @@ function lineModel(lineNumber: string | null, config: Pick<BusinessConfig, "oper
       lastTest: confirmedAt && plan && testedFor && !update && !superseded && testedFor.at ? { mode: testedFor.mode, at: testedFor.at, rangSeconds: testedFor.mode === "ring-first" ? testedFor.rangSeconds ?? null : null, timed: testedFor.timed === true } : null,
     },
     confirmedAt,
-    check: { status, method: check?.method ?? null, startedAt: check?.startedAt ?? null, answeredAfterSec, personHungUp: status === "you_answered" && check?.hangupSource === "callee", callerId: checkCallerId, autoFailed: check?.autoFailed === true, choice: check?.choice ?? null, code: check?.code ?? null, forwardedAfterSec: typeof check?.forwardedAfterMs === "number" ? Math.max(0, Math.round(check.forwardedAfterMs / 1_000)) : null },
+    check: { status, method: check?.method ?? null, startedAt: check?.startedAt ?? null, answeredAfterSec, personHungUp: status === "you_answered" && check?.hangupSource === "callee", callerId: checkCallerId, autoFailed: check?.autoFailed === true, capped: check?.capped === true, choice: check?.choice ?? null, code: check?.code ?? null, forwardedAfterSec: typeof check?.forwardedAfterMs === "number" ? Math.max(0, Math.round(check.forwardedAfterMs / 1_000)) : null },
     helpRequestedAt: state?.helpRequestedAt ?? null,
     helpCall: state?.helpCall ?? null,
     founderEmail: state?.founderEmail ?? null,

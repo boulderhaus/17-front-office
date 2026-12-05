@@ -25,7 +25,7 @@ const CODES = [ringPlan().on!, ...ringPlan().extras!];
 
 const load = <T>(path: string): Promise<T> => import(/* @vite-ignore */ path) as Promise<T>;
 
-interface Scene { device?: Device; misses?: number; status?: string; confirmedAt?: string | null; seq?: RingSeq | null; mode?: "overflow" | "always"; family?: "gsm" | "verizon" }
+interface Scene { capped?: boolean; autoFailed?: boolean; method?: "auto" | "manual"; device?: Device; misses?: number; status?: string; confirmedAt?: string | null; seq?: RingSeq | null; mode?: "overflow" | "always"; family?: "gsm" | "verizon" }
 
 /** The card's HTML for a paid, live shop whose mobile is the business number. */
 async function render(scene: Scene = {}): Promise<string> {
@@ -46,7 +46,7 @@ async function render(scene: Scene = {}): Promise<string> {
     shop: { timezone: "America/New_York", businessName: "Gulf Coast Air" },
     line: {
       number: OTTO, mode, confirmedAt: scene.confirmedAt ?? null, forwarding: [],
-      check: { status, method: status === "idle" ? null : "auto", startedAt: status === "idle" ? null : "2026-12-03T18:05:00.000Z", choice: mode === "always" ? "every-call" : "ring-first", code: plan.on, callerId: "+15555550199", forwardedAfterSec: status === "forwards_all" ? 3 : null, autoFailed: false, personHungUp: false },
+      check: { status, method: status === "idle" ? null : (scene.method ?? "auto"), startedAt: status === "idle" ? null : "2026-12-03T18:05:00.000Z", choice: mode === "always" ? "every-call" : "ring-first", code: plan.on, callerId: "+15555550199", forwardedAfterSec: status === "forwards_all" ? 3 : null, autoFailed: scene.autoFailed ?? false, capped: scene.capped ?? false, personHungUp: false },
       business: {
         number: "+19415550142", suggested: null, carrier: { name: family === "verizon" ? "Verizon Wireless" : "T-Mobile USA", lineType: "mobile", family, chosen: false }, plan, choices: [],
         update: null, superseded: false, everyCallOn: false, everyCallProven: false, codeApplied: status === "passed", mayForwardAll: false, ringFirstSeconds: 10,
@@ -218,5 +218,20 @@ describe.skipIf(!hasWeb)("the forwarding card, rendered: ring first's three code
     expect(button(verizon, "Test it")).toEqual({ found: true, disabled: false });
     const everyCall = await render({ mode: "always" });
     expect(button(everyCall, "Test it")).toEqual({ found: true, disabled: false });
+  });
+});
+
+describe.skipIf(!hasWeb)("the forwarding card when our test call wasn't placed", () => {
+  it("21st check: the record says capped, so the card shows the daily-limit line, not 'We couldn't call you'", async () => {
+    const capped = text(await render({ status: "calling", method: "manual", capped: true }));
+    expect(capped).toContain("limit on test calls");
+    expect(capped).not.toContain("couldn’t call you");
+    expect(capped).toContain("from another phone");
+  });
+
+  it("a call that failed for another reason still says we couldn't call", async () => {
+    const failed = text(await render({ status: "calling", method: "manual", autoFailed: true }));
+    expect(failed).toContain("couldn’t call you");
+    expect(failed).not.toContain("limit on test calls");
   });
 });

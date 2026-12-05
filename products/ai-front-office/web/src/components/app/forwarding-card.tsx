@@ -463,7 +463,7 @@ export function ForwardingCard({ dashboard, footer }: { dashboard: ApiDashboard;
                           // hidden from screen readers: the status says what's happening once, not every second.
                           ? <span><strong>Calling your phone… <TestTimer startedAt={line.check.startedAt} now={dashboard.now} /></strong> {testCallingLine(plan.forwardsAll)}{callerId ? <span className="mt-1 block text-[13px]">From <span className="tabular whitespace-nowrap">{callerId}</span>.</span> : null}</span>
                           // Our call couldn't be placed: say so first, then the one thing to do instead.
-                          : <span>{line.check.autoFailed ? <strong>We couldn’t call you. </strong> : null}Call {formatPhone(business.number!)} from another phone.{plan.forwardsAll ? " Your phone shouldn’t ring." : " Let it ring. Don’t answer it."}</span>}
+                          : <span>{line.check.capped ? <strong>You’ve hit today’s limit on test calls. </strong> : line.check.autoFailed ? <strong>We couldn’t call you. </strong> : null}Call {formatPhone(business.number!)} from another phone.{plan.forwardsAll ? " Your phone shouldn’t ring." : " Let it ring. Don’t answer it."}</span>}
                       </p>
                       <Button type="button" variant="link" className={linkButton} disabled={busy === "check"} onClick={cancelTest}>Cancel</Button>
                     </div>

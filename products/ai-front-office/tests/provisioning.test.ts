@@ -488,7 +488,8 @@ describe("owner one-tap go-live", () => {
         expect(statuses.every((status) => status === 200)).toBe(true);
         // The 21st places no call: the owner is asked to call from another phone instead (a manual test is never capped).
         expect(made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls"))).toHaveLength(20);
-        expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", autoFailed: true });
+        // The record says capped (not "we couldn't call you"): the card names the daily limit.
+        expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", capped: true, autoFailed: false });
         // A day later the allowance is back.
         made.clock.at = new Date(made.clock.at.getTime() + 25 * 60 * 60_000);
         expect((await made.api("/api/app/line/check")).status).toBe(200);
@@ -521,7 +522,7 @@ describe("owner one-tap go-live", () => {
       expect((await made.api("/api/app/line/check")).status).toBe(200);
       // No call to the 4th number; the owner tests it by calling from another phone.
       expect(made.telnyx.calls.some((call) => call.url.endsWith("/v2/calls") && (call.body as { to?: string })?.to === "+19415550174")).toBe(false);
-      expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", autoFailed: true });
+      expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", capped: true, autoFailed: false });
     });
 
     it("refuses the Call Otto number itself and a bad number", async () => {
