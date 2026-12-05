@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom"
-import { ArrowLeft, BellOff, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CircleUser, Columns3, LogOut, Menu, PhoneCall, Settings2, Users, X, type LucideIcon } from "lucide-react"
+import { ArrowLeft, BellOff, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CircleUser, Columns3, LifeBuoy, LogOut, Menu, PhoneCall, Settings2, ShieldCheck, Users, X, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -162,6 +162,8 @@ function NavPanel({ drawer, onNavigate }: { drawer?: boolean; onNavigate?: () =>
           <>
             <LineStatus always onNavigate={onNavigate} />
             <AlertsOffNotice compact onNavigate={onNavigate} />
+            <a href="/support" className={ROW}><LifeBuoy className="size-[18px] shrink-0" strokeWidth={1.75} />Help and support</a>
+            <a href="/privacy" className={ROW}><ShieldCheck className="size-[18px] shrink-0" strokeWidth={1.75} />Privacy notice</a>
             <a href="/logout" className={ROW}><LogOut className="size-[18px] shrink-0" strokeWidth={1.75} />Sign out</a>
           </>
         )}

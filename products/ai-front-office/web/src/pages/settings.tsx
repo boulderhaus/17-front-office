@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, Navigate, useBlocker, useLocation, useParams } from "react-router-dom"
-import { Check, ChevronRight, LogOut, type LucideIcon } from "lucide-react"
+import { Check, ChevronRight, LifeBuoy, LogOut, ShieldCheck, type LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -375,6 +375,19 @@ function SettingsIndex() {
             <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
           </Link>
         ))}
+      </div>
+      {/* Signed in, Help and Privacy stay one tap away (they were only on the public site). */}
+      <div className="divide-y overflow-hidden rounded-xl border bg-card" aria-label="Help and privacy">
+        <a href="/support" className="flex min-h-15 items-center gap-3 px-4 py-2.5 hover:bg-muted/50">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary text-brand-ink"><LifeBuoy className="size-5" /></span>
+          <span className="grid min-w-0 flex-1"><span className="text-base font-medium">Help and support</span></span>
+          <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
+        </a>
+        <a href="/privacy" className="flex min-h-15 items-center gap-3 px-4 py-2.5 hover:bg-muted/50">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary text-brand-ink"><ShieldCheck className="size-5" /></span>
+          <span className="grid min-w-0 flex-1"><span className="text-base font-medium">Privacy notice</span></span>
+          <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
+        </a>
       </div>
       <a href="/logout" className="flex min-h-14 items-center gap-3 rounded-xl border bg-card px-4 text-base font-medium"><LogOut className="size-5" />Sign out</a>
     </div>
