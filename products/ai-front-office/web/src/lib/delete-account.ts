@@ -19,7 +19,7 @@ export function deleteConfirmProblem(passwordShown: boolean): string {
  * off or their customers ring a dead number. The same line the billing-lapse text uses; null for a shop that never
  * set up a line (nothing was forwarded).
  */
-export function deleteForwardingNote(line: { number: string | null; business: { number: string | null; carrier: { family: "verizon" | "gsm" | "office" | "unknown" } | null } } | undefined): string | null {
+export function deleteForwardingNote(line: { number: string | null; business: { number: string | null; carrier: { family: "verizon" | "gsm" | "office" | "unknown"; name?: string | null } | null } } | undefined): string | null {
   if (!line?.number || !line.business.number) return null
-  return forwardingOffInstruction(line.business.carrier?.family ?? null)
+  return forwardingOffInstruction(line.business.carrier?.family ?? null, line.business.carrier?.name)
 }

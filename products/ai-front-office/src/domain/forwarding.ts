@@ -467,7 +467,9 @@ export function forwardingStopCode(family: CarrierFamily | null): string | null 
 }
 
 /** The one line we text an owner who stops paying, so callers never hit a dead number. */
-export function forwardingOffInstruction(family: CarrierFamily | null): string {
+export function forwardingOffInstruction(family: CarrierFamily | null, carrierName?: string | null): string {
+  // Google Fi turns forwarding off only in its own app: no code works, so none is offered.
+  if (family === "office" && isGoogleFi(carrierName)) return "To stop forwarding, turn off call forwarding in the Google Fi app (Home, Phone settings, Call forwarding).";
   if (family === "verizon") return "To stop forwarding, dial *73 on your business phone and press Call.";
   if (family === "gsm") return "To stop forwarding, dial ##002# on your business phone and press Call.";
   return "To stop forwarding, turn off call forwarding for your business number (dial *73 on Verizon, ##002# on AT&T or T-Mobile, or use your phone company’s website).";

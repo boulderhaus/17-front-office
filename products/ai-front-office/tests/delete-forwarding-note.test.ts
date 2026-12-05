@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { forwardingOffInstruction } from "../src/domain/forwarding.js";
 import { deleteForwardingNote } from "../web/src/lib/delete-account.js";
 
-const line = (number: string | null, family: "verizon" | "gsm" | "office" | "unknown" | null, businessNumber: string | null = "+15555550100") =>
-  ({ number, business: { number: businessNumber, carrier: family ? { family } : null } });
+const line = (number: string | null, family: "verizon" | "gsm" | "office" | "unknown" | null, businessNumber: string | null = "+15555550100", name: string | null = null) =>
+  ({ number, business: { number: businessNumber, carrier: family ? { family, name } : null } });
 
 describe("delete card: how to turn call forwarding off", () => {
   it("tells a Verizon owner *73", () => {
@@ -17,6 +18,15 @@ describe("delete card: how to turn call forwarding off", () => {
       const note = deleteForwardingNote(line("+15555550111", family));
       expect(note).toContain("phone company’s website");
     }
+  });
+  it("Fi line: note says the Google Fi app, no *73/##002#", () => {
+    const note = deleteForwardingNote(line("+15555550111", "office", "+15555550100", "Google Fi"))!;
+    expect(note).toContain("Google Fi app");
+    expect(note).not.toContain("*73");
+    expect(note).not.toContain("##002#");
+    expect(forwardingOffInstruction("office", "Google Fi")).toBe(note);
+    // Any other office line keeps the general wording.
+    expect(deleteForwardingNote(line("+15555550111", "office", "+15555550100", "Comcast"))).toContain("phone company’s website");
   });
   it("says nothing for a shop that never set up a line or a business number", () => {
     expect(deleteForwardingNote(line(null, "verizon"))).toBeNull();
