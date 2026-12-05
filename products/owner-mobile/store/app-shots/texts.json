@@ -1,0 +1,65 @@
+{
+  "alerts": [
+    {
+      "key": "maria",
+      "when": "now",
+      "sms": "Otto: Booked - Maria, Mon 1pm\n\nAC is running but blowing warm air. House is at 85.\n41 Palm Ave, Sarasota\n\nDetails: https://callotto.co/c/k7Qm2xT9aB",
+      "push": {
+        "title": "Booked - Maria, Mon 1pm",
+        "body": "AC is running but blowing warm air. House is at 85. · 41 Palm Ave, Sarasota",
+        "url": "/app/calls/maria",
+        "tag": "call:maria",
+        "urgent": false
+      }
+    },
+    {
+      "key": "dan",
+      "when": "18m ago",
+      "sms": "Otto: Booked - Dan, Mon 3:30pm\n\nWants a furnace tune-up before the cold snap.\n1208 Bay Rd, Venice\n\nDetails: https://callotto.co/c/k7Qm2xT9aB",
+      "push": {
+        "title": "Booked - Dan, Mon 3:30pm",
+        "body": "Wants a furnace tune-up before the cold snap. · 1208 Bay Rd, Venice",
+        "url": "/app/calls/dan",
+        "tag": "call:dan",
+        "urgent": false
+      }
+    },
+    {
+      "key": "priya",
+      "when": "1h ago",
+      "sms": "Otto: Booked - Priya, Tue 9am\n\nWants her yearly AC tune-up.\n77 Gulf Stream Ave, Sarasota\n\nDetails: https://callotto.co/c/k7Qm2xT9aB",
+      "push": {
+        "title": "Booked - Priya, Tue 9am",
+        "body": "Wants her yearly AC tune-up. · 77 Gulf Stream Ave, Sarasota",
+        "url": "/app/calls/priya",
+        "tag": "call:priya",
+        "urgent": false
+      }
+    },
+    {
+      "key": "james",
+      "when": "2h ago",
+      "sms": "Otto: Booked - James, Tue 2pm\n\nWants a quote for a new heat pump.\n310 Siesta Dr, Sarasota\n\nDetails: https://callotto.co/c/k7Qm2xT9aB",
+      "push": {
+        "title": "Booked - James, Tue 2pm",
+        "body": "Wants a quote for a new heat pump. · 310 Siesta Dr, Sarasota",
+        "url": "/app/calls/james",
+        "tag": "call:james",
+        "urgent": false
+      }
+    },
+    {
+      "key": "kevin",
+      "when": "3h ago",
+      "sms": "Otto: New call - Kevin\n\nAsked if you offer financing on a new AC. Wants a call back.\n640 Hudson Ave, Sarasota\n\nCall back: https://callotto.co/c/k7Qm2xT9aB",
+      "push": {
+        "title": "New call - Kevin",
+        "body": "Asked if you offer financing on a new AC. Wants a call back. · 640 Hudson Ave, Sarasota",
+        "url": "/app/calls/kevin",
+        "tag": "call:kevin",
+        "urgent": false
+      }
+    }
+  ],
+  "kevinDraft": "Hi Kevin, this is Gulf Coast Air about your upstairs AC blowing warm air. When’s a good time to call you back?"
+}
