@@ -9,11 +9,17 @@
 // which come from the environment (REVIEW_CONTACT_FIRST, _LAST, _PHONE, _EMAIL, DEMO_EMAIL, DEMO_PASSWORD) so no personal
 // data lives in the repo.
 import { readFileSync } from "node:fs";
-import { client, findApp } from "./asc-lib.mjs";
 import { readTerritories, territoryVerdict } from "./territories.mjs";
 
 const APPLY = process.argv.includes("--apply");
 const REVIEW = process.argv.includes("--review");
+// App Review needs a working demo login: with either half missing, stop before anything is read or written (never
+// send "<demo email>" placeholders to Apple with demoAccountRequired on).
+if (REVIEW && (!process.env.DEMO_EMAIL || !process.env.DEMO_PASSWORD)) {
+  console.log("FAILED: --review needs both DEMO_EMAIL and DEMO_PASSWORD set in the environment; nothing was written.");
+  process.exit(1);
+}
+const { client, findApp } = await import("./asc-lib.mjs");
 const HERE = new URL(".", import.meta.url).pathname;
 const meta = JSON.parse(readFileSync(HERE + "metadata.json", "utf8"));
 const api = client({ write: APPLY });
