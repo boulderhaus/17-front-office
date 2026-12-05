@@ -8,11 +8,11 @@ import { appleAudience, APPLE_ISSUER } from "./app-sign-in.js";
  * revoke its Apple tokens. The iPhone app sends Apple's one-time authorization code with the identity token
  * (POST /auth/apple/app); once the identity token checks out, the code is traded at Apple for a refresh token, kept
  * encrypted (integration secrets) under the email Apple proved, one entry per Apple `sub`. Deleting the account
- * revokes each one at Apple, then forgets it.
+ * revokes each one at Apple, then forgets it; one Apple doesn't take waits on a pending list the hourly job retries.
  *
  * Optional and never in the way: with APPLE_TEAM_ID, APPLE_SIWA_KEY_ID and APPLE_SIWA_PRIVATE_KEY unset nothing is
  * traded or revoked; an older app build sends no code; a failed trade never blocks sign-in and a failed revoke never
- * blocks deletion (both are logged, never with a token or code). Apple calls time out after 5 s.
+ * blocks deletion (both are logged, never with a token or code; the revoke is retried hourly). Apple calls time out after 5 s.
  *
  * Kept under the email, not the shop: an Apple sign-up has no account yet when the code is traded (the account is
  * made on the shop screen), and account emails never change.
@@ -82,12 +82,34 @@ async function postForm(fetcher: typeof fetch, url: string, form: Record<string,
   }
 }
 
-/** Trades the app's authorization code for a refresh token. Throws AppleSiwaError (no token in it) when Apple won't. */
-export async function exchangeAppleCode(options: { fetcher: typeof fetch; config: AppleSiwaConfig; code: string; now: Date }): Promise<string> {
+/** The claims of a JWT, unverified: used only for an id_token that came straight from Apple's token endpoint over TLS. */
+function jwtClaims(token: unknown): Record<string, unknown> | null {
+  if (typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as unknown;
+    return claims && typeof claims === "object" && !Array.isArray(claims) ? claims as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Trades the app's authorization code for a refresh token. The code must belong to the person whose identity token
+ * was just verified: the id_token Apple returns with it (straight from Apple over TLS) must name the same `sub`, for
+ * this app, or nothing is kept, so a code for someone else can't be filed (and later revoked) under this account.
+ * Throws AppleSiwaError (no token in it) when Apple won't, or the code is someone else's.
+ */
+export async function exchangeAppleCode(options: { fetcher: typeof fetch; config: AppleSiwaConfig; code: string; sub: string; now: Date }): Promise<string> {
   const { fetcher, config, code, now } = options;
   const reply = await postForm(fetcher, APPLE_TOKEN_URL, { client_id: config.clientId, client_secret: appleClientSecret(config, now), code, grant_type: "authorization_code" }, "token exchange");
-  const payload = await reply.json().catch(() => ({})) as { refresh_token?: unknown };
+  const payload = await reply.json().catch(() => ({})) as { refresh_token?: unknown; id_token?: unknown };
   if (!reply.ok) throw new AppleSiwaError(`Apple token exchange HTTP ${reply.status}`);
+  const claims = jwtClaims(payload.id_token);
+  const audience = claims?.aud;
+  const forThisApp = audience === config.clientId || (Array.isArray(audience) && audience.length === 1 && audience[0] === config.clientId);
+  if (!claims || claims.iss !== APPLE_ISSUER || !forThisApp || claims.sub !== options.sub) throw new AppleSiwaError("Apple token exchange identity mismatch");
   if (typeof payload.refresh_token !== "string" || !payload.refresh_token || payload.refresh_token.length > 4_000) throw new AppleSiwaError("Apple token exchange returned no refresh token");
   return payload.refresh_token;
 }
@@ -131,10 +153,46 @@ export async function appleRefreshTokens(store: Store, email: string): Promise<{
   return Object.entries(record).map(([sub, refreshToken]) => ({ sub, refreshToken }));
 }
 
+/** Where revocations Apple didn't take wait for the hourly retry (platform tenant, encrypted like the rest). */
+const PENDING_KEY = "pending-revocations";
+/** The hourly retry gives a token this many tries (about three days), then logs it for the manual fallback. */
+export const APPLE_REVOKE_MAX_TRIES = 72;
+const PENDING_CAP = 1_000;
+
+interface PendingRevocation { refreshToken: string; tries: number; since: string }
+
+function parsePending(saved: string | null): PendingRevocation[] {
+  if (!saved) return [];
+  try {
+    const parsed = JSON.parse(saved) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is PendingRevocation =>
+      Boolean(item) && typeof item.refreshToken === "string" && typeof item.tries === "number" && typeof item.since === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Revocations still waiting for Apple (tests and the hourly retry). */
+export async function pendingAppleRevocations(store: Store): Promise<PendingRevocation[]> {
+  return parsePending(await store.getIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY));
+}
+
+async function addPending(store: Store, tokens: readonly string[], now: Date): Promise<void> {
+  if (!tokens.length) return;
+  await store.withLock(`apple-siwa:${PENDING_KEY}`, async () => {
+    const pending = parsePending(await store.getIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY));
+    const known = new Set(pending.map((item) => item.refreshToken));
+    for (const refreshToken of tokens) if (!known.has(refreshToken)) pending.push({ refreshToken, tries: 1, since: now.toISOString() });
+    await store.saveIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY, JSON.stringify(pending.slice(-PENDING_CAP)));
+  });
+}
+
+const failure = (error: unknown): string => error instanceof AppleSiwaError ? error.message : "failed";
+
 /**
  * Account delete: revokes every Apple refresh token kept for these emails (when Apple is configured), then forgets
- * them all. Never throws: a revoke that fails is logged and the token is forgotten anyway, since the account it
- * belonged to is being deleted.
+ * them under the email. Never throws and never holds up the deletion: a revoke Apple doesn't take (or one that can't
+ * be tried because the Apple settings are unset) goes to the pending list the hourly job retries.
  */
 export async function revokeAppleSignIns(options: {
   store: Store; fetcher: typeof fetch; config: AppleSiwaConfig | null; emails: readonly string[]; now: () => Date;
@@ -142,25 +200,66 @@ export async function revokeAppleSignIns(options: {
 }): Promise<void> {
   const { store, fetcher, config, now, log, tenantId } = options;
   for (const email of new Set(options.emails.map((value) => value.trim().toLowerCase()))) {
-    let tokens: { sub: string; refreshToken: string }[];
+    let tokens: { sub: string; refreshToken: string }[] = [];
     try {
       tokens = await appleRefreshTokens(store, email);
-    } catch (error) {
-      log({ level: "error", event: "apple_siwa_revoke_failed", tenantId, step: "read", error: error instanceof AppleSiwaError ? error.message : "store read failed" });
-      continue;
+    } catch {
+      log({ level: "error", event: "apple_siwa_revoke_failed", tenantId, step: "read" });
     }
-    if (!tokens.length) continue;
-    if (config) {
-      for (const { refreshToken } of tokens) {
-        try {
-          await revokeAppleToken({ fetcher, config, refreshToken, now: now() });
-          log({ level: "info", event: "apple_siwa_revoked", tenantId });
-        } catch (error) {
-          log({ level: "error", event: "apple_siwa_revoke_failed", tenantId, error: error instanceof AppleSiwaError ? error.message : "revoke failed" });
-        }
+    const unrevoked: string[] = [];
+    for (const { refreshToken } of tokens) {
+      if (!config) {
+        unrevoked.push(refreshToken);
+        continue;
+      }
+      try {
+        await revokeAppleToken({ fetcher, config, refreshToken, now: now() });
+        log({ level: "info", event: "apple_siwa_revoked", tenantId });
+      } catch (error) {
+        unrevoked.push(refreshToken);
+        log({ level: "error", event: "apple_siwa_revoke_failed", tenantId, error: failure(error), retry: "hourly" });
       }
     }
+    try {
+      await addPending(store, unrevoked, now());
+    } catch {
+      log({ level: "error", event: "apple_siwa_revoke_queue_failed", tenantId, tokens: unrevoked.length });
+    }
+    // Forgotten under the email even when the read failed, so nothing is left behind tied to the deleted account.
     await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, keyOf(email)).catch(() =>
       log({ level: "error", event: "apple_siwa_forget_failed", tenantId }));
   }
+}
+
+/**
+ * The hourly retry of revocations Apple didn't take at delete time. Each token gets APPLE_REVOKE_MAX_TRIES tries,
+ * then is dropped with an error log: Apple's manual fallback (TN3194) is the person removing Call Otto under
+ * Settings > Apple Account > Sign in with Apple, which support can walk them through. Unconfigured, it waits.
+ */
+export async function retryPendingAppleRevocations(options: {
+  store: Store; fetcher: typeof fetch; config: AppleSiwaConfig | null; now: () => Date; log: (entry: Record<string, unknown>) => void;
+}): Promise<{ revoked: number; waiting: number; gaveUp: number }> {
+  const { store, fetcher, config, now, log } = options;
+  if (!config) return { revoked: 0, waiting: (await pendingAppleRevocations(store)).length, gaveUp: 0 };
+  return store.withLock(`apple-siwa:${PENDING_KEY}`, async () => {
+    const pending = parsePending(await store.getIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY));
+    if (!pending.length) return { revoked: 0, waiting: 0, gaveUp: 0 };
+    const waiting: PendingRevocation[] = [];
+    let revoked = 0;
+    let gaveUp = 0;
+    for (const item of pending) {
+      try {
+        await revokeAppleToken({ fetcher, config, refreshToken: item.refreshToken, now: now() });
+        revoked += 1;
+      } catch (error) {
+        if (item.tries + 1 >= APPLE_REVOKE_MAX_TRIES) {
+          gaveUp += 1;
+          log({ level: "error", event: "apple_siwa_revoke_gave_up", since: item.since, error: failure(error) });
+        } else waiting.push({ ...item, tries: item.tries + 1 });
+      }
+    }
+    if (waiting.length) await store.saveIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY, JSON.stringify(waiting));
+    else await store.deleteIntegrationSecret(PLATFORM_TENANT_ID, APPLE_SIWA_PROVIDER, PENDING_KEY);
+    return { revoked, waiting: waiting.length, gaveUp };
+  });
 }

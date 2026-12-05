@@ -382,7 +382,7 @@ export function createOwnerSignIn(deps: SignInDependencies) {
   async function keepAppleRefreshToken(code: unknown, email: string, sub: string): Promise<void> {
     if (!appleSiwa || typeof code !== "string" || !/^[\x21-\x7e]{1,2000}$/.test(code)) return;
     try {
-      const refreshToken = await exchangeAppleCode({ fetcher: deps.fetcher, config: appleSiwa, code, now: clock.now() });
+      const refreshToken = await exchangeAppleCode({ fetcher: deps.fetcher, config: appleSiwa, code, sub, now: clock.now() });
       await saveAppleRefreshToken(store, email, sub, refreshToken);
     } catch (error) {
       log({ level: "warn", event: "apple_siwa_token_exchange_failed", error: redactError(error) });

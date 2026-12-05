@@ -29,8 +29,10 @@ import { createPriceGate, expectedPrices } from "./application/price-gate.js";
 import { planCatalog } from "./domain/plans.js";
 import { nativePushPlatforms, nativePushStatus } from "./adapters/native-push.js";
 import { appLinkProblems } from "./http/app-links.js";
+import { appleSiwaConfigFrom, retryPendingAppleRevocations } from "./http/apple-siwa.js";
 
 const env = loadEnvironment(process.env);
+const appleSiwa = appleSiwaConfigFrom(env);
 const runtime = await createRuntime(env);
 const logger = (entry: Record<string, unknown>): void => console.log(JSON.stringify({ timestamp: new Date().toISOString(), ...entry }));
 // The phone app's push and link settings never stop the server: anything unusable is off, and said here once.
@@ -194,6 +196,13 @@ const runWorker = async (): Promise<void> => {
       if (purgedWebhooks > 0) logger({ level: "info", event: "webhook_retention_cycle", purged: purgedWebhooks });
       if (purgedToolLedger > 0) logger({ level: "info", event: "tool_ledger_retention_cycle", purged: purgedToolLedger });
       if (purgedSignIn > 0) logger({ level: "info", event: "app_sign_in_retention_cycle", purged: purgedSignIn });
+      // Sign in with Apple revocations Apple didn't take when an account was deleted (http/apple-siwa.ts).
+      try {
+        const apple = await retryPendingAppleRevocations({ store: runtime.store, fetcher: fetch, config: appleSiwa, now: () => new Date(), log: logger });
+        if (apple.revoked + apple.gaveUp > 0) logger({ level: "info", event: "apple_siwa_revoke_retry", ...apple });
+      } catch (error) {
+        logger({ level: "error", event: "apple_siwa_revoke_retry_failed", error: error instanceof Error ? error.message.slice(0, 300) : "Unknown error" });
+      }
     }
     if (Date.now() >= nextSummaryAt) {
       nextSummaryAt = Date.now() + 60_000;

@@ -5,7 +5,7 @@ import { InMemoryCalendar, InMemoryStore } from "../src/adapters/in-memory.js";
 import { demoEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
-import { APPLE_REVOKE_URL, APPLE_TOKEN_URL, appleClientSecret, appleRefreshTokens, appleSiwaConfigFrom } from "../src/http/apple-siwa.js";
+import { APPLE_REVOKE_MAX_TRIES, APPLE_REVOKE_URL, APPLE_TOKEN_URL, appleClientSecret, appleRefreshTokens, appleSiwaConfigFrom, pendingAppleRevocations, retryPendingAppleRevocations } from "../src/http/apple-siwa.js";
 import { hashOwnerPassword } from "../src/security/owner-auth.js";
 
 // App Review 5.1.1(v): deleting an account made with Sign in with Apple revokes its Apple tokens. The app sends
@@ -39,6 +39,9 @@ function expectValidClientSecret(secret: string, nowMs: number): void {
   expect(verify("sha256", Buffer.from(`${header}.${claims}`), { key: siwaKey.publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature!, "base64url"))).toBe(true);
 }
 
+/** The id_token Apple's token endpoint returns with the refresh token: names whose code it was. */
+const exchangeIdToken = (sub: string, aud = "co.callotto.app") => rs256({ iss: "https://appleid.apple.com", aud, sub, iat: 1, exp: 2 }, appleIdKey.privateKey, "apple-kid");
+
 interface AppleCall { url: string; form: URLSearchParams }
 interface Harness {
   baseUrl: string; store: InMemoryStore; now(): number; calls: AppleCall[]; logs: Record<string, unknown>[];
@@ -58,7 +61,7 @@ async function harness(env: Record<string, string> = APPLE_ENV): Promise<Harness
   const nowMs = Date.parse("2026-12-05T15:00:00.000Z");
   const h: Harness = {
     baseUrl: "", store, now: () => nowMs, calls: [], logs: [],
-    token: () => json({ access_token: "synthetic-access", token_type: "Bearer", expires_in: 3600, refresh_token: "synthetic-refresh-token", id_token: "synthetic" }),
+    token: () => json({ access_token: "synthetic-access", token_type: "Bearer", expires_in: 3600, refresh_token: "synthetic-refresh-token", id_token: exchangeIdToken(SUB) }),
     revoke: () => new Response(null, { status: 200 }),
   };
   const jwk = { ...appleIdKey.publicKey.export({ format: "jwk" }), kid: "apple-kid", alg: "RS256", use: "sig" };
@@ -183,6 +186,20 @@ describe("Sign in with Apple keeps a refresh token to revoke later", () => {
     }
   });
 
+  it("keeps nothing when the code belongs to another Apple account or another app, and still signs in", async () => {
+    for (const idToken of [exchangeIdToken("000999.someone.else"), exchangeIdToken(SUB, "com.someone.else"), "not-a-jwt", undefined]) {
+      const h = await harness();
+      h.token = () => json({ refresh_token: "synthetic-refresh-token", ...(idToken ? { id_token: idToken } : {}) });
+      const { response, body } = await appleSignIn(h, "synthetic-authorization-code");
+      expect(response.status).toBe(200);
+      expect(body.code).toBeTruthy();
+      expect(await appleRefreshTokens(h.store, RELAY)).toEqual([]);
+      expect(JSON.stringify(h.logs)).toContain("identity mismatch");
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+    }
+  });
+
   it("with the Apple settings unset, sign-in with a code calls Apple for nothing and keeps nothing", async () => {
     const h = await harness({});
     const { response } = await appleSignIn(h, "synthetic-authorization-code");
@@ -219,6 +236,8 @@ describe("deleting the account revokes Sign in with Apple", () => {
       expect(h.calls.map((call) => call.url)).toContain("https://appleid.apple.com/auth/revoke");
       expect(await h.store.getOwnerAccountByEmail(RELAY)).toBeNull();
       expect(await appleRefreshTokens(h.store, RELAY)).toEqual([]);
+      // Not lost: the hourly job retries it.
+      expect((await pendingAppleRevocations(h.store)).map((item) => item.refreshToken)).toEqual(["synthetic-refresh-token"]);
       const logged = JSON.stringify(h.logs);
       expect(logged).toContain("apple_siwa_revoke_failed");
       expect(logged).not.toContain("synthetic-refresh-token");
@@ -234,5 +253,41 @@ describe("deleting the account revokes Sign in with Apple", () => {
     expect(deleted.status).toBe(303);
     expect(h.calls).toEqual([]);
     expect(await h.store.getOwnerAccountByEmail(RELAY)).toBeNull();
+  });
+
+  it("revokes on an hourly retry what Apple didn't take at delete time, and gives up (logged) after the last try", async () => {
+    const h = await harness();
+    h.revoke = () => new Response(null, { status: 503 });
+    await ownerAccount(h, RELAY);
+    expect((await signInAndDelete(h, "synthetic-authorization-code")).status).toBe(303);
+    const config = appleSiwaConfigFrom({ ...APPLE_ENV, OWNER_APP_APPLE_ID: "3D8C673T25.co.callotto.app" });
+    const revokes: URLSearchParams[] = [];
+    let up = false;
+    const fetcher = (async (_input: string | URL | Request, init?: RequestInit) => {
+      revokes.push(new URLSearchParams(String(init?.body)));
+      return new Response(null, { status: up ? 200 : 503 });
+    }) as typeof fetch;
+    const logs: Record<string, unknown>[] = [];
+    const retry = () => retryPendingAppleRevocations({ store: h.store, fetcher, config, now: () => new Date(h.now()), log: (entry) => { logs.push(entry); } });
+    expect(await retry()).toEqual({ revoked: 0, waiting: 1, gaveUp: 0 });
+    up = true;
+    expect(await retry()).toEqual({ revoked: 1, waiting: 0, gaveUp: 0 });
+    expect(revokes.at(-1)!.get("token")).toBe("synthetic-refresh-token");
+    expect(await pendingAppleRevocations(h.store)).toEqual([]);
+    // Unconfigured: nothing is called.
+    expect(await retryPendingAppleRevocations({ store: h.store, fetcher, config: null, now: () => new Date(), log: () => undefined })).toEqual({ revoked: 0, waiting: 0, gaveUp: 0 });
+
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = null;
+    const g = await harness();
+    g.revoke = () => new Response(null, { status: 503 });
+    await ownerAccount(g, RELAY);
+    expect((await signInAndDelete(g, "synthetic-authorization-code")).status).toBe(303);
+    up = false;
+    const giveUp = () => retryPendingAppleRevocations({ store: g.store, fetcher, config, now: () => new Date(g.now()), log: (entry) => { logs.push(entry); } });
+    for (let tries = 1; tries < APPLE_REVOKE_MAX_TRIES - 1; tries += 1) await giveUp();
+    expect(await giveUp()).toEqual({ revoked: 0, waiting: 0, gaveUp: 1 });
+    expect(JSON.stringify(logs)).toContain("apple_siwa_revoke_gave_up");
+    expect(JSON.stringify(logs)).not.toContain("synthetic-refresh-token");
   });
 });
