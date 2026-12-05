@@ -299,6 +299,11 @@ const schema = z.object({
   POSTHOG_KEY: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^phc_[A-Za-z0-9_-]{8,}$/, "POSTHOG_KEY must be a PostHog project API key (phc_...)").optional()),
   // Only PostHog Cloud ingestion hosts: the /ingest proxy forwards here, so it must never be arbitrary.
   POSTHOG_HOST: z.preprocess((value) => value === "" ? undefined : typeof value === "string" ? value.replace(/\/$/, "") : value, z.enum(["https://us.i.posthog.com", "https://eu.i.posthog.com"]).default("https://us.i.posthog.com")),
+  // Meta ad conversions (src/http/meta-conversions.ts). Unset = no pixel and nothing sent to Meta.
+  META_PIXEL_ID: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^\d{5,20}$/, "META_PIXEL_ID must be the Meta Pixel (dataset) id, digits only").optional()),
+  // Conversions API access token for that pixel. Needs META_PIXEL_ID; never logged.
+  META_CAPI_TOKEN: z.preprocess((value) => value === "" ? undefined : value, z.string().min(20).max(1000).optional()),
+  META_GRAPH_API_VERSION: z.preprocess((value) => value === "" ? undefined : value, z.string().regex(/^v\d{2}\.\d$/, "META_GRAPH_API_VERSION looks like v26.0").default("v26.0")),
 });
 
 export type Environment = z.infer<typeof schema>;
