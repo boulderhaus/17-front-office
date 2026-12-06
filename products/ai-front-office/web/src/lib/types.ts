@@ -191,6 +191,8 @@ export interface ApiDashboard {
       callerId: string | null
       /** We tried to call the business phone and couldn't: the test waits for a call from another phone. */
       autoFailed?: boolean
+      /** Past the daily limit on our test calls: no call was placed. */
+      capped?: boolean
       /** What the owner was set up for when this test started; a result for another choice or code is stale. */
       choice?: "every-call" | "ring-first" | null
       code?: string | null

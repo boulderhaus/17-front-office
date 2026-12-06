@@ -4770,7 +4770,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const carrier = stored && !stored.chosen ? { ...stored, family: carrierFamily(stored.name, stored.lineType) } : stored;
     return {
       businessNumber, carrier, confirmedAt, testedFor: parseTestedFor(testedForJson), ringFirstMisses: parseRingFirstMisses(missesValue),
-      check: check ? { startedAt: check.startedAt, method: check.method, answeredAt: check.answeredAt ?? null, endedAt: check.endedAt ?? null, hangupCause: check.hangupCause ?? null, hangupSource: check.hangupSource ?? null, screenedAt: check.screenedAt ?? null, amdResult: check.amdResult ?? null, code: check.code ?? null, choice: check.choice ?? null, autoFailed: check.autoFailed === true, forwardedAfterMs: typeof check.forwardedAfterMs === "number" ? check.forwardedAfterMs : null, atOnce: check.atOnce === true, rangFirst: check.rangFirst === true } : null,
+      check: check ? { startedAt: check.startedAt, method: check.method, answeredAt: check.answeredAt ?? null, endedAt: check.endedAt ?? null, hangupCause: check.hangupCause ?? null, hangupSource: check.hangupSource ?? null, screenedAt: check.screenedAt ?? null, amdResult: check.amdResult ?? null, code: check.code ?? null, choice: check.choice ?? null, autoFailed: check.autoFailed === true, capped: check.capped === true, forwardedAfterMs: typeof check.forwardedAfterMs === "number" ? check.forwardedAfterMs : null, atOnce: check.atOnce === true, rangFirst: check.rangFirst === true } : null,
       helpRequestedAt,
       helpCall: ((call) => call?.to && call.startedAt ? { to: call.to, startedAt: call.startedAt, answeredAt: call.answeredAt ?? null, endedAt: call.endedAt ?? null, outcome: call.outcome ?? null, booked: Boolean(call.bookedAt) } : null)(readSetupCall(setupCallJson)),
       founderEmail,
@@ -4857,7 +4857,7 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (callControlId) method = "auto";
     }
     // autoFailed: we meant to call their phone and couldn't, so the app says why and asks for a call from another phone.
-    const autoFailed = autoConfigured && method === "manual";
+    const autoFailed = autoConfigured && method === "manual" && !capped;
     await dependencies.store.withLock(`forwarding-check:${tenantId}`, async () => {
       // The last finished test is kept, so Cancel on this one brings back what the card said before (a failure
       // stays a failure). A test still running when this one replaced it was never a result: the older one stays.
@@ -4865,9 +4865,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (prior && state.check && forwardingCheckStatus(state.check, state.confirmedAt, startedAt) !== "calling") {
         await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "previous_check", prior);
       }
-      await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ startedAt, method, callControlId, code, choice, ...(autoFailed ? { autoFailed: true } : {}) }));
+      await dependencies.store.saveIntegrationSecret(tenantId, "forwarding", "check", JSON.stringify({ startedAt, method, callControlId, code, choice, ...(autoFailed ? { autoFailed: true } : {}), ...(capped ? { capped: true } : {}) }));
     });
-    log({ level: "info", event: "forwarding_check_started", tenantId: tenantId, method, autoFailed });
+    log({ level: "info", event: "forwarding_check_started", tenantId: tenantId, method, autoFailed, capped });
   }
 
   /** "Email me these steps" (the owner app and the setup helper): the same steps the computer shows. True once queued. */
