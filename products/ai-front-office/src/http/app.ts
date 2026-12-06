@@ -56,7 +56,7 @@ import { approvedAnswer } from "../domain/approved-answer.js";
 import { isExplicitHumanRequest } from "../domain/human-request.js";
 import { resolvesToSpeechToSpeech, saveAssistantConfig } from "../adapters/assistant-config.js";
 import { DataDeletionService } from "../application/data-deletion.js";
-import { claimDailyAllowance } from "../application/daily-allowance.js";
+import { claimDailyAllowance, claimDailyAllowanceAt, returnDailyAllowanceAt } from "../application/daily-allowance.js";
 import { TeamService } from "../application/team-service.js";
 import { formatBrandedEmailBody, formatEmailBody } from "../adapters/resend.js";
 import { EMAIL_LOGO_PATH } from "../domain/email-layout.js";
@@ -99,7 +99,7 @@ import { isPipelineCall } from "../domain/pipeline-call.js";
 import { isVoiceLabTenant, readVoiceLabLine } from "../application/voice-lab.js";
 import { FAILED_TOOL_STATUSES, failureVariants, LEAN_TOOL_ROUTES, MAX_PROVIDER_CALL_ID_LENGTH, TOOL_DEADLINE_MS, TOOL_FAILED_EVENT, TOOL_ROUTES, toolFailure, toolLimitReached, toolSwitchedOff, withinToolBudget, withNextQuestion, withNextQuestionHint, type ToolFailure, type ToolLimitReason, type VoiceToolName } from "../voice/tool-results.js";
 import { callScreeningSetting, ensureCallEndCallback, ensureInboundCallScreening, NumberUnavailableError, TelnyxProvisioner } from "../adapters/telnyx-provisioning.js";
-import { AMD_ENDED_EVENT, FORWARDING_CHECK_SPEECH, forwardingCheckState, GREETING_ENDED_EVENT, SCREENING_DETECTED_EVENT, TelnyxForwardingClient } from "../adapters/telnyx-forwarding.js";
+import { AMD_ENDED_EVENT, FORWARDING_CHECK_SPEECH, forwardingCheckState, GREETING_ENDED_EVENT, SCREENING_DETECTED_EVENT, TelnyxForwardingClient, TelnyxRequestError } from "../adapters/telnyx-forwarding.js";
 import { SETUP_CALL_TIME_LIMIT_SECS, SETUP_CALLS_PER_DAY, SETUP_HELP_TOOL_NAMES, SETUP_HELP_TOOL_PREFIX, setupHelpState, setupSorrySpeech, TelnyxSetupCaller, type SetupCallFacts, type SetupHelpToolName, type SetupTestSummary } from "../adapters/telnyx-setup-call.js";
 import { FOUNDER_GOOGLE_SCOPES, FounderCalendarReadError, FounderCalendars, FounderConnectError } from "../adapters/founder-calendar.js";
 import { FounderFollowup, type FounderBookingFacts } from "../application/founder-followup.js";
@@ -4819,6 +4819,9 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     // a second replica never resets it): 20 a day, and 3 different numbers a day, per shop (red-team P2-6). Past the cap
     // we place no call and the test becomes a call-from-another-phone one: the owner can always still test.
     let capped = false;
+    // The tested-numbers entry written with this claim, so a call that never went out can take both back.
+    let claimedAt: number | null = null;
+    let claimedNumberAt = 0;
     if (dependencies.env.TELNYX_CHECK_CONNECTION_ID && dependencies.env.TELNYX_FROM_NUMBER && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE) {
       capped = await dependencies.store.withLock(`forwarding-check-cap:${tenantId}`, async () => {
         const nowMs = dependencies.clock.now().getTime();
@@ -4833,8 +4836,11 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
         if (!numbers.has(state.businessNumber!) && numbers.size >= FORWARDING_CHECK_NUMBERS_PER_DAY) {
           return true;
         }
-        if (!await claimDailyAllowance(dependencies.store, dependencies.clock, tenantId, "forwarding-check", FORWARDING_CHECKS_PER_DAY)) return true;
+        const stamp = await claimDailyAllowanceAt(dependencies.store, dependencies.clock, tenantId, "forwarding-check", FORWARDING_CHECKS_PER_DAY);
+        if (stamp === null) return true;
         await dependencies.store.saveIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers", JSON.stringify([...recent, { number: state.businessNumber!, at: nowMs }]));
+        claimedAt = stamp;
+        claimedNumberAt = nowMs;
         return false;
       });
       if (capped) log({ level: "warn", event: "forwarding_check_capped", tenantId });
@@ -4849,12 +4855,30 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
     const from = dependencies.env.TELNYX_FROM_NUMBER;
     let method: "auto" | "manual" = "manual";
     let callControlId: string | null = null;
+    let refused = false;
     const autoConfigured = Boolean(connectionId && from && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE);
     if (connectionId && from && dependencies.env.TELNYX_API_KEY && !dependencies.env.PROVIDER_TEST_MODE && !capped) {
       callControlId = await new TelnyxForwardingClient({ apiKey: dependencies.env.TELNYX_API_KEY, ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}) })
         .placeCheckCall({ connectionId, from, to: state.businessNumber, tenantId: tenantId, startedAt, webhookUrl: `${dependencies.env.PUBLIC_BASE_URL.replace(/\/$/, "")}/webhooks/telnyx` })
-        .catch((error) => { log({ level: "error", event: "forwarding_check_call_failed", tenantId: tenantId, error: safeError(error) }); return null; });
+        .catch((error) => { log({ level: "error", event: "forwarding_check_call_failed", tenantId: tenantId, error: safeError(error) }); refused = error instanceof TelnyxRequestError && error.status >= 400 && error.status < 500; return null; });
       if (callControlId) method = "auto";
+      else if (claimedAt !== null && refused) {
+        // Telnyx refused the request outright (a 4xx): the call was not placed, so it must not use up one of the day's 20 or one of the 3
+        // numbers. Only that: a timeout, a dropped connection or a 5xx leaves it unknown whether the call went out, so those
+        // keep their allowance. Exactly this request's two claims are returned (a request that overlapped keeps its
+        // own). Best effort; a database error here only costs the shop that one allowance (the claim itself fails closed).
+        const at = claimedAt;
+        const numberAt = claimedNumberAt;
+        await dependencies.store.withLock(`forwarding-check-cap:${tenantId}`, async () => {
+          await returnDailyAllowanceAt(dependencies.store, tenantId, "forwarding-check", at);
+          const saved = await dependencies.store.getIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers");
+          const parsed = JSON.parse(saved ?? "[]") as unknown;
+          if (Array.isArray(parsed)) {
+            const index = parsed.findIndex((entry) => entry?.number === state.businessNumber && entry?.at === numberAt);
+            if (index >= 0) await dependencies.store.saveIntegrationSecret(tenantId, "allowance", "forwarding-check-numbers", JSON.stringify(parsed.filter((_, position) => position !== index)));
+          }
+        }).catch((error) => log({ level: "error", event: "forwarding_check_allowance_return_failed", tenantId, error: safeError(error) }));
+      }
     }
     // autoFailed: we meant to call their phone and couldn't, so the app says why and asks for a call from another phone.
     const autoFailed = autoConfigured && method === "manual" && !capped;

@@ -36,6 +36,11 @@ export function forwardingCheckState(clientState: unknown): { tenantId: string; 
   return match ? { tenantId: match[1]!, startedAt: match[2] ?? null } : null;
 }
 
+/** Telnyx answered and refused: the request was rejected, so a call it was meant to place was not placed. A timeout or a dropped connection is a plain Error instead (the outcome is unknown). */
+export class TelnyxRequestError extends Error {
+  constructor(readonly status: number) { super(`Telnyx request failed with HTTP ${status}`); }
+}
+
 /** Carrier lookup and the "Test my forwarding" call, so owners never have to know their carrier or test by hand. */
 export class TelnyxForwardingClient {
   constructor(private readonly options: { apiKey: string; fetcher?: typeof fetch }) {}
@@ -99,7 +104,7 @@ export class TelnyxForwardingClient {
       headers: { authorization: `Bearer ${this.options.apiKey}`, "content-type": "application/json", ...init?.headers },
     }), 8_000);
     const payload = await response.json().catch(() => ({})) as T;
-    if (!response.ok && !tolerated.includes(response.status)) throw new Error(`Telnyx request failed with HTTP ${response.status}`);
+    if (!response.ok && !tolerated.includes(response.status)) throw new TelnyxRequestError(response.status);
     if (!response.ok) onTolerated?.();
     return payload;
   }

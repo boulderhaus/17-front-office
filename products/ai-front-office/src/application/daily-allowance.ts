@@ -8,6 +8,11 @@ const DAY_MS = 24 * 60 * 60_000;
  * one is allowed (and now counted); false when the shop has used today's allowance.
  */
 export async function claimDailyAllowance(store: Store, clock: Clock, tenantId: string, what: string, max: number): Promise<boolean> {
+  return await claimDailyAllowanceAt(store, clock, tenantId, what, max) !== null;
+}
+
+/** The same claim, returning the timestamp it was counted at (so exactly that claim can be returned), or null when capped. */
+export async function claimDailyAllowanceAt(store: Store, clock: Clock, tenantId: string, what: string, max: number): Promise<number | null> {
   return store.withLock(`allowance:${tenantId}:${what}`, async () => {
     const now = clock.now().getTime();
     const saved = await store.getIntegrationSecret(tenantId, "allowance", what);
@@ -16,9 +21,28 @@ export async function claimDailyAllowance(store: Store, clock: Clock, tenantId: 
       const parsed = saved ? JSON.parse(saved) as unknown : [];
       if (Array.isArray(parsed)) times = parsed.filter((at): at is number => typeof at === "number" && now - at < DAY_MS && at <= now);
     } catch { times = []; }
-    if (times.length >= max) return false;
+    if (times.length >= max) return null;
     await store.saveIntegrationSecret(tenantId, "allowance", what, JSON.stringify([...times, now]));
-    return true;
+    return now;
+  });
+}
+
+/**
+ * Hands back one specific claim, the one counted at `at` (from claimDailyAllowanceAt). Another request's claim made
+ * since is left alone, so an overlapping request never loses its own allowance to this one's rollback.
+ * Two claims counted at the same millisecond are interchangeable (the count is what matters), and a claim is returned
+ * at most once by its caller: calling this twice for one claim would take back a second request's equal stamp.
+ */
+export async function returnDailyAllowanceAt(store: Store, tenantId: string, what: string, at: number): Promise<void> {
+  await store.withLock(`allowance:${tenantId}:${what}`, async () => {
+    const saved = await store.getIntegrationSecret(tenantId, "allowance", what);
+    try {
+      const parsed = saved ? JSON.parse(saved) as unknown : [];
+      if (!Array.isArray(parsed)) return;
+      const index = parsed.indexOf(at);
+      if (index < 0) return;
+      await store.saveIntegrationSecret(tenantId, "allowance", what, JSON.stringify(parsed.filter((_, position) => position !== index)));
+    } catch { /* an unreadable counter is rebuilt by the next claim */ }
   });
 }
 

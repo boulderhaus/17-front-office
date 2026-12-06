@@ -7,6 +7,7 @@ import { loadEnvironment } from "../src/config/environment.js";
 import { createDemoConfig } from "../src/domain/config.js";
 import { createRequestHandler } from "../src/http/app.js";
 import { dialsBackToOtto } from "../src/application/forwarding-loop.js";
+import { claimDailyAllowanceAt, returnDailyAllowanceAt } from "../src/application/daily-allowance.js";
 
 type Call = { url: string; method: string; body: Record<string, unknown> | null; key: string | undefined };
 
@@ -18,6 +19,8 @@ function fakeTelnyx(options: { available?: Record<string, string[]>; orderStatus
   /** Each assistant's own TeXML app, as Telnyx creates it: no status callback until someone sets one. */
   const texmlApps = new Map<string, Record<string, unknown>>();
   let texmlFailures = 0;
+  /** Flip on to make Telnyx refuse to place our forwarding-check call. */
+  const checkCall: { fail: false | "http" | "server" | "network" } = { fail: false };
   let assistants = 0;
   const fetcher = (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
@@ -81,13 +84,15 @@ function fakeTelnyx(options: { available?: Record<string, string[]>; orderStatus
       const carrier = options.carriers?.[number] ?? { name: "Verizon Wireless", type: "mobile" };
       return json({ data: { phone_number: number, carrier: { name: carrier.name, type: carrier.type }, portability: { line_type: carrier.type } } });
     }
+    if (url.endsWith("/v2/calls") && method === "POST" && checkCall.fail === "network") throw new TypeError("fetch failed");
+    if (url.endsWith("/v2/calls") && method === "POST" && checkCall.fail) return new Response(JSON.stringify({ errors: [{ detail: "refused" }] }), { status: checkCall.fail === "server" ? 502 : 422 });
     if (url.endsWith("/v2/calls") && method === "POST") return json({ data: { call_control_id: "v3:check-call" } });
     if (/\/calls\/[^/]+\/actions\/(hangup|speak|ai_assistant_start)$/.test(url)) return json({ data: { result: "ok" } });
     if (method === "DELETE") return json({ data: {} });
     if (url.endsWith("/10dlc/phone_number_campaigns")) return json({ phoneNumber: body?.phoneNumber, campaignId: body?.campaignId });
     throw new Error(`Unexpected outbound request in test: ${method} ${url}`);
   }) as typeof fetch;
-  return { calls, fetcher, owned, texmlApps };
+  return { calls, fetcher, owned, texmlApps, checkCall };
 }
 
 const noSleep = async () => undefined;
@@ -496,6 +501,64 @@ describe("owner one-tap go-live", () => {
       } finally {
         await Promise.all(servers.map((one) => new Promise<void>((resolve) => one.close(() => resolve()))));
       }
+    });
+
+    it("placeCheckCall rejects: the allowance and the tested number are returned, so failed calls never cap the shop", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
+      const used = async () => JSON.parse(await made.store.getIntegrationSecret(made.account.tenantId, "allowance", "forwarding-check") ?? "[]") as number[];
+      const tested = async () => JSON.parse(await made.store.getIntegrationSecret(made.account.tenantId, "allowance", "forwarding-check-numbers") ?? "[]") as unknown[];
+      made.telnyx.checkCall.fail = "http";
+      for (let i = 0; i < 5; i += 1) expect((await made.api("/api/app/line/check")).status).toBe(200);
+      expect(made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls"))).toHaveLength(5);
+      expect(await used()).toHaveLength(0);
+      expect(await tested()).toHaveLength(0);
+      expect((await made.dashboard()).line.check).toMatchObject({ method: "manual", autoFailed: true });
+      // Telnyx is back: the next test places a call and only that one counts.
+      made.telnyx.checkCall.fail = false;
+      expect((await made.api("/api/app/line/check")).status).toBe(200);
+      expect((await made.dashboard()).line.check).toMatchObject({ method: "auto" });
+      expect(await used()).toHaveLength(1);
+      expect(await tested()).toHaveLength(1);
+    });
+
+    it("a dropped connection, a timeout or a 5xx (the call may have gone out) keeps its allowance; only a Telnyx 4xx refusal gives it back", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
+      for (const [index, failure] of (["network", "server"] as const).entries()) {
+        made.telnyx.checkCall.fail = failure;
+        expect((await made.api("/api/app/line/check")).status).toBe(200);
+        expect(JSON.parse(await made.store.getIntegrationSecret(made.account.tenantId, "allowance", "forwarding-check") ?? "[]")).toHaveLength(index + 1);
+        // The same number each time, so the tested-numbers list grows by one entry per kept claim.
+        expect(JSON.parse(await made.store.getIntegrationSecret(made.account.tenantId, "allowance", "forwarding-check-numbers") ?? "[]")).toHaveLength(index + 1);
+      }
+    });
+
+    it("a refusal returns only its own claim: a request that claimed in between keeps its allowance", async () => {
+      const store = new InMemoryStore();
+      const at = Date.parse("2026-12-05T15:00:00.000Z");
+      const clock = { now: () => new Date(at) };
+      const first = await claimDailyAllowanceAt(store, clock, "shop", "forwarding-check", 20);
+      clock.now = () => new Date(at + 5);
+      const second = await claimDailyAllowanceAt(store, clock, "shop", "forwarding-check", 20);
+      expect([first, second]).toEqual([at, at + 5]);
+      await returnDailyAllowanceAt(store, "shop", "forwarding-check", first!);
+      expect(JSON.parse((await store.getIntegrationSecret("shop", "allowance", "forwarding-check"))!)).toEqual([at + 5]);
+      // Returned once only; a second return of the same claim does nothing.
+      await returnDailyAllowanceAt(store, "shop", "forwarding-check", first!);
+      expect(JSON.parse((await store.getIntegrationSecret("shop", "allowance", "forwarding-check"))!)).toEqual([at + 5]);
+    });
+
+    it("a database error while the allowance is claimed still stops the test call (fails closed)", async () => {
+      const made = await liveShop({ env: { TELNYX_CHECK_CONNECTION_ID: "check-connection" } });
+      expect((await made.api("/api/app/line/business-number", { number: "9415550177" })).status).toBe(200);
+      const read = made.store.getIntegrationSecret.bind(made.store);
+      made.store.getIntegrationSecret = async (tenantId, provider, key) => {
+        if (provider === "allowance" && key === "forwarding-check") throw new Error("database unavailable");
+        return read(tenantId, provider, key);
+      };
+      expect((await made.api("/api/app/line/check")).status).toBeGreaterThanOrEqual(500);
+      expect(made.telnyx.calls.filter((call) => call.url.endsWith("/v2/calls"))).toHaveLength(0);
     });
 
     it("places no test call when the tested-numbers list can't be read (fails closed)", async () => {
