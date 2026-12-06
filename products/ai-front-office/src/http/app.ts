@@ -10,6 +10,7 @@ import { ackBy, acknowledgeOpened, apiFollowup, backupApi, backupSettings } from
 import { grantOwnerCallConsent, hasOwnerCallConsent, OWNER_CALL_CONSENT_SETTINGS_DETAIL, OWNER_CALL_CONSENT_SETTINGS_VERSION, revokeOwnerCallConsent } from "../domain/owner-call-consent.js";
 import { deviceId, listPushSubscriptions, parsePushSubscription, removePushSubscriptions, savePushSubscription } from "../adapters/web-push.js";
 import { appleSiwaConfigFrom, appleSiwaConfigProblem, revokeAppleSignIns } from "./apple-siwa.js";
+import { revokeGoogleGrants } from "./google-revoke.js";
 import { APP_DEVICE_COOKIE, appDeviceCookie, appLinkFiles, clearAppDeviceCookie, isOwnerAppRequest } from "./app-links.js";
 import { META_ATTRIBUTION_KEY, META_MAX_SEND_ROUNDS, META_PROVIDER, META_RETRY_WAITS_MS, META_SUBSCRIBE_PENDING_KEY, META_SUBSCRIBE_SENT_KEY, allowMetaPixel, injectMetaPixel, metaBrowserIds, metaEventId, parseAttribution, prefersNoTracking, sendMetaEvent, subscribeEvent, type MetaAttribution, type MetaSubscribe } from "./meta-conversions.js";
 import { HANDOFF_BILLING_FAILED, HANDOFF_CHECKOUT_FAILED, HANDOFF_NEXTS, HANDOFF_PAGES, HANDOFF_TOO_MANY, SHEET_FALLBACK_PAGES, createHandoff, handoffDoneUrl, handoffReturn, handoffReturnWords, handoffVia, isHandoffState, renderHandoffExpired, renderHandoffPage, renderHandoffReturn, sheetPageOf, spendHandoff, type HandoffKind, type HandoffNext, type HandoffStatus } from "./app-handoff.js";
@@ -3777,13 +3778,20 @@ export function createRequestHandler(dependencies: AppDependencies): FrontOffice
       if (chase && chaseFor(account.tenantId)) await chase.cancel({ tenantId: account.tenantId }, "the shop was deleted").catch((error) => log({ level: "error", event: "chase_cancel_failed", tenantId: account.tenantId, error: safeError(error) }));
       // Sign in with Apple (App Review 5.1.1(v)): revoke each Apple sign-in of the people this deletes, then forget the
       // tokens. Never throws; a revoke Apple refuses is logged and the deletion goes on. Unconfigured, no Apple call.
+      const teamAccounts = await dependencies.store.listTeamAccounts(account.tenantId).catch(() => {
+        // Teammates' Apple sign-ins can't be found; logged so support can revoke them by hand. The owner's still is.
+        log({ level: "error", event: "apple_siwa_revoke_failed", tenantId: account.tenantId, step: "list_team" });
+        return [];
+      });
       await revokeAppleSignIns({
         store: dependencies.store, fetcher: dependencies.fetcher ?? fetch, config: appleSiwa, now: () => dependencies.clock.now(), log, tenantId: account.tenantId,
-        emails: [account.email, ...(await dependencies.store.listTeamAccounts(account.tenantId).catch(() => {
-          // Teammates' Apple sign-ins can't be found; logged so support can revoke them by hand. The owner's still is.
-          log({ level: "error", event: "apple_siwa_revoke_failed", tenantId: account.tenantId, step: "list_team" });
-          return [];
-        })).map((person) => person.email)],
+        emails: [account.email, ...teamAccounts.map((person) => person.email)],
+      });
+      // Google Calendar: hand the owner's and each teammate's grant back to Google too, so Call Otto leaves their
+      // connected apps. Never throws; a revoke that fails is logged and the deletion goes on.
+      await revokeGoogleGrants({
+        store: dependencies.store, fetcher: dependencies.fetcher ?? fetch, log, tenantId: account.tenantId,
+        accountIds: teamAccounts.map((person) => person.id),
       });
       await dependencies.store.deleteWorkspace(account.tenantId);
       log({ level: "warn", event: "owner_workspace_deleted", tenantId: account.tenantId });
